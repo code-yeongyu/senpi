@@ -12,6 +12,697 @@
 
 ### Removed
 
+## [2026.12.28-2] - 2026-12-28
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it updates limits, prices, or capabilities for 2 models.
+
+### Fixed
+
+### Removed
+
+## [2026.12.28] - 2026-12-28
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A reply blocked by the provider's content filter is reported as a refusal on OpenAI-compatible, Responses, Gemini and Bedrock routes too ([#9907](https://github.com/code-yeongyu/senpi/pull/9907))
+
+### Removed
+
+## [2026.12.27-19] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-18] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Google Vertex is available as soon as `gcloud auth application-default login` has written its file, without restarting ([#9900](https://github.com/code-yeongyu/senpi/pull/9900))
+
+### Removed
+
+## [2026.12.27-17] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-16] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-15] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-14] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-13] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+- `setBedrockProviderModule()`, `setCursorAgentProviderModule()` and `setDevinAgentProviderModule()` also take a function that loads the module, so a bundled provider costs nothing until its first request ([#PR](https://github.com/code-yeongyu/senpi/pull/PR)) ([#9887](https://github.com/code-yeongyu/senpi/pull/9887))
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-12] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-11] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-10] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-9] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-8] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-7] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-6] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-5] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-4] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`huggingface`, `openrouter`, `venice`, `vercel-ai-gateway`).
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-3] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it updates limits, prices, or capabilities for 1 models.
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-2] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-12] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-11] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-10] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-9] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-8] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Expose GPT-6.2 Astra Ultrafast in the built-in ChatGPT Subscription catalog; OpenAI offers it on Pro $500 and in eligible Enterprise and Edu workspaces ([#7505](https://github.com/code-yeongyu/senpi/pull/7505)).
+- Preserve Gemini thought signatures when continuing a tool call through an OpenAI-compatible gateway without changing legacy tool signatures or encrypted reasoning replay ([#7893](https://github.com/code-yeongyu/senpi/pull/7893)).
+
+### Removed
+
+## [2026.12.26-7] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Gemini `MALFORMED_RESPONSE` finishes are reported as `Provider stopped with: MALFORMED_RESPONSE` and retried, instead of failing the turn with `Unhandled stop reason` ([#7437](https://github.com/code-yeongyu/senpi/pull/7437))
+
+### Removed
+
+## [2026.12.26-6] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Ollama Cloud models whose `/api/show` lists `max` in `thinking.values` now offer the `max` thinking level, including tag ids such as `deepseek-v4.1-flash:1214` ([#8847](https://github.com/code-yeongyu/senpi/issues/8847)).
+
+### Removed
+
+## [2026.12.26-5] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-4] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`fireworks`, `google`, `huggingface`, `openrouter`, `venice`, `vercel-ai-gateway`).
+
+### Fixed
+
+- Normalize tool call IDs for Responses-compatible providers and replace stale item IDs on model switches for gateways. Native reasoning stays with its originating model; readable reasoning remains available across switches ([#4395](https://github.com/code-yeongyu/senpi/issues/4395)).
+- Switching to Claude, including through subscription aliases, no longer turns another model's thinking into visible assistant replies.
+
+### Removed
+
+## [2026.12.26-3] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it updates limits, prices, or capabilities for 2 models.
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-2] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.25-7] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.25-6] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.25-5] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.25-4] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.25-3] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+- Model rows carry the models.dev release date as optional `releaseDate`; `-fast`/`-ultrafast` and Azure clones inherit base dates, and exact-id `chatgpt-subscription`/`deepseek` rows use their vendor's models.dev date ([#9674](https://github.com/code-yeongyu/senpi/pull/9674))
+
+### Changed
+
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`alibaba-token-plan`, `amazon-bedrock`, `anthropic`, `azure-openai-responses`, `baseten`, `cerebras`, `chatgpt-subscription`, `cloudflare-ai-gateway`, `cloudflare-workers-ai`, `deepseek`, `fireworks`, `github-copilot`, `google`, `google-vertex`, `groq`, `huggingface`, `meta`, `minimax`, `minimax-cn`, `mistral`, `moonshotai`, `moonshotai-cn`, `nvidia`, `openai`, `opencode`, `opencode-go`, `opengateway`, `openrouter`, `qwen-token-plan`, `qwen-token-plan-cn`, `qwen-token-plan-individual`, `together`, `venice`, `xai`, `xiaomi`, `xiaomi-token-plan-ams`, `xiaomi-token-plan-cn`, `xiaomi-token-plan-sgp`, `zai`, `zai-coding-cn`).
+
+### Fixed
+
+- The context size after a compaction no longer uses an answer from before it when the system clock moved back ([#9667](https://github.com/code-yeongyu/senpi/pull/9667))
+
+### Removed
+
+## [2026.12.25-2] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it updates limits, prices, or capabilities for 1 models.
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`amazon-bedrock`, `fireworks`, `google`, `huggingface`, `opencode`, `opencode-go`, `openrouter`, `venice`, `vercel-ai-gateway`).
+
+### Fixed
+
+### Removed
+
+## [2026.12.25] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Pasting the address of an earlier attempt, or an incomplete one, no longer ends the ChatGPT sign-in: it says what is wrong and asks again, and the browser can still finish ([#9574](https://github.com/code-yeongyu/senpi/issues/9574))
+
+### Removed
+
+## [2026.12.24-12] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-11] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-10] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-9] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-8] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-7] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-6] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-5] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-4] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-3] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Large streamed tool arguments no longer cost CPU with the square of their size on `openai-completions`, `mistral-conversations`, `google-interactions`, `devin-agent`, `pi-messages` and text tool calls ([#9550](https://github.com/code-yeongyu/senpi/issues/9550))
+
+### Removed
+
+## [2026.12.24-2] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`cloudflare-ai-gateway`, `huggingface`, `opencode`, `opencode-go`, `openrouter`, `venice`, `vercel-ai-gateway`).
+
+### Fixed
+
+### Removed
+
+## [2026.12.24] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it updates limits, prices, or capabilities for 1 models.
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-12] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-11] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.23-10] - 2026-12-23
 
 ### Breaking Changes

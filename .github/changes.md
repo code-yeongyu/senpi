@@ -1,3 +1,186 @@
+## 2026-12-28 - The skill-location tests of the Claude subscription route run on Windows (senpi#9588)
+
+### What changed
+
+- `.github/workflows/ci.yml`: `windows-combined` gains the step `subscription_skill_read` (2-minute cap, job cap 36 to 38 minutes) that runs `test/suite/regressions/6107-subscription-skill-read.test.ts`; `scripts/ci-macos-combined.test.mjs` lists it.
+
+### Why
+
+- Eight of the file's 13 tests failed on Windows and no job ran them there. The tests compared a path spelled with the runner's short folder name to the long one senpi reports.
+
+### Why an extension could not handle it
+
+- CI configuration only.
+
+### Expected merge conflict zones
+
+- LOW: the last suite step of `windows-combined`.
+
+## 2026-12-27 - A hung release download gets a limit and a second try (senpi#9871)
+
+### What changed
+
+- `.github/workflows/build-binaries.yml`: in `stage-github-release` and `smoke-test-binaries`, each try of the release files' download has 4 minutes, and an incomplete one is deleted and tried once more. The job limits go from 15 to 20 and from 10 to 12 minutes.
+
+### Why
+
+- While v2026.12.27-9 was released, that download hung until its job was cancelled, so npm had the version and GitHub had no release.
+
+### Why an extension could not handle it
+
+- It is the repository's release workflow; no extension runs there.
+
+### Expected merge conflict zones
+
+- LOW: the download steps of the two jobs.
+
+## 2026-12-22 - The session worker compile test runs in CI; its switched-off workflow is deleted (PR #9442)
+
+### What changed
+
+- `.github/workflows/ci.yml`: runs `scripts/session-worker-compile.test.ts` in "Node bundle isolation and RPC smoke".
+- `.github/workflows/session-worker-compile.yml`: deleted.
+
+### Why
+
+- The workflow was switched off on 2026-10-30, so its test no longer ran. Its Windows and macOS runs are given up.
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- LOW: `.github/workflows/ci.yml`, the end of the "Node bundle isolation and RPC smoke" step.
+
+## 2026-12-26 - The TLA fault job gets 30 minutes (senpi#9474, senpi#9480)
+
+### What changed
+
+- `.github/workflows/review-evidence.yml`: `TLA fault checks` may run for 30 minutes instead of 15.
+
+### Why
+
+- Two more models make the job longer.
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- NONE: the workflow is fork-only.
+
+## 2026-12-26 - The process look-ups run on real Windows (senpi#3070)
+
+### What changed
+
+- `.github/workflows/ci.yml`: a new step of the Windows build job runs `windows-process-query.win32.test.ts`, listed in `scripts/ci-macos-combined.test.mjs`.
+
+### Why
+
+- Their answers can only be checked against real Windows processes.
+
+### Why an extension could not handle it
+
+- Workflow files are the repository's own.
+
+### Expected merge conflict zones
+
+- LOW: the step after `rpc_process_identity`, and that job's `timeout-minutes`.
+
+## 2026-12-26 - Smaller release archives beside the present ones (senpi#9611)
+
+### What changed
+
+- `.github/workflows/build-binaries.yml`: packs `pi-<platform>.tar.zst` for each platform, lists it in the checksums and the release, and smoke-tests it.
+
+### Why
+
+- The programs download 12 to 15% smaller.
+
+### Why an extension could not handle it
+
+- Workflow files are the repository's own.
+
+### Expected merge conflict zones
+
+- LOW: the asset lists of the build and stage jobs.
+
+## 2026-12-25 - Every pull request checks the TLA faults (senpi#9421)
+
+### What changed
+
+- `.github/workflows/review-evidence.yml`: the new job `TLA fault checks` runs `scripts/check-tla-mutations.mjs`, with a 15 minute limit.
+
+### Why
+
+- No workflow ran the script, so it stayed broken on `main` unnoticed. It takes too long to share the 10 minutes of `Review Evidence`.
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- NONE: the workflow is fork-only.
+
+## 2026-12-25 - The expired account sign-in tests also run on Windows (senpi#5350)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the `windows-combined` job runs the three `5350-login-expired-*` test files.
+
+### Why
+
+- A subscription account whose sign-in was refused stays listed and asks for a new sign-in. The report of an account that vanished overnight came from Windows, and only the Linux shards ran these files.
+
+### Why an extension could not handle it
+
+- It is the CI.
+
+### Expected merge conflict zones
+
+- LOW: the last test step of `windows-combined`.
+
+## 2026-12-24 - CI and the native prebuilds use one exact Rust version (senpi#9621)
+
+### What changed
+
+- `rust-toolchain.toml`: `channel` is `1.100.1` instead of `stable`.
+- `.github/workflows/ci.yml`, `.github/workflows/native-prebuilds.yml`, `.github/workflows/pty-prebuild-refresh.yml`: the steps that installed `stable` install the version `rust-toolchain.toml` names.
+- `scripts/rust-toolchain-pin.test.mjs` (new): the version is exact, and no workflow installs a toolchain by a floating name.
+
+### Why
+
+- Rust 1.101.0 came out on 2026-12-24. Its rustfmt lays out one line differently, which failed the format check on `main`. Its compiler passes the linker an option for arm64 Linux that the pinned Zig does not know, which stopped the npm publish of v2026.12.24-7.
+
+### Why an extension could not handle it
+
+- This is the build and the CI.
+
+### Expected merge conflict zones
+
+- LOW: the `Setup Rust` steps.
+
+## 2026-12-22 - CI opens a worker session in a binary compiled from the bundle
+
+### What changed
+
+- `.github/workflows/ci.yml`: the `Node bundle isolation and RPC smoke` step also runs `scripts/standalone-bundled-session-worker.test.ts`.
+
+### Why
+
+- The bundle emptied `bun/runtime-modules` for every importer, the session worker included. A standalone binary compiled from the published bundle therefore failed every `open_session` in the worker runtime with "registerBunRuntimeModules is not a function" (oh-my-openagent#16291).
+
+### Why an extension could not handle it
+
+- It is the package build, and the failure happens before a session loads any extension.
+
+### Expected merge conflict zones
+
+- LOW: that step's test list.
+
 ## 2026-12-23 - One more bundled shell case on Windows (senpi#9497)
 
 ### What changed

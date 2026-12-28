@@ -42,6 +42,7 @@ export const anthropicSubscriptionModels = (longContext = longContextAvailable()
 		reasoning: model.reasoning,
 		input: model.input,
 		cost: model.cost,
+		...(model.releaseDate === undefined ? {} : { releaseDate: model.releaseDate }),
 		contextWindow: plannedContextWindow(model, longContext),
 		maxTokens: model.maxTokens,
 		thinkingLevelMap: {

@@ -53,7 +53,7 @@ import { endAfterPeerFin, PendingReplies } from "./host-peer-end.ts";
 import { runAsHostGenerationProcess } from "./host-process-role.ts";
 import { normalizeHostSystemPath } from "./host-system-path.ts";
 import { createEndpointReservations } from "./host-reservations.ts";
-import { hostChildDrainRequestFile, hostChildGeneration } from "./host-stop-intent.ts";
+import { exitHostChild, hostChildDrainRequestFile, hostChildGeneration } from "./host-stop-intent.ts";
 import { takeDowngradeConsent } from "./host-downgrade-consent.ts";
 import { readPublicSocketOwner } from "./host-public-owner.ts";
 import { armHostDrainChannels } from "./host-drain-channels.ts";
@@ -767,7 +767,7 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 	// live thread could still be waiting for.
 	const stopChildReaper = await startHostChildReaper(hostLog);
 	const shutdown = async (exitCode = 0, watchdogCleanup?: Promise<void>): Promise<never> => {
-		if (shuttingDown) process.exit(exitCode);
+		if (shuttingDown) exitHostChild(exitCode);
 		shuttingDown = true;
 		const startedAt = Date.now();
 		observers.stop();
@@ -813,7 +813,7 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 			// Explicitly terminate after every shutdown trigger. Windows named-pipe
 			// handles are not fully controllable from JS, and an unresolved cleanup
 			// must not leave this daemon or its public endpoint alive.
-			process.exit(exitCode);
+			exitHostChild(exitCode);
 		}
 	};
 	/**

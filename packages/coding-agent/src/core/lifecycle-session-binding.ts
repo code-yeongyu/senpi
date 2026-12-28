@@ -1,5 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AgentSession } from "./agent-session.ts";
+import { cutQuestionNote, type SavedQuestion, savedQuestionOf } from "./extensions/builtin/ask-user/saved-question.ts";
 import { collectGoalLifecycleFacts, onGoalLifecycleChange } from "./extensions/builtin/goal/lifecycle-facts.ts";
 import { goalStoreRef } from "./extensions/builtin/goal/store-ref.ts";
 import { classifyTurnEnd } from "./extensions/builtin/goal/turn-end-liveness.ts";
@@ -415,10 +416,13 @@ export class LifecycleSessionBinding {
 		if (!transcriptEntryId) return;
 		let started = false;
 		const pending = new Map<string, { readonly id: string; readonly name: string }>();
+		const questions = new Map<string, SavedQuestion | "unreadable">();
 		// One entry at a time from the consuming transcript entry on: the tool calls it left without a result.
 		for await (const entry of this.session.sessionManager.entries()) {
 			started ||= entry.id === transcriptEntryId;
 			if (!started) continue;
+			const question = savedQuestionOf(entry);
+			if (question !== undefined) questions.set(...question);
 			if (entry.type !== "message") continue;
 			if (entry.message.role === "assistant") {
 				for (const part of entry.message.content) if (part.type === "toolCall") pending.set(part.id, part);
@@ -433,7 +437,7 @@ export class LifecycleSessionBinding {
 					content: [
 						{
 							type: "text",
-							text: "INTERRUPTED: the consuming run ended before this tool result was recorded. Side effects may be partial. The tool was not re-run.",
+							text: `INTERRUPTED: the consuming run ended before this tool result was recorded. Side effects may be partial. The tool was not re-run.${cutQuestionNote(call.name, questions.get(call.id))}`,
 						},
 					],
 					details: { interrupted: { reason: "host_restart" } },

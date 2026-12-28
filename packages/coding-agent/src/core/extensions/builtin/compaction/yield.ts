@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { estimateTokens } from "../../../compaction/index.ts";
+import { type CompactionResult, estimateTokens } from "../../../compaction/index.ts";
 
 function estimateMessageTokens(message: AgentMessage): number {
 	return estimateTokens(message);
@@ -63,6 +63,19 @@ export function computeStructuralYield({
 		savedTokens,
 		savingsRatio: tokensBefore > 0 ? savedTokens / tokensBefore : 0,
 		tokensBefore,
+	};
+}
+
+/** A summary made earlier in a run replaces the same entries of a larger context: its yield is a share of that size. */
+export function withTokensBefore(compaction: CompactionResult, tokensBefore: number): CompactionResult {
+	const details = compaction.details as { structuralYield?: StructuralYield } | undefined;
+	if (!details?.structuralYield) return { ...compaction, tokensBefore };
+	const { savedTokens } = details.structuralYield;
+	const savingsRatio = tokensBefore > 0 ? savedTokens / tokensBefore : 0;
+	return {
+		...compaction,
+		tokensBefore,
+		details: { ...details, structuralYield: { savedTokens, savingsRatio, tokensBefore } },
 	};
 }
 

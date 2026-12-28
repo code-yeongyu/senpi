@@ -103,7 +103,11 @@ it("an unprovable claim that stopped being refreshed no longer keeps others out"
 	const admitted = await first.next();
 	expect(admitted).toMatchObject({ step: "admitted" });
 	const dir = join(root, "session-holders", encodedSessionId(id));
-	const unprovable = { readProcessStartMs: async () => undefined, markUnproven: true };
+	const unprovable = {
+		readProcessStartMs: async () => undefined,
+		exactStartOf: async () => undefined,
+		markUnproven: true,
+	};
 	expect(await startClaimant(dir, unprovable)).toMatchObject({ pid: admitted?.pid, unproven: true });
 
 	const unrefreshed = new Date(Date.now() - 4 * 60_000);

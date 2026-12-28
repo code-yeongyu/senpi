@@ -1,3 +1,149 @@
+## 2026-12-22 - The credential change model has registered faults (senpi#6511)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: faults of the new `credential-change-visibility` model.
+
+### Why
+
+- The model states when an open session must see a saved or removed sign-in and that a running turn is never cut.
+
+### Why an extension could not handle it
+
+- It checks a repository specification.
+
+### Expected merge conflict zones
+
+- LOW: the fault table before the manifest is read.
+
+## 2026-12-27 - A release page waits until npm serves the file
+
+### What changed
+
+- `scripts/release-finalize.mjs`: `npmServes` reads the readback job of the publish run; the draft is published only when it succeeded.
+
+### Why
+
+- The build side published v2026.12.26-8's page 16 minutes before the npm file could be downloaded.
+
+### Why an extension could not handle it
+
+- This is repository release tooling.
+
+### Expected merge conflict zones
+
+- LOW: `finalizeDecision` and `main` in `release-finalize.mjs`.
+
+## 2026-12-26 - A model check gets 300 seconds and its failure is named
+
+### What changed
+
+- `scripts/ci/review-evidence.mjs`: 300 instead of 120 seconds per model, `--model-time-limit-ms` for the test, and one log line with the reason per failed model.
+
+### Why
+
+- `shell-resolve` grew with #9803 and ran into the limit on slow machines. The log didn't say which model or why.
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- LOW: `runSingleTlaModelViaNode` and the end of `main`.
+
+## 2026-12-26 - The TLA fault script checks the Windows job models (senpi#9474, senpi#9480)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: faults for `windows-job-start`, `windows-session-quit` and the extended `windows-stop-report`.
+- `scripts/realm-census.json`: two module values of `packages/pty`, a constant list and the helpers that failed to start.
+
+### Why
+
+- The script refuses a model without faults.
+
+### Why an extension could not handle it
+
+- These are repository validation files.
+
+### Expected merge conflict zones
+
+- NONE: the files are fork-only.
+
+## 2026-12-26 - Two TLA models get a fault for each rule (senpi#9421)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: five more faults for `shell-resolve`, and the parking fault of `codemode-idle-park-closed` now names `parksOnlyWhenIdle`.
+
+### Why
+
+- Six rules had no fault, so nothing showed that they can fail.
+
+### Why an extension could not handle it
+
+- This is a repository validation script.
+
+### Expected merge conflict zones
+
+- NONE: the script is fork-only.
+
+## 2026-12-25 - shell-resolve models an empty WSL launcher, several `where` matches, an allowed start and a broken WSL failure (senpi#9497)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: `shell-resolve` plants faults for the new invariants (`emptyLauncherNeverRuns`, `laterBashBeatsLauncher`, `aliasIsNotRealBash`, `allowedShellIsUsed`, `brokenWslFailureNamesBundled`) and restates the start-probe fault as a good answer probed once.
+- `specs/tla/shell-resolve.tla.ts`: models several `where` matches including the Store alias, a known-empty WSL launcher, a later command after the user allows a refused bundled shell, and a registered but broken WSL launcher whose failure names the bundled shell.
+
+### Why
+
+- The model now covers the Windows shell fixes.
+
+### Why an extension could not handle it
+
+- This is repository tooling.
+
+### Expected merge conflict zones
+
+- LOW: the `shell-resolve` fault rows and the model state.
+
+## 2026-12-25 - The TLA fault script checks every model, side by side (senpi#9421)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: faults for `pty-registry-lifecycle`, `tui-control-retirement`, `openai-ws-cache` and `codemode-idle-park-closed`. Each model runs in its own worker thread, and a failing model no longer stops the others.
+
+### Why
+
+- Four models without faults stopped the script before it checked any model.
+
+### Why an extension could not handle it
+
+- This is a repository validation script.
+
+### Expected merge conflict zones
+
+- NONE: the script is fork-only.
+
+## 2026-12-22 - The bundled session worker reaches the real Bun runtime modules
+
+### What changed
+
+- `scripts/build-coding-agent-bundle.mjs`: the split main build keeps `bun/runtime-modules`, so the worker's import is a lazy edge to the `./bun-runtime` entry. The single-file builds still omit it, so Node never loads that graph. `scripts/standalone-bundled-session-worker.test.ts` compiles a binary from the built bundle and opens a worker session in it.
+
+### Why
+
+- The bundle emptied `bun/runtime-modules` for every importer, the session worker included. A standalone binary compiled from the published bundle therefore failed every `open_session` in the worker runtime with "registerBunRuntimeModules is not a function" (oh-my-openagent#16291).
+
+### Why an extension could not handle it
+
+- It is the package build, and the failure happens before a session loads any extension.
+
+### Expected merge conflict zones
+
+- LOW: the bundle build options.
+
 ## 2026-12-23 - The compiled-binary check selects the bundled Windows shell job (senpi#9554)
 
 ### What changed

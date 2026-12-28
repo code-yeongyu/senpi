@@ -1,4 +1,4 @@
-import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os, { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -18,8 +18,8 @@ import { ensureTool } from "../../src/utils/tools-manager.ts";
 
 // senpi#9159: PowerShell stays where it is the Windows process listing or the powershell tool itself; none of these is
 // a stand-in for bash. A script takes the place of powershell.exe, so the real call has to reach it by name.
-const START = "2026-12-22T01:02:03.0000000Z";
 const START_MS = Date.UTC(2026, 11, 22, 1, 2, 3);
+const FILETIME = String(BigInt(START_MS) * 10_000n + 116444736000000000n);
 const TREE_ROW = { pid: 70, parentPid: 4, createdAt: 100n, name: "my app.exe" };
 // Built from path parts, as in senpi-codemode's windows-tree-kill test: knip would count a literal URL as a use of every export.
 const workerTreeKill = pathToFileURL(
@@ -61,8 +61,16 @@ describe.skipIf(process.platform === "win32")("PowerShell on Windows", () => {
 			},
 			[TREE_ROW],
 		],
-		["session holder snapshot", `70 ${START}`, () => readProcessStarts(), new Map([[70, START_MS]])],
-		["process start time", START, () => readProcessStartMs(70), START_MS],
+		[
+			"session holder snapshot",
+			`70 ${FILETIME}\r\n71 ${FILETIME}\r`,
+			() => readProcessStarts(),
+			new Map([
+				[70, START_MS],
+				[71, START_MS],
+			]),
+		],
+		["process start time", FILETIME, () => readProcessStartMs(70), START_MS],
 		[
 			"process identity",
 			"134110000000000000",
@@ -71,7 +79,7 @@ describe.skipIf(process.platform === "win32")("PowerShell on Windows", () => {
 		],
 		[
 			"terminal owner evidence",
-			`${START}|node watcher`,
+			`${FILETIME}|node watcher`,
 			() =>
 				confirmOwner({ pid: 70, startedAtMs: START_MS, bootAtMs: 1, argv: ["node", "watcher"] }, undefined, {
 					isProcessAlive: () => true,
@@ -89,6 +97,60 @@ describe.skipIf(process.platform === "win32")("PowerShell on Windows", () => {
 		writeFileSync(join(bin, "stdout"), `${stdout}\n`);
 		for (const name of ["powershell", "powershell.exe"]) script(name, `cat '${join(bin, "stdout")}'`);
 		expect(await ask()).toEqual(expected);
+	});
+
+	// senpi#9446: PATH may lack the PowerShell directory, and a listing that failed is not an empty one.
+	describe.each<[string, string, () => unknown, unknown]>([
+		["eval host", "70 4 100 my app.exe", () => listWindowsRows(), [TREE_ROW]],
+		[
+			"eval worker",
+			"70 4 100 my app.exe",
+			async () => {
+				const worker: { listWindowsRows: typeof listWindowsRows } = await import(workerTreeKill);
+				return worker.listWindowsRows();
+			},
+			[TREE_ROW],
+		],
+		[
+			"Chrome cleanup",
+			`${process.pid} 1 100 0 bun.exe\t\n70 ${process.pid} 200 1 chrome.exe\t--remote-debugging-pipe`,
+			() => listBunChromeBrowsers(),
+			[{ pid: 70 }],
+		],
+	])("the process list of the %s", (_name, stdout, ask, expected) => {
+		it.each(["SystemRoot", "SYSTEMROOT"])(
+			"comes from the PowerShell below %s when PATH has none",
+			async (variable) => {
+				const directory = join(bin, "windows", "System32", "WindowsPowerShell", "v1.0");
+				mkdirSync(directory, { recursive: true });
+				writeFileSync(join(bin, "stdout"), `${stdout}\n`);
+				script("windows/System32/WindowsPowerShell/v1.0/powershell.exe", `cat '${join(bin, "stdout")}'`);
+				vi.stubEnv(variable, join(bin, "windows"));
+				expect(await ask()).toEqual(expected);
+			},
+		);
+
+		it.each([
+			["PowerShell cannot be started", undefined, /powershell\.exe.*ENOENT/],
+			["PowerShell fails", "echo 'access denied' >&2; exit 5", /powershell\.exe exited with code 5: access denied/],
+			["PowerShell prints no process", "exit 0", /powershell\.exe listed no process/],
+		])("is refused with the reason when %s", async (_case, body, reason) => {
+			if (body !== undefined) script("powershell.exe", body);
+			await expect(ask()).rejects.toThrow(reason);
+		});
+	});
+
+	// senpi-codemode cannot import the engine's helper in its worker, so it holds a copy of the query.
+	it("asks PowerShell the same question for the engine and for an eval kernel", async () => {
+		script("powershell.exe", `printf '%s' "$4" >> '${join(bin, "query")}'; echo '70 4 100 my app.exe'`);
+		const queryOf = async (ask: () => unknown): Promise<string> => {
+			rmSync(join(bin, "query"), { force: true });
+			await ask();
+			return readFileSync(join(bin, "query"), "utf8");
+		};
+		const engine = await queryOf(() => listWindowsProcessRowsSync(5_000));
+		expect(engine).toContain("Win32_Process");
+		expect(await queryOf(() => listWindowsRows())).toBe(engine);
 	});
 
 	it("unpacks a downloaded zip when tar cannot", async () => {

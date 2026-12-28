@@ -123,8 +123,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "${toolchain:?rust-toolchain.toml names no channel}" --profile minimal
+          rustup default "$toolchain"
           {
             echo "RUSTC_VV<<RUSTC_VV_EOF"
             rustc -vV
@@ -322,8 +323,9 @@ jobs:
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
             export PATH="$HOME/.cargo/bin:$PATH"
           fi
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "${toolchain:?rust-toolchain.toml names no channel}" --profile minimal
+          rustup default "$toolchain"
           rustup target add "${RUST_TARGET}"
 
       # One cache per target: rows sharing a runner OS would otherwise restore each other's target dir.

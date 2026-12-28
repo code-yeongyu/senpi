@@ -1,5 +1,99 @@
 # changes
 
+## 2026-12-27 - The exact start can be read without blocking (senpi#9680)
+
+### What changed
+
+- `packages/coding-agent/src/utils/process-start-identity.ts`: `exactStartOf` reads the stamp asynchronously on Linux.
+- `packages/coding-agent/src/utils/process-identity.ts`: on Linux, `processIsRunning` reports a killed process gone only once its last thread has ended.
+
+### Why
+
+- Session code must not block the shared host on a file read.
+- A killed host's main thread ends before its other threads, which still hold its socket for some milliseconds. The next start then found the socket taken.
+
+### Why an extension could not handle it
+
+- It is a shared utility below the extension layer.
+
+### Expected merge conflict zones
+
+- NONE: additive.
+
+## 2026-12-27 - A process's exact start stamp (senpi#9845)
+
+### What changed
+
+- `packages/coding-agent/src/utils/process-start-identity.ts`: `recordExactStart` and `matchesExactStart`.
+- `packages/coding-agent/src/utils/process-identity.ts`: `DaemonPidFile` has an optional `exactStart`; the macOS reader also returns the microseconds of a start.
+
+### Why
+
+- To tell apart two processes that wore one pid.
+
+### Why an extension could not handle it
+
+- The record is written before any session exists.
+
+### Expected merge conflict zones
+
+- LOW: `parseDaemonPidFile` and `darwinSysctlReader`.
+
+## 2026-12-25 - Windows shell resolution: first non-launcher match, a re-probed start and a WSL failure hint (senpi#9497)
+
+### What changed
+
+- `packages/coding-agent/src/utils/shell.ts` and `packages/coding-agent/src/utils/windows-bash-shell.ts`: PATH lookup uses the shared `chooseBashMatch` (the first `where` match that is not the WSL launcher, including the Store alias), a known-empty WSL launcher counts as no shell for every caller except config commands, and a kept WSL launcher beside a usable bundled shell carries the `failureHint` in `ShellConfig`.
+- `packages/coding-agent/src/utils/bundled-shell.ts`: the start probe keeps only a good answer; a refused start is probed again on the next command.
+
+### Why
+
+- The first WSL launcher on PATH hid a real bash later on PATH and, beside a corrupt bundle, hid the recovery message. Security software can allow a refused shell while senpi runs.
+
+### Why an extension could not handle it
+
+- Shell resolution and the bundled start probe are core utilities that the built-in tools and terminal sessions import.
+
+### Expected merge conflict zones
+
+- LOW: the PATH step of `resolveWindowsBashShell`, `findExecutableOnPath` in `shell.ts`, and `createStartProbe` in `bundled-shell.ts`.
+
+## 2026-12-26 - Windows process look-ups without a PowerShell module (senpi#3070)
+
+### What changed
+
+- `process-identity.ts`: the commands for one process's start, its command line and the start of every process, through .NET and `[wmi]`. `readProcessIdentity` answers the same text as before.
+
+### Why
+
+- Inside a host, PowerShell's search for a cmdlet's module did not come back, so the look-ups ran into their timeout.
+
+### Why an extension could not handle it
+
+- These look-ups belong to the core and to the RPC host.
+
+### Expected merge conflict zones
+
+- LOW: the win32 command in `readProcessIdentity`.
+
+## 2026-12-25 - File watches stay open when a quit ends the process (senpi#9646)
+
+### What changed
+
+- `packages/coding-agent/src/utils/fs-watch.ts`: `leaveWatchesToProcessExit` marks the process as exiting, `watchesEndWithProcess` reports it, and `closeWatcher` then leaves the watch open.
+
+### Why
+
+- On macOS a watch closed right before `process.exit` makes Bun's exit wait for fseventsd, so the shell prompt came back seconds after the resume line.
+
+### Why an extension could not handle it
+
+- The helper is shared by core, the builtin extensions and interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: `closeWatcher` in `fs-watch.ts`.
+
 ## 2026-12-23 - The bundled shell locator says how senpi was installed (senpi#9554)
 
 ### What changed

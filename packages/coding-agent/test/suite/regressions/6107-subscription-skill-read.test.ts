@@ -8,6 +8,7 @@ import { buildAnthropicSubscriptionQueryOptions } from "../../../src/core/extens
 import {
 	applyStreamEvent,
 	createSdkResponseTracker,
+	type ToolArgumentParsers,
 } from "../../../src/core/extensions/builtin/anthropic-subscription/stream-events.ts";
 import {
 	emptyOutput,
@@ -82,10 +83,17 @@ function sessionlessAppend(harness: Harness, skills: Skill[]): string {
 	return options.systemPrompt.append ?? "";
 }
 
+/**
+ * The read tool reports the canonical path: macOS puts tmpdir() behind the /var symlink, and a Windows runner spells it
+ * with a short name (`RUNNER~1`) that only the native lookup expands, as senpi's own does (senpi#9588).
+ */
+function canonicalTempRoot(prefix: string): string {
+	return realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
+}
+
 /** Skill files directly in the user and project `skills/` folders, where the config dir itself is the catalog root. */
 async function rootLevelFixture() {
-	// The read tool reports the canonical path; macOS tmpdir() is under the /var -> /private/var symlink.
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "senpi-6107-root-")));
+	const root = canonicalTempRoot("senpi-6107-root-");
 	cleanups.push(() => rmSync(root, { recursive: true, force: true }));
 	const agentDir = join(root, "private-agent");
 	vi.stubEnv("HOME", join(root, "home"));
@@ -111,7 +119,7 @@ async function rootLevelFixture() {
 }
 
 async function fixture(competing: boolean, deny = false, reverseChecks = false) {
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "senpi-6107-")));
+	const root = canonicalTempRoot("senpi-6107-");
 	cleanups.push(() => rmSync(root, { recursive: true, force: true }));
 	const agentDir = join(root, "private-&-agent");
 	vi.stubEnv("HOME", join(root, "home"));
@@ -271,12 +279,13 @@ describe("subscription skill locations reach only this session's loaded copies",
 		const model = harness.getModel();
 		const output = emptyOutput(model);
 		const blocks: StreamBlock[] = [];
+		const argumentParsers: ToolArgumentParsers = new Map();
 		const stream = createAssistantMessageEventStream();
 		const responses = createSdkResponseTracker();
 		const observation = await runInstalledSdkLocalTurn("Read", { file_path: path }, (message) => {
 			if (message.type === "stream_event") {
 				applyStreamEvent(
-					{ model, output, blocks, stream, customToolNameToPi: new Map(), responses },
+					{ model, output, blocks, argumentParsers, stream, customToolNameToPi: new Map(), responses },
 					message.event,
 				);
 			}

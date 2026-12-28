@@ -4,7 +4,7 @@ import { aroundEach, beforeEach, expect, it } from "vitest";
 import { createHostDaemonPaths, ensureHost } from "../../../src/modes/rpc/host-ensure.ts";
 import { generationPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
 import { observeProcess } from "../../../src/modes/rpc/host-child-identity.ts";
-import { signalGeneration, stopAllHosts } from "../../../src/modes/rpc/host-stop.ts";
+import { stopAllHosts } from "../../../src/modes/rpc/host-stop.ts";
 import { handoffHost } from "../../../src/modes/rpc/host-handoff.ts";
 import { PredecessorPeer } from "../../../src/modes/rpc/predecessor-peer.ts";
 import {
@@ -178,7 +178,7 @@ it.skipIf(process.platform === "win32").each(["park", "exit"] as const)(
 				const child = await observeProcess(pid);
 				if (child.kind !== "present" || child.ppid !== predecessorPid || child.osStart !== osStart)
 					throw new Error("cannot prove the predecessor's host child");
-				expect(signalGeneration(pid, "SIGKILL")).toBe(true);
+				expect(process.kill(pid, "SIGKILL")).toBe(true);
 				await observer.waitForClose();
 				model.release();
 				// A read is safe to replay, so it waits for the switch; a mutation sent before the successor saw the
@@ -186,6 +186,8 @@ it.skipIf(process.platform === "win32").each(["park", "exit"] as const)(
 				expect(await client.request({ type: "get_state", id: "switched", sessionId })).toMatchObject({
 					success: true,
 				});
+				// The successor resumes the interrupted turn; a plain prompt is refused until that turn has ended.
+				await client.waitFor((r) => r.type === "agent_end" && r.sessionId === sessionId, 30_000);
 			} else {
 				// Both peers must observe this transition. A message_end alone can still be mid-turn (#7388).
 				const settled = Promise.all([

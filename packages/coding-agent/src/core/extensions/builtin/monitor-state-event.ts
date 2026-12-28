@@ -25,6 +25,8 @@ export interface TerminalBackgroundAgeEvent {
 	readonly autoReapMinutes: number | null;
 	/** Why the auto-reap failed; set on `reap_failed` only. */
 	readonly reason?: string;
+	/** On `reaped` only: the session ended, but programs it started may still be running, and why. */
+	readonly programsWarning?: string;
 	readonly stop: { readonly tool: "kill_bash"; readonly args: { readonly bash_id: string } };
 }
 

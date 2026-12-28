@@ -141,9 +141,8 @@ if (reexecUnderBunIfNeeded()) {
 const args = process.argv.slice(2);
 await dispatchAgentDirectoryCommand(args);
 await dispatchSessionOfPidCommand(args);
-// Must run before cli-main is loaded, by either path: it caches the engine graph this process
-// imports on the fast path below, and it publishes NODE_COMPILE_CACHE so a spawned cli-main child
-// inherits this process's cache directory instead of resolving and re-filling its own.
+// Must run before cli-main is loaded: it caches the engine graph this process imports on the fast path below. A
+// spawned cli-main child turns the same directory on itself.
 bindPrepareChildToParentLifetime();
 const compileCacheEnabled = await enableStartupCompileCache();
 process.title = APP_NAME;

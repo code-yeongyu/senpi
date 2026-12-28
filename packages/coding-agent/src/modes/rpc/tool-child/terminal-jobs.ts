@@ -121,6 +121,7 @@ function exitSummary(id: string, runtime: TerminalExitView): TerminalBackgroundW
 		...(runtime.autoReapedAfterMinutes === undefined
 			? {}
 			: { autoReapedAfterMinutes: runtime.autoReapedAfterMinutes }),
+		programsWarning: runtime.programsWarning,
 	};
 }
 

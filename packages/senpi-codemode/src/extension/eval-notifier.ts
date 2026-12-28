@@ -1,4 +1,4 @@
-import type { ExtensionContext } from "@code-yeongyu/senpi";
+import type { ExtensionContext, RepeatableText } from "@code-yeongyu/senpi";
 import type { EvalImageContent } from "../tool/image-resize.ts";
 
 /** A notification's message content: plain text, or text and the cells' images in one message. */
@@ -16,7 +16,12 @@ export type EvalNotifyMode = "wake" | "next-turn" | "off";
 export interface EvalNotifierDeps {
 	/** Deliver a model-visible notification without rendering synthetic user input. */
 	readonly sendMessage: (
-		message: { customType: string; content: EvalNotificationContent; display: boolean },
+		message: {
+			customType: string;
+			content: EvalNotificationContent;
+			display: boolean;
+			details: { readonly repeatableText: readonly RepeatableText[] };
+		},
 		options: { triggerTurn: boolean; deliverAs: "steer" | "followUp" | "nextTurn" },
 	) => void;
 	readonly getContext: () => ExtensionContext | undefined;
@@ -56,6 +61,7 @@ export class EvalNotifier implements EvalDetachedCellNotifier {
 				customType: EVAL_NOTIFICATION_CUSTOM_TYPE,
 				content: notificationContent(pending),
 				display: false,
+				details: { repeatableText: repeatableText(pending) },
 			},
 			quiet
 				? { triggerTurn: false, deliverAs: "nextTurn" }
@@ -64,8 +70,20 @@ export class EvalNotifier implements EvalDetachedCellNotifier {
 	}
 }
 
+const CELL_SEPARATOR = "\n\n";
+
+/** Each cell's declared output, moved to where the joined message carries it. */
+function repeatableText(cells: readonly EvalDetachedCellNotification[]): RepeatableText[] {
+	let offset = 0;
+	return cells.flatMap((cell) => {
+		const moved = (cell.repeatableText ?? []).map((text) => ({ ...text, start: text.start + offset }));
+		offset += cell.content.length + CELL_SEPARATOR.length;
+		return moved;
+	});
+}
+
 function notificationContent(cells: readonly EvalDetachedCellNotification[]): EvalNotificationContent {
-	const text = cells.map((cell) => cell.content).join("\n\n");
+	const text = cells.map((cell) => cell.content).join(CELL_SEPARATOR);
 	const images = cells.flatMap((cell) => cell.images ?? []);
 	return images.length === 0 ? text : [{ type: "text", text }, ...images];
 }

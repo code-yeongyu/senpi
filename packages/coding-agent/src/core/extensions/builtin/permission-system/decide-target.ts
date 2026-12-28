@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import { networkRoot } from "../../../../utils/network-root.ts";
 import { isPresetRule, lastMatchNarrowed, RESTRICTIVENESS } from "./config.ts";
-import { currentPathFacts, type PathFacts } from "./path-facts.ts";
+import { currentPathFacts, longestLookup, type PathFacts } from "./path-facts.ts";
 import { evaluate, evaluateExternalSpelling, evaluateWithIdentity, type IdentityMatcher } from "./evaluate.ts";
 import { type IdentityInput, PATH_PERMISSIONS } from "./identity-decision.ts";
 import type { PermissionPresetLayer, PermissionPresetName, Rule, Ruleset } from "./types.ts";
@@ -168,8 +168,11 @@ function canonicalForCompare(value: string): string | undefined {
 	if (!value.includes("/") && !value.includes(path.sep)) return undefined;
 	const fold = (real: string) => (process.platform === "darwin" ? real.toLowerCase() : real);
 	const facts = currentPathFacts();
-	let existing = path.resolve(value);
-	const missing: string[] = [];
+	const resolved = path.resolve(value);
+	// The `realpath` of glibc goes name by name and takes any length. More than the start can resolve only if that does.
+	const start = longestLookup(resolved);
+	let existing = facts.resolves(start) ? resolved : start;
+	const missing = [resolved.slice(existing.length)];
 	for (;;) {
 		try {
 			// Read from the call's prefetched facts: a synchronous realpath here parked a host on a macOS /home (senpi#4565).

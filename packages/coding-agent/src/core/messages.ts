@@ -18,6 +18,7 @@ import { describeReplayHistory, describeReplayText } from "@earendil-works/pi-ai
 import { ENVIRONMENT_CONTEXT_MESSAGE_TYPE, foldEnvironmentContextIntoNextUserMessage } from "./environment-context.ts";
 import { replaceElidedImages } from "./image-elision-placeholder.ts";
 import { omitProviderRejectedImages } from "./provider-rejected-images.ts";
+import { declaredRepeatableText } from "./repeated-text.ts";
 import { projectTodoResult } from "./todo-model-result.ts";
 import { appendToolResultUserWords } from "./tool-result-user-words.ts";
 import { insertReplyLanguageNotes, replyLanguageNote } from "./user-language.ts";
@@ -106,6 +107,8 @@ export interface CompactionSummaryMessage {
 	userLanguage?: string;
 	/** Whether the user explicitly asked for userLanguage, rather than writing in it. */
 	userLanguageRequested?: boolean;
+	/** How many of the usage-reporting answers projected after the summary are older than it. */
+	retainedAnswers?: number;
 }
 
 export interface ConfigurationUpdateMessage {
@@ -222,9 +225,11 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 					}
 
 					const content = typeof m.content === "string" ? [{ type: "text" as const, text: m.content }] : m.content;
+					const repeatableText = declaredRepeatableText(m.details);
 					const converted = withContextProvenance(m, {
 						role: "user" as const,
 						content,
+						...(repeatableText.length === 0 ? {} : { details: { repeatableText } }),
 						timestamp: m.timestamp,
 					});
 					if (m.customType === ENVIRONMENT_CONTEXT_MESSAGE_TYPE) environmentMessages.add(converted);
@@ -257,6 +262,7 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 							},
 						],
 						...(isAppendOnlyChunkLog(m.details) ? { promptCacheBreakpoint: true as const } : {}),
+						...(m.retainedAnswers === undefined ? {} : { retainedAnswers: m.retainedAnswers }),
 						timestamp: m.timestamp,
 					});
 				case "configurationUpdate":

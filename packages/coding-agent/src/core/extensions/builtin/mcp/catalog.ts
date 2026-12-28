@@ -29,11 +29,13 @@ export interface McpToolCatalogEntry {
 	artifacts?: McpOutputArtifacts;
 	outputGuard?: McpSettings["outputGuard"];
 	invocation?: McpInvocationResolver;
+	/** Built from a shipped seed or saved cache, not from a live connection's tools/list. */
+	catalogUnconfirmed?: boolean;
 }
 
 type McpToolCatalogOptions = Pick<
 	McpToolCatalogEntry,
-	"agentDir" | "artifacts" | "ensureFresh" | "outputGuard" | "invocation" | "requestOrigin"
+	"agentDir" | "artifacts" | "catalogUnconfirmed" | "ensureFresh" | "outputGuard" | "invocation" | "requestOrigin"
 >;
 
 export async function collectToolCatalog(
@@ -127,6 +129,7 @@ export function cachedToolsToCatalogEntries(
 		ensureConnected,
 		ensureFresh: options.ensureFresh,
 		invocation: options.invocation,
+		...(options.catalogUnconfirmed === true ? { catalogUnconfirmed: true } : {}),
 		outputGuard: options.outputGuard,
 		requestTimeoutMs,
 		schema: tool.inputSchema,

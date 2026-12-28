@@ -75,25 +75,42 @@ export function estimateMessageTokens(message: Message): number {
 	return Math.ceil(chars / CHARS_PER_TOKEN);
 }
 
+/** Whether a message reports the size of the request it answered. Session files are not validated, so usage may be missing. */
+export function reportsContextUsage(message: { role: string }): message is AssistantMessage {
+	if (message.role !== "assistant") return false;
+	const { stopReason, usage } = message as AssistantMessage;
+	return stopReason !== "aborted" && stopReason !== "error" && !!usage && calculateContextTokens(usage) > 0;
+}
+
 function getLastAssistantUsageInfo(messages: readonly Message[]): { usage: Usage; index: number } | undefined {
 	let latestPrefixTimestamp = Number.NEGATIVE_INFINITY;
 	let usageInfo: { usage: Usage; index: number } | undefined;
+	/** Retained answers still to pass; undefined outside the part a compaction retained. */
+	let retainedAnswers: number | undefined;
 
 	for (let i = 0; i < messages.length; i++) {
 		const message = messages[i];
-		if (message.role === "assistant") {
-			const assistant = message as AssistantMessage;
-			// A newer prefix message was inserted after this response (for example, a
-			// compaction summary), so its usage cannot describe the current prefix.
-			const usageAppliesToPrefix = assistant.timestamp >= latestPrefixTimestamp;
-			if (
-				usageAppliesToPrefix &&
-				assistant.stopReason !== "aborted" &&
-				assistant.stopReason !== "error" &&
-				calculateContextTokens(assistant.usage) > 0
-			) {
-				usageInfo = { usage: assistant.usage, index: i };
+		if (message.role === "user" && message.retainedAnswers !== undefined) {
+			// The messages that follow are older than this summary, whatever their clock says: their usage
+			// describes the replaced prefix, and their times say nothing about the answers after them.
+			retainedAnswers = message.retainedAnswers;
+			usageInfo = undefined;
+			latestPrefixTimestamp = message.timestamp;
+			continue;
+		}
+		const reportsUsage = reportsContextUsage(message);
+		if (retainedAnswers !== undefined) {
+			if (!reportsUsage) continue;
+			if (retainedAnswers > 0) {
+				retainedAnswers--;
+				continue;
 			}
+			retainedAnswers = undefined;
+		}
+		// A newer prefix message was inserted after this response (for example, a
+		// compaction summary), so its usage cannot describe the current prefix.
+		if (reportsUsage && message.timestamp >= latestPrefixTimestamp) {
+			usageInfo = { usage: message.usage, index: i };
 		}
 		latestPrefixTimestamp = Math.max(latestPrefixTimestamp, message.timestamp);
 	}

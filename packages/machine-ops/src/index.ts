@@ -44,6 +44,7 @@ export {
 	type SmallFile,
 	createLookupHelper,
 } from "./files/lookup-helper.ts";
+export { raceSlowLookup } from "./files/off-pool-lookup.ts";
 export { realpathWithoutOpen, realpathWithoutOpenStrict } from "./files/realpath-without-open.ts";
 export { DEFAULT_LIMITS } from "./limits.ts";
 export { createLocalMachineOps, type LocalMachineOpsOptions } from "./local.ts";

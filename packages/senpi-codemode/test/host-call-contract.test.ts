@@ -75,6 +75,26 @@ describe("host binding lifetime", () => {
 		await expect(result).rejects.toMatchObject({ code: "host_call_cancelled" });
 		pending.resolve("late");
 	});
+	// senpi#9693: the binding had already acted, but the cell was told that the call was cancelled.
+	it.each(["transport", "turn"] as const)(
+		"returns the outcome a binding settled while its call was being aborted (%s)",
+		async (source) => {
+			const transport = new AbortController();
+			const host = session(async (_name, input) => {
+				if (source === "transport") transport.abort();
+				else host.endTurn();
+				if (input === "refuse") throw new Error("the window refused the input");
+				return { disposition: "delivered" };
+			});
+			const call = (input: string) => {
+				const cell = host.bind("first", new AbortController().signal);
+				return dispatchBinding(cell, cell.token, { ...args, input }, transport.signal);
+			};
+			await expect(call("press")).resolves.toEqual({ disposition: "delivered" });
+			if (source === "turn") await expect(call("refuse")).rejects.toThrow("the window refused the input");
+			else await expect(call("again")).rejects.toMatchObject({ code: "host_call_cancelled" });
+		},
+	);
 	it("limits binding time independently of the input", async () => {
 		vi.useFakeTimers();
 		try {

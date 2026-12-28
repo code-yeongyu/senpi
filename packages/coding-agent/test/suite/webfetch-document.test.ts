@@ -25,6 +25,12 @@ describe("webfetch document boundaries", () => {
 		]);
 	});
 
+	it("reads a page nested as deep as the limit and refuses a deeper one", () => {
+		const nested = (levels: number) => `${"<div>".repeat(levels)}<p>Article</p>${"</div>".repeat(levels)}`;
+		expect(htmlToMarkdown(nested(511), finalUrl)).toBe("Article");
+		expect(() => htmlToMarkdown(nested(512), finalUrl)).toThrow("nested deeper than 512 levels");
+	});
+
 	it("uses the final URL when the first base is malformed", () => {
 		// Given / When
 		const document = parseWebDocument(

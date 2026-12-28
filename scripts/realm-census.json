@@ -542,6 +542,10 @@
       "class": "per-copy-safe",
       "reason": "closure over the answer already read from the registry; a split only reads it once more"
     },
+    "packages/agent/src/harness/env/windows-process-tree.ts#PROCESS_TREE_QUERY": {
+      "class": "constant",
+      "reason": "schema or descriptor built once at load; never written after load"
+    },
     "packages/agent/src/harness/env/windows-process-tree.ts#PROTECTED_IMAGES": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
@@ -986,7 +990,7 @@
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
     },
-    "packages/ai/src/api/bedrock-converse-stream.lazy.ts#bedrockModuleOverride": {
+    "packages/ai/src/api/bedrock-converse-stream.lazy.ts#loadRegisteredBedrockModule": {
       "class": "per-copy-safe",
       "reason": "test seam or dependency override set and read inside one copy"
     },
@@ -1018,7 +1022,7 @@
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
     },
-    "packages/ai/src/api/cursor-agent.lazy.ts#cursorAgentModuleOverride": {
+    "packages/ai/src/api/cursor-agent.lazy.ts#loadRegisteredCursorAgentModule": {
       "class": "per-copy-safe",
       "reason": "test seam or dependency override set and read inside one copy"
     },
@@ -1066,7 +1070,7 @@
       "class": "per-copy-safe",
       "reason": "state keyed by session, conversation, connection or path, written and read by the copy that serves it; a split only loses reuse or a learned fallback"
     },
-    "packages/ai/src/api/devin-agent.lazy.ts#devinAgentModuleOverride": {
+    "packages/ai/src/api/devin-agent.lazy.ts#loadRegisteredDevinAgentModule": {
       "class": "per-copy-safe",
       "reason": "test seam or dependency override set and read inside one copy"
     },
@@ -1533,10 +1537,6 @@
     "packages/ai/src/env-api-keys.ts#_join": {
       "class": "per-copy-safe",
       "reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
-    },
-    "packages/ai/src/env-api-keys.ts#cachedVertexAdcCredentialsExists": {
-      "class": "per-copy-safe",
-      "reason": "derived-value cache; a split only recomputes or misses"
     },
     "packages/ai/src/google-thinking-generation.ts#GENERATION_4_THINKING_LEVEL_MAP": {
       "class": "constant",
@@ -2786,6 +2786,10 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
+    "packages/ai/src/utils/stop-details.ts#POLICY_STOP_REASONS": {
+      "class": "constant",
+      "reason": "lookup collection filled at load; never written after load"
+    },
     "packages/ai/src/utils/tool-argument-validator.ts#validators": {
       "class": "per-copy-safe",
       "reason": "derived-value cache; a split only recomputes or misses"
@@ -3314,17 +3318,9 @@
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
     },
-    "packages/coding-agent/src/core/compaction/compaction.ts#tokenEstimateCache": {
+    "packages/coding-agent/src/core/compaction/compaction.ts#estimateTokens": {
       "class": "per-copy-safe",
-      "reason": "derived-value cache; a split only recomputes or misses"
-    },
-    "packages/coding-agent/src/core/compaction/estimate-cache-key.ts#TRANSIENT": {
-      "class": "constant",
-      "reason": "unique sentinel symbol, never mutated; compared only by code of the same copy"
-    },
-    "packages/coding-agent/src/core/compaction/estimate-cache-key.ts#bunHash": {
-      "class": "constant",
-      "reason": "value computed or aliased at load; never written after load"
+      "reason": "facts read from this copy's own message objects; a split only reads a message once more"
     },
     "packages/coding-agent/src/core/compaction/ideal-compaction-settings.ts#DEFAULT_IDEAL_COMPACTION_SETTINGS": {
       "class": "constant",
@@ -3333,10 +3329,6 @@
     "packages/coding-agent/src/core/compaction/overflow-retry.ts#cutOrigins": {
       "class": "per-copy-safe",
       "reason": "provenance of this copy's own bound output, read only by the same copy's summary serializer"
-    },
-    "packages/coding-agent/src/core/compaction/overflow-retry.ts#wireEstimateCache": {
-      "class": "per-copy-safe",
-      "reason": "derived-value cache; a split only recomputes or misses"
     },
     "packages/coding-agent/src/core/compaction/stream-watchdog.ts#BUDGET_TRIP": {
       "class": "constant",
@@ -3349,6 +3341,10 @@
     "packages/coding-agent/src/core/compaction/stream-watchdog.ts#IDLE_TRIP": {
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
+    },
+    "packages/coding-agent/src/core/compaction/wire-tokens.ts#estimateWireTokens": {
+      "class": "per-copy-safe",
+      "reason": "facts read from this copy's own message objects; a split only reads a message once more"
     },
     "packages/coding-agent/src/core/config-reference-env.ts#warnedVariables": {
       "class": "per-copy-safe",
@@ -3745,6 +3741,10 @@
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
     },
+    "packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/ambient-login.ts#remembered": {
+      "class": "per-copy-safe",
+      "reason": "an answer remembered for an hour; another copy asks once itself and gets the same one"
+    },
     "packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/auth-environment.ts#AMBIENT_STRIPPED": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
@@ -4041,6 +4041,10 @@
       "class": "per-copy-safe",
       "reason": "state keyed by account and sign-in end, written and read by the copy that serves the turn; a split only repeats one warning"
     },
+    "packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/system-prompt.ts#HOST_TOOL_HANDOFF_NOTE": {
+      "class": "constant",
+      "reason": "value computed or aliased at load; never written after load"
+    },
     "packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/tool-watch.ts#toolWatch": {
       "class": "per-copy-safe",
       "reason": "stateful instance used only through this copy's module API; holds no A1-A3 asset"
@@ -4125,9 +4129,21 @@
       "class": "per-copy-safe",
       "reason": "state keyed by session, conversation, connection or path, written and read by the copy that serves it; a split only loses reuse or a learned fallback"
     },
+    "packages/coding-agent/src/core/extensions/builtin/ask-user/registry.ts#restoredAnswers": {
+      "class": "per-copy-safe",
+      "reason": "keyed by session; the built-in ask-user extension writes it and the session of the same copy reads it"
+    },
     "packages/coding-agent/src/core/extensions/builtin/ask-user/registry.ts#sessions": {
       "class": "per-copy-safe",
       "reason": "state keyed by session, conversation, connection or path, written and read by the copy that serves it; a split only loses reuse or a learned fallback"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/ask-user/saved-question.ts#SAVED_QUESTION": {
+      "class": "constant",
+      "reason": "schema or descriptor built once at load; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/ask-user/saved-question.ts#validateSavedQuestion": {
+      "class": "constant",
+      "reason": "schema or descriptor built once at load; never written after load"
     },
     "packages/coding-agent/src/core/extensions/builtin/ask-user/typed-message.ts#typedMessageImages": {
       "class": "per-copy-safe",
@@ -4245,7 +4261,7 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
-    "packages/coding-agent/src/core/extensions/builtin/compaction/opaque-signatures.ts#OPAQUE_SIGNATURE_FIELD": {
+    "packages/coding-agent/src/core/extensions/builtin/compaction/opaque-signatures.ts#OPAQUE_SIGNATURE_FIELDS": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
     },
@@ -4260,6 +4276,10 @@
     "packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-timeout.ts#NEXT_STEP_TEXT": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/compaction/orchestration.ts#textPartTokens": {
+      "class": "per-copy-safe",
+      "reason": "facts read from this copy's own message objects; a split only reads a message once more"
     },
     "packages/coding-agent/src/core/extensions/builtin/compaction/prompts.ts#MERGED_COMPACTION_PROMPT_USER": {
       "class": "constant",
@@ -4392,6 +4412,10 @@
     "packages/coding-agent/src/core/extensions/builtin/cursor-cli-oauth/settings.ts#cachedCursorCliOauthManager": {
       "class": "per-copy-safe",
       "reason": "derived-value cache; a split only recomputes or misses"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/goal/branch-facts.ts#remembered": {
+      "class": "per-copy-safe",
+      "reason": "side table keyed by session manager; a copy that does not hold a manager's facts reads its branch once"
     },
     "packages/coding-agent/src/core/extensions/builtin/goal/cache-warm-renderer.ts#renderGoalCacheWarmupEntry": {
       "class": "constant",
@@ -4969,6 +4993,14 @@
       "class": "constant",
       "reason": "schema or descriptor built once at load; never written after load"
     },
+    "packages/coding-agent/src/core/extensions/builtin/mcp/config-schema.ts#SeedCatalogSchema": {
+      "class": "constant",
+      "reason": "schema or descriptor built once at load; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/mcp/config-schema.ts#SeedToolSchema": {
+      "class": "constant",
+      "reason": "schema or descriptor built once at load; never written after load"
+    },
     "packages/coding-agent/src/core/extensions/builtin/mcp/config-schema.ts#ServerSchema": {
       "class": "constant",
       "reason": "schema or descriptor built once at load; never written after load"
@@ -5489,6 +5521,18 @@
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
     },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts#ANSI_C": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts#BRACE_PART": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts#DIRECTORY_CHANGES": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
     "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts#ENV_OPTIONS": {
       "class": "constant",
       "reason": "schema or descriptor built once at load; never written after load"
@@ -5498,6 +5542,10 @@
       "reason": "lookup collection filled at load; never written after load"
     },
     "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts#RESERVED_LEADERS": {
+      "class": "constant",
+      "reason": "lookup collection filled at load; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts#SCRIPT_RUNNERS": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
     },
@@ -5624,6 +5672,18 @@
     "packages/coding-agent/src/core/extensions/builtin/permission-system/service.ts#READ_ONLY_PERMISSIONS": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/shell-path-words.ts#POSIX": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/shell-path-words.ts#SEPARATOR_PROGRAMS": {
+      "class": "constant",
+      "reason": "lookup collection filled at load; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/shell-path-words.ts#WINDOWS": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
     },
     "packages/coding-agent/src/core/extensions/builtin/permission-system/tool-name-aliases.ts#currentNameByLegacy": {
       "class": "per-copy-safe",
@@ -7152,6 +7212,14 @@
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
     },
+    "packages/coding-agent/src/core/message-facts.ts#facts": {
+      "class": "per-copy-safe",
+      "reason": "the fact tables of this copy; an edit declared here reaches every fact this copy hands out, and a split holds its own facts of its own messages"
+    },
+    "packages/coding-agent/src/core/message-facts.ts#observer": {
+      "class": "per-copy-safe",
+      "reason": "the observer of this copy's own kept facts, set only by the test suite; a split leaves the other copy unobserved"
+    },
     "packages/coding-agent/src/core/model-change-origin.ts#SDK_MODEL_CHANGE": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
@@ -8153,6 +8221,10 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
+    "packages/coding-agent/src/core/tool-info.ts#projections": {
+      "class": "per-copy-safe",
+      "reason": "WeakMap from the registry maps this copy's own sessions built to their projection; a split only projects a registry once per copy"
+    },
     "packages/coding-agent/src/core/tools/bash-schema.ts#bashOutputSchema": {
       "class": "constant",
       "reason": "schema or descriptor built once at load; never written after load"
@@ -8385,13 +8457,13 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
-    "packages/coding-agent/src/core/user-language.ts#readings": {
+    "packages/coding-agent/src/core/user-language.ts#harnessTextLength": {
       "class": "per-copy-safe",
-      "reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
+      "reason": "facts read from this copy's own message objects; a split only reads a message once more"
     },
-    "packages/coding-agent/src/core/user-language.ts#readingsComputed": {
+    "packages/coding-agent/src/core/user-language.ts#readUserMessage": {
       "class": "per-copy-safe",
-      "reason": "counter or id sequence for this copy's own objects; a split cannot collide across them"
+      "reason": "facts read from this copy's own message objects; a split only reads a message once more"
     },
     "packages/coding-agent/src/core/user-prose.ts#QUOTED_SPAN": {
       "class": "per-copy-safe",
@@ -8412,6 +8484,10 @@
     "packages/coding-agent/src/core/webview/webview-readiness.ts#DEFAULT_READINESS": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/webview/windows-chrome-tree.ts#CHROME_PROCESS_QUERY": {
+      "class": "constant",
+      "reason": "schema or descriptor built once at load; never written after load"
     },
     "packages/coding-agent/src/core/webview/windows-chrome-tree.ts#PROTECTED_IMAGES": {
       "class": "constant",
@@ -10120,6 +10196,10 @@
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
     },
+    "packages/coding-agent/src/modes/rpc/host-handover-parked-work.ts#ENDED_TASK_STATUSES": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
     "packages/coding-agent/src/modes/rpc/host-handover-parked.ts#mutationChain": {
       "class": "per-copy-safe",
       "reason": "promise chain or queue ordering this copy's own async work; a split only loses ordering between copies, holds no A1-A3 asset"
@@ -11274,6 +11354,10 @@
       "class": "per-copy-safe",
       "reason": "closure over the start answers already known per path; a split only starts the shell once more"
     },
+    "packages/coding-agent/src/utils/bundled-shell.ts#damagedFile": {
+      "class": "per-copy-safe",
+      "reason": "closure over the shell content answers of this process; a split only reads the files once more"
+    },
     "packages/coding-agent/src/utils/changelog.ts#INLINE_MARKDOWN_LINK_RE": {
       "class": "per-copy-safe",
       "reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"
@@ -11281,6 +11365,10 @@
     "packages/coding-agent/src/utils/deprecation.ts#emittedDeprecationWarnings": {
       "class": "per-copy-safe",
       "reason": "warn-once or report-once dedupe; a split only repeats a diagnostic"
+    },
+    "packages/coding-agent/src/utils/fs-watch.ts#processExiting": {
+      "class": "per-copy-safe",
+      "reason": "set once when this copy's quit begins; only this copy's own watchers read it"
     },
     "packages/coding-agent/src/utils/image-mime.ts#PNG_SIGNATURE": {
       "class": "constant",
@@ -11327,6 +11415,14 @@
       "reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
     },
     "packages/coding-agent/src/utils/process-identity.ts#darwinReader": {
+      "class": "per-copy-safe",
+      "reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
+    },
+    "packages/coding-agent/src/utils/process-start-identity.ts#darwinStart": {
+      "class": "per-copy-safe",
+      "reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
+    },
+    "packages/coding-agent/src/utils/process-start-identity.ts#linuxBootId": {
       "class": "per-copy-safe",
       "reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
     },
@@ -11582,9 +11678,21 @@
       "class": "constant",
       "reason": "builtin module function, bound process method or require handle; holds no mutable state"
     },
+    "packages/pty/src/quarantine.ts#unmarkedFiles": {
+      "class": "per-copy-safe",
+      "reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
+    },
     "packages/pty/src/screen.ts#XtermTerminal": {
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
+    },
+    "packages/pty/src/process-tree.ts#PROTECTED_IMAGES": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/pty/src/windows-job-supervisor.ts#supervisorFailures": {
+      "class": "per-copy-safe",
+      "reason": "process-wide cache of supervisors that failed before starting a shell; each copy remembering its own failure only repeats the fallback, never a second launch"
     },
     "packages/senpi-codemode/src/bridge/kernel-tools-protocol.ts#describeResultSchema": {
       "class": "constant",
@@ -12372,13 +12480,9 @@
       "class": "constant",
       "reason": "intrinsic constructor read at load; never written after load"
     },
-    "packages/senpi-codemode/src/kernels/js/windows-tree-kill-host.ts#PROTECTED_IMAGES": {
+    "packages/senpi-codemode/src/kernels/js/windows-tree-kill-shared.mjs#PROTECTED_IMAGES": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
-    },
-    "packages/senpi-codemode/src/kernels/js/windows-tree-kill.js#PROTECTED_IMAGES": {
-      "class": "per-copy-safe",
-      "reason": "kernel-side module evaluated inside the JS kernel worker or child process, not in the engine realm"
     },
     "packages/senpi-codemode/src/kernels/js/windows-tree-kill.js#cleanupExecFile": {
       "class": "per-copy-safe",
@@ -12835,6 +12939,14 @@
     "packages/tui/src/components/markdown-source.ts#tokenSources": {
       "class": "per-copy-safe",
       "reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
+    },
+    "packages/tui/src/components/markdown.ts#BLANK_LINE_ENDS": {
+      "class": "constant",
+      "reason": "lookup collection filled at load; never written after load"
+    },
+    "packages/tui/src/components/markdown.ts#SETTLED_BY_NEXT": {
+      "class": "constant",
+      "reason": "lookup collection filled at load; never written after load"
     },
     "packages/tui/src/components/markdown.ts#blockMathTokenizer": {
       "class": "constant",

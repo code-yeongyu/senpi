@@ -1,9 +1,15 @@
 import { mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { builtinExtensions } from "../../src/core/extensions/builtin/index.ts";
 import { createHarness, type Harness } from "./harness.ts";
-import { createMovedLayout, MOVED_WORKTREE, type MovedLayout, runTool } from "./moved-path-guard-fixtures.ts";
+import {
+	createMovedLayout,
+	MOVED_WORKTREE,
+	type MovedLayout,
+	runTool,
+	stallHelperWhen,
+} from "./moved-path-guard-fixtures.ts";
 
 // code-yeongyu/senpi#2898 fifth review M-2, sixth review MEDIUM-1: a trusted breadcrumb's old root is walked in its
 // realpath spelling while commands name `~/.t3/...`. When `$HOME` or `~/.t3` itself is a symlink those differ, and the
@@ -24,15 +30,23 @@ vi.mock("../../src/core/tools/filesystem-policy.ts", async (importOriginal) => {
 	};
 });
 
-vi.mock("../../src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts", async (importOriginal) => {
-	const actual =
-		await importOriginal<typeof import("../../src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts")>();
+// The breadcrumb never opens, so the guard's own limit on a lookup decides.
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs/promises")>();
 	return {
 		...actual,
-		readJsonFileAsync: (...args: Parameters<typeof actual.readJsonFileAsync>) =>
-			args[0] === stall.breadcrumb ? new Promise<unknown>(() => {}) : actual.readJsonFileAsync(...args),
+		open: (...args: Parameters<typeof actual.open>) =>
+			args[0] === stall.breadcrumb
+				? new Promise<never>((_resolve, reject) => stall.release.push(reject))
+				: actual.open(...args),
 	};
 });
+
+// A wedged mount answers neither this process nor the guard's helper (senpi#9608).
+const stallHelper = () =>
+	stallHelperWhen(
+		(op, path) => (op === "canonical" && path.includes("SLOW")) || (op === "read" && path === stall.breadcrumb),
+	);
 
 const guard = builtinExtensions.find((entry) => entry.id === "moved-path-guard");
 const UNLISTED = Array.from({ length: 70 }, (_, index) => `~/.t3/unlisted/d${index}`).join(" ");
@@ -45,8 +59,13 @@ describe.each([
 	const layouts: MovedLayout[] = [];
 	const harnesses: Harness[] = [];
 	const extras: string[] = [];
+	let restoreHelper: () => void;
 
+	beforeEach(() => {
+		restoreHelper = stallHelper();
+	});
 	afterEach(() => {
+		restoreHelper();
 		stall.breadcrumb = "";
 		for (const release of stall.release.splice(0)) release(new Error("the mount answered"));
 		vi.unstubAllEnvs();
@@ -137,8 +156,13 @@ describe.each([
 describe("moved-path-guard called spelling of an old root (#2898)", () => {
 	const layouts: MovedLayout[] = [];
 	const harnesses: Harness[] = [];
+	let restoreHelper: () => void;
 
+	beforeEach(() => {
+		restoreHelper = stallHelper();
+	});
 	afterEach(() => {
+		restoreHelper();
 		stall.breadcrumb = "";
 		for (const release of stall.release.splice(0)) release(new Error("the mount answered"));
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();

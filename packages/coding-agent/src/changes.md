@@ -1,3 +1,204 @@
+## 2026-12-25 - `SessionSwitchFailedEvent` is exported (senpi#9890)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: exports the event type.
+
+### Why
+
+- Extensions type their handlers with it.
+
+### Why an extension could not handle it
+
+- It is the package's public entry.
+
+### Expected merge conflict zones
+
+- LOW: the list of exported event types.
+
+## 2026-12-25 - Extensions get an estimate that always reads its message (senpi#9886)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: the exported `estimateTokens` is the plain reading, not the one core keeps with the message.
+
+### Why
+
+- An extension may edit its own messages freely, without saying so.
+
+### Why an extension could not handle it
+
+- It is the public export.
+
+### Expected merge conflict zones
+
+- LOW: one export line.
+
+## 2026-12-25 - The binary registers provider loaders (senpi#9887)
+
+### What changed
+
+- `packages/coding-agent/src/bun/runtime-modules.ts`: `registerBunRuntimeModules()` passes loaders for Bedrock, Cursor and Devin.
+
+### Why
+
+- Loading them took about 62 ms of every start.
+
+### Why an extension could not handle it
+
+- It runs before the CLI graph is imported.
+
+### Expected merge conflict zones
+
+- LOW: `registerBunRuntimeModules()`.
+
+## 2026-12-27 - The menus say that persistent runs as max (senpi#9839)
+
+### What changed
+
+- `packages/coding-agent/src/experimental/services/slash-commands-provider.ts`: the description of the `persistent` level.
+
+### Why
+
+- It promised persistent reasoning, which the request does not turn on yet (senpi#9837).
+
+### Why an extension could not handle it
+
+- The descriptions are part of these files.
+
+### Expected merge conflict zones
+
+- LOW: the one line of the `persistent` description.
+
+## 2026-12-25 - `RepeatableText` is exported (senpi#9713)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: exports the type `RepeatableText`.
+
+### Why
+
+- The codemode package declares repeatable text and shares the type.
+
+### Why an extension could not handle it
+
+- The package entry point decides what extensions can import.
+
+### Expected merge conflict zones
+
+- LOW: the `core/messages.ts` export line in `index.ts`.
+
+## 2026-11-18 - Claude account selection can break weekly-reset ties (#6970)
+
+### What changed
+
+- `packages/coding-agent/docs/providers.md`: document the opt-in `anthropicSubscriptionProvider.weeklyResetTieBreak` setting and its deterministic first-two swap guards.
+- `packages/coding-agent/src/core/subscription-limits/limit-store.ts`, `src/core/credential-pool/selection-order.ts`, and `src/core/extensions/builtin/anthropic-subscription/`: add and wire the guarded weekly-reset tie-break for new Claude sessions, tracking freshness per retained usage window so a partial short-window event cannot refresh stale weekly data.
+- `packages/coding-agent/test/suite/regressions/claude-weekly-reset-tie-break.test.ts` (new): add deterministic setting, selection, and partial-window freshness coverage with an injected clock.
+
+### Why
+
+- New sessions can consume similarly loaded weekly allowance that will reset soon while existing affinity, pins, stored order, and blocked-account behavior remain unchanged.
+
+### Why an extension could not handle it
+
+- The account pool and the Claude subscription provider own this policy before normal extension hooks run.
+
+### Expected merge conflict zones
+
+- LOW: the Claude account-strategy documentation and option assembly.
+
+## 2026-12-25 - Install type from omo's marker, shell content checked once per install (senpi#9560)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-shell.ts`: the install type comes from `.provisioned` beside the executable instead of `OMO_NATIVE`. `createDamageCheck` hashes the shell files once per install and keeps the answer in `.senpi-verified` in the shell folder.
+
+### Why
+
+- Programs started from an omo session inherit `OMO_NATIVE`, and a release archive then gave advice that cannot work.
+
+### Why an extension could not handle it
+
+- The locator serves every caller in the engine.
+
+### Expected merge conflict zones
+
+- LOW: next to `createStartProbe`.
+
+## 2026-12-26 - Re-export `ToolSearchCatalogEntry` from `@code-yeongyu/senpi` (senpi#9784)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: re-exported `type ToolSearchCatalogEntry` from `./core/extensions/index.ts`.
+
+### Why
+
+- External extensions importing `@code-yeongyu/senpi` need the public return type of `pi.getToolSearchCatalog()` without importing internal files.
+
+### Why an extension could not handle it
+
+- Public package exports are owned by `packages/coding-agent/src/index.ts`.
+
+### Expected merge conflict zones
+
+- LOW: type re-export list in `packages/coding-agent/src/index.ts`.
+
+## 2026-11-24 - Host session model ids may contain slashes (senpi#7139)
+
+### What changed
+
+- `packages/coding-agent/src/cli/host-session-command.ts`: `parseModel` now splits on the first `/` only, so `opencodex/anthropic/claude-opus-5-5` parses as provider `opencodex` with id `anthropic/claude-opus-5-5`.
+
+### Why
+
+- Model ids legitimately contain slashes (e.g. `opencodex/anthropic/claude-opus-5-5`); requiring exactly two segments rejected them with "Model must be provider/id." (senpi#7139).
+
+### Why an extension could not handle it
+
+- `parseModel` is core CLI argv parsing for `host session model` and `open --model`; no extension hook covers it.
+
+### Expected merge conflict zones
+
+- LOW: a single small function in `host-session-command.ts`; no other open PR touches `parseModel`.
+
+## 2026-12-24 - The engine keeps its compile cache directory to itself (senpi#9540)
+
+### What changed
+
+- `packages/coding-agent/src/compile-cache.ts`: `enableStartupCompileCache()` no longer writes `NODE_COMPILE_CACHE` into `process.env`. `workerCompileCacheOptions()` and `dropWorkerCompileCacheEnv()` keep the heavy workers on the cache under Node.
+- `packages/coding-agent/src/cli.ts`, `packages/coding-agent/src/cli-main.ts`: comments only.
+
+### Why
+
+- Every shell command, extension and eval kernel inherited the directory, so the compiled code of the user's own projects was written there. A reporter counted about 290,000 files, and a Node test suite went from 25 s to 192 s.
+
+### Why an extension could not handle it
+
+- The directory is set before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: the end of `enableStartupCompileCache()` in `packages/coding-agent/src/compile-cache.ts`.
+
+## 2026-12-24 - An attach waits for any running load of its session (senpi#9599)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-retirement.ts`: `afterRunningOpen()` waits behind the open of a durable session that this host is running, in the queue opens already use (senpi#9003).
+
+### Why
+
+- See the entry for `packages/coding-agent/src/modes/rpc/session-router-dormant.ts`.
+
+### Why an extension could not handle it
+
+- The host admits opens before any session exists.
+
+### Expected merge conflict zones
+
+- LOW: `queueOpen` in `packages/coding-agent/src/core/session-retirement.ts`.
+
 ## 2026-12-23 - `isBunBinary` moves out of `config.ts` (senpi#9554)
 
 ### What changed

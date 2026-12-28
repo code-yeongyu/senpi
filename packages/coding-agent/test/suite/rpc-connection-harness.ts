@@ -77,6 +77,7 @@ export function makeHarness(tempDir: string, options: { readonly modelsJsonPath?
 			credentials: authStorage,
 			modelsPath: options.modelsJsonPath ?? tempDir,
 			agentDir: tempDir,
+			settingsManager,
 		}),
 		authStorage,
 	);

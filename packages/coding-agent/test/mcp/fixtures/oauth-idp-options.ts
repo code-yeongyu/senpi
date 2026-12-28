@@ -18,6 +18,8 @@ export interface IdpOptions {
 	strictRedirectUris: boolean;
 	readonly refreshScope?: string;
 	readonly omitRefreshScope: boolean;
+	/** `--omit-scope`: no token response names a scope, as Cloudflare Access does (senpi#9390). */
+	readonly omitScope: boolean;
 	/**
 	 * `--require-client-secret-basic=id:secret` or `--require-client-secret-post=id:secret`: the token endpoint answers
 	 * 401 invalid_client unless the client authenticates that way, and the metadata lists only that method.
@@ -76,6 +78,7 @@ export function parseIdpOptions(argv: string[]): IdpOptions {
 		strictRedirectUris: argv.includes("--strict-redirect"),
 		refreshScope: scopeIndex >= 0 ? argv[scopeIndex + 1] : undefined,
 		omitRefreshScope: argv.includes("--omit-refresh-scope"),
+		omitScope: argv.includes("--omit-scope"),
 		clientSecret: parseClientSecret(argv),
 		asScopes: flagValue(argv, "--as-scopes")?.split(","),
 		noDiscovery: argv.includes("--no-discovery"),

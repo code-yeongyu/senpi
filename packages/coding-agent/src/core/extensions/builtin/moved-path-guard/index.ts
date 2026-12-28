@@ -1,12 +1,11 @@
-import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
 import type { ExtensionAPI, ToolCallEventResult } from "../../types.ts";
 import { extractPatchedPaths } from "../gpt-apply-patch/text.ts";
 import { movedPathReason } from "./breadcrumb-trust.ts";
-import { absoluteAsWritten, commandPaths } from "./command-paths.ts";
-import { logGuardEvent } from "./guard-log.ts";
+import { absoluteAsWritten, commandPaths, isOwnStream } from "./command-paths.ts";
 import { knownMove } from "./known-moves.ts";
-import { lookupFailure } from "./lookups.ts";
-import { CALL_DEADLINE_MS, createMovedPathProbe } from "./resolve-async.ts";
+import { logGuardEvent } from "./guard-log.ts";
+import { LookupTimeout, lookupFailure } from "./lookups.ts";
+import { createMovedPathProbe } from "./resolve-async.ts";
 import { networkPathProblem } from "./network-paths.ts";
 import { MOVED_PATH_TOOL_CLASSES } from "./tool-classes.ts";
 
@@ -43,11 +42,13 @@ function targets(toolName: string, input: Record<string, unknown>, cwd: string):
 	const of = (paths: readonly string[], onlyIfMissing = false): Target[] =>
 		paths.map((path) => ({ path: absoluteAsWritten(cwd, path), onlyIfMissing }));
 	const named = (text: string, isCommand: boolean): Target[] =>
-		commandPaths(text, cwd).map(({ path, guess }) => ({
-			path: absoluteAsWritten(cwd, path),
-			onlyIfMissing: false,
-			guess: guess || !isCommand,
-		}));
+		commandPaths(text, cwd)
+			.filter(({ path }) => !isOwnStream(path))
+			.map(({ path, guess }) => ({
+				path: absoluteAsWritten(cwd, path),
+				onlyIfMissing: false,
+				guess: guess || !isCommand,
+			}));
 	switch (toolClass?.kind) {
 		case "patch":
 			return of(extractPatchedPaths(stringsOf(input.input).join("\n")));
@@ -82,23 +83,33 @@ function uncheckedReason(path: string, why: string): string {
 		: `Could not check whether ${path} is in a folder that moved: ${why}. Nothing was run.`;
 }
 
+const STOPPED = "The call was stopped before its paths were checked.";
+
 /**
  * Why the call must not run, or `undefined` when it may. The one rule (senpi#9424): it may only when every path it names
- * was checked to the end within `CALL_DEADLINE_MS` and none has moved. There is no limit on the number of paths; one
- * that is not finished in time, or whose lookup fails, refuses the whole call.
+ * was checked to the end and none has moved. There is no limit on the number of paths nor on the time all of them take
+ * (senpi#9549); one whose lookup fails or does not answer refuses the whole call.
  */
-async function refusal(list: readonly Target[]): Promise<string | undefined> {
-	const { resolve: whereMoved, exists, hasMovedFolder, waitsFor, close } = createMovedPathProbe();
+async function refusal(list: readonly Target[], signal?: AbortSignal): Promise<string | undefined> {
+	if (signal?.aborted) return STOPPED;
+	const { resolve: whereMoved, exists, hasMovedFolder, close } = createMovedPathProbe();
+	let stop = (): void => {};
+	const stopped = new Promise<void>((resolve) => {
+		stop = resolve;
+	});
+	signal?.addEventListener("abort", stop, { once: true });
 	try {
-		const network = await networkPathProblem(
-			list.map(({ path }) => path),
-			hasMovedFolder,
-		);
+		const network = await Promise.race([
+			networkPathProblem(
+				list.map(({ path }) => path),
+				hasMovedFolder,
+			),
+			stopped,
+		]);
+		if (signal?.aborted) return STOPPED;
 		if (network) return uncheckedReason(network.path, network.why);
-		const open = new Set(list);
 		let moved: string | undefined;
 		let failed: string | undefined;
-		let stopped = false;
 		const checkTarget = async (target: Target): Promise<void> => {
 			try {
 				if (!target.onlyIfMissing || !(await exists(target.path))) {
@@ -106,26 +117,20 @@ async function refusal(list: readonly Target[]): Promise<string | undefined> {
 					if (found) moved ??= movedPathReason(found);
 				}
 			} catch (error) {
+				if (error instanceof LookupTimeout) logGuardEvent("debug", "call_bound_reached", { bound: "deadline" });
 				failed ??= uncheckedReason(target.path, lookupFailure(error));
+				// The call is refused whatever the others say, and each of them may still wait for a lookup.
+				stop();
 			}
-			open.delete(target);
 		};
 		const checking = (async () => {
-			for (let start = 0; start < list.length && !stopped && !moved && !failed; start += CHECK_BATCH)
+			for (let start = 0; start < list.length && !signal?.aborted && !moved && !failed; start += CHECK_BATCH)
 				await Promise.all(list.slice(start, start + CHECK_BATCH).map(checkTarget));
 		})();
-		const timedOut = (await withResolutionDeadline(checking, CALL_DEADLINE_MS)) === RESOLUTION_TIMED_OUT;
-		stopped = true;
-		const stuck = waitsFor();
-		if (moved || failed) return moved ?? failed;
-		const unfinished = [...open].find(({ path }) => path === stuck) ?? [...open][0];
-		if (!timedOut || !unfinished) return undefined;
-		logGuardEvent("debug", "call_bound_reached", { bound: "deadline", count: String(list.length) });
-		return uncheckedReason(
-			unfinished.path,
-			`the lookup of ${stuck ?? unfinished.path} did not finish within ${CALL_DEADLINE_MS / 1000} seconds, the time for all ${list.length} path(s) of the call`,
-		);
+		await Promise.race([checking, stopped]);
+		return moved ?? failed ?? (signal?.aborted ? STOPPED : undefined);
 	} finally {
+		signal?.removeEventListener("abort", stop);
 		close();
 	}
 }
@@ -146,7 +151,7 @@ export default function movedPathGuardExtension(pi: ExtensionAPI): void {
 
 	pi.on("tool_call", async (event, ctx): Promise<ToolCallEventResult | undefined> => {
 		const named = targets(event.toolName, event.input, ctx.cwd);
-		const reason = named ? await refusal(named) : tooMuchTextReason();
+		const reason = named ? await refusal(named, ctx.signal) : tooMuchTextReason();
 		return reason === undefined ? undefined : { block: true, reason };
 	});
 }

@@ -1,3 +1,21 @@
+## 2026-12-25 - HTML parsing dependencies refreshed (senpi#9748)
+
+### What changed
+
+- `package.json`: `htmlparser2` 12.0.0 is a direct development dependency; the root manifest pins `htmlparser2` and `domutils` to one version each.
+
+### Why
+
+- The web search reads the depth of a page with the same parser that `linkedom` uses.
+
+### Why an extension could not handle it
+
+- The manifest and the lockfiles belong to the package.
+
+### Expected merge conflict zones
+
+- LOW: the dependency lists and the lockfiles.
+
 ## 2026-12-22 - senpi depends on the bundled Windows shell (senpi#9103, PR #9426)
 
 ### What changed

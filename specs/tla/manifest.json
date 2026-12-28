@@ -29,6 +29,17 @@
       "description": "Minimal prefix removal preserves the latest request even below its cost"
     },
     {
+      "id": "message-facts",
+      "spec": "specs/tla/message-facts.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/message-facts.ts",
+        "packages/coding-agent/src/core/user-language.ts",
+        "packages/coding-agent/src/core/session-resident-store.ts",
+        "packages/coding-agent/src/core/extensions/context-dispatch.ts"
+      ],
+      "description": "A total never uses a fact read from text the message no longer holds, across streaming, message_end handlers, idle release and return, secret scrubs and context hooks (#9703)"
+    },
+    {
       "id": "queue-admission",
       "spec": "specs/tla/queue-admission.tla.ts",
       "watch": [
@@ -243,14 +254,39 @@
       "spec": "specs/tla/windows-stop-report.tla.ts",
       "checkDeadlock": true,
       "watch": [
+        "packages/pty/runtime/windows-job-supervisor.mjs",
+        "packages/pty/runtime/windows-process-list.jscript",
         "packages/pty/runtime/windows-process-tree.mjs",
         "packages/pty/src/process-tree.ts",
+        "packages/pty/src/windows-job-supervisor.ts",
         "packages/pty/src/pipe-fallback.ts",
         "packages/pty/src/session.ts",
         "packages/pty/src/registry-session.ts",
         "packages/pty/src/registry.ts"
       ],
-      "description": "Stopping a pipe-fallback session on Windows says that programs may still run unless its process listing was read and every program found was handed to taskkill (#9454)"
+      "description": "Stopping a pipe-fallback session on Windows says that its programs ended only when they are gone: always when a job owns them, otherwise only when the last listing had nothing left that could be the shell's (#9454, #9474)"
+    },
+    {
+      "id": "windows-job-start",
+      "spec": "specs/tla/windows-job-start.tla.ts",
+      "checkDeadlock": true,
+      "watch": [
+        "packages/pty/runtime/windows-job-supervisor.mjs",
+        "packages/pty/src/windows-job-supervisor.ts",
+        "packages/pty/src/pipe-fallback.ts"
+      ],
+      "description": "When the Windows job supervisor fails, senpi never runs a command a second time and never says that a command which ran could not be started (#9474)"
+    },
+    {
+      "id": "windows-session-quit",
+      "spec": "specs/tla/windows-session-quit.tla.ts",
+      "checkDeadlock": true,
+      "watch": [
+        "packages/pty/runtime/windows-job-supervisor.mjs",
+        "packages/pty/src/windows-job-supervisor.ts",
+        "packages/pty/src/pipe-fallback.ts"
+      ],
+      "description": "Once senpi quits or dies, nothing of an owned pipe-fallback session keeps running, and until then what a finished shell left behind stays reachable (#9480)"
     },
     {
       "id": "shell-conformance-case",
@@ -278,6 +314,7 @@
       "spec": "specs/tla/tui-frame.tla.ts",
       "watch": [
         "packages/tui/src/tui.ts",
+        "packages/tui/src/frame-scheduler.ts",
         "packages/tui/src/tui-alt-screen.ts",
         "packages/tui/src/tui-main-screen.ts"
       ],
@@ -405,6 +442,15 @@
         "packages/coding-agent/src/modes/interactive/session-control-attach.ts"
       ],
       "description": "Record subscription ownership across control endpoint replacement, late registration and failed teardown"
+    },
+    {
+      "id": "credential-change-visibility",
+      "spec": "specs/tla/credential-change-visibility.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/model-runtime.ts",
+        "packages/coding-agent/src/core/auth-storage.ts"
+      ],
+      "description": "A sign-in saved or removed by another process reaches the next command of an open session and never cuts its running turn"
     },
     {
       "id": "credential-account-remove",
@@ -568,6 +614,29 @@
         "packages/coding-agent/src/core/retry-fallback/settings.ts"
       ],
       "description": "A session with a designated retry-fallback profile compacts only on its session model or a chain rung and fails typed otherwise; unpinned sessions keep today's fallback (#6175)"
+    },
+    {
+      "id": "shell-path-question",
+      "spec": "specs/tla/shell-path-question.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts",
+        "packages/coding-agent/src/core/extensions/builtin/permission-system/shell-path-words.ts",
+        "packages/coding-agent/src/core/extensions/builtin/permission-system/external-dir.ts"
+      ],
+      "description": "Every path outside the folder that a shell command can open has its answer before the command runs, and nothing else is asked"
+    },
+    {
+      "id": "written-files-index",
+      "spec": "specs/tla/written-files-index.tla.ts",
+      "watch": [
+        "packages/senpi-codemode/src/written-files/private-index.ts",
+        "packages/senpi-codemode/src/written-files/scan-mode.ts",
+        "packages/senpi-codemode/src/written-files/scan-command.ts",
+        "packages/senpi-codemode/src/written-files/workspace-scan.ts",
+        "packages/senpi-codemode/src/written-files/tracker.ts",
+        "packages/senpi-codemode/src/written-files/written-files.ts"
+      ],
+      "description": "The private index copy keeps raciness, a refresh wait never strikes or saves an over_budget verdict, and closing a session ends its refresh (#9700)"
     }
   ]
 }

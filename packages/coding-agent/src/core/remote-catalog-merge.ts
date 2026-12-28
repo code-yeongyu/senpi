@@ -42,7 +42,13 @@ export function mergeRemoteCatalogModels(
 		const staticModel = merged[index];
 		const fields = MODEL_CAPABILITY_FIELDS.filter((field) => !isDeepStrictEqual(staticModel[field], model[field]));
 		if (fields.length > 0) conflicts.push({ providerId, modelId: model.id, fields });
-		merged[index] = { ...staticModel, name: model.name, cost: model.cost };
+		const releaseDate = staticModel.releaseDate ?? model.releaseDate;
+		merged[index] = {
+			...staticModel,
+			name: model.name,
+			cost: model.cost,
+			...(releaseDate === undefined ? {} : { releaseDate }),
+		};
 	}
 	return { models: merged, conflicts };
 }
@@ -73,7 +79,8 @@ function isModelCatalogEntry(value: unknown): value is Model<Api> {
 		isInputArray(value.input) &&
 		isModelCost(value.cost) &&
 		isFiniteNumber(value.contextWindow) &&
-		isFiniteNumber(value.maxTokens)
+		isFiniteNumber(value.maxTokens) &&
+		(value.releaseDate === undefined || typeof value.releaseDate === "string")
 	);
 }
 

@@ -22,6 +22,8 @@ const BOUND_TO_DIFFERENT_CONVERSATION =
 // A transport that does not know the binding controls names the field or the beta in its 400.
 const BINDING_CONTROL_NAMED = /block_binding|thinking-binding-controls/i;
 
+/** The beta that `thinking.block_binding` needs. */
+export const THINKING_BINDING_CONTROLS_BETA = "thinking-binding-controls-2026-08-01";
 export const THINKING_BINDING_RECOVERY_DIAGNOSTIC = "anthropic_thinking_binding_recovery";
 
 function statusOf(error: unknown): unknown {
@@ -38,14 +40,14 @@ export function isThinkingBindingMismatchText(text: string): boolean {
 	return BOUND_TO_DIFFERENT_CONVERSATION.test(text);
 }
 
+/** The text of a refusal of the binding control itself, for transports whose errors carry no `status` (Bedrock). */
+export function isThinkingBindingControlRefusedText(text: string): boolean {
+	return BINDING_CONTROL_NAMED.test(text) && !BOUND_TO_DIFFERENT_CONVERSATION.test(text);
+}
+
 /** A 400 refusing the binding control itself, as opposed to the mismatch it guards against. */
 export function isThinkingBindingControlRefusedError(error: unknown): error is Error {
-	return (
-		error instanceof Error &&
-		statusOf(error) === 400 &&
-		BINDING_CONTROL_NAMED.test(error.message) &&
-		!BOUND_TO_DIFFERENT_CONVERSATION.test(error.message)
-	);
+	return error instanceof Error && statusOf(error) === 400 && isThinkingBindingControlRefusedText(error.message);
 }
 
 /** The binding controls are an Anthropic API feature: only Claude models, on any route that serves them. */

@@ -1,3 +1,137 @@
+## 2026-12-27 - A reply of nothing but empty thinking blocks is ended (oh-my-openagent#18035)
+
+### What changed
+
+- `packages/agent/src/empty-thinking-run.ts`: counts the empty thinking blocks in a row and throws at 100. Text, a tool call and thinking with content start the count again.
+- `packages/agent/src/agent-loop.ts`: feeds it every event of a reply. The error ends the reply like a provider failure, so retry and fallback apply.
+- `packages/agent/src/empty-assistant-recovery.ts`: counts as well, because it holds such a reply back until it says something.
+- `packages/agent/src/conformance/loop-core-manifest.ts`: lists the new module.
+
+### Why
+
+- A model produced more than 1,300 empty thinking blocks, and nothing ended the reply.
+
+### Why an extension could not handle it
+
+- Extensions can't end the provider's stream from inside a reply.
+
+### Expected merge conflict zones
+
+- LOW: the event loops of `streamAssistantResponse` and `createRetryingStream`.
+
+## 2026-12-25 - `sendableReasoning` is exported (senpi#9600)
+
+### What changed
+
+- `packages/agent/src/agent-loop.ts`: exports `sendableReasoning`, the level a request is sent at.
+
+### Why
+
+- A request that repeats a turn outside the loop has to raise thinking-off on a thinking-only model the same way.
+
+### Why an extension could not handle it
+
+- The rule lives in the agent loop.
+
+### Expected merge conflict zones
+
+- LOW: the declaration of `sendableReasoning`.
+
+## 2026-12-25 - The bundled shell's content is checked against the pin (senpi#9560)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `locateBundledShell` asks an optional `damagedFile` for a file whose content differs from the pin and answers `invalid` with its name, before the start probe.
+
+### Why
+
+- Only sizes were compared, so damage that keeps the size passed.
+
+### Why an extension could not handle it
+
+- The engine chooses the shell before any extension sees a command.
+
+### Expected merge conflict zones
+
+- LOW: the end of `inspect`.
+
+## 2026-12-25 - Windows shell resolution: empty WSL, later PATH matches, a refused start and a broken WSL failure (senpi#9497)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `isWslLauncherPath` also recognises the Microsoft Store WSL alias in `Microsoft\WindowsApps`, and `chooseBashMatch` picks the first `where` match that is not a WSL launcher, falling back to the first launcher. `wslLauncherFailed` tells a launcher failure (exit code outside 0-255, or WSL's `Wsl/Service/...` or `Error code: Wsl/` diagnostic, including UTF-16 output) from the command's own failure, and `wslLauncherFailureHint` names `SENPI_WINDOWS_SHELL=bundled`.
+- `packages/agent/src/harness/env/shell-config.ts`: uses the chosen PATH match, treats a WSL launcher known to have no distribution as no shell so a corrupt bundled shell reports its recovery message, and gives a kept WSL launcher that hint when a usable bundled shell exists.
+- `packages/agent/src/harness/env/nodejs.ts`: names the hint when the WSL launcher cannot start or the launcher itself fails; an ordinary failing command gets no hint.
+
+### Why
+
+- A real `bash.exe` later on PATH was ignored when the WSL launcher came first. A corrupt bundled shell never showed its recovery message when the only PATH bash was an empty WSL launcher. A registered WSL distribution can be broken without a probe telling us, so its failure now names the bundled shell.
+
+### Why an extension could not handle it
+
+- The harness resolves its shell below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: `findBashOnPath` and the WSL branch of `getShellConfig` in `shell-config.ts`; the launcher helpers in `windows-bash.ts`; the spawn-error and completion paths in `nodejs.ts`.
+
+## 2026-12-25 - Windows process lists start by full path and never look empty when they failed (senpi#9446)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-process-tree.ts`: `windowsSystemTool`, `runWindowsTool` and `listWindowsProcesses`. The tree kill's list starts PowerShell by full path and reads `Win32_Process` through `[wmisearcher]`.
+- `packages/agent/src/node.ts`: exports them.
+
+### Why
+
+- PATH may lack the PowerShell directory, and `Get-CimInstance` took 22 to 37 s on Windows arm64, past every limit.
+
+### Why an extension could not handle it
+
+- The engine's own tree kill and the built-in Chrome and MCP cleanups use it.
+
+### Expected merge conflict zones
+
+- LOW: the export block in `node.ts`.
+
+## 2026-12-25 - The harness summary counts its retained answers (senpi#9666)
+
+### What changed
+
+- `packages/agent/src/harness/session/context.ts`: a projected compaction summary carries `retainedAnswers`, counted from its retained tail.
+- `packages/agent/src/harness/messages.ts`: `convertToLlm` passes it on.
+
+### Why
+
+- The retained tail follows the summary here too, and only the record tells how much of it there is.
+
+### Why an extension could not handle it
+
+- The harness projects the session itself.
+
+### Expected merge conflict zones
+
+- LOW: the `compaction` case in `context.ts` and the `compactionSummary` case in `messages.ts`.
+
+## 2026-12-23 - The proxy stream reads a streamed tool argument once (senpi#9550)
+
+### What changed
+
+- `packages/agent/src/proxy.ts`: `streamProxy` owns a map of the open calls' parsers, passes it to `processProxyEvent`, and settles the open calls when the connection drops, fails or is aborted.
+- `packages/agent/src/proxy-event-reducer.ts`: `toolcall_delta` appends only the new piece, `message_tool_arguments_reset` replaces the parser's text, and `toolcall_end`, `done` and `error` take the arguments from one full parse.
+
+### Why
+
+- Every piece parsed all of the text so far.
+
+### Why an extension could not handle it
+
+- The proxy client rebuilds the message inside the agent package.
+
+### Expected merge conflict zones
+
+- LOW: the `processProxyEvent` call and the two failure paths in `proxy.ts`.
+
 ## 2026-12-23 - The bundled shell error fits how the shell was installed (senpi#9554)
 
 ### What changed

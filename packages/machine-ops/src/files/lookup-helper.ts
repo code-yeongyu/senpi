@@ -24,6 +24,12 @@ export interface SmallFile {
 	readonly text?: string;
 }
 
+/** The device and inode of a file, exact and as decimal text. */
+export interface FileIdentityText {
+	readonly dev: string;
+	readonly ino: string;
+}
+
 /** The answer each lookup gives. A failed one rejects with an error that carries the filesystem's own code. */
 export interface LookupAnswers {
 	canonical: string;
@@ -32,6 +38,7 @@ export interface LookupAnswers {
 	stat: FileFacts;
 	lstat: FileFacts;
 	read: SmallFile;
+	identity: FileIdentityText;
 }
 
 export interface LookupHelper {
@@ -60,6 +67,10 @@ export interface LookupHelperOptions {
 
 /** How long one name on the way may take before its mount counts as not answering. */
 const STEP_DEADLINE_MS = 1000;
+/** After a blocked event loop the deadline fires before an answer that is already there is delivered. */
+const LATE_ANSWER_MS = 50;
+/** How long a helper may take to start and to name the first folder it looks at; a busy machine needs more than a second. */
+const START_DEADLINE_MS = 10_000;
 /** How long a killed helper may take to go. One that stays is held by the mount. */
 const KILL_GRACE_MS = 200;
 
@@ -80,7 +91,7 @@ async function mountOf(path: string): Promise<string> {
 const doesNotAnswer = (mount: string): MachineOpError =>
 	new MachineOpError("policy_denied", `the file system at ${mount} does not answer`);
 
-type Answer = { readonly value?: unknown; readonly code?: string; readonly dead?: string };
+type Answer = { readonly value?: unknown; readonly code?: string; readonly dead?: string; readonly own?: true };
 
 /** One helper process and the one request it works on. */
 class HelperProcess {
@@ -129,6 +140,10 @@ class HelperProcess {
 	request(message: object): Promise<Answer> {
 		return new Promise((resolve, reject) => {
 			this.pending = { resolve, reject };
+			this.step = setTimeout(
+				() => this.fail(new MachineOpError("policy_denied", "the lookup helper did not start in time")),
+				START_DEADLINE_MS,
+			);
 			this.child.stdin.write(`${JSON.stringify(message)}\n`);
 		});
 	}
@@ -145,7 +160,10 @@ class HelperProcess {
 	private touches(name: string): void {
 		this.at = name;
 		clearTimeout(this.step);
-		this.step = setTimeout(() => this.fail(new MachineOpError("policy_denied", "no answer")), STEP_DEADLINE_MS);
+		const fail = (): void => this.fail(new MachineOpError("policy_denied", "no answer"));
+		this.step = setTimeout(() => {
+			this.step = setTimeout(fail, LATE_ANSWER_MS);
+		}, STEP_DEADLINE_MS);
 	}
 
 	private settle(answer: Answer): void {
@@ -204,17 +222,36 @@ export function createLookupHelper(options: LookupHelperOptions = {}): LookupHel
 		);
 		return root;
 	};
+	const start = (): HelperProcess => {
+		let helper: HelperProcess;
+		try {
+			helper = new HelperProcess();
+		} catch (cause) {
+			// A synchronous spawn failure is not a filesystem answer about the requested path (senpi#9608).
+			throw new MachineOpError("policy_denied", "the lookup helper could not be started", { cause });
+		}
+		// One that ends between two requests answers nothing any more; the next lookup starts another.
+		void helper.gone.then(() => {
+			if (running === helper) running = undefined;
+		});
+		return helper;
+	};
 	const lookUp = async (op: string, path: string, maxBytes: number): Promise<unknown> => {
-		const helper = (running ??= new HelperProcess());
+		const helper = (running ??= start());
 		let answer: Answer;
 		try {
 			answer = await helper.request({ op, path, maxBytes, dead: [...dead.keys()] });
 		} catch (error) {
 			if (running === helper) running = undefined;
-			if (helper.at === undefined) throw error;
+			if (helper.at === undefined) {
+				helper.kill();
+				throw error;
+			}
 			throw doesNotAnswer(await giveUp(helper, helper.at));
 		}
 		if (answer.dead !== undefined) throw doesNotAnswer(answer.dead);
+		if (answer.own)
+			throw new MachineOpError("policy_denied", `${path} names the process that asks; only that process can answer`);
 		if (answer.code !== undefined) throw Object.assign(new Error(answer.code), { code: answer.code });
 		return answer.value;
 	};

@@ -52,7 +52,7 @@ import {
 } from "../utils/github-copilot-tool-limit.ts";
 import { shortHash } from "../utils/hash.ts";
 import { headersToRecord } from "../utils/headers.ts";
-import { parseStreamingJson } from "../utils/json-parse.ts";
+import { parseStreamingJson, StreamingJsonAccumulator } from "../utils/json-parse.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
 import {
 	getOpenAICompletionsCompat as getCompat,
@@ -67,6 +67,7 @@ import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { retryProviderStreamRequest } from "../utils/provider-retry.ts";
 import { reportedCount } from "../utils/reported-count.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
+import { policyStopDetails } from "../utils/stop-details.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import {
 	observeStreamErrors,
@@ -432,18 +433,18 @@ function parseLegacyEncryptedReasoningDetail(
 	}
 }
 
-/**
- * Replays a thought signature that an OpenAI-compatible proxy returned in a tool call's
- * `provider_specific_fields` (LiteLLM serving Gemini) on the same field, so the replayed call
- * keeps it even though its id is normalized. A legacy encrypted reasoning detail sharing the
- * `thoughtSignature` slot travels through `reasoning_details` instead.
- */
-function withProviderThoughtSignature<TCall extends ChatCompletionMessageToolCall>(
+function withProviderThoughtSignatures<TCall extends ChatCompletionMessageToolCall>(
 	call: TCall,
-	thoughtSignature: string | undefined,
+	{ thoughtSignature, openAICompletionsGoogleThoughtSignature: google }: ToolCall,
 ): TCall {
-	if (!thoughtSignature || parseLegacyEncryptedReasoningDetail(thoughtSignature) !== undefined) return call;
-	return { ...call, provider_specific_fields: { thought_signature: thoughtSignature } };
+	const legacy = thoughtSignature && parseLegacyEncryptedReasoningDetail(thoughtSignature) === undefined;
+	const native = typeof google === "string" && google.length > 0;
+	if (!legacy && !native) return call;
+	return {
+		...call,
+		...(legacy ? { provider_specific_fields: { thought_signature: thoughtSignature } } : {}),
+		...(native ? { extra_content: { google: { thought_signature: google } } } : {}),
+	};
 }
 
 function fillMissingCommonReasoningDetailFields(
@@ -585,6 +586,18 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			}
 		};
 
+		interface ToolCallScratch {
+			argumentParser?: StreamingJsonAccumulator<ToolCall["arguments"]>;
+			customInput?: {
+				property: string;
+				jsonBuffer: GrammarToolInputJsonBuffer;
+			};
+			streamIndex?: number;
+		}
+		// Parse state lives beside the blocks, never on them: every event carries the live `output`, so a field on
+		// a block reaches whatever serializes that event, at whatever moment it runs (senpi#9324).
+		const toolCallScratch = new Map<ToolCall, ToolCallScratch>();
+
 		let sentForcedToolChoice = false;
 		let providerStreamError = false;
 		try {
@@ -670,14 +683,6 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			sentForcedToolChoice = isForcedOpenAICompletionsToolChoice(params.tool_choice);
 			stream.push({ type: "start", partial: output });
 
-			interface ToolCallScratch {
-				partialArgs?: string;
-				customInput?: {
-					property: string;
-					jsonBuffer: GrammarToolInputJsonBuffer;
-				};
-				streamIndex?: number;
-			}
 			type StreamingBlock = TextContent | ThinkingContent | ToolCall;
 			type StreamingToolCallDelta = {
 				index?: number;
@@ -686,6 +691,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				function?: { name?: string; arguments?: string };
 				custom?: { name?: string; input?: string };
 				provider_specific_fields?: { thought_signature?: unknown };
+				extra_content?: { google?: { thought_signature?: unknown } };
 			};
 
 			let textBlock: TextContent | null = null;
@@ -698,9 +704,6 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			const deferredToolCallDeltas = new Map<ToolCall, string[]>();
 			const toolCallBlocksByIndex = new Map<number, ToolCall>();
 			const toolCallBlocksById = new Map<string, ToolCall>();
-			// Parse state lives beside the blocks, never on them: every event carries the live `output`, so a field on
-			// a block reaches whatever serializes that event, at whatever moment it runs (senpi#9324).
-			const toolCallScratch = new Map<ToolCall, ToolCallScratch>();
 			const scratchOf = (block: ToolCall): ToolCallScratch => {
 				let scratch = toolCallScratch.get(block);
 				if (!scratch) {
@@ -762,7 +765,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 							});
 						}
 					} else {
-						block.arguments = parseStreamingJson(scratch.partialArgs);
+						block.arguments = parseStreamingJson(scratch.argumentParser?.raw);
 					}
 					toolCallScratch.delete(block);
 					stream.push({
@@ -841,7 +844,6 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						arguments: hasCustomInput ? { [customInputProperty]: "" } : {},
 					};
 					toolCallScratch.set(block, {
-						partialArgs: hasCustomInput ? undefined : "",
 						customInput: hasCustomInput
 							? { property: customInputProperty, jsonBuffer: { input: "", started: false, closed: false } }
 							: undefined,
@@ -881,7 +883,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						property: customInputProperty,
 						jsonBuffer: { input: "", started: false, closed: false },
 					};
-					scratch.partialArgs = undefined;
+					scratch.argumentParser = undefined;
 				}
 				return block;
 			};
@@ -944,6 +946,8 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 
 				if (choice.finish_reason) {
 					output.rawStopReason = choice.finish_reason;
+					const refused = policyStopDetails(output.rawStopReason);
+					if (refused) output.stopDetails = refused;
 					const finishReasonResult = mapStopReason(choice.finish_reason);
 					output.stopReason = finishReasonResult.stopReason;
 					if (finishReasonResult.errorMessage) {
@@ -1026,13 +1030,17 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 							if (typeof thoughtSignature === "string" && thoughtSignature.length > 0) {
 								block.thoughtSignature = thoughtSignature;
 							}
+							const googleThoughtSignature = toolCall.extra_content?.google?.thought_signature;
+							if (typeof googleThoughtSignature === "string" && googleThoughtSignature.length > 0) {
+								block.openAICompletionsGoogleThoughtSignature = googleThoughtSignature;
+							}
 
 							let delta = "";
 							if (toolCall.function?.arguments) {
 								delta = toolCall.function.arguments;
 								const scratch = scratchOf(block);
-								scratch.partialArgs = (scratch.partialArgs ?? "") + toolCall.function.arguments;
-								block.arguments = parseStreamingJson(scratch.partialArgs);
+								scratch.argumentParser ??= new StreamingJsonAccumulator();
+								block.arguments = scratch.argumentParser.append(delta);
 							} else if (toolCall.custom?.input) {
 								const nextInput = getCustomToolCallInput(block) + toolCall.custom.input;
 								delta = appendCustomToolCallInput(block, nextInput, false) ?? "";
@@ -1096,6 +1104,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 					applyStreamedReasoningDetails(block);
 				}
 				delete (block as { index?: number }).index;
+			}
+			for (const [block, { argumentParser }] of toolCallScratch) {
+				if (argumentParser) block.arguments = parseStreamingJson(argumentParser.raw);
 			}
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			const providerDiagnostic = output.stopReason === "error" ? readProviderDiagnostic(error) : undefined;
@@ -1870,7 +1881,7 @@ export function convertMessages(
 				assistantMsg.tool_calls = toolCalls.map((tc): ChatCompletionMessageToolCall => {
 					const customInputProperty = options?.grammarToolInputProperties?.get(tc.name);
 					if (customInputProperty !== undefined) {
-						return withProviderThoughtSignature(
+						return withProviderThoughtSignatures(
 							{
 								id: tc.id,
 								type: "custom",
@@ -1879,10 +1890,10 @@ export function convertMessages(
 									input: sanitizeSurrogates(getGrammarToolInput(tc.name, tc.arguments, customInputProperty)),
 								},
 							},
-							tc.thoughtSignature,
+							tc,
 						);
 					}
-					return withProviderThoughtSignature(
+					return withProviderThoughtSignatures(
 						{
 							id: tc.id,
 							type: "function",
@@ -1891,7 +1902,7 @@ export function convertMessages(
 								arguments: JSON.stringify(tc.arguments),
 							},
 						},
-						tc.thoughtSignature,
+						tc,
 					);
 				});
 			}

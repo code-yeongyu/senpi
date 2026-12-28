@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parseJson, readFileOrUndefined } from "../src/modes/rpc/host-daemon-state.ts";
 import { createHostDaemonPaths, ensureHost } from "../src/modes/rpc/host-ensure.ts";
 import { handoffHost } from "../src/modes/rpc/host-handoff.ts";
-import { signalGeneration, stopHost } from "../src/modes/rpc/host-stop.ts";
+import { stopHost } from "../src/modes/rpc/host-stop.ts";
 import { processStartTimeMs, readProcessStartTime, sameProcessStartMs } from "../src/utils/process-identity.ts";
 import { expectSupervisorExit, observeSupervisor } from "./helpers/observed-supervisor.ts";
 import {
@@ -23,7 +23,7 @@ import {
 } from "./helpers/rpc-generation-support.ts";
 import { type FakeModelServer, startFakeModelServer } from "./helpers/rpc-fake-model.ts";
 import { writeRpcModelsJson } from "./helpers/rpc-hermetic.ts";
-import { processAlive, waitForPidGone } from "./helpers/spawned-host-reaper.ts";
+import { processAlive, reapGenerations } from "./helpers/spawned-host-reaper.ts";
 import { probeSandboxHost } from "./helpers/rpc-sandbox-host.ts";
 
 const scratches: GenerationScratch[] = [];
@@ -66,13 +66,8 @@ afterEach(async () => {
 			!sameProcessStartMs(processStartTimeMs(startedAt), processStartTimeMs(observed))
 		)
 			throw new Error("Owned generation PID identity changed; refusing to signal it");
-		// Never `kill` on the strength of a liveness READ: a drained generation can exit between the
-		// check and the signal, and the raw ESRCH that follows fails the hook - and therefore the case
-		// - for the one outcome this teardown was hoping for.
-		if (!signalGeneration(pid, "SIGKILL")) continue;
-		// The host child follows its supervisor's death through the lifetime pipe; removing the
-		// sandbox under a host that is still writing to it is what leaves ENOTEMPTY behind.
-		await waitForPidGone(pid, 20_000);
+		// Its host child goes with it: one still writing to the sandbox while that is removed leaves ENOTEMPTY behind.
+		await reapGenerations([pid]);
 	}
 	supervisors.clear();
 	// A half-open probe connection would otherwise hold close() open for the whole hook budget.

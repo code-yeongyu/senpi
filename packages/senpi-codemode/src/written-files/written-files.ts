@@ -105,6 +105,7 @@ export class WrittenFiles {
 	readonly #fs: ScanFs;
 	readonly #hooksRunHere: () => boolean;
 	readonly #tracker: WrittenFilesTracker;
+	readonly #scanner: WorkspaceScanner;
 
 	constructor(options: WrittenFilesOptions) {
 		this.#cwd = options.cwd;
@@ -140,6 +141,7 @@ export class WrittenFiles {
 			...(options.scheduleTimeout === undefined ? {} : { scheduleTimeout: options.scheduleTimeout }),
 			...(cwdCache === undefined ? {} : { cwdCache }),
 		});
+		this.#scanner = scanner;
 		this.#tracker = new WrittenFilesTracker({
 			cwd: options.cwd,
 			scan: (previous, deadline) => scanner.scan(previous, deadline),
@@ -190,6 +192,10 @@ export class WrittenFiles {
 			},
 			close: () => window.close(),
 		};
+	}
+
+	close(): void {
+		this.#scanner.close();
 	}
 
 	async noteToolCall(toolName: string, params: unknown): Promise<void> {
