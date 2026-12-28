@@ -93,7 +93,14 @@ const ModelInputLimitsSchema = Type.Object({
 	),
 });
 
+// Each union member allows extra keys. A gzip flag checked only in the Anthropic
+// branch could still pass through either of the other branches as a truthy string.
+function requestBodyCompatFields() {
+	return { supportsGzipRequestBody: Type.Optional(Type.Boolean()) };
+}
+
 const OpenAICompletionsCompatSchema = Type.Object({
+	...requestBodyCompatFields(),
 	supportsWebSearch: Type.Optional(Type.Boolean()),
 	supportsStore: Type.Optional(Type.Boolean()),
 	supportsDeveloperRole: Type.Optional(Type.Boolean()),
@@ -138,6 +145,7 @@ const OpenAICompletionsCompatSchema = Type.Object({
 });
 
 const OpenAIResponsesCompatSchema = Type.Object({
+	...requestBodyCompatFields(),
 	webSearchToolType: Type.Optional(Type.Union([Type.Literal("web_search"), Type.Literal("web_search_preview")])),
 	supportsDeveloperRole: Type.Optional(Type.Boolean()),
 	sessionAffinityFormat: Type.Optional(
@@ -152,6 +160,7 @@ const OpenAIResponsesCompatSchema = Type.Object({
 });
 
 const AnthropicMessagesCompatSchema = Type.Object({
+	...requestBodyCompatFields(),
 	supportsEagerToolInputStreaming: Type.Optional(Type.Boolean()),
 	supportsLongCacheRetention: Type.Optional(Type.Boolean()),
 	sendSessionAffinityHeaders: Type.Optional(Type.Boolean()),
@@ -176,11 +185,10 @@ const AnthropicMessagesCompatSchema = Type.Object({
 	),
 });
 
-// Each union member allows extra keys. A gzip flag checked only in the Anthropic
-// branch could still pass through either of the other branches as a truthy string.
-const ProviderCompatSchema = Type.Intersect([
-	Type.Union([OpenAICompletionsCompatSchema, OpenAIResponsesCompatSchema, AnthropicMessagesCompatSchema]),
-	Type.Object({ supportsGzipRequestBody: Type.Optional(Type.Boolean()) }),
+const ProviderCompatSchema = Type.Union([
+	OpenAICompletionsCompatSchema,
+	OpenAIResponsesCompatSchema,
+	AnthropicMessagesCompatSchema,
 ]);
 
 const ExtraBodySchema = Type.Record(Type.String(), Type.Unknown());
