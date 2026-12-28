@@ -4307,12 +4307,16 @@ secret-file/raw-handshake internal hop.
 A supervisor is detached into its own session, but on Linux a process stays in the cgroup of whoever started it. A
 supervisor started by `host ensure` or `host handoff` from a transient unit (a terminal's per-terminal service, an ssh
 session scope, a CI job) therefore used to die with that unit (senpi#7099). Where `systemctl --user is-system-running`
-answers for the spawn environment (`XDG_RUNTIME_DIR` set) and `systemd-run` is on its `PATH`, each generation's
-supervisor is started as `systemd-run --user --scope --unit=senpi-host-<instanceId>.scope --collect --quiet -- <supervisor
-argv>`: `systemd-run` moves itself into the new scope and then execs the supervisor in place, so the spawned pid is
+answers for the spawn environment (`XDG_RUNTIME_DIR` set) and `systemd-run` is on its `PATH`, the supervisor normally
+starts in its own `senpi-host-<instanceId>.scope`. Inside the user manager it keeps the caller's nearest slice and
+the smallest finite `memory.max` on the caller or its ancestors. A login session or system unit stays in its
+original unit if `loginctl` reports `Linger=no`: the user manager can stop after the last logout. An unavailable
+answer within one second leaves the normal scope placement in effect.
+
+`systemd-run --user --scope --collect --quiet` moves itself into the new scope and execs the supervisor, so the spawned pid is
 the supervisor and every inherited descriptor (owner pipe, presenter channel, startup pipe) is kept; the scope is
 unloaded when the generation exits. No running process is moved between cgroups. Before placing a generation the
-probe starts one throwaway scope (`systemd-run --user --scope --collect --quiet -- true`); a manager that answers but
+probe starts one throwaway scope with the same slice and memory options and `true` as the command; a manager that answers but
 refuses transient scopes (no cgroup delegation in a container, bus or polkit policy) is treated like no manager.
 Without a reachable user manager that accepts scopes (containers, CI without systemd, macOS) the spawn is unchanged
 and never fails for it; `host ensure`, `host handoff` and `host status` then report the unit the host's lifetime is
