@@ -1,3 +1,24 @@
+## 2026-12-28 - A required question stays required after a restart
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/saved-question.ts` (new), `tool.ts`, `notify.ts`: an opening question is recorded in the session file as it was put to the user, with its time limit.
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/resume.ts`, `extension.ts`, `pending.ts`, `registry.ts`: a restart restores the question from that record with its remaining time; a required question without an answer ends as refused.
+- `packages/coding-agent/src/core/agent-session.ts`, `lifecycle-session-binding.ts`: a run that waited for a required question goes on only once the question is settled.
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/schema.ts`: a question is required if either parameter name says so.
+
+### Why
+
+- A question that must be answered has to stay so across a restart of the engine.
+
+### Why an extension could not handle it
+
+- The built-in question tool owns the record, and the session decides when a run goes on.
+
+### Expected merge conflict zones
+
+- LOW: `findDanglingQuestions()`, `_continueAfterHostRestart()`, `recordInterruptedTools()`.
+
 ## 2026-12-25 - A failed import leaves no copy behind (senpi#9896)
 
 ### What changed

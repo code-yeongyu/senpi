@@ -801,7 +801,7 @@ jobs:
     # a slow Windows runner stays inside it, while a hung suite fails within minutes. The job cap is the sum of the
     # suite step caps plus 10 minutes of shared setup, so one hung suite holds the runner only for its own budget
     # and the later suites still run (#7192).
-    timeout-minutes: 36
+    timeout-minutes: 38
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1064,6 +1064,15 @@ jobs:
         timeout-minutes: 2
         shell: bash
         run: node ../../scripts/run-tests.mjs vitest run test/suite/regressions/5350-login-expired-recovery.test.ts test/suite/regressions/5350-login-expired-lane.test.ts test/suite/regressions/5350-login-expired-notice.test.ts --reporter=verbose
+        working-directory: packages/coding-agent
+
+      # senpi#9588: a runner's temp folder has a short name on Windows, so a skill's file has two spellings only there.
+      - name: Skill locations on the Claude subscription route
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.terminal_test_temp_snapshot.outcome == 'success' }}
+        id: subscription_skill_read
+        timeout-minutes: 2
+        shell: bash
+        run: node ../../scripts/run-tests.mjs vitest run test/suite/regressions/6107-subscription-skill-read.test.ts --reporter=verbose
         working-directory: packages/coding-agent
 
       - name: Check OS temp after tests
