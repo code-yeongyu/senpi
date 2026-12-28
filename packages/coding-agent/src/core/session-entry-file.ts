@@ -115,8 +115,11 @@ interface LineBytes {
 	readonly owned: boolean;
 }
 
-/** Room for a line that does not fit the read buffer. Its pages cost nothing until a read fills them. */
-const LONG_LINE_BUFFER_SIZE = 16 * 1024 * 1024;
+/**
+ * Room for a line that does not fit the read buffer: most screenshots' lines fit, and a longer one doubles it. Each of
+ * these buffers is filled once and then waits for the collector, so they are no larger than they have to be.
+ */
+const LONG_LINE_BUFFER_SIZE = 4 * 1024 * 1024;
 
 /**
  * Reads a session file as its lines without decoding them: the lines `SessionLineSplitter` returns for the same
