@@ -22,6 +22,7 @@ import {
 	OAuthReauthorizationRequiredError,
 	OAuthTokenEndpointError,
 	oauthRefreshFailureCause,
+	REFUSED_GRANT_CODES,
 } from "../utils/oauth-refresh-error.ts";
 import { compareOAuthAccounts, refreshContinuity } from "./oauth-refresh-continuity.ts";
 import {
@@ -66,22 +67,21 @@ class InterruptedRefreshError extends OAuthReauthorizationRequiredError {
 	}
 }
 
+/** Proof that the grant is dead. A refusal without such a code, a firewall's 403 for example, is not. */
 function grantRefused(error: unknown): boolean {
-	if (error instanceof OAuthTokenEndpointError) {
-		if (error.credentialRefused) return true;
-		return (
-			[400, 401, 403, 404].includes(error.status) &&
-			[
-				"invalid_grant",
-				"refresh_token_expired",
-				"refresh_token_invalidated",
-				"refresh_token_reused",
-				"token_revoked",
-			].includes(error.oauthError ?? "")
-		);
-	}
+	if (error instanceof OAuthReauthorizationRequiredError) return true;
+	if (error instanceof OAuthTokenEndpointError) return REFUSED_GRANT_CODES.has(error.oauthError ?? "");
 	return error instanceof Error && /^invalid_grant(?:$|:)/.test(error.message);
 }
+
+/** `oauthRefreshFailureCause` of a request that never reached the token endpoint, so the grant is unused. */
+const NEVER_SENT: ReadonlySet<string | undefined> = new Set([
+	"connection_refused",
+	"enotfound",
+	"eai_again",
+	"failedtoopensocket",
+	"und_err_connect_timeout",
+]);
 
 /** The credential store failed to read or write around the exchange. */
 export class OAuthRefreshStoreError extends Error {
@@ -338,6 +338,8 @@ async function exchangeAndStore(
 		refreshed = await oauth.refresh(current, exchangeSignal);
 	} catch (error) {
 		if (interrupted && grantRefused(error)) {
+			// Without the lock another holder may be saving its reply right now.
+			signal.throwIfAborted();
 			const failure = new InterruptedRefreshError(providerId, account);
 			await forgetRefusedRefresh(credentials, providerId, slotName, current, view, failure, account);
 			const saved = await credentials.read(providerId).catch(() => undefined);
@@ -350,7 +352,10 @@ async function exchangeAndStore(
 		}
 		// Without an answer (abort, timeout, lost connection) the provider may have rotated the grant: keep the mark.
 		const answered = error instanceof OAuthTokenEndpointError || grantRefused(error);
-		const settled = !sent || (answered && (signal.aborted || !(error instanceof OAuthReauthorizationRequiredError)));
+		const settled =
+			!sent ||
+			NEVER_SENT.has(oauthRefreshFailureCause(error)) ||
+			(answered && (signal.aborted || !(error instanceof OAuthReauthorizationRequiredError)));
 		if (credentials.withRefreshLock && !interrupted && settled) {
 			try {
 				await credentials.modify(providerId, async (stored) =>

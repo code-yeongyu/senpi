@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { InMemoryCredentialStore } from "../src/auth/credential-store.ts";
+import { InMemoryCredentialStore, revokeStoredOAuth } from "../src/auth/credential-store.ts";
 import { chatgptSubscriptionOAuth } from "../src/auth/oauth/chatgpt-subscription.ts";
 import { cursorOAuth } from "../src/auth/oauth/cursor.ts";
 import { kimiCodingOAuth } from "../src/auth/oauth/kimi-coding.ts";
@@ -65,7 +65,7 @@ describe("interrupted OAuth renewal", () => {
 		["ChatGPT", chatgptSubscriptionOAuth, 400, { error: { code: "refresh_token_reused" } }],
 		["xAI", xaiOAuth, 400, { error: "invalid_grant" }],
 		["Cursor", cursorOAuth, 200, { shouldLogout: true }],
-		["Kimi", kimiCodingOAuth, 403, {}],
+		["Kimi", kimiCodingOAuth, 400, { error: "invalid_grant" }],
 	] as const)("%s refuses the lost grant; the other account still works", async (_name, oauth, status, body) => {
 		const { request, loseAnswer, read } = await fixture();
 		await loseAnswer();
@@ -98,6 +98,22 @@ describe("interrupted OAuth renewal", () => {
 			request(refuse(new OAuthReauthorizationRequiredError("invalid_refresh_token", 401))),
 		).rejects.toThrow(/first.*\/login fixture/);
 		expect(await request(xaiOAuth, "second")).toMatchObject({ auth: { apiKey: fresh.access } });
+	});
+
+	it.each([
+		["a 403 without a code", 403, {}],
+		["a 401 that names a client fault", 401, { error: "invalid_client" }],
+	])("keeps the sign-in when Kimi answers %s after an interrupted renewal", async (_name, status, body) => {
+		const { request, loseAnswer, read } = await fixture();
+		await loseAnswer();
+		vi.stubGlobal("fetch", async () => Response.json(body, { status }));
+		await expect(request(kimiCodingOAuth, "first")).rejects.not.toThrow(/\/login/);
+		expect(await read()).toMatchObject({ accounts: [{ name: "first", refresh: original.refresh }, {}] });
+		await request(
+			{ ...xaiOAuth, refresh: async () => ({ ...fresh, access: "renewed", refresh: "rotated" }) },
+			"first",
+		);
+		expect(await read()).not.toHaveProperty("pendingOAuthRefresh");
 	});
 
 	it("still names the reason after a background catalog refresh met the refusal", async () => {
@@ -144,6 +160,7 @@ describe("interrupted OAuth renewal", () => {
 	it.each([
 		["an answer", new OAuthTokenEndpointError("unavailable", 503), false],
 		["no answer", new DOMException("timeout", "TimeoutError"), true],
+		["no connection", Object.assign(new Error("fetch failed"), { cause: { code: "ENOTFOUND" } }), false],
 	])(
 		"a first renewal that ends with %s keeps the mark only when the grant may be used up",
 		async (_name, failure, kept) => {
@@ -187,6 +204,17 @@ describe("interrupted OAuth renewal", () => {
 			),
 		).rejects.toThrow(/changed during authentication. Retry/);
 		expect(await read()).toMatchObject({ accounts: [{ refresh: "signed-in-grant" }, { refresh: fresh.refresh }] });
+	});
+
+	it("drops only the signed-out account's mark", async () => {
+		const { backing, read } = await fixture();
+		await backing.modify("fixture", async (stored) =>
+			stored?.type === "oauth" ? { ...stored, pendingOAuthRefresh: { first: "one", second: "two" } } : undefined,
+		);
+		const oauth: OAuthAuth = { ...xaiOAuth, revoke: async () => ({ status: "revoked" }) };
+		await revokeStoredOAuth(backing, "fixture", oauth, { slotId: "second" });
+		expect(await read()).toMatchObject({ pendingOAuthRefresh: { first: "one" } });
+		expect(await read()).not.toHaveProperty("pendingOAuthRefresh.second");
 	});
 
 	it("drops only a removed or replaced account's mark", () => {

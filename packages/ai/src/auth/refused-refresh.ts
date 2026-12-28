@@ -8,7 +8,8 @@ import type { Credential, CredentialStore, OAuthCredential } from "./types.ts";
  * never sent again (senpi#5033). The write compares on the refused token: an account another writer rotated
  * or signed out meanwhile keeps what it holds now. Any other failure leaves storage untouched.
  * `interruptedAccount` keeps the mark of a cut-off renewal, bound to what is left of the account, so every later
- * attempt can say why the sign-in is gone and a new sign-in still finds the account.
+ * attempt can say why the sign-in is gone. The access token stays too: a provider that names an account by it finds the
+ * account again at the next sign-in.
  */
 export async function forgetRefusedRefresh(
 	credentials: CredentialStore,
