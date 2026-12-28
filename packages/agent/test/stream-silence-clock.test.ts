@@ -40,13 +40,16 @@ describe("silence of a provider stream when the wall clock is set", () => {
 		watch.dispose();
 	});
 
-	it.each([HOUR_MS, -HOUR_MS])("extends a wait by the time since the last keep-alive, the clock set by %i ms", (step) => {
-		const liveness = createTransportLiveness(10 * BOUND_MS);
-		liveness.noteActivity();
-		stepWallClock(step);
-		vi.advanceTimersByTime(100);
-		expect(liveness.onSilenceDeadline(BOUND_MS)).toEqual({ kind: "extend", delayMs: BOUND_MS - 100 });
-		vi.advanceTimersByTime(BOUND_MS);
-		expect(liveness.onSilenceDeadline(BOUND_MS)).toEqual({ kind: "expire" });
-	});
+	it.each([HOUR_MS, -HOUR_MS])(
+		"extends a wait by the time since the last keep-alive, the clock set by %i ms",
+		(step) => {
+			const liveness = createTransportLiveness(10 * BOUND_MS);
+			liveness.noteActivity();
+			stepWallClock(step);
+			vi.advanceTimersByTime(100);
+			expect(liveness.onSilenceDeadline(BOUND_MS)).toEqual({ kind: "extend", delayMs: BOUND_MS - 100 });
+			vi.advanceTimersByTime(BOUND_MS);
+			expect(liveness.onSilenceDeadline(BOUND_MS)).toEqual({ kind: "expire" });
+		},
+	);
 });
