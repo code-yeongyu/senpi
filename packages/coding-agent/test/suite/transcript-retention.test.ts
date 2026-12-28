@@ -9,15 +9,19 @@ import {
 import {
 	type Component,
 	Container,
+	getCapabilities,
+	isImageLine,
 	nextRenderRevision,
+	renderImage,
 	resetMainScreenHistoryLines,
 	ScrollView,
+	setCapabilities,
 	type Terminal,
 	Text,
 	TuiAltScreen,
 	TuiMainScreen,
 } from "@earendil-works/pi-tui";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ExplorationTranscriptContainer } from "../../src/modes/interactive/components/exploration-transcript-container.ts";
 import { ProgressiveTranscriptContainer } from "../../src/modes/interactive/components/progressive-transcript-container.ts";
 import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
@@ -633,6 +637,90 @@ describe("the fullscreen transcript keeps only the rows near its viewport", () =
 		} finally {
 			windowed.tui.stop();
 			reference.tui.stop();
+		}
+	});
+});
+
+describe("pictures in the fullscreen transcript", () => {
+	const PAYLOAD = "A".repeat(40_000);
+	const ROWS = 12;
+
+	/** A finished card showing one Kitty picture under a caption. */
+	class PictureMessage implements Component {
+		private revision = nextRenderRevision();
+		private readonly id: number;
+		constructor(id: number) {
+			this.id = id;
+		}
+		render(): string[] {
+			const options = { maxWidthCells: 20, imageId: this.id, moveCursor: false };
+			const picture = renderImage(PAYLOAD, { widthPx: 180, heightPx: 216 }, options);
+			expect.assert(picture?.rows === ROWS);
+			return [`picture ${this.id}`, picture.sequence, ...Array.from({ length: ROWS - 1 }, () => "")];
+		}
+		invalidate(): void {
+			this.revision = nextRenderRevision();
+		}
+		getRenderRevision(): number {
+			return this.revision;
+		}
+	}
+
+	function showPictures(withViewport: boolean) {
+		const transcript = new ProgressiveTranscriptContainer({
+			tailBudget: 1000,
+			warmChunkSize: 1000,
+			requestRender: () => {},
+			...(withViewport
+				? {
+						viewport: () => ({
+							scrollTop: view.scrollTop,
+							height: view.viewportHeight,
+							followingEnd: view.isFollowingEnd,
+						}),
+					}
+				: {}),
+		});
+		for (let id = 1; id <= 60; id++) transcript.addChild(new PictureMessage(id));
+		const view = new ScrollView(transcript, { follow: "end", primary: true });
+		const terminal = new RecordingTerminal();
+		terminal.rows = 20;
+		const tui = new TuiAltScreen(terminal, false);
+		tui.setLayoutRoot(view);
+		tui.start();
+		const content = vi.spyOn(view, "updateContent");
+		return { tui, view, transcript, paintedRows: (): readonly string[] => content.mock.lastCall?.[1] ?? [] };
+	}
+
+	it("paints every row as before while far pictures keep no payload", () => {
+		const previous = getCapabilities();
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false });
+		const windowed = showPictures(true);
+		const reference = showPictures(false);
+		try {
+			const compare = (step: string): void => {
+				windowed.tui.renderNow();
+				reference.tui.renderNow();
+				expect(windowed.tui.getScreenLines(), step).toStrictEqual(reference.tui.getScreenLines());
+			};
+			compare("end");
+			compare("end, released");
+			const rows = windowed.paintedRows();
+			expect(rows).toHaveLength(60 * (ROWS + 1));
+			expect(rows.filter(isImageLine).length).toBeLessThan(15);
+
+			for (let step = 0; step < 90; step++) {
+				windowed.view.scrollBy(step % 7 === 6 ? 45 : -17);
+				reference.view.scrollBy(step % 7 === 6 ? 45 : -17);
+				compare(`scroll ${step}`);
+			}
+
+			// Leaving fullscreen paints the whole kept window: every picture is rendered again, exactly as it was.
+			expect(windowed.transcript.render(WIDTH)).toStrictEqual(reference.transcript.render(WIDTH));
+		} finally {
+			windowed.tui.stop();
+			reference.tui.stop();
+			setCapabilities(previous);
 		}
 	});
 });

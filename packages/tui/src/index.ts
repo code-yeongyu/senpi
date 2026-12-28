@@ -211,6 +211,7 @@ export {
 	type ImageProtocol,
 	type ImageRenderOptions,
 	imageFallback,
+	isImageLine,
 	KITTY_PLACEHOLDER_MAX,
 	outerKittyGraphicsMode,
 	renderImage,
