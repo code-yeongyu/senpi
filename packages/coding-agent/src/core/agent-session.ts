@@ -2982,7 +2982,7 @@ export class AgentSession {
 		}
 		// A tool whose call or an earlier result is missing from the session file would run again after a resume. Only a
 		// run is resumed: a call an extension makes while the session is idle never reaches the file.
-		const unsaved = this._isAgentRunActive ? this._transcriptWriteFailures.current : undefined;
+		const unsaved = this._isAgentRunActive ? this._transcriptWriteFailures.stepNotSaved : undefined;
 		if (unsaved) {
 			const cause = unsaved.error instanceof Error ? unsaved.error.message : String(unsaved.error);
 			return {
@@ -3257,7 +3257,10 @@ export class AgentSession {
 			const extensionContinue = await this._dispatchTurnEndBoundary(turn.message, turn.toolResults);
 			const previousDecision = await previousFinishTurn?.(turn, signal);
 			// Every further tool call would be blocked (preflightToolCall), so another request cannot help.
-			if (turn.toolResults.length > 0 && this._transcriptWriteFailures.current) return { action: "end" };
+			if (this._transcriptWriteFailures.stepNotSaved) {
+				this._transcriptWriteFailures.endSteps();
+				return { action: "end" };
+			}
 			if (previousDecision?.action === "end") return previousDecision;
 			if (extensionContinue || previousDecision?.action === "continue") return { action: "continue" };
 			return undefined;

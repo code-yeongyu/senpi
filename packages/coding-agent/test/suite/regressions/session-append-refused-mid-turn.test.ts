@@ -265,6 +265,68 @@ describe("a turn whose session writes are refused", () => {
 		expect(ran).toEqual(["one", "after"]);
 	});
 
+	it("runs the tools of a message queued behind a refused text reply, once the file is back", async () => {
+		// Given a follow-up queued while a plain reply is refused
+		const ran: string[] = [];
+		let file = "";
+		const harness = await persistedHarness(undefined, [stepTool(ran)]);
+		harness.setResponses([
+			fauxAssistantMessage("warm"),
+			() => {
+				lockFile(file);
+				void harness.session.followUp("now do it");
+				return fauxAssistantMessage("refused text");
+			},
+			callStep("queued"),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("first");
+		file = sessionFileOf(harness);
+		harness.session.subscribe((event) => {
+			if (event.type === "transcript_write_failed" && event.role === "assistant") unlockFile(file);
+		});
+
+		// When the run goes on with the follow-up
+		await harness.session.prompt("second").catch(() => undefined);
+		await harness.session.waitForSettledSessionWork();
+
+		// Then its tool ran: no step was missing from the file
+		expect(ran).toEqual(["queued"]);
+	});
+
+	it("runs a tool that an extension starts when the refused run ends", async () => {
+		// Given an extension that starts a tool at the end of the run; it cannot wait for it there, the call waits its turn
+		const ran: string[] = [];
+		let file = "";
+		const started = Promise.withResolvers<unknown>();
+		const harness = await createHarness({
+			persistSession: true,
+			tools: [
+				stepTool(ran, (step) => {
+					if (step === "one") lockFile(file);
+				}),
+			],
+			extensionFactories: [
+				(pi) => {
+					pi.on("agent_end", () => {
+						if (ran.length === 1) started.resolve(pi.executeTool("step", { name: "at the end" }));
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("warm"), callStep("one"), callStep("two")]);
+		await harness.session.prompt("first");
+		file = sessionFileOf(harness);
+
+		// When the result of the run's only step is refused
+		await harness.session.prompt("second").catch(() => undefined);
+		await started.promise;
+
+		// Then the extension's tool ran and the model's next one did not
+		expect(ran).toEqual(["one", "at the end"]);
+	});
+
 	it("reports a continuation run's refused writes as a continuation error", async () => {
 		// Given a persisted session with automatic retries
 		const harness = await persistedHarness({ retry: { enabled: true, maxRetries: 1, baseDelayMs: 0 } });
