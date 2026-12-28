@@ -123,9 +123,16 @@ type ChildRange = readonly [first: number, last: number];
 /**
  * Display children a fullscreen frame keeps real; every other revisioned child is reserved. `history` is the main
  * screen's window, kept so leaving fullscreen paints it from cached lines. A picture's lines hold its whole payload once
- * more, and no fullscreen frame shows them out there, so a child with pictures stays real in `near` only.
+ * more, so a child with pictures stays real in `close` only: the rows on screen and one screen around them, which is as
+ * far as the view can move before the frame that renders them again.
  */
-type RetainedRanges = { readonly near: readonly ChildRange[]; readonly history: ChildRange };
+type RetainedRanges = {
+	readonly close: readonly ChildRange[];
+	readonly near: readonly ChildRange[];
+	readonly history: ChildRange;
+};
+
+type RetentionZone = "close" | "near" | "history" | "far";
 
 /**
  * The leading run of revisioned children painted last frame. While every one of them is the same
@@ -161,9 +168,15 @@ function inRange([first, last]: ChildRange, index: number): boolean {
 	return index >= first && index < last;
 }
 
-function retentionAt(retained: RetainedRanges | undefined, index: number): "near" | "history" | "far" {
-	if (retained === undefined || retained.near.some((range) => inRange(range, index))) return "near";
+function retentionAt(retained: RetainedRanges | undefined, index: number): RetentionZone {
+	if (retained === undefined || retained.close.some((range) => inRange(range, index))) return "close";
+	if (retained.near.some((range) => inRange(range, index))) return "near";
 	return inRange(retained.history, index) ? "history" : "far";
+}
+
+/** Whether a child in `zone` is rendered, not reserved. */
+function keptReal(zone: RetentionZone, hasPictures: boolean): boolean {
+	return hasPictures ? zone === "close" : zone !== "far";
 }
 
 /** The first index in `[from, to)` that one of the two retained sets keeps real and the other does not; `to` when none. */
@@ -179,7 +192,7 @@ function firstRetentionChange(
 	const boundaries = [from, to];
 	for (const retained of [left, right]) {
 		if (retained === undefined) continue;
-		for (const range of [...retained.near, retained.history]) {
+		for (const range of [...retained.close, ...retained.near, retained.history]) {
 			for (const index of range) if (index > from && index < to) boundaries.push(index);
 		}
 	}
@@ -189,14 +202,13 @@ function firstRetentionChange(
 		const before = retentionAt(left, start);
 		const after = retentionAt(right, start);
 		if (before === after) continue;
-		if (before === "far" || after === "far") {
-			// Between "far" and "history" a picture is reserved on both sides.
-			if (before === "near" || after === "near") return start;
-			for (let index = start; index < (boundaries[position + 1] ?? to); index++)
-				if (!hasPictures(index)) return index;
-			continue;
+		const textChanges = keptReal(before, false) !== keptReal(after, false);
+		const pictureChanges = keptReal(before, true) !== keptReal(after, true);
+		if (textChanges && pictureChanges) return start;
+		if (!textChanges && !pictureChanges) continue;
+		for (let index = start; index < (boundaries[position + 1] ?? to); index++) {
+			if (hasPictures(index) === pictureChanges) return index;
 		}
-		for (let index = start; index < (boundaries[position + 1] ?? to); index++) if (hasPictures(index)) return index;
 	}
 	return to;
 }
@@ -619,8 +631,7 @@ export class ProgressiveTranscriptContainer extends Container {
 	};
 
 	private isRetained(retained: RetainedRanges | undefined, index: number): boolean {
-		const where = retentionAt(retained, index);
-		return where === "near" || (where === "history" && !this.hasPictures(index));
+		return keptReal(retentionAt(retained, index), this.hasPictures(index));
 	}
 
 	/**
@@ -679,6 +690,7 @@ export class ProgressiveTranscriptContainer extends Container {
 		const top = view.followingEnd ? maxTop : Math.min(Math.max(0, view.scrollTop), maxTop);
 		const margin = RETENTION_SCREENS * view.height;
 		const rowRanges: [number, number][] = [[top - margin - frameRow, top + view.height + margin - frameRow]];
+		const closeRows: [number, number] = [top - view.height - frameRow, top + 2 * view.height - frameRow];
 		if (view.anchor) {
 			let index = this.children.indexOf(view.anchor.component, from);
 			for (let occurrence = 0; index >= 0 && occurrence < view.anchor.occurrence; occurrence++) {
@@ -704,8 +716,12 @@ export class ProgressiveTranscriptContainer extends Container {
 			childAt(Math.max(0, first)),
 			childAt(Math.max(0, last - 1)) + 1,
 		];
+		const real = (ranges: readonly [number, number][]): ChildRange[] =>
+			ranges.filter(([first, last]) => last > first).map(childrenOf);
 		return {
-			near: rowRanges.filter(([first, last]) => last > first).map(childrenOf),
+			// The anchor's rows and the rows the screen reads beyond the viewport are shown or read in this frame.
+			close: real([closeRows, ...rowRanges.slice(1)]),
+			near: real(rowRanges.slice(0, 1)),
 			history: rows > 0 ? childrenOf([rows - keptHistoryLineTarget(view.height), rows]) : [0, 0],
 		};
 	}
@@ -749,7 +765,11 @@ export class ProgressiveTranscriptContainer extends Container {
 		const retained = this.lastRetained;
 		if (retained === undefined) return;
 		const moveRange = ([first, last]: ChildRange): ChildRange => [move(first), move(last)];
-		this.lastRetained = { near: retained.near.map(moveRange), history: moveRange(retained.history) };
+		this.lastRetained = {
+			close: retained.close.map(moveRange),
+			near: retained.near.map(moveRange),
+			history: moveRange(retained.history),
+		};
 	}
 
 	/** The host spliced a rebuilt run in: keep warming the head if that waited for it, and paint it. */

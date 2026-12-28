@@ -707,7 +707,8 @@ describe("pictures in the fullscreen transcript", () => {
 			compare("end, released");
 			const rows = windowed.paintedRows();
 			expect(rows).toHaveLength(60 * (ROWS + 1));
-			expect(rows.filter(isImageLine).length).toBeLessThan(15);
+			// 60 pictures of 13 rows under a 20-row screen: the screen and one screen on each side hold five at most.
+			expect(rows.filter(isImageLine).length).toBeLessThanOrEqual(5);
 
 			for (let step = 0; step < 90; step++) {
 				windowed.view.scrollBy(step % 7 === 6 ? 45 : -17);
