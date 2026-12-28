@@ -29,6 +29,7 @@ import {
 	processMatchesPidFile,
 	readProcessStartTime,
 } from "../../utils/process-identity.ts";
+import { matchesExactStart } from "../../utils/process-start-identity.ts";
 import { generationPaths, type HostDaemonPaths } from "./host-daemon-paths.ts";
 import {
 	isGenerationId,
@@ -180,8 +181,11 @@ async function waitForExit(
 async function exitedNow(owner: {
 	readonly pid: number;
 	readonly processStartTime: string | undefined;
+	readonly exactStart?: string;
 }): Promise<boolean> {
 	if (!processIsLive(owner.pid)) return true;
+	const exact = matchesExactStart(owner);
+	if (exact !== undefined) return !exact;
 	if (owner.processStartTime === undefined) return false;
 	const identity = { pid: owner.pid, processStartTime: owner.processStartTime };
 	return processMatchesPidFile(identity, readProcessStartTime).then(

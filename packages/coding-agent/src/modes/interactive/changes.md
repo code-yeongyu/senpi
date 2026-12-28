@@ -1,3 +1,39 @@
+## 2026-12-28 - An attached terminal hides what is meant for the model only (sisyphuslabs/omo-desktop-app#8998)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/record-renderer.ts`: a custom message with `display: false` and a system message get no row. A shown custom message is drawn like in the ordinary terminal view, also from history, where it was left out.
+
+### Why
+
+- The wake of a finished background terminal stood in the chat with its `<system-reminder>` tags and output.
+
+### Why an extension could not handle it
+
+- The attached view draws the host's records itself.
+
+### Expected merge conflict zones
+
+- LOW: `prepend()`, `put()` and `component()`.
+
+## 2026-12-25 - Keys typed during a reload reach the composer (senpi#9882)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the "Reloading" box that stands in for the composer keeps the keys it gets, and `dismissReloadBox()` hands them to the composer that comes back.
+
+### Why
+
+- A config edit in another window reloads an idle session, and every key typed meanwhile was dropped.
+
+### Why an extension could not handle it
+
+- The reload replaces the composer in the host itself, and extensions are being reloaded at that moment.
+
+### Expected merge conflict zones
+
+- LOW: three lines in `handleReloadCommand()`.
+
 ## 2026-12-27 - A terminal's record carries its exact start (senpi#9845)
 
 ### What changed

@@ -12,6 +12,180 @@
 
 ### Removed
 
+## [2026.12.28] - 2026-12-28
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A turn blocked by a content filter no longer moves to a fallback model, and it leaves the conversation, also in sessions recorded earlier ([#9907](https://github.com/code-yeongyu/senpi/pull/9907))
+- `senpi host stop` also stops a host that another sandboxed launch of the same app started on macOS, and names the reason when it cannot ([#9908](https://github.com/code-yeongyu/senpi/pull/9908))
+- A question that must be answered stays so when the engine restarts while it is open: it is shown again with its remaining time, the run waits for it, and no answer counts as no ([#9910](https://github.com/code-yeongyu/senpi/pull/9910))
+
+### Removed
+
+## [2026.12.27-19] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `--listen` works before `--mode rpc`, `--hand` or `--headless` as well as after it ([#9697](https://github.com/code-yeongyu/senpi/issues/9697))
+- With the Cursor CLI provider, the notice that forced execution is off appears once per session instead of in every reply ([#9901](https://github.com/code-yeongyu/senpi/pull/9901))
+
+### Removed
+
+## [2026.12.27-18] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `senpi auth check --model` names the problem when the model does not exist, instead of answering `invalid` ([#9902](https://github.com/code-yeongyu/senpi/pull/9902))
+
+### Removed
+
+## [2026.12.27-17] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A host needs far less memory while a long reply streams, and sends clients the whole message only now and then once it is large ([#9883](https://github.com/code-yeongyu/senpi/pull/9883))
+- `/import` of a session whose folder no longer exists leaves no copy behind when it is declined, and stores the session once when it is continued in the current folder ([#9896](https://github.com/code-yeongyu/senpi/pull/9896))
+
+### Removed
+
+## [2026.12.27-16] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- The reply-language note no longer reads every user message and tool result again on each request. ([#9895](https://github.com/code-yeongyu/senpi/pull/9895))
+
+### Removed
+
+## [2026.12.27-15] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-14] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+- Extensions are told with `session_switch_failed` when an announced session switch is refused or fails and the session stays open ([#9890](https://github.com/code-yeongyu/senpi/pull/9890)) ([#9890](https://github.com/code-yeongyu/senpi/pull/9890))
+
+### Changed
+
+### Fixed
+
+- Requests in long sessions no longer slow down with every message: a token estimate is kept with its message instead of being checked against the full text. ([#9886](https://github.com/code-yeongyu/senpi/pull/9886))
+
+### Removed
+
+## [2026.12.27-13] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The compiled binary starts faster: the AWS SDK, the Cursor and Devin transports and the sign-in flows load with their first use ([#PR](https://github.com/code-yeongyu/senpi/pull/PR)) ([#9887](https://github.com/code-yeongyu/senpi/pull/9887))
+
+### Fixed
+
+- A terminal attached to a running host no longer shows messages that are meant for the model only, such as the wake of a finished background command, and shows visible extension messages in full ([#9889](https://github.com/code-yeongyu/senpi/pull/9889))
+
+### Removed
+
+## [2026.12.27-12] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Keys typed while a config reload runs are no longer lost; the composer gets them when the reload ends. ([#9882](https://github.com/code-yeongyu/senpi/pull/9882))
+
+### Removed
+
+## [2026.12.27-11] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-10] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Setting the system clock on Linux no longer lets a second process open a session that is still in use ([#9868](https://github.com/code-yeongyu/senpi/pull/9868))
+- Taking over a session signals only a process that provably holds it, and refuses otherwise ([#9868](https://github.com/code-yeongyu/senpi/pull/9868))
+
+### Removed
+
+## [2026.12.27-9] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- RPC replay lines for a late client are built when it reads them, so a streamed update no longer serializes the growing message twice ([#9866](https://github.com/code-yeongyu/senpi/pull/9866))
+- RPC record normalization skips the change bookkeeping the event writer ignores, so each streamed update walks the record once without per-key descriptor and prototype checks ([#9867](https://github.com/code-yeongyu/senpi/pull/9867))
+
+### Fixed
+
+### Removed
+
 ## [2026.12.27-8] - 2026-12-27
 
 ### Breaking Changes

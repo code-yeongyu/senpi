@@ -343,7 +343,10 @@ function kernelZombieState(pid: number): boolean | undefined {
 	if (process.platform === "linux") {
 		try {
 			const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-			return stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
+			const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+			// A killed process whose main thread has ended reads Z at once. Its other threads (field 20 counts them all)
+			// can hold its sockets some milliseconds longer, so it has ended only with the last of them.
+			return fields[0] === "Z" && Number(fields[17]) <= 1;
 		} catch {
 			return undefined;
 		}

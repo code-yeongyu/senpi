@@ -1,3 +1,40 @@
+## 2026-12-28 - A content filter stop is marked as a refusal on every route (senpi#9570)
+
+### What changed
+
+- `packages/ai/src/api/openai-completions.ts`, `openai-responses-shared.ts`, `google-generative-ai.ts`, `google-vertex.ts`, `bedrock-converse-stream.ts`: a stop reason that names the provider's policy sets `stopDetails: { type: "refusal" }`.
+- `packages/ai/src/utils/stop-details.ts`: `policyStopDetails()` holds those stop reasons. `isClassifierRefusal()` also reads them from a recorded message, so older sessions recover.
+
+### Why
+
+- Only the Anthropic routes marked a refusal. On the others the turn moved to a fallback model and the refused input stayed in the conversation.
+
+### Why an extension could not handle it
+
+- The stop reason is mapped inside the provider adapters.
+
+### Expected merge conflict zones
+
+- LOW: the lines that set `rawStopReason` in each adapter.
+
+## 2026-12-25 - Bundled providers are registered as loaders (senpi#9887)
+
+### What changed
+
+- `packages/ai/src/api/bedrock-converse-stream.lazy.ts`, `packages/ai/src/api/cursor-agent.lazy.ts`, `packages/ai/src/api/devin-agent.lazy.ts`: `setBedrockProviderModule()`, `setCursorAgentProviderModule()` and `setDevinAgentProviderModule()` also take a function that loads the module, run by the first use. Passing the module itself works as before.
+
+### Why
+
+- Registering a loaded module made every start of the compiled binary evaluate the AWS SDK and the Cursor and Devin transports.
+
+### Why an extension could not handle it
+
+- The provider modules load below the extension API.
+
+### Expected merge conflict zones
+
+- MEDIUM: `setBedrockProviderModule()`; upstream takes only the module.
+
 ## 2026-12-25 - `pi-messages` leaves out a user message's `repeatableText` (senpi#9713)
 
 ### What changed

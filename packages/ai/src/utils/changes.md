@@ -1,3 +1,21 @@
+## 2026-12-27 - The error of an ended empty reply is retryable (oh-my-openagent#18035)
+
+### What changed
+
+- `packages/ai/src/utils/retry.ts`, `packages/ai/src/utils/empty-response-errors.ts`: `MAX_EMPTY_THINKING_BLOCKS` and `EMPTY_THINKING_RUN_ERROR`; the classifier retries it.
+
+### Why
+
+- A second attempt usually answers.
+
+### Why an extension could not handle it
+
+- The classifier is shared by every retry path.
+
+### Expected merge conflict zones
+
+- LOW: the list of retryable texts.
+
 ## 2026-12-27 - A refused forced tool choice is recognised with an article (senpi#9834)
 
 ### What changed

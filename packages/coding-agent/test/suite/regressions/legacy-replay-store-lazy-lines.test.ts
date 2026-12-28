@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { MEDIA_PLACEHOLDERS_CAPABILITY } from "../../../src/modes/rpc/custom-capability.ts";
+import { withoutRepeatedMessage } from "../../../src/modes/rpc/session-event-writer-compaction.ts";
 import { serializeJsonLine } from "../../../src/modes/rpc/jsonl.ts";
 import { SessionEventFanout } from "../../../src/modes/rpc/session-event-fanout.ts";
 import { SessionEventWriter } from "../../../src/modes/rpc/session-event-writer.ts";
@@ -113,7 +114,7 @@ it("a streaming answer with no client attached keeps the cumulative line unbuilt
 	expect(deltas).toHaveLength(40);
 	expect(JSON.stringify(deltas.at(-1)?.message)).toBe(JSON.stringify(updateAt(40).message));
 	expect(newest?.kind === "record" ? newest.text : undefined).toBe(
-		serializeJsonLine({ ...updateAt(40), sessionId: "s" }),
+		serializeJsonLine({ ...withoutRepeatedMessage(updateAt(40)), sessionId: "s" }),
 	);
 	writer.unregisterConnection("late");
 });
@@ -131,7 +132,7 @@ it("a line built on a late read keeps the record the producer emitted, not a lat
 		message: partial,
 		assistantMessageEvent: { type: "text_start", contentIndex: 0, partial },
 	};
-	const expected = serializeJsonLine({ ...event, sessionId: "s" });
+	const expected = serializeJsonLine({ ...withoutRepeatedMessage(event), sessionId: "s" });
 	writer.enqueue("s", event);
 	// The producer mutates its own partial object after emitting the record.
 	for (const block of partial.content) block.text = "MUTATED";
@@ -228,7 +229,7 @@ it("a late peer receives the same bytes with and without media placeholders", as
 			assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "a", partial: null },
 			sessionId: "s",
 		}),
-		serializeJsonLine({ ...deltaAB, sessionId: "s" }),
+		serializeJsonLine({ ...withoutRepeatedMessage(deltaAB), sessionId: "s" }),
 		serializeJsonLine({ ...toolEnd, sessionId: "s" }),
 		serializeJsonLine({ ...question, sessionId: "s", remainingMs: 5_000 }),
 	];
