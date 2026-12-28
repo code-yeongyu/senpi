@@ -13,7 +13,7 @@ import { open } from "node:fs/promises";
 import type { SessionEntryPager } from "./session-entry-file.ts";
 import { entrySkeleton, historyStub } from "./session-entry-skeleton.ts";
 import { LoadFolds } from "./session-history-reduce.ts";
-import type { SessionLineReadOptions } from "./session-line-payloads.ts";
+import type { LinePayloads, SessionLineReadOptions } from "./session-line-payloads.ts";
 import type { FileEntry } from "./session-manager.ts";
 import { type PagedLine, SessionPageReader } from "./session-page-reader.ts";
 import { SessionTranscriptUnreadableError } from "./session-read-errors.ts";
@@ -71,13 +71,19 @@ export class SessionFilePages implements SessionEntryPager {
 		return this.pagingOn;
 	}
 
-	page(entry: FileEntry, offset: number, length: number, line: string): FileEntry {
-		if (entry.type === "session") {
-			this.pagingOn = (entry.version ?? 1) >= this.currentVersion;
+	page(entry: FileEntry, offset: number, length: number, line: string, payloads?: LinePayloads): FileEntry {
+		const whole =
+			entry.type === "session" ||
+			!this.pagingOn ||
+			typeof entry !== "object" ||
+			entry === null ||
+			typeof entry.id !== "string" ||
+			this.keep?.has(entry.id) === true;
+		if (entry.type === "session") this.pagingOn = (entry.version ?? 1) >= this.currentVersion;
+		if (whole) {
+			payloads?.restore(entry);
 			return entry;
 		}
-		if (!this.pagingOn || typeof entry !== "object" || entry === null || typeof entry.id !== "string") return entry;
-		if (this.keep?.has(entry.id)) return entry;
 		const index = this.record(offset, length);
 		const parentId = this.previousId;
 		this.previousId = entry.id;
@@ -85,6 +91,10 @@ export class SessionFilePages implements SessionEntryPager {
 			this.form === "stub"
 				? historyStub(entry, this.token, index, parentId)
 				: entrySkeleton(entry, this.token, index, parentId);
+		// What the reference keeps of the entry has its payloads from here on. The entry itself is only passed to the
+		// folds and dropped: it gets payloads that are read from the line's bytes if a fold reads them.
+		payloads?.restore(reference);
+		payloads?.defer(entry);
 		this.folds?.add(entry, reference, line);
 		return reference;
 	}

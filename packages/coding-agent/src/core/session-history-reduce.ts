@@ -70,7 +70,10 @@ const loadFoldFactories: (() => LoadFold)[] = [];
 const registeredFolds: HistoryReducer<unknown>[] = [];
 
 export interface LoadReducer<S> extends HistoryReducer<S> {
-	/** A necessary condition on the original JSON line, if available. Never retain the line. */
+	/**
+	 * A necessary condition on the JSON text of the line, if available. A long base64 `data` payload is not part of that
+	 * text. Never retain the line.
+	 */
 	readonly mayMatchLine?: (line: string) => boolean;
 }
 
