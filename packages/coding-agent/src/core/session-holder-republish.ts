@@ -29,6 +29,7 @@ let pendingPutBack: ReturnType<typeof setTimeout> | undefined;
 const POLL_MS = 30_000;
 let poll: ReturnType<typeof setInterval> | undefined;
 let watchFailureReported = false;
+const WATCHES_USED_UP: ReadonlySet<string> = new Set(["EMFILE", "ENFILE", "ENOSPC"]);
 
 const holdersRootOf = (holderDir: string): string => dirname(holderDir);
 const sessionDirOf = (holderDir: string): string => dirname(dirname(holderDir));
@@ -99,12 +100,14 @@ export async function republishLostHolderRecords(): Promise<number> {
 	for (const [record, held] of [...heldRecords]) {
 		// One record that cannot be read or written back (a full disk, a file where its directory was) must neither stop
 		// the others from being restored nor escape into the holding process.
-		const outcome = await repairOne(record, held).catch((cause: unknown) => {
-			process.stderr.write(`senpi session holder record ${record} could not be put back: ${String(cause)}\n`);
-			return false;
-		});
-		if (outcome) restored += 1;
-		if (heldRecords.get(record) === held) watchRecord(held.holderDir, record);
+		const repair = () =>
+			repairOne(record, held).catch((cause: unknown) => {
+				process.stderr.write(`senpi session holder record ${record} could not be put back: ${String(cause)}\n`);
+				return false;
+			});
+		if (await repair()) restored += 1;
+		// A new watch cannot report what went before it was taken, so the record is read once more.
+		if (heldRecords.get(record) === held && watchRecord(held.holderDir, record) && (await repair())) restored += 1;
 	}
 	stopPollingIfCovered();
 	return restored;
@@ -166,12 +169,15 @@ function stopPollingIfCovered(): void {
 	poll = undefined;
 }
 
-/** Watches `path` for `record`; a watch whose directory was removed is dropped and taken again at the next put-back. */
-function watchPath(path: string, record: string, filter?: (name: string | null) => boolean): void {
+/**
+ * Watches `path` for `record`; true when that took a new watch. A watch whose directory was removed is dropped and taken
+ * again at the next put-back.
+ */
+function watchPath(path: string, record: string, filter?: (name: string | null) => boolean): boolean {
 	const known = watches.get(path);
 	if (known !== undefined) {
 		known.records.add(record);
-		return;
+		return false;
 	}
 	let watcher: FSWatcher;
 	try {
@@ -188,21 +194,25 @@ function watchPath(path: string, record: string, filter?: (name: string | null) 
 		});
 	} catch (cause) {
 		watchUnavailable(cause);
-		return;
+		return false;
 	}
-	watcher.on("error", () => {
+	watcher.on("error", (cause) => {
 		if (watches.get(path)?.watcher !== watcher) return;
 		closeWatcher(watcher);
 		watches.delete(path);
-		schedulePutBack();
+		// Node on macOS reports used-up watches here, after `watch` returned: wait for the poll, not the short put-back.
+		if (WATCHES_USED_UP.has(errorCode(cause) ?? "")) watchUnavailable(cause);
+		else schedulePutBack();
 	});
 	watches.set(path, { watcher, records: new Set([record]) });
+	return true;
 }
 
-function watchRecord(holderDir: string, record: string): void {
-	watchPath(holderDir, record);
+function watchRecord(holderDir: string, record: string): boolean {
+	const own = watchPath(holderDir, record);
 	// A removal of the whole `session-holders` tree takes the holder directory's own watch with it.
-	watchPath(sessionDirOf(holderDir), record, (name) => name === null || name === "session-holders");
+	const parent = watchPath(sessionDirOf(holderDir), record, (name) => name === null || name === "session-holders");
+	return own || parent;
 }
 
 /** Keeps `record` published while this process holds `sessionFile`, with `identity` as its content. */

@@ -1,4 +1,14 @@
-import fs, { existsSync, readdirSync, readFileSync, rmSync, unlinkSync, watch, writeFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import fs, {
+	type FSWatcher,
+	existsSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	unlinkSync,
+	watch,
+	writeFileSync,
+} from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,19 +39,28 @@ function heldSession() {
 describe("issue 16533: a live holder re-publishes a record another process removed", () => {
 	it.runIf(process.platform === "linux")("reconnects the watch after each holder directory removal", async () => {
 		const { cwd, sessionFile } = heldSession();
+		const watching = vi.spyOn(fs, "watch");
+		syncBuiltinESMExports();
 		const hold = await holdSessionFile(sessionFile, SESSION_ID, { cwd, expectExisting: true });
 		try {
 			const root = join(dirname(sessionFile), "session-holders");
 			const [id = ""] = readdirSync(root);
 			const record = join(root, id, `${process.pid}.json`);
 			const content = readFileSync(record, "utf8");
+			const watchesTaken = () => watching.mock.calls.filter(([path]) => path === dirname(record)).length;
+			expect(watchesTaken()).toBe(1);
 			for (let removal = 1; removal <= 3; removal++) {
 				rmSync(dirname(record), { recursive: true });
-				await expect.poll(() => existsSync(record), { timeout: 3_000, message: `removal ${removal}` }).toBe(true);
+				// The next removal counts only once the new directory is watched.
+				await expect
+					.poll(watchesTaken, { timeout: 3_000, message: `watch after removal ${removal}` })
+					.toBe(removal + 1);
 				expect(readFileSync(record, "utf8")).toBe(content);
 			}
 		} finally {
 			hold.release();
+			vi.restoreAllMocks();
+			syncBuiltinESMExports();
 		}
 	});
 
@@ -75,6 +94,42 @@ describe("issue 16533: a live holder re-publishes a record another process remov
 				syncBuiltinESMExports();
 				await vi.advanceTimersByTimeAsync(30_000);
 				await expect.poll(() => vi.getTimerCount()).toBe(0);
+			} finally {
+				hold.release();
+			}
+		} finally {
+			vi.restoreAllMocks();
+			syncBuiltinESMExports();
+			vi.useRealTimers();
+		}
+	});
+
+	it("waits for the timer when used-up watches are reported after watch() returned", async () => {
+		const { cwd, sessionFile } = heldSession();
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
+		vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		const taken: FSWatcher[] = [];
+		const watching = vi.spyOn(fs, "watch").mockImplementation(() => {
+			const watcher = Object.assign(new EventEmitter(), { close() {}, ref: () => watcher, unref: () => watcher });
+			taken.push(watcher);
+			return watcher;
+		});
+		syncBuiltinESMExports();
+		try {
+			const hold = await holdSessionFile(sessionFile, SESSION_ID, { cwd, expectExisting: true });
+			try {
+				const before = vi.getTimerCount();
+				for (const watcher of taken) {
+					watcher.emit("error", Object.assign(new Error("too many open files"), { code: "EMFILE" }));
+				}
+				expect(vi.getTimerCount()).toBe(before + 1);
+				const first = watching.mock.calls.length;
+				// Past the short put-back delay the only timer left is still the slow one.
+				await vi.advanceTimersByTimeAsync(1_000);
+				expect(vi.getTimerCount()).toBe(before + 1);
+				expect(watching).toHaveBeenCalledTimes(first);
+				await vi.advanceTimersByTimeAsync(29_000);
+				await expect.poll(() => watching.mock.calls.length).toBe(first * 2);
 			} finally {
 				hold.release();
 			}

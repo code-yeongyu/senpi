@@ -7733,6 +7733,10 @@
       "class": "per-copy-safe",
       "reason": "reducers this copy's modules register at load (foldAtLoad), caught up only by this copy's sessions before a trim; peekHistory is core-only, so another copy never reads them"
     },
+    "packages/coding-agent/src/core/session-holder-republish.ts#WATCHES_USED_UP": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
     "packages/coding-agent/src/core/session-holder-republish.ts#heldRecords": {
       "class": "per-copy-safe",
       "reason": "the session holder records this copy's live holds published, for the put-back to restore; the lease files themselves coordinate processes"
