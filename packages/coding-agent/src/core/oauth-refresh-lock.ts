@@ -5,13 +5,15 @@ import { processIsLive } from "../utils/process-identity.ts";
 import { exactStartOf } from "../utils/process-start-identity.ts";
 import { readKernelProcessIdentity } from "./kernel-process-identity.ts";
 import { lockOwnerRecord } from "./lock-owner.ts";
-import { FILE_STORAGE_LOCK_OPTIONS } from "./lockfile-policy.ts";
 
 let ownIdentity: ReturnType<typeof readOwnIdentity> | undefined;
 
 /** Read once: a waiter asks on every try, and on macOS the boot id takes a process to read. */
 function localIdentity(): ReturnType<typeof readOwnIdentity> {
-	ownIdentity ??= readOwnIdentity().catch(() => undefined);
+	ownIdentity ??= readOwnIdentity().catch(() => {
+		ownIdentity = undefined;
+		return undefined;
+	});
 	return ownIdentity;
 }
 
@@ -27,10 +29,9 @@ async function readOwnIdentity() {
 	return { exactStart, pidNamespace: "darwin", boot: stdout.trim() };
 }
 
-async function directory(path: string) {
+async function directoryId(path: string): Promise<string | undefined> {
 	const stat = await lstat(path, { bigint: true });
-	if (!stat.isDirectory()) return undefined;
-	return { id: `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`, modified: Number(stat.mtimeMs) };
+	return stat.isDirectory() ? `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` : undefined;
 }
 
 /** Keep the directory empty: older versions remove it with rmdir and compare the entire sibling token. */
@@ -38,10 +39,11 @@ export async function refreshOwnerRecord(dir: string): Promise<string> {
 	const record = lockOwnerRecord();
 	const identity = await localIdentity();
 	if (!identity?.boot) return record;
-	return JSON.stringify({ ...JSON.parse(record), ...identity, directory: (await directory(dir))?.id });
+	return JSON.stringify({ ...JSON.parse(record), ...identity, directory: await directoryId(dir) });
 }
 
-async function ownerState(raw: string, id: string): Promise<"live" | "dead" | "unknown"> {
+/** Whether the recorded owner is proven gone. Whatever cannot be read or compared is not. */
+async function ownerDied(raw: string, id: string): Promise<boolean> {
 	const owner: unknown = JSON.parse(raw);
 	if (
 		!owner ||
@@ -53,56 +55,48 @@ async function ownerState(raw: string, id: string): Promise<"live" | "dead" | "u
 		!("pidNamespace" in owner) ||
 		!("boot" in owner)
 	)
-		return "unknown";
+		return false;
 	const { pid, exactStart } = owner;
-	if (
-		typeof pid !== "number" ||
-		!Number.isInteger(pid) ||
-		pid < 1 ||
-		pid > 0x7fffffff ||
-		typeof exactStart !== "string"
-	)
-		return "unknown";
+	if (typeof pid !== "number" || !Number.isInteger(pid) || pid < 1 || pid > 0x7fffffff) return false;
+	if (typeof exactStart !== "string") return false;
 	const local = await localIdentity();
-	if (!local?.boot || owner.boot !== local.boot || owner.pidNamespace !== local.pidNamespace) return "unknown";
+	if (!local?.boot || owner.boot !== local.boot || owner.pidNamespace !== local.pidNamespace) return false;
 	const valid =
 		process.platform === "linux"
 			? exactStart.startsWith(`linux:${local.boot}:`) && /^linux:[^:]+:\d+$/.test(exactStart)
 			: /^darwin:\d+\.\d{6}$/.test(exactStart);
-	if (!valid) return "unknown";
-	if (!processIsLive(pid) || (await readKernelProcessIdentity(pid))?.zombie) return "dead";
+	if (!valid) return false;
+	if (!processIsLive(pid) || (await readKernelProcessIdentity(pid))?.zombie) return true;
 	const observed = await exactStartOf(pid);
-	if (observed === undefined) return "unknown";
-	return observed === exactStart ? "live" : "dead";
+	return observed !== undefined && observed !== exactStart;
 }
 
-async function abandoned(dir: string) {
-	const entry = await directory(dir);
-	if (!entry) return undefined;
-	const raw = await readFile(`${dir}.owner`, "utf8").catch(() => "");
-	const state = await ownerState(raw, entry.id).catch(() => "unknown");
-	if (state === "live" || (state === "unknown" && Date.now() - entry.modified <= FILE_STORAGE_LOCK_OPTIONS.stale))
+async function deadOwner(dir: string): Promise<{ id: string; raw: string } | undefined> {
+	try {
+		const id = await directoryId(dir);
+		const raw = await readFile(`${dir}.owner`, "utf8");
+		return id !== undefined && (await ownerDied(raw, id)) ? { id, raw } : undefined;
+	} catch {
 		return undefined;
-	return { ...entry, raw };
+	}
 }
 
-/** Only competing reapers need the short store lock. Recheck the same directory under it. */
+const ignoreMissing = (error: NodeJS.ErrnoException): void => {
+	if (error.code !== "ENOENT") throw error;
+};
+
+/**
+ * Frees the lock of a proven dead owner before its 30 seconds are over. Every other lock keeps the age rule of the lock
+ * library. Only competing reapers need the short store lock: the same directory and owner are checked again under it.
+ */
 export async function refreshLockRecheck(dir: string) {
-	const previous = await abandoned(dir).catch(() => undefined);
+	const previous = await deadOwner(dir);
 	if (!previous) return undefined;
 	return async (assertHeld: () => void) => {
-		const current = await abandoned(dir).catch(() => undefined);
-		if (
-			!current ||
-			current.id !== previous.id ||
-			current.raw !== previous.raw ||
-			current.modified !== previous.modified
-		)
-			return;
+		const current = await deadOwner(dir);
+		if (current?.id !== previous.id || current.raw !== previous.raw) return;
 		assertHeld();
-		await unlink(`${dir}.owner`).catch((error: NodeJS.ErrnoException) => {
-			if (error.code !== "ENOENT") throw error;
-		});
-		await rmdir(dir);
+		await unlink(`${dir}.owner`).catch(ignoreMissing);
+		await rmdir(dir).catch(ignoreMissing);
 	};
 }

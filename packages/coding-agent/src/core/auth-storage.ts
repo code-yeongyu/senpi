@@ -425,8 +425,7 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 				const lockPath = recheck ? resolve(this.authPath) : path;
 				const { release, assertHeld } = await lockWithLossHandling(lockPath, {
 					...FILE_STORAGE_LOCK_OPTIONS,
-					// A live refresh owner outranks age. Keep the same heartbeat for older readers.
-					...(refresh && !recheck && { stale: Infinity, ownerRecord: refreshOwnerRecord }),
+					...(refresh && !recheck && { ownerRecord: refreshOwnerRecord }),
 					retries: 0,
 					onLost: onCompromised,
 				});

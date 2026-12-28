@@ -127,32 +127,41 @@ describe.skipIf(process.platform !== "linux")("shared OAuth refresh after a cras
 		}
 	});
 
-	it("does not take a slow live holder even when its heartbeat is old", async () => {
+	it("leaves a live holder alone until the age rule frees its lock", async () => {
 		const { lock, enter } = await holder();
-		utimesSync(lock, new Date(0), new Date(0));
 		await expect(enter(350)).rejects.toMatchObject({ name: "TimeoutError" });
+		// A live pid does not prove that anything in it still holds the lock: a session worker may have been terminated.
+		utimesSync(lock, new Date(0), new Date(0));
+		await expect(enter(2_000)).resolves.toBe("entered");
 	});
 
-	it.each(["legacy", "foreign", "reused", "unreadable"])("checks %s ownership before early removal", async (kind) => {
-		const { stop, owner, enter } = await holder();
-		expect(statSync(owner).mode & 0o777).toBe(0o600);
-		await stop();
-		const saved = JSON.parse(readFileSync(owner, "utf8"));
-		if (kind === "legacy") {
-			const { token, pid, processStartedAtMs } = saved;
-			writeFileSync(owner, JSON.stringify({ token, pid, processStartedAtMs }));
-		} else if (kind === "foreign") {
-			writeFileSync(owner, JSON.stringify({ ...saved, pidNamespace: "pid:[0]" }));
-		} else if (kind === "unreadable") {
-			writeFileSync(owner, "{");
-		} else {
-			writeFileSync(
-				owner,
-				JSON.stringify({ ...saved, pid: process.pid, exactStart: saved.exactStart?.replace(/:\d+$/, ":0") }),
-			);
+	it.each(["legacy", "foreign", "reused", "unreadable", "missing"])(
+		"checks %s ownership before early removal",
+		async (kind) => {
+			const { stop, owner, lock, enter } = await holder();
+			expect(statSync(owner).mode & 0o777).toBe(0o600);
+			await stop();
+			const saved = JSON.parse(readFileSync(owner, "utf8"));
+			if (kind === "legacy") {
+				const { token, pid, processStartedAtMs } = saved;
+				writeFileSync(owner, JSON.stringify({ token, pid, processStartedAtMs }));
+			} else if (kind === "foreign") {
+				writeFileSync(owner, JSON.stringify({ ...saved, pidNamespace: "pid:[0]" }));
+			} else if (kind === "missing") {
+				rmSync(owner);
+			} else if (kind === "unreadable") {
+				writeFileSync(owner, "{");
+			} else {
+				writeFileSync(
+					owner,
+					JSON.stringify({ ...saved, pid: process.pid, exactStart: saved.exactStart?.replace(/:\d+$/, ":0") }),
+				);
+				await expect(enter(2_000)).resolves.toBe("entered");
+				return;
+			}
+			await expect(enter(350)).rejects.toMatchObject({ name: "TimeoutError" });
+			utimesSync(lock, new Date(0), new Date(0));
 			await expect(enter(2_000)).resolves.toBe("entered");
-			return;
-		}
-		await expect(enter(350)).rejects.toMatchObject({ name: "TimeoutError" });
-	});
+		},
+	);
 });
