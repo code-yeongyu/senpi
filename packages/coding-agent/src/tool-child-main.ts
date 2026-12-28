@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // The interpreted tool child's entry: only the role bootstrap, so the child never loads (or parses) the CLI graph.
+import "./valid-cwd.ts";
 import "./windows-power-throttling-startup.ts";
 import "./internal-role.ts";
 
