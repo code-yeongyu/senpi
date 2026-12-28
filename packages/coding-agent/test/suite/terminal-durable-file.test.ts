@@ -39,8 +39,7 @@ function sampleDigest(content: string): string {
 }
 
 /**
- * One restart lane: an absolute tmp session dir (never the checkout), a manifest writer with the
- * debounce disabled so a checkpoint is observable without fake timers, and one registry
+ * One restart lane: an absolute tmp session dir (never the checkout), a manifest writer and one registry
  * generation at a time — teardown of generation 1 is the "process died" boundary.
  */
 class Lane {
@@ -58,7 +57,6 @@ class Lane {
 		this.sessionId = `durable-file-${process.pid}-${seq}`;
 		this.writer = new TerminalManifestWriter({
 			session: { getSessionDir: () => sessionDir, getSessionId: () => this.sessionId },
-			debounceMs: 1,
 		});
 		bindTerminalManifestWriter(this.sessionId, this.writer);
 	}
@@ -137,7 +135,7 @@ describe("checkpointed-file durability class", () => {
 		await rm(sessionDir, { recursive: true, force: true });
 	});
 
-	/** Create one persistent file watch through the tool and settle its debounced checkpoint. */
+	/** A crash can follow the tool reply without a flush. */
 	async function createPersistentWatch(path: string, event: "create" | "modify" = "modify") {
 		const created = await lane.tool().monitor.execute("durable-create", {
 			description: "durable artifact",
@@ -146,15 +144,16 @@ describe("checkpointed-file durability class", () => {
 			persistent: true,
 		} as MonitorInput);
 		expect(created.isError, firstText(created)).toBeFalsy();
-		await lane.writer.flush();
 		return created;
 	}
 
 	it("persists class, durable expiry and the record's checkpoint (digest included) on create", async () => {
 		const path = join(root, "artifact.bin");
 		await writeFile(path, "one");
+		const writes = vi.spyOn(lane.writer.store, "write");
 		const before = Date.now();
 		const created = await createPersistentWatch(path);
+		expect(writes).toHaveBeenCalledTimes(1);
 		const entry = (await lane.writer.store.read())?.monitors[0];
 		const live = await stat(path);
 
@@ -268,6 +267,33 @@ describe("checkpointed-file durability class", () => {
 			attachedElsewhere: 0,
 			storeError: false,
 		});
+		expect(lane.lines()).toEqual([`changed while detached: created ${path}`]);
+		expect((await lane.writer.store.read())?.monitors[0]?.lastCheckpoint?.present).toBe(false);
+		await lane.writer.recordShutdown();
+		expect((await lane.writer.store.read())?.monitors[0]).toMatchObject({
+			suspended: true,
+			lastCheckpoint: { present: true, digest: sampleDigest("landed") },
+		});
+	});
+
+	it("reports a file already present when restoring a legacy create watch without a checkpoint", async () => {
+		const path = join(root, "legacy.txt");
+		await lane.writer.recordRegister({
+			monitorId: "mon_legacy",
+			spec: {
+				kind: "file",
+				description: "legacy artifact",
+				path,
+				event: "create",
+				timeoutMs: 300_000,
+				cwd: root,
+				persistent: true,
+			},
+		});
+		lane.restart();
+		await writeFile(path, "landed");
+
+		expect(await lane.restore()).toMatchObject({ restored: 1, lost: 0 });
 		expect(lane.lines()).toEqual([`changed while detached: created ${path}`]);
 	});
 

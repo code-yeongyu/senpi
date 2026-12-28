@@ -1,4 +1,3 @@
-import type { MonitorRegistry } from "../monitor-registry.ts";
 import type { MonitorRegistration, TerminalManifestWriter } from "../terminal-manifest.ts";
 import type { TerminalManifestRpcCheckpoint } from "../terminal-manifest-model.ts";
 import { errorResult, type TerminalToolContext, type TerminalToolResult } from "./context.ts";
@@ -54,18 +53,6 @@ export async function handMonitorSpec(
 	queue.push(registration);
 	if (queue.length > MAX_PENDING_MONITOR_SPECS) queue.shift();
 	pendingSpecs.set(sessionKey, queue);
-}
-
-/** Persist a durable file watch's baseline checkpoint through the writer's debounced path. */
-export function handFileCheckpoint(
-	sessionKey: string | undefined,
-	monitorId: string,
-	registry: MonitorRegistry,
-	runtimeId: string,
-): void {
-	const writer = sessionKey === undefined ? undefined : manifestWriters.get(sessionKey);
-	const checkpoint = registry.fileCheckpoint(runtimeId);
-	if (writer && checkpoint) writer.scheduleCheckpoint(monitorId, checkpoint);
 }
 
 /** Persist an rpc watch's view (host generations, session statuses) through the session's writer. */

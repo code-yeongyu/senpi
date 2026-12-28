@@ -307,7 +307,7 @@ export class TerminalManifestWriter {
 			expiresAt: persistent ? createdAt + DURABLE_MONITOR_EXPIRY_MS : null,
 			persistent,
 			suspended: false,
-			lastCheckpoint: null,
+			lastCheckpoint: spec.kind === "file" ? (spec.initialCheckpoint ?? null) : null,
 			deliveryPaused: false,
 			fireWindow: { startMs: createdAt, count: 0 },
 			...(runtime === undefined ? {} : { runtime }),
