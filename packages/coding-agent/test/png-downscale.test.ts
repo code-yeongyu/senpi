@@ -87,6 +87,13 @@ function decode(png: Uint8Array): {
 	};
 }
 
+/** `png` with another width in its header. */
+function widened(png: Buffer, width: number): Buffer {
+	const damaged = Buffer.from(png);
+	damaged.writeUInt32BE(width, 16);
+	return damaged;
+}
+
 const gradient = (x: number, y: number): Pixel => [(x * 7) % 256, (y * 5) % 256, (x + y) % 256, 255];
 
 describe("scaling a PNG down row by row", () => {
@@ -176,6 +183,8 @@ describe("scaling a PNG down row by row", () => {
 				.fill(64, 23, 24),
 		],
 		["no PNG at all", Buffer.from("JFIF, not a PNG, padded to more than the thirty-three bytes of a header")],
+		["a width no row could be allocated for", widened(encode(8, 8, 4, gradient), 0x7fffffff)],
+		["a picture wider than any screenshot", encode(70_000, 1, 4, gradient)],
 	] as const)("leaves a picture it does not read to the general decoder: %s", async (_name, png) => {
 		expect(await downscalePng(png, { maxWidth: 4, maxHeight: 4 })).toBeNull();
 	});

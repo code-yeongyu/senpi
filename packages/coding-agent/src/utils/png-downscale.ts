@@ -14,6 +14,8 @@ const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const COLOR_RGB = 2;
 const COLOR_RGBA = 6;
 const INFLATE_CHUNK_BYTES = 256 * 1024;
+/** No screenshot is wider. A header that claims more is damaged, and a row of its width could not be allocated. */
+const MAX_WIDTH_PX = 65_535;
 
 const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, index) => {
 	let value = index;
@@ -75,6 +77,7 @@ function readPng(bytes: Buffer): PngSource | null {
 		at += 12 + length;
 	}
 	if (!source || source.width === 0 || source.height === 0 || data.length === 0) return null;
+	if (source.width > MAX_WIDTH_PX) return null;
 	return { ...source, data };
 }
 

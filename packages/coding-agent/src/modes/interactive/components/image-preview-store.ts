@@ -165,7 +165,9 @@ class PreviewQueue {
 				// Input and frames go between two previews.
 				await new Promise<void>((resolve) => setImmediate(resolve));
 				if (job.cancelled) continue;
-				const preview = await this.previewOf(job, renderer);
+				// A picture that cannot be handled, whatever the reason, gets no preview: the ones queued behind it must
+				// not be left waiting for a run that ended on it.
+				const preview = await this.previewOf(job, renderer).catch(() => undefined);
 				if (!job.cancelled) job.done(preview);
 			}
 		} finally {
