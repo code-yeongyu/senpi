@@ -12,6 +12,22 @@
 
 ### Removed
 
+## [2026.12.28] - 2026-12-28
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A turn blocked by a content filter no longer moves to a fallback model, and it leaves the conversation, also in sessions recorded earlier ([#9907](https://github.com/code-yeongyu/senpi/pull/9907))
+- `senpi host stop` also stops a host that another sandboxed launch of the same app started on macOS, and names the reason when it cannot ([#9908](https://github.com/code-yeongyu/senpi/pull/9908))
+- A question that must be answered stays so when the engine restarts while it is open: it is shown again with its remaining time, the run waits for it, and no answer counts as no ([#9910](https://github.com/code-yeongyu/senpi/pull/9910))
+
+### Removed
+
 ## [2026.12.27-19] - 2026-12-27
 
 ### Breaking Changes

@@ -80,6 +80,18 @@ function assistantQuestion(id: string, waitForAnswer: boolean, required = false)
 	};
 }
 
+/** What the engine writes when it puts the question to the user. */
+function askedEntry(waitForAnswer: boolean, required: boolean) {
+	const asked = {
+		askedAtMs: Date.now(),
+		timeoutMs: TIMEOUT_MS,
+		waitForAnswer,
+		required,
+		questions: CANONICAL_QUESTIONS,
+	};
+	return { requestId: CALL_ID, headers: ["Library"], asked };
+}
+
 /** A dangling call whose recorded arguments no longer form a question set, so resume cannot restore it. */
 async function unrestorableSession(required: boolean): Promise<SessionManager> {
 	const root = await mkdtemp(join(tmpdir(), "ask-user-resume-"));
@@ -106,6 +118,7 @@ async function danglingSession(waitForAnswer = true, required = false): Promise<
 		timestamp: 1,
 	});
 	writer.appendMessage(assistantQuestion(CALL_ID, waitForAnswer, required));
+	writer.appendCustomEntry("ask-user:question", askedEntry(waitForAnswer, required));
 	const file = writer.getSessionFile();
 	if (!file) throw new Error("expected session JSONL fixture");
 	return SessionManager.open(file);
@@ -222,10 +235,10 @@ async function emitStart(
 describe("ask-user resume", () => {
 	// #8697: after restart the timeout arrives as a user message, not a tool result.
 	it("delivers a resumed blocking timeout as one English user message that still gates the action", async () => {
-		const manager = await danglingSession(true, true);
-		const { handlers, userMessages } = install(manager);
-		vi.useFakeTimers();
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
 		try {
+			const manager = await danglingSession(true, true);
+			const { handlers, userMessages } = install(manager);
 			const question = () => new Promise<QuestionResponse>(() => {});
 			await emitStart(handlers, "resume", ctx(manager, question));
 			await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
@@ -435,13 +448,14 @@ describe("ask-user resume", () => {
 	});
 
 	// senpi#2966 item 2: a required call that cannot be restored still refuses the action it gates.
-	it.each([true, false])("settles an unrestorable call with required=%s and keeps that gate", async (required) => {
+	// Its session file does not say how the question was asked, so it counts as one that gates an action.
+	it.each([true, false])("refuses the action of an unrestorable call with required=%s", async (required) => {
 		const sessionManager = await unrestorableSession(required);
 		const { userMessages, handlers } = install(sessionManager);
 		await emitStart(handlers, "resume", ctx(sessionManager, vi.fn()));
 
 		const lost: QuestionResponse = { status: "orphaned-after-restart", answers: {}, unanswered: [] };
-		expect(userMessages).toEqual([formatUserMessage(lost, CALL_ID, [], required)]);
+		expect(userMessages).toEqual([formatUserMessage(lost, CALL_ID, [], true)]);
 		expect(formatUserMessage(lost, CALL_ID, [], true)).not.toEqual(formatUserMessage(lost, CALL_ID, [], false));
 		expect(await resumedIds(sessionManager)).toEqual([CALL_ID]);
 	});

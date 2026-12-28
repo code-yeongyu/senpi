@@ -234,7 +234,7 @@ import { ANTHROPIC_SUBSCRIPTION_PROVIDER_ID } from "./extensions/builtin/anthrop
 import { TOOL_CALL_WORK_SETTLE_MS, type ToolCallWork } from "./extensions/tool-call-work.ts";
 import { isSignInAgainError } from "./extensions/builtin/anthropic-subscription/sign-in-again.ts";
 import { askUserAnswerDisplayText } from "./extensions/builtin/ask-user/format.ts";
-import { hasBlockingQuestion } from "./extensions/builtin/ask-user/registry.ts";
+import { hasBlockingQuestion, restoredAnswer } from "./extensions/builtin/ask-user/registry.ts";
 import { getPromptCachePrewarmUsage } from "./extensions/builtin/cache-keepalive/prewarm-entry.ts";
 import {
 	type ModelUsabilityAdmission,
@@ -9945,6 +9945,14 @@ export class AgentSession {
 	 */
 	private _continueAfterHostRestart(): void {
 		if (this._sessionStartEvent.continued !== true || this._restartContinued) return;
+		// The run stood still on a question that gates an action: it goes on only once that question is settled again.
+		const answer = restoredAnswer(this.sessionManager.getSessionId());
+		if (answer !== undefined) {
+			void answer.then((ended) => {
+				if (ended && !this._disposed) this._continueAfterHostRestart();
+			});
+			return;
+		}
 		this._restartContinued = true;
 		const release = restartRelease(
 			this._engineTurnHold.holds,
