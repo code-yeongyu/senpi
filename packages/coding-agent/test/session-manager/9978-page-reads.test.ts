@@ -2,6 +2,8 @@ import { appendFileSync, mkdtempSync, rmSync, statSync, writeFileSync } from "no
 import { type FileHandle, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentSession } from "../../src/core/agent-session.ts";
 import {
@@ -159,6 +161,39 @@ describe("a page of a large compacted session", () => {
 		expect(new Set(seen).size).toBe(200);
 		expect(reads.wholeLoads()).toBe(0);
 		expect(reads.bytes()).toBeLessThan(statSync(file).size);
+	});
+
+	it("holds no body of a page it gave out, however many pages were read", async () => {
+		setFlagsFromString("--expose_gc");
+		const collect: () => void = runInNewContext("gc");
+		const heldBytes = () => {
+			collect();
+			return process.memoryUsage().heapUsed;
+		};
+		const { ask } = await openSession(
+			sessionFile({ older: 400, newer: 5, text: (index) => `${index} ${"x".repeat(100_000)}` }),
+		);
+		let before = succeeded(await ask({ tail: 2 })).next_before;
+		const atRest = heldBytes();
+
+		let pages = 0;
+		while (before !== undefined && pages < 150) {
+			before = succeeded(await ask({ tail: 2, before })).next_before;
+			pages++;
+		}
+
+		expect(pages).toBe(150);
+		// 150 bodies are 15 MB.
+		expect(heldBytes() - atRest).toBeLessThan(4_000_000);
+	});
+
+	it("isn't read on once the caller has enough", async () => {
+		const { manager } = await openSession(sessionFile({ older: 40, newer: 5 }));
+		for (const from of ["oldest", "newest"] as const) {
+			let offered = 0;
+			await manager.walkHistory({ from }, () => ++offered < 9);
+			expect({ from, offered }).toEqual({ from, offered: 9 });
+		}
 	});
 
 	it("gives a snapshot its newest entries without loading the session file", async () => {

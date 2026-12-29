@@ -69,7 +69,7 @@ import {
 } from "./session-entry-file.ts";
 import { removeSessionArtifacts } from "./session-artifacts.ts";
 import { SessionBodyReader } from "./session-body-reader.ts";
-import { type LineRange, type OlderEntry, OlderSessionEntries } from "./session-older-entries.ts";
+import { type LineRange, OlderSessionEntries } from "./session-older-entries.ts";
 import { findSessionBrief, type SessionBrief } from "./session-brief.ts";
 import { EntryIdSet } from "./session-entry-id-set.ts";
 import { isSkeleton, overlaySkeleton, skeletonLine } from "./session-entry-skeleton.ts";
@@ -3756,17 +3756,20 @@ export class SessionManager {
 				const start = sinceLine?.end ?? 0;
 				const end = beforeLine?.offset ?? windowLine.end;
 				older = await reader.guard(OlderSessionEntries.open(olderFile));
-				let edge: OlderEntry | undefined;
+				let edge: { readonly id: string; readonly line: LineRange } | undefined;
+				let full = false;
 				for await (const line of from === "newest" ? older.before(end, start) : older.between(start, end)) {
 					reader.guardSync();
 					const entry = this.callKeys.strip(line.entry) as SessionEntry;
 					this._bindMessagePositions([entry]);
-					if (!take(entry)) break;
-					edge = line;
+					full = !take(entry);
+					if (full) break;
+					edge = { id: entry.id, line: { offset: line.offset, end: line.end } };
 				}
-				// A client that walks pages names the last entry it got in its next request.
-				if (edge !== undefined) this._noteOlderLine(generation, edge.entry.id, Promise.resolve(edge));
+				// A client that walks pages names the last entry it got in its next request. Only the place of it is kept.
+				if (edge !== undefined) this._noteOlderLine(generation, edge.id, Promise.resolve(edge.line));
 				if (this.historyGeneration !== generation) return { kind: "unavailable" };
+				if (full) return { kind: "walked" };
 			}
 			return { kind: "walked" };
 		} finally {
