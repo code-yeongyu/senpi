@@ -59,7 +59,7 @@ let onPath: string | undefined;
 let started: string[];
 
 beforeEach(() => {
-	vi.spyOn(bundledShell, "locateBundledWindowsShell").mockImplementation(() => bundledShellIn(bundled));
+	vi.spyOn(bundledShell, "locateHostBundledShell").mockImplementation(() => bundledShellIn(bundled));
 	vi.stubEnv("ProgramFiles", "C:\\Program Files");
 	vi.stubEnv("ProgramFiles(x86)", undefined);
 	const exists = fs.existsSync;
@@ -122,7 +122,9 @@ async function configAnswer(): Promise<string | undefined> {
 }
 
 it("answers shellPath system as the model answers the installed mode, whatever the variable says (senpi#10005)", () => {
-	const machines = modelAnswers("tool").filter(({ facts }) => facts.mode === "installed" && facts.custom === "unset");
+	const machines = modelAnswers("tool").filter(
+		({ facts }) => facts.platform === "win32" && facts.mode === "installed" && facts.custom === "unset",
+	);
 	const wrong = [];
 	for (const { facts, expected } of machines) {
 		for (const mode of ["auto", "bundled"] as const) {

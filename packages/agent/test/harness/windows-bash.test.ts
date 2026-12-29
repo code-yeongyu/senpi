@@ -1,4 +1,4 @@
-import { rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import {
@@ -29,7 +29,6 @@ it("found beside the executable", () => {
 		kind: "found",
 		dir: beside,
 		bash: join(beside, "bash.exe"),
-		sh: join(beside, "sh.exe"),
 		manifest: { target, files },
 	});
 });
@@ -88,8 +87,22 @@ it("missing lists both searched paths", () => {
 	const { beside, pkg, options } = fixture();
 	expect(locateBundledShell(options)).toEqual({ kind: "missing", searched: [beside, pkg], install: "unpacking" });
 });
-it("non-win32 host is undefined", () => {
-	expect(bundledShellHost("linux", "x64")).toBeUndefined();
+it("a Linux host has one program, and none before the pin names it", () => {
+	const { beside, options } = fixture();
+	const dir = beside.replace(target, "linux-arm64");
+	const files = { bash: { size: 5 } };
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "bash"), "shell");
+	writeFileSync(join(dir, "manifest.json"), JSON.stringify({ target: "linux-arm64", files }));
+	const linux = { ...options, platform: "linux", arch: "arm64" };
+	expect(locateBundledShell(linux)).toEqual({ kind: "missing", searched: [] });
+	const expected = { version: "1.1.0", artifacts: { "linux-arm64": { files } } };
+	expect(locateBundledShell({ ...linux, expected })).toMatchObject({ kind: "found", bash: join(dir, "bash") });
+});
+it("a system no shell is built for is undefined", () => {
+	expect(bundledShellHost("linux", "x64")).toBe("linux-x64");
+	expect(bundledShellHost("darwin", "arm64")).toBe("darwin-arm64");
+	expect(bundledShellHost("freebsd", "x64")).toBeUndefined();
 	expect(bundledShellHost("win32", "ia32")).toBeUndefined();
 	expect(bundledShellHost("win32", "arm64")).toBe("win32-arm64");
 });

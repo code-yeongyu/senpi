@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as pin from "../../src/utils/bundled-shell-pin.generated.ts";
-import { createDamageCheck, locateBundledWindowsShell } from "../../src/utils/bundled-shell.ts";
+import { createDamageCheck, locateHostBundledShell } from "../../src/utils/bundled-shell.ts";
 
 const CONTENT = { "bash.exe": "MZ bash", "sh.exe": "MZ sh", "tools/timeout.exe": "MZ timeout" };
 const pinOf = (text: string) => ({ size: text.length, sha256: createHash("sha256").update(text).digest("hex") });
@@ -88,7 +88,7 @@ describe("the content of the bundled shell", () => {
 			const started = windowsHost();
 			writeFileSync(join(dir, name), flipped(CONTENT[name]));
 
-			expect(locateBundledWindowsShell()).toMatchObject({
+			expect(locateHostBundledShell()).toMatchObject({
 				kind: "invalid",
 				dir,
 				reason: expect.stringMatching(new RegExp(`^${name}: .*pin 1\\.0\\.0`)),
@@ -108,7 +108,7 @@ describe("the content of the bundled shell", () => {
 				});
 				syncBuiltinESMExports();
 			}
-			const command = () => locateBundledWindowsShell();
+			const command = () => locateHostBundledShell();
 			const refused = { kind: "invalid", reason: "refused to start (EACCES)", blocked: true };
 
 			expect(opened(() => expect(command()).toMatchObject(refused))).toEqual(Object.keys(CONTENT));

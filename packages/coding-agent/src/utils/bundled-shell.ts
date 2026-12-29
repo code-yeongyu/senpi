@@ -119,8 +119,8 @@ function shellInstall(): BundledShellInstall {
 	return existsSync(join(dirname(process.execPath), ".provisioned")) ? "unpacking" : "archive";
 }
 
-/** The one place every caller learns whether this Windows host has a usable bundled shell. */
-export function locateBundledWindowsShell(): BundledShellResult {
+/** The one place every caller learns whether this host has a usable bundled shell. */
+export function locateHostBundledShell(): BundledShellResult {
 	return locateBundledShell({
 		platform: process.platform,
 		arch: process.arch,

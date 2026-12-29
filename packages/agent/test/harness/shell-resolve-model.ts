@@ -172,7 +172,6 @@ export function bundledShellIn(state: MachineFacts["bundled"]): BundledShellResu
 		kind: "found",
 		dir: BUNDLED_DIR,
 		bash: BUNDLED_BASH,
-		sh: String.raw`${BUNDLED_DIR}\sh.exe`,
 		manifest: { target: "win32-x64", files },
 	};
 }

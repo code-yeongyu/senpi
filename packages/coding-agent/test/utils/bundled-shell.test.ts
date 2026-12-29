@@ -11,7 +11,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as bunBinary from "../../src/bun-global-launcher.ts";
 import * as pin from "../../src/utils/bundled-shell-pin.generated.ts";
-import { createStartProbe, locateBundledWindowsShell, shellFailureLogFields } from "../../src/utils/bundled-shell.ts";
+import { createStartProbe, locateHostBundledShell, shellFailureLogFields } from "../../src/utils/bundled-shell.ts";
 import { getShellConfig } from "../../src/utils/shell.ts";
 
 const failure = (code: string) => ({ error: Object.assign(new Error(`spawn ${code}`), { code }) });
@@ -84,13 +84,13 @@ describe("the production locator", () => {
 				Object.defineProperty(process, key, { configurable: true, value });
 			vi.spyOn(pin as { BUNDLED_SHELL_PIN: unknown }, "BUNDLED_SHELL_PIN", "get").mockReturnValue({
 				version: "1.0.0",
-				artifacts: {},
+				artifacts: { "win32-x64": { files: {} } },
 			});
 			vi.spyOn(fs, "statSync").mockImplementation(() => {
 				throw Object.assign(new Error("EPERM"), { code: "EPERM" });
 			});
 			syncBuiltinESMExports();
-			expect(locateBundledWindowsShell()).toMatchObject({ kind: "missing", install });
+			expect(locateHostBundledShell()).toMatchObject({ kind: "missing", install });
 		},
 	);
 

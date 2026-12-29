@@ -22,7 +22,7 @@ beforeEach(() => {
 	Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
 	vi.stubEnv("SENPI_GIT_BASH_PATH", undefined);
 	vi.stubEnv("SENPI_WINDOWS_SHELL", "bundled");
-	vi.spyOn(bundledShell, "locateBundledWindowsShell").mockReturnValue(bundledShellIn("ok"));
+	vi.spyOn(bundledShell, "locateHostBundledShell").mockReturnValue(bundledShellIn("ok"));
 });
 afterEach(() => {
 	if (platform) Object.defineProperty(process, "platform", platform);
@@ -99,7 +99,7 @@ it("types the command of a terminal session into the WSL launcher (senpi#9159)",
 });
 
 it("explains a refused start from the bash tool, a `!` command and a terminal session, and starts nothing", async () => {
-	vi.mocked(bundledShell.locateBundledWindowsShell).mockReturnValue(bundledShellIn("corrupt"));
+	vi.mocked(bundledShell.locateHostBundledShell).mockReturnValue(bundledShellIn("corrupt"));
 	const { exec, machine } = recordingMachine();
 	const operations = createLocalBashOperations({ machine });
 	const { create, context } = terminal();

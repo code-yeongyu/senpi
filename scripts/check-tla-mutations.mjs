@@ -437,7 +437,7 @@ faults["shell-resolve"].push(
 		'if ((bundled === "ok" || bundled === "corrupt") && cached === "none") {',
 		'if (bundled === "ok" || bundled === "corrupt") {',
 		"startProbedOnce",
-		"attempt",
+		"command",
 	],
 	[
 		'      refused = "yes"\n',
@@ -669,9 +669,9 @@ faults["shell-resolve"].push(
 		"resolve",
 	],
 	[
-		'"system"\n  if (mode === "bundled") return',
-		'mode === "bundled" && bundled === "ok" ? "bundled" : "system"\n  if (mode === "bundled") return',
-		"bundledOnlyOnWindows",
+		'caller === "kernel" ? "none" : caller === "config" ? "platform" : startUsable()',
+		'caller === "config" ? "platform" : startUsable()',
+		"bundledOnlyWhereAsked",
 		"resolve",
 	],
 	[
@@ -688,6 +688,8 @@ faults["shell-resolve"].push(
 	],
 	['  if (withBundled && startUsable()) return "bundled"\n', "", "errorOnlyWithoutAnyShell", "resolve"],
 	['  if (withBundled && mode === "auto" && startUsable()) return "bundled"\n', "", "bundledRunsFirst", "resolve"],
+	['startUsable() ? "bundled" : "system"', '"system"', "bundledRunsFirst", "resolve"],
+	['startUsable() ? "bundled" : "system"', 'startUsable() ? "bundled" : "error"', "installedIsTheWayOut", "resolve"],
 	[
 		'if (withBundled && mode === "auto" && startUsable()) return "bundled"',
 		'if (withBundled && mode === "auto") return startUsable() ? "bundled" : nothing()',

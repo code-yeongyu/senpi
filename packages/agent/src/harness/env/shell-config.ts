@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { ExecutionError, err, ok, type Result } from "../types.ts";
 import {
+	asksForSystemShell,
 	type BashShellConfig,
 	type BundledShellResult,
 	chooseBashMatch,
@@ -108,6 +109,8 @@ export async function getShellConfig(
 		return err(new ExecutionError("shell_unavailable", noBashShellMessage({ gitBashSearched: candidates, bundled })));
 	}
 
+	const own = asksForSystemShell(customShellPath, process.env) ? undefined : locateBundled();
+	if (own?.kind === "found") return ok(getBundledShellConfig(own.bash));
 	if (await pathExists("/bin/bash")) {
 		return ok(getBashShellConfig("/bin/bash"));
 	}

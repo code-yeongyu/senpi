@@ -37,7 +37,7 @@ let control: Server | undefined;
 beforeEach(() => {
 	// `<directory>/control-<uuid>.sock` must stay inside the 104-byte sun_path limit, whatever TMPDIR is.
 	directory = makeTempDir("/tmp/9395-");
-	vi.spyOn(bundledShell, "locateBundledWindowsShell").mockReturnValue(bundledShellIn("corrupt"));
+	vi.spyOn(bundledShell, "locateHostBundledShell").mockReturnValue(bundledShellIn("corrupt"));
 });
 afterEach(() => {
 	if (platform) Object.defineProperty(process, "platform", platform);

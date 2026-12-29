@@ -14,9 +14,16 @@ export function readWindowsShellMode(env: NodeJS.ProcessEnv): WindowsShellMode {
 /** The `shellPath` value that asks for a shell of this machine instead of the one senpi brings (senpi#10005). */
 export const SYSTEM_SHELL = "system";
 
+/** `SENPI_SHELL=system` asks for it as `shellPath` does, for one run. A `shellPath` wins. */
+export const SHELL_ENV = "SENPI_SHELL";
+
+export function asksForSystemShell(shellPath: string | undefined, env: NodeJS.ProcessEnv): boolean {
+	return (shellPath || env[SHELL_ENV]) === SYSTEM_SHELL;
+}
+
 /** The environment a shell look-up goes by: on Windows `SYSTEM_SHELL` means `SENPI_WINDOWS_SHELL=installed`. */
 export function shellLookupEnv(shellPath: string | undefined, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-	return shellPath === SYSTEM_SHELL ? { ...env, [WINDOWS_SHELL_MODE_ENV]: "installed" } : env;
+	return asksForSystemShell(shellPath, env) ? { ...env, [WINDOWS_SHELL_MODE_ENV]: "installed" } : env;
 }
 
 export function gitBashCandidates(env: NodeJS.ProcessEnv): string[] {
@@ -126,14 +133,16 @@ export function shellInvocation(
 	return { args: [...args], env: { [commandTransport.env]: command } };
 }
 
-type Host = "win32-x64" | "win32-arm64";
+type Host = `${"win32" | "darwin" | "linux"}-${"x64" | "arm64"}`;
 export function bundledShellHost(platform: string, arch: string): Host | undefined {
-	if (platform !== "win32" || (arch !== "x64" && arch !== "arm64")) return undefined;
-	return `win32-${arch}`;
+	if (platform !== "win32" && platform !== "darwin" && platform !== "linux") return undefined;
+	return arch === "x64" || arch === "arm64" ? `${platform}-${arch}` : undefined;
 }
 
-const executables = ["bash.exe", "sh.exe", "tools/timeout.exe"] as const;
-type Files = Record<(typeof executables)[number], { size: number; sha256?: string }>;
+/** Every other system has its own `sh` and `timeout`. */
+const executablesOf = (host: Host): readonly string[] =>
+	host.startsWith("win32-") ? ["bash.exe", "sh.exe", "tools/timeout.exe"] : ["bash"];
+type Files = Readonly<Record<string, { size: number; sha256?: string }>>;
 export interface BundledShellOptions {
 	platform: string;
 	arch: string;
@@ -160,9 +169,7 @@ export type BundledShellFailure =
 	| { kind: "missing"; searched: [string, ...string[]]; install: BundledShellInstall }
 	| { kind: "invalid"; dir: string; reason: string; install: BundledShellInstall; blocked?: true };
 type Manifest = { target: Host; files: Files };
-export type BundledShellResult =
-	| BundledShellFailure
-	| { kind: "found"; dir: string; bash: string; sh: string; manifest: Manifest };
+export type BundledShellResult = BundledShellFailure | { kind: "found"; dir: string; bash: string; manifest: Manifest };
 
 function inspect(
 	dir: string,
@@ -171,7 +178,8 @@ function inspect(
 	{ readText, fileSize, expected, damagedFile, canStart }: BundledShellOptions,
 ): BundledShellResult {
 	const invalid = (reason: string): BundledShellFailure => ({ kind: "invalid", dir, reason, install });
-	if (!expected) return { kind: "missing", searched: [] };
+	const pinnedFiles = expected?.artifacts[host]?.files;
+	if (!expected || !pinnedFiles) return { kind: "missing", searched: [] };
 	let manifest: Manifest;
 	try {
 		manifest = JSON.parse(readText(join(dir, "manifest.json")) ?? "");
@@ -179,28 +187,28 @@ function inspect(
 		return invalid("Missing, unreadable or malformed manifest.json");
 	}
 	if (manifest?.target !== host) return invalid(`manifest.json target ${manifest?.target} does not match ${host}`);
+	const executables = executablesOf(host);
 	for (const name of executables) {
 		const actual = fileSize(join(dir, name));
 		if (actual === undefined) return invalid(`Missing ${name}; antivirus software may have quarantined the file`);
 		const recorded = manifest.files?.[name]?.size;
 		if (actual !== recorded) return invalid(`${name}: ${actual} bytes, manifest.json expects ${recorded}`);
-		const pinned = expected.artifacts[host]?.files[name]?.size;
+		const pinned = pinnedFiles[name]?.size;
 		if (actual !== pinned) return invalid(`${name}: ${actual} bytes, pin ${expected.version} expects ${pinned}`);
 	}
-	const pinnedFiles = expected.artifacts[host]?.files;
-	const damaged = pinnedFiles && damagedFile?.(dir, pinnedFiles);
+	const damaged = damagedFile?.(dir, pinnedFiles);
 	if (damaged !== undefined)
 		return invalid(`${damaged}: its content was changed or damaged and does not match pin ${expected.version}`);
-	const bash = join(dir, "bash.exe");
+	const bash = join(dir, executables[0] ?? "bash");
 	const probe = canStart?.(bash);
 	if (probe && !probe.ok)
 		return { kind: "invalid", dir, reason: `refused to start (${probe.code})`, install, blocked: true };
-	return { kind: "found", dir, bash, sh: join(dir, "sh.exe"), manifest };
+	return { kind: "found", dir, bash, manifest };
 }
 
 export function locateBundledShell(options: BundledShellOptions): BundledShellResult {
 	const host = bundledShellHost(options.platform, options.arch);
-	if (!host || !options.expected) return { kind: "missing", searched: [] };
+	if (!host || !options.expected?.artifacts[host]) return { kind: "missing", searched: [] };
 	const beside = join(dirname(options.execPath), "native", "shell", host);
 	if (options.fileSize(beside) !== undefined) return inspect(beside, options.install, host, options);
 	const name = `@code-yeongyu/senpi-shell-${host}`;
