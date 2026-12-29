@@ -4,7 +4,7 @@
 ### What changed
 
 - `packages/coding-agent/src/core/session-spawn-attestation.ts` records the short command and the exact kernel start of the shell and of its engine for foreground shells, and finds the ones that outlived their engine.
-- `packages/coding-agent/src/core/lifecycle-session-binding.ts` writes that into the result of the interrupted call when a session is opened again. The results of calls that several interrupted deliveries left open are now written after all of their `interrupted-run` entries.
+- `packages/coding-agent/src/core/lifecycle-session-binding.ts` writes that into the result of the interrupted call when a session is opened again whose last answer had called a tool. The results of calls that several interrupted deliveries left open are now written after all of their `interrupted-run` entries.
 
 ### Why
 

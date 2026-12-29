@@ -324,15 +324,17 @@ export class LifecycleSessionBinding {
 		// continues the session, a Resume, a prompt, a goal or the next host, the model reads it before it can start the
 		// command a second time.
 		const { sessionId, agentDir, sessionManager } = this.session;
-		const stillRunning =
-			liveRun === undefined ? await stillRunningNote(sessionId, join(agentDir, SESSION_SPAWNS_DIR)) : "";
-		if (this.disposed) return;
 		const cuts: Array<{ readonly from: string | undefined; readonly stillRunning: string }> = [];
-		if (stillRunning !== "") {
-			const interrupted = sessionManager
-				.getBranchStructure()
-				.findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
-			cuts.push({ from: interrupted?.id, stillRunning });
+		const last = sessionManager
+			.getBranchStructure()
+			.findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
+		// Only a session whose last answer called a tool can have been cut in a call; every other one reads nothing here.
+		if (liveRun === undefined && last?.type === "message" && last.message.role === "assistant") {
+			if (last.message.stopReason === "toolUse") {
+				const stillRunning = await stillRunningNote(sessionId, join(agentDir, SESSION_SPAWNS_DIR));
+				if (this.disposed) return;
+				if (stillRunning !== "") cuts.push({ from: last.id, stillRunning });
+			}
 		}
 		for (const record of this.controller.obligations.active) {
 			if (!record.ticketId) continue;
