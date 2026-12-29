@@ -4165,7 +4165,7 @@ export class InteractiveMode {
 		this.mcpMrtrPresentationLifetime ??= new AbortController();
 		if (this.isShuttingDown) this.mcpMrtrPresentationLifetime.abort();
 		const context: ExtensionUIContext = {
-			capabilities: { secretInput: true },
+			capabilities: { secretInput: true, singleDialog: true },
 			select: (title, options, opts) =>
 				this.withBlockedHostDialog(
 					crypto.randomUUID(),
