@@ -205,6 +205,205 @@ jobs:
         if: always()
         run: Add-Content $env:GITHUB_STEP_SUMMARY "$env:TARGET ${{ steps.resolve.outputs.commit }} — ${{ job.status }}"
 
+  # Every target the candidate names is one release (native/shell/README.md), so these are as required as the Windows ones.
+  build-unix:
+    name: build (${{ matrix.runner }}, ${{ matrix.host }})
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            target: x86_64-apple-darwin
+            host: darwin-x64
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+            host: darwin-arm64
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            host: linux-x64
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            host: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      HOST: ${{ matrix.host }}
+      OUT: out/${{ matrix.host }}
+      # The oldest macOS an arm64 Mac runs.
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - name: Checkout senpi
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve pinned upstream commit
+        id: resolve
+        run: |
+          set -euo pipefail
+          node scripts/shell-pin.mjs --check
+          commit=$(node scripts/shell-pin.mjs --build-target)
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - name: Checkout pinned upstream
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: can1357/oh-my-pi
+          ref: ${{ steps.resolve.outputs.commit }}
+          path: upstream
+          persist-credentials: false
+      - name: Assert upstream checkout
+        run: node scripts/shell-pin.mjs --assert-checkout upstream
+      - name: Cache Cargo and upstream target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            upstream/target
+          key: shell-${{ runner.os }}-${{ matrix.target }}-${{ steps.resolve.outputs.commit }}-${{ hashFiles('native/shell/pin.json', 'native/shell/overlay/**') }}
+      # The versions of native-prebuilds.yml: Zig links against the glibc 2.17 symbols, which every supported distribution has.
+      - name: Setup Zig and cargo-zigbuild
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          zig="zig-$(uname -m)-linux-0.14.1"
+          curl -fsSL "https://ziglang.org/download/0.14.1/$zig.tar.xz" | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$zig" >> "$GITHUB_PATH"
+          cargo install cargo-zigbuild --locked --version 0.23.0
+      - name: Build shell
+        run: |
+          set -euo pipefail
+          mkdir -p upstream/crates/shell/src/bin/senpi-bash "$OUT"
+          cp native/shell/overlay/senpi-bash/main.rs upstream/crates/shell/src/bin/senpi-bash/main.rs
+          cd upstream
+          rustup target add "$TARGET"
+          build=(build --target "$TARGET")
+          if [[ "$RUNNER_OS" == Linux ]]; then build=(zigbuild --target "$TARGET.2.17"); fi
+          cargo --config 'resolver.feature-unification="package"' "${build[@]}" --locked --profile ci -p omp-shell --bin senpi-bash
+          cp "target/$TARGET/ci/senpi-bash" "../$OUT/bash"
+      - name: Inspect the program
+        run: |
+          set -euo pipefail
+          file "$OUT/bash"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            newest=$(objdump -T "$OUT/bash" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+            echo "newest glibc symbol: $newest"
+            [[ "$newest" == GLIBC_2.17 ]] || { echo "::error::needs $newest, only GLIBC_2.17 is on every supported distribution"; exit 1; }
+          else
+            # The same ad-hoc signature the pi program gets; Apple silicon refuses to run a program without one.
+            codesign --force --sign - "$OUT/bash"
+            codesign --verify --strict "$OUT/bash"
+            otool -L "$OUT/bash"
+            if otool -L "$OUT/bash" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)'; then
+              echo "::error::links a library macOS does not have"
+              exit 1
+            fi
+          fi
+      - name: Write manifest
+        run: node scripts/shell-pin.mjs --write-manifest --dir "$OUT" --target "$HOST"
+      - name: Install cargo-about
+        run: cargo install cargo-about --version 0.8.2 --locked
+      - name: Generate and verify notices
+        run: |
+          set -euo pipefail
+          out="$PWD/$OUT"
+          cd upstream
+          cargo about generate --manifest-path crates/shell/Cargo.toml --target "$TARGET" -c about.toml ../native/shell/notices.hbs -o "$out/THIRD-PARTY-NOTICES.txt"
+          for path in LICENSE crates/shell/LICENSE crates/shell/NOTICE crates/builtins/LICENSE; do
+            printf '\n## upstream/%s\n' "$path" >> "$out/THIRD-PARTY-NOTICES.txt"
+            cat "$path" >> "$out/THIRD-PARTY-NOTICES.txt"
+          done
+          cp LICENSE "$out/LICENSE"
+          cargo --config 'resolver.feature-unification="package"' tree --locked -p omp-shell --edges normal,build --target "$TARGET" --format "{p}" --prefix none > "$RUNNER_TEMP/cargo-tree.txt"
+          node ../scripts/shell-notices-check.mjs --tree "$RUNNER_TEMP/cargo-tree.txt" --notices "$out/THIRD-PARTY-NOTICES.txt"
+      - name: Upload shell artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: senpi-shell-${{ matrix.host }}
+          path: ${{ env.OUT }}
+          if-no-files-found: error
+
+  conformance-unix:
+    name: shell conformance (${{ matrix.host }} / oracle)
+    needs: build-unix
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            host: darwin-x64
+          - runner: macos-latest
+            host: darwin-arm64
+          - runner: ubuntu-latest
+            host: linux-x64
+          - runner: ubuntu-24.04-arm
+            host: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      HOST: ${{ matrix.host }}
+    steps:
+      - name: Checkout senpi
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.5.0'
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Download shell artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: senpi-shell-${{ matrix.host }}
+          path: shell-artifact
+      # An artifact keeps no permissions.
+      - name: Smoke shell
+        run: |
+          set -euo pipefail
+          if [[ "$HOST" == darwin-x64 ]]; then softwareupdate --install-rosetta --agree-to-license; fi
+          chmod +x shell-artifact/bash
+          version=$(shell-artifact/bash -c 'echo ${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}')
+          [[ "$version" == 5.3 ]] || { echo "::error::unexpected bash version: $version"; exit 1; }
+      # glibc 2.28; the build is checked for newer symbols, and this shows that the program starts without a loader warning.
+      - name: Start on an old distribution
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          output=$(docker run --rm --network none -v "$PWD/shell-artifact:/shell:ro" debian:10 /shell/bash -c 'echo ok' 2>&1)
+          [[ "$output" == ok ]] || { echo "::error::Debian 10 printed: $output"; exit 1; }
+      - name: Run conformance
+        run: |
+          set -euo pipefail
+          export SENPI_SHELL_CONFORMANCE_LEG=oracle SENPI_SHELL_CONFORMANCE_EXE="$PWD/shell-artifact/bash"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            # macOS has bash 3.2, and its tools print other text than the expected GNU ones.
+            brew install --quiet bash coreutils findutils gawk grep gnu-sed
+            export SENPI_SHELL_CONFORMANCE_ORACLE="$(brew --prefix)/bin/bash"
+            for tool in coreutils findutils gawk grep gnu-sed; do PATH="$(brew --prefix)/opt/$tool/libexec/gnubin:$PATH"; done
+          fi
+          status=0
+          bun run --cwd packages/coding-agent test -- test/shell-conformance/conformance.test.ts 2>&1 | tee "$RUNNER_TEMP/conformance.log" || status=$?
+          node scripts/shell-conformance-summary.mjs --log "$RUNNER_TEMP/conformance.log" --leg oracle --artifact "senpi-shell-$HOST"
+          exit "$status"
+
   conformance:
     name: shell conformance (${{ matrix.host }} / ${{ matrix.leg }})
     needs: build
