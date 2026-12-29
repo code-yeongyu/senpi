@@ -11,7 +11,7 @@ import { spawnCommandSession } from "../../../src/core/extensions/builtin/termin
 import { resolveConfigValueUncached } from "../../../src/core/resolve-config-value.ts";
 import { createLocalBashOperations } from "../../../src/core/tools/bash.ts";
 import * as shellModule from "../../../src/utils/shell.ts";
-import { processAlive, waitForPidGone } from "../../helpers/spawned-host-reaper.ts";
+import { waitForPidGone } from "../../helpers/spawned-host-reaper.ts";
 
 // senpi#9822: Git Bash cut a command near 8 KB, exited with 0, and turned \\ into \. On Windows these tests run the
 // real Git Bash. Elsewhere they hand the command to this machine's bash in the way senpi chose for Git Bash.
@@ -120,6 +120,17 @@ describe.skipIf(onWindows && gitBash === undefined).each(Object.entries(PATHS))(
 	});
 });
 
+it("reports a shell that is not there as a missing file", async () => {
+	// A remote machine tells the caller why by this code. On Windows the shell starts through a job (senpi#9952).
+	vi.mocked(shellModule.getShellConfig).mockReturnValue({
+		shell: join(tmpdir(), "senpi-9952-no-shell.exe"),
+		args: ["-c"],
+		kind: "bash",
+	});
+	const run = createLocalBashOperations().exec("echo never", tmpdir(), { onData: () => {} });
+	await expect(run).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 // Two programs that stay: a native one, and a second bash, which Git Bash starts through a process that then exits.
 const node = process.execPath.replaceAll("\\", "/");
 const STAYING = `'${node}' -e 'console.log("native=" + process.pid); setInterval(() => {}, 1000)' &
@@ -168,8 +179,7 @@ describe.skipIf(onWindows && gitBash === undefined).each(["timeout", "abort"])("
 		if (how === "abort") controller.abort();
 		await stopped;
 		await ended(native);
-		// Windows only, and as before senpi#9822: this path finds programs by their parent, and Git Bash's own have none.
-		if (onWindows && processAlive(bash)) process.kill(bash);
+		// Git Bash's own programs have lost their parent, so only the job they run in ends them (senpi#9952).
 		await ended(bash);
 	});
 });

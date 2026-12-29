@@ -4336,7 +4336,6 @@
     "senpi-testing/no-flake-masking": 5
   },
   "packages/coding-agent/test/tool-execution-component.test.ts": {
-    "senpi-testing/no-module-mock": 1,
     "typescript/no-explicit-any": 1,
     "typescript/no-non-null-assertion": 5
   },

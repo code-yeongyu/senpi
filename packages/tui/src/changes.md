@@ -1,3 +1,63 @@
+## 2026-12-29 - A smaller window keeps the lines that arrive in the same frame (senpi#9898)
+
+### What changed
+
+- `tui.ts`: where the terminal keeps its scrollback, a repaint for a smaller height starts at the row where the terminal's own top is now, so the rows above it are written on their way up. A terminal cuts the rows under the cursor first and scrolls only as far as the cursor needs. A taller window is painted as before. In Termux, a theme change that comes with a new height is painted with the next frame.
+- `viewport-insert-scroll.ts`: rows are inserted by scrolling only when the scrolled region is taller than the rows that arrive.
+
+### Why
+
+- New rows in the same frame as a smaller pane were never written, so the scrollback lacked them.
+- In a pane of four rows, a growing answer lost each new row in the same way.
+
+### Why an extension could not handle it
+
+- The TUI places every frame and owns the terminal's scrollback.
+
+### Expected merge conflict zones
+
+- MEDIUM: the height branch and the pending viewport repaint in `doRender`.
+- LOW: the region check in `planViewportInsertScroll`.
+
+## 2026-12-28 - Theme and appearance repaints keep scrollback in multiplexer panes and on Windows (senpi#9960)
+
+### What changed
+
+- `packages/tui/src/tui.ts`: `TuiBase.requestThemeRepaint()` repaints only the visible viewport in regular mode where scrollback is preserved (multiplexer panes and win32), keeping the frame, frame marks and pending resize placement; direct non-Windows terminals and fullscreen keep the full render. The pending viewport branch uses `preserveScrollbackOnResize`, placement keeps a pending theme repaint for the next frame, and that repaint covers every visible row. Rows added in the same frame as a theme change or a regained focus are written on their way up, so the scrollback keeps each of them once.
+
+### Why
+
+- Each light/dark report or theme change forced a full render, which cleared the visible screen and printed the whole transcript again into multiplexer scrollback (and win32), cutting off the previous copy (senpi#9960).
+- A repaint after a regained focus overwrote rows that arrived in the same frame, so they never reached the scrollback.
+- Two limits stay as they were: with a picture on the screen the whole transcript is printed again, and rows that arrive in the same frame as a smaller pane are still lost (senpi#9898).
+
+### Why an extension could not handle it
+
+- The theme controller owns terminal color reports and committed theme changes; the TUI owns scrollback-preserving rendering and resize placement.
+
+### Expected merge conflict zones
+
+- LOW: `TuiBase.requestThemeRepaint` near `requestRender`, and the pending-viewport branches in `doRender`.
+
+## 2026-12-29 - Keep the live area out of scrollback on a short-frame growth (senpi#9989)
+
+### What changed
+
+- `packages/tui/src/viewport-insert-scroll.ts`: `planViewportInsertScroll` no longer accepts a growth plan unless the visible viewport top advances by exactly `lineCountDelta`, falling back to the ordinary differential render otherwise.
+- `packages/tui/test/regression-9985-footer-below-scrollback.test.ts`: virtual-terminal regression and seeded interleaving property test for the footer/live-area invariant.
+
+### Why
+
+- When the previous frame was shorter than the terminal (or its top was kept after a shrink), the insert-scroll path scrolled by `lineCountDelta` while the viewport advanced less, pushing the old editor and footer into native scrollback below the old footer.
+
+### Why an extension could not handle it
+
+- The renderer's frame diff and insert-scroll plan are owned by pi-tui; no extension sees frame rows or terminal scroll regions.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/viewport-insert-scroll.ts` guard near the viewport-top calculation.
+
 ## 2026-11-12 - Loader can animate cached message presentation (senpi#6537)
 
 ### What changed

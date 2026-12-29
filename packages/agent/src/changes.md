@@ -1,3 +1,22 @@
+## 2026-12-28 - A command reaches Git Bash in the environment (senpi#9822)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `getBashShellConfig` answers `commandTransport: { env }` for Git Bash and MSYS2 on Windows. `shellInvocation` turns a shell and a command into arguments, a variable or stdin; `getBundledShellConfig` keeps the bundled shell on arguments.
+- `packages/agent/src/harness/env/nodejs.ts`, `packages/agent/src/harness/env/shell-config.ts`: use both.
+
+### Why
+
+- Git Bash parses its command line again: it cut a command over about 8 KB, exited with 0, and turned `\\` into `\`.
+
+### Why an extension could not handle it
+
+- The engine starts the shell; an extension sees the command only before that.
+
+### Expected merge conflict zones
+
+- MEDIUM: upstream passes the command in a variable as well (earendil-works/pi#12369), with other names, in `nodejs.ts` and the shell config.
+
 ## 2026-12-27 - A reply of nothing but empty thinking blocks is ended (oh-my-openagent#18035)
 
 ### What changed

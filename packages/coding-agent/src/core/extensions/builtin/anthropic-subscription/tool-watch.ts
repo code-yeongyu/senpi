@@ -181,7 +181,7 @@ async function refreshToolWatch(
 ): Promise<void> {
 	void event;
 	const sessionKey = watch.sessionKey(ctx.sessionManager.getSessionId());
-	watch.hydrate(sessionKey, await ctx.sessionManager.getBranch());
+	watch.hydrate(sessionKey, await ctx.sessionManager.getBranch(undefined, { withoutImages: true }));
 }
 
 export function registerToolWatch(

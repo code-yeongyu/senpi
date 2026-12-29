@@ -11,6 +11,18 @@
       "description": "Atomic PTY capacity reservations and failure-isolating teardown clean every session"
     },
     {
+      "id": "session-client-attach",
+      "spec": "specs/tla/session-client-attach.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/interactive/session-client.ts",
+        "packages/coding-agent/src/modes/interactive/attach-client.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-attach.ts",
+        "packages/coding-agent/src/modes/rpc/get-snapshot.ts",
+        "packages/coding-agent/src/modes/rpc/session-record-stream.ts"
+      ],
+      "description": "Local and socket clients follow one owner log across attach and reconnect, apply answers and prompts at most once, and close settled dialogs"
+    },
+    {
       "id": "session-order",
       "spec": "specs/tla/session-order.tla.ts",
       "watch": [
@@ -155,6 +167,18 @@
       "description": "Host-wide open positions, one live path per durable ID, alias attachment and rollback"
     },
     {
+      "id": "rpc-open-lock",
+      "spec": "specs/tla/rpc-open-lock.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/session-retirement.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-open-turn.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-open.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-open-binding.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-starting-binding.ts"
+      ],
+      "description": "An unfinished open never refuses a loaded session to another client, whether or not its own client is still there (#10023)"
+    },
+    {
       "id": "rpc-stdout-deltas",
       "spec": "specs/tla/rpc-stdout-deltas.tla.ts",
       "watch": [
@@ -250,6 +274,15 @@
         ".github/workflows/ci.yml"
       ],
       "description": "A pull request whose diff reaches the bundled Windows shell merges only after the proof passed on both arches, and any other starts no Windows job for it"
+    },
+    {
+      "id": "windows-plain-command",
+      "spec": "specs/tla/windows-plain-command.tla.ts",
+      "watch": [
+        "packages/machine-ops/src/process/exec-child.ts",
+        "packages/machine-ops/src/process/exec.ts"
+      ],
+      "description": "A plain Windows command gets its stdin also when Windows refuses the job, and a stopped one leaves no program"
     },
     {
       "id": "shell-timeout",

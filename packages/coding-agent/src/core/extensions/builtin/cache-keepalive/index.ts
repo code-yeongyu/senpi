@@ -264,7 +264,7 @@ export function createCacheKeepAliveExtension(
 			attempts = 0;
 			cumulativeEstimatedUsd = 0;
 			lastMessages = undefined;
-			const restored = (await nextCtx.sessionManager.buildSessionContext()).messages;
+			const restored = (await nextCtx.sessionManager.buildSessionContext({ withoutImages: true })).messages;
 			lastUsage = lastAssistantUsage(restored);
 			lastCompletedAtMs = lastAssistantTimestamp(restored);
 			startupActivity.start(nextCtx, arm);
