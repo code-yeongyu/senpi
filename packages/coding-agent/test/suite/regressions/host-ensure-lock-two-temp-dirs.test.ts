@@ -1,0 +1,112 @@
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { acquireHostEnsureLock, hostEnsureLockTarget } from "../../../src/modes/rpc/host-ensure-lock.ts";
+import { acquireOwnershipSafeLock } from "../../../src/modes/rpc/ownership-safe-lock.ts";
+
+// The ensure lock lived only in the temp directory. A service with its own /tmp and a shell see different ones, so both
+// got the lock of one socket and could start, hand off or remove the same host at once.
+describe.skipIf(process.platform === "win32")("the ensure lock of one socket", () => {
+	const savedTmpdir = process.env.TMPDIR;
+	let root: string;
+	let socketDir: string;
+	let socket: string;
+
+	beforeEach(() => {
+		root = mkdtempSync(join(tmpdir(), "ensure-lock-two-"));
+		for (const name of ["a", "b", "rpc"]) mkdirSync(join(root, name));
+		socketDir = join(root, "rpc");
+		socket = join(socketDir, "host.sock");
+	});
+
+	afterEach(() => {
+		if (savedTmpdir === undefined) delete process.env.TMPDIR;
+		else process.env.TMPDIR = savedTmpdir;
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	/** As a process whose temp directory is `name` takes it. The path is read before the first await. */
+	function acquireFrom(name: string, waitMs = 200): Promise<() => Promise<void>> {
+		process.env.TMPDIR = join(root, name);
+		return acquireHostEnsureLock(socket, waitMs);
+	}
+
+	/** As an engine from before the lock beside the socket takes it. */
+	async function acquireAsOlderEngine(name: string): Promise<() => Promise<void>> {
+		process.env.TMPDIR = join(root, name);
+		const target = hostEnsureLockTarget(socket);
+		mkdirSync(join(target, ".."), { recursive: true, mode: 0o700 });
+		return acquireOwnershipSafeLock(`${target}.lock`, { retries: { retries: 2, minTimeout: 20, maxTimeout: 100 } });
+	}
+
+	const busy = /busy|locked/i;
+
+	it("is one lock for two processes with different temp directories, and leaves no file at the socket", async () => {
+		const release = await acquireFrom("a");
+		await expect(acquireFrom("b")).rejects.toThrow(busy);
+		await release();
+		expect(readdirSync(socketDir)).toEqual([]);
+		await (
+			await acquireFrom("b")
+		)();
+		expect(readdirSync(socketDir)).toEqual([]);
+	});
+
+	it("excludes an older engine and is excluded by one", async () => {
+		const release = await acquireFrom("a");
+		await expect(acquireAsOlderEngine("a")).rejects.toThrow(busy);
+		await release();
+		const releaseOlder = await acquireAsOlderEngine("a");
+		await expect(acquireFrom("a")).rejects.toThrow(busy);
+		await releaseOlder();
+		await (
+			await acquireFrom("a")
+		)();
+	});
+
+	it("is held by one of many waiters at a time, although each holder removes the file they wait on", async () => {
+		let holders = 0;
+		let most = 0;
+		await Promise.all(
+			Array.from({ length: 24 }, async (_, index) => {
+				const release = await acquireFrom(index % 2 === 0 ? "a" : "b", 20_000);
+				most = Math.max(most, ++holders);
+				await new Promise((resolve) => setImmediate(resolve));
+				holders--;
+				await release();
+			}),
+		);
+		expect(most).toBe(1);
+		expect(readdirSync(socketDir)).toEqual([]);
+	});
+
+	it("is free again after a holder died with its file in place", async () => {
+		writeFileSync(`${socket}.ensure.lock`, "", { mode: 0o600 });
+		await (
+			await acquireFrom("a")
+		)();
+		expect(readdirSync(socketDir)).toEqual([]);
+	});
+
+	it("refuses a link planted at its name, writing nothing through it, and lets go of the other lock", async () => {
+		const elsewhere = join(root, "elsewhere");
+		symlinkSync(elsewhere, `${socket}.ensure.lock`);
+		await expect(acquireFrom("a")).rejects.toThrow("host_lock_file_unsafe");
+		expect(readdirSync(root)).not.toContain("elsewhere");
+		await (
+			await acquireAsOlderEngine("a")
+		)();
+	});
+
+	it("does not bring back a socket directory that is gone, unless a host is about to start there", async () => {
+		rmSync(socketDir, { recursive: true });
+		await (
+			await acquireFrom("a")
+		)();
+		expect(readdirSync(root)).not.toContain("rpc");
+		const release = await acquireHostEnsureLock(socket, 200, { createDirectory: true });
+		await expect(acquireFrom("b")).rejects.toThrow(busy);
+		await release();
+	});
+});

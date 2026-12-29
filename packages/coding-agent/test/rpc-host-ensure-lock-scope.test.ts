@@ -8,7 +8,7 @@ describe("ensureHost lock scope", () => {
 		const source = await readFile(hostEnsureSource, "utf8");
 		const body = source.slice(source.indexOf("export async function ensureHost("));
 		const reapAt = body.indexOf("reapOrphanedInternalHostDirs(");
-		const acquireAt = body.indexOf("acquireOwnershipSafeLock(");
+		const acquireAt = body.indexOf("acquireHostEnsureLock(");
 
 		expect(reapAt).toBeGreaterThan(-1);
 		expect(acquireAt).toBeGreaterThan(-1);
