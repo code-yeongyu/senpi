@@ -51,8 +51,9 @@ function eventSource(): EventSourceProbe {
 		subscribe: (path, callback) => {
 			rootPath ??= path;
 			listeners.set(path, callback);
+			// A replaced directory is subscribed again before its old subscription is released.
 			return () => {
-				listeners.delete(path);
+				if (listeners.get(path) === callback) listeners.delete(path);
 			};
 		},
 		emit: (filename) => {
