@@ -1,5 +1,6 @@
 import { SESSION_RELOCATION_CAPABILITY } from "./custom-capability.ts";
 import type { RouterContext } from "./session-router-context.ts";
+import { sessionBinding } from "./session-router-starting-binding.ts";
 import { telemetryCallerLeft } from "./session-router-telemetry.ts";
 
 /**
@@ -28,7 +29,7 @@ export function connectionLeft(
 ): void {
 	host.attachOrder.detached(sessionId, connection);
 	telemetryCallerLeft(host, sessionId, connection);
-	host.bindings.get(sessionId)?.connectionDetached?.(connection, incarnation);
+	sessionBinding(host, sessionId)?.connectionDetached?.(connection, incarnation);
 }
 
 /** The transport incarnation registered under `connection` now: the one a live caller's own leave names. */
