@@ -8974,6 +8974,15 @@
 				"legacyContracts/test/environments/install-lock-no-watch.test.ts/Given an environment root another session is installing into When the system refuses the file watch, then the wait still ends"
 			],
 			"reason": "senpi#9971: an install waits for another session's lock without a file watch; two contracts cover a refused watch and one that fails later."
+		},
+		"senpi#9980": {
+			"additions": [
+				"legacyContracts/test/js-process-kernel-start-folder.test.ts/starts beside the kernel's own program",
+				"legacyContracts/test/js-process-kernel-start-folder.test.ts/runs its cells in the session's folder under bun",
+				"legacyContracts/test/js-process-kernel-start-folder.test.ts/runs its cells in the session's folder under node"
+			],
+			"reason": "senpi#9980: a JavaScript kernel in a process of its own starts beside its program and runs its cells in the session's folder.",
+			"changes": []
 		}
 	}
 }
