@@ -382,6 +382,14 @@ faults["shell-timeout"] = [
 	['  if (step !== "waiting" || shell !== "exited") return', '  if (step !== "waiting") return', "statusNeedsAnExit", "reportStatus"],
 ];
 
+faults["windows-terminal-end"] = [
+	['  graceOver = true\n  if (inJob) program = "ended"', '  graceOver = true', "everyTerminalReports", "waitsForever"],
+	['  if (program === "running") inJob = true\n', "", "stopLeavesNoProgram", "report"],
+	['  if (console !== "gone" || exit !== "none") return', '  if (console === "open" || exit !== "none") return', "reportedMeansNoConsoleHost", "report"],
+	['  if (inJob && program === "running") program = "ended"\n', "", "stopLeavesNoProgram", "report"],
+	['  if (console !== "closing" || !consoleHeld() || graceOver) return', '  if (console !== "closing" || graceOver) return', "detachedProgramStays", "graceEnds"],
+];
+
 faults["windows-stop-report"] = [
 	['  shell = "ended"\n  lookup = "listing"', '  lookup = "listing"', "stoppedMeansGone", "reportLookup"],
 	['  if (grandchildKnown) grandchild = "ended"\n', '  if (grandchildKnown) grandchild = "ended"\n  if (childKnown) {\n    lookup = "ended"\n    return\n  }\n', "stoppedMeansGone", "reportLookup"],
@@ -734,6 +742,12 @@ faults["written-files-index"] = [
 		"refreshedCopyIsSaved",
 		"refreshCompletes",
 	],
+];
+
+faults["terminal-output-end"] = [
+	['  if (!outputEnded && !graceOver) return', '  if (graceOver && shellText === "waiting") return', "shellTextIsNeverLost", "report"],
+	["  open = false\n  exit", "  exit", "nothingArrivesAfterTheExit", "deliver"],
+	['  exit = "reported"\n}\n\n// Keeps', '  exit = "reported"\n  if (program === "holding") program = "ended"\n}\n\n// Keeps', "theOtherProgramKeepsRunning", "report"],
 ];
 
 faults["openai-ws-cache"] = [

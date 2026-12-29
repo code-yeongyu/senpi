@@ -161,8 +161,7 @@ describe.skipIf(onWindows && gitBash === undefined).each(["timeout", "abort"])("
 		session.onData(pids.onData);
 		const { native, bash } = await pids.promise;
 		if (how === "abort") await session.killTree("SIGKILL");
-		// On Windows a stopped native terminal often never reports its exit, however the command reached the shell.
-		if (terminal === "pipe") await session.waitExit();
+		await session.waitExit();
 		await ended(native);
 		await ended(bash);
 	});
