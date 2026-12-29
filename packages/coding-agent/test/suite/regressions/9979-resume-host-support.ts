@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "vitest";
 import { startFakeModelServer, type FakeModelServer } from "../../helpers/rpc-fake-model.ts";
@@ -141,9 +141,17 @@ export async function startHostHolder(
 	instance: string,
 ): Promise<HostHolderProcess> {
 	const fixture = fileURLToPath(new URL("./9979-host-holder-fixture.mjs", import.meta.url));
-	const child = spawn(process.execPath, ["--import", "tsx", fixture, sessionFile, sessionId, socket, instance], {
+	const root = dirname(sessionFile);
+	const child = spawn(process.execPath, [fixture, sessionFile, sessionId, socket, instance], {
 		cwd: fileURLToPath(new URL("../../../", import.meta.url)),
-		env: { PATH: process.env.PATH, SENPI_CODING_AGENT_DIR: join(sessionFile, "..", "agent") },
+		env: {
+			PATH: process.env.PATH,
+			HOME: root,
+			TMPDIR: root,
+			TEMP: root,
+			TMP: root,
+			SENPI_CODING_AGENT_DIR: join(sessionFile, "..", "agent"),
+		},
 		stdio: ["pipe", "pipe", "pipe"],
 	});
 	const exited = once(child, "exit");

@@ -91,7 +91,7 @@ it("waits for the holder record, releases only the target session, and refuses a
 	} finally {
 		await harness.cleanup();
 	}
-}, 120_000);
+});
 
 it("hostAttachSocket refuses an unproven, socketless or mixed holder set", () => {
 	const host = { pid: 4242, cwd: "/w", host_instance: "h-1", host_socket: "/run/rpc.sock" };
@@ -128,7 +128,7 @@ it("shows the handed-back queued text when an extension cancels the switch after
 		await rm(root, { recursive: true, force: true });
 		await harness.cleanup();
 	}
-}, 120_000);
+});
 
 it("hostAttachCommand quotes a socket path that needs quoting", () => {
 	expect(hostAttachCommand("/tmp/a b/rpc.sock", "id-1")).toBe("senpi --attach '/tmp/a b/rpc.sock' --session id-1");

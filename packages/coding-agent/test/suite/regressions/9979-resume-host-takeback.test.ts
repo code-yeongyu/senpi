@@ -34,7 +34,7 @@ it("Cancel leaves a host-held session on the host, while the selector offers the
 		await rm(root, { recursive: true, force: true });
 		await harness.cleanup();
 	}
-}, 120_000);
+});
 
 it("End it there and resume here ends only the target session, keeps the other one, and resumes here", async () => {
 	const harness = await hostSessionHarness({ holdBusy: true });
@@ -79,7 +79,7 @@ it("End it there and resume here ends only the target session, keeps the other o
 		await rm(root, { recursive: true, force: true });
 		await harness.cleanup();
 	}
-}, 120_000);
+});
 
 it("a host that dies before the choice keeps the refusal and never switches onto the held session", async () => {
 	const harness = await hostSessionHarness();
@@ -113,4 +113,4 @@ it("a host that dies before the choice keeps the refusal and never switches onto
 		await rm(root, { recursive: true, force: true });
 		await harness.cleanup();
 	}
-}, 120_000);
+});
