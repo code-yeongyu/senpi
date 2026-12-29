@@ -75,7 +75,7 @@ export async function readProcessStarts(
 	run: SnapshotRunner = runSnapshot,
 ): Promise<ReadonlyMap<number, number> | undefined> {
 	const windows = process.platform === "win32";
-	const command = windows ? windowsPowerShell() : "ps";
+	const command = windows ? await windowsPowerShell() : "ps";
 	const args = windows
 		? ["-NoProfile", "-NonInteractive", "-Command", windowsProcessStartsCommand()]
 		: ["-axo", "pid=,lstart="];

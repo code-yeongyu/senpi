@@ -93,7 +93,7 @@ export async function readDarwinEvidence(
 async function readWindowsEvidence(pid: number): Promise<ProcessEvidence | undefined> {
 	const script = windowsProcessCommandLineCommand(pid);
 	const text = (
-		await execText(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-Command", script], {
+		await execText(await windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-Command", script], {
 			...process.env,
 			LC_ALL: "C",
 		})
