@@ -93,7 +93,8 @@ setInterval(() => process.stdout.write("noise ".repeat(200) + "\\n"), 5);`,
 		for (const server of servers) await assertProcessDead(server);
 	});
 
-	it.skipIf(process.platform === "win32")("are ended when pgrep needs more than a second", async () => {
+	// Linux starts no pgrep.
+	it.runIf(process.platform === "darwin")("are ended when pgrep needs more than a second", async () => {
 		const root = await makeRoot();
 		const launcher = spawn(process.execPath, ["-e", launcherSource("console.log(server.pid);")], {
 			stdio: ["ignore", "pipe", "inherit"],

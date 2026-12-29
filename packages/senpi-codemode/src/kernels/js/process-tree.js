@@ -20,12 +20,12 @@ let readProc = createProcReader({ readdir, readFileSync });
 let initializedCleanup = false;
 
 /**
- * The two reads of /proc a cleanup needs. Under permissions `io` is the engine's unchecked file access, so this names
+ * The two reads of /proc a cleanup needs; a sandbox without /proc lists no process. Under permissions `io` is the engine's unchecked file access, so this names
  * the paths itself: `>>> 0` turns any argument into a pid, whatever a cell did to the globals.
  */
 export function createProcReader(io) {
 	return Object.freeze({
-		pids: async () => (await io.readdir("/proc")).filter((entry) => /^\d+$/u.test(entry)).map(Number),
+		pids: async () => (await io.readdir("/proc").catch(() => [])).filter((entry) => /^\d+$/u.test(entry)).map(Number),
 		stat: (pid) => io.readFileSync(`/proc/${pid >>> 0}/stat`, "utf8"),
 	});
 }

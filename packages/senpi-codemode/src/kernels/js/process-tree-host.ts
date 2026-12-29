@@ -71,15 +71,20 @@ function readLinuxRow(pid: number): ProcessRow | undefined {
 	}
 }
 
+function listLinuxPids(): number[] {
+	try {
+		return readdirSync("/proc")
+			.filter((entry) => /^\d+$/u.test(entry))
+			.map(Number);
+	} catch {
+		return []; // No /proc in this sandbox: the roots themselves can still be ended.
+	}
+}
+
 /** The whole process table, or the rows of `pids` that still exist. */
 async function readProcessRows(pids?: readonly number[]): Promise<ProcessRow[]> {
 	if (process.platform === "linux") {
-		const listed =
-			pids ??
-			readdirSync("/proc")
-				.filter((entry) => /^\d+$/u.test(entry))
-				.map(Number);
-		return listed.flatMap((pid) => readLinuxRow(pid) ?? []);
+		return (pids ?? listLinuxPids()).flatMap((pid) => readLinuxRow(pid) ?? []);
 	}
 	const stdout = await ps(
 		pids === undefined ? ["-axo", "pid=,ppid=,stat="] : ["-o", "pid=,ppid=,stat=", "-p", pids.join(",")],

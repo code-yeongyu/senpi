@@ -4,7 +4,8 @@ import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { collectProcessTree, reapProcessTree } from "../../../src/core/extensions/builtin/mcp/process-tree.ts";
 
-const supportedPlatform = ["darwin", "linux"].includes(process.platform);
+// Linux starts no pgrep.
+const supportedPlatform = process.platform === "darwin";
 
 describe("issue #823 MCP process-tree pgrep pattern", () => {
 	it.skipIf(!supportedPlatform)(
