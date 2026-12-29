@@ -136,6 +136,7 @@ const faults = {
 	"tui-lifecycle": [["raw = savedRaw", "raw = false", "shellRestored", "emergency"]],
 	"tui-frame": [["col = boundary < frameWidth ? boundary + 1 : frameWidth", "col = boundary + 1", "cupInBounds", "positionCursor"]],
 	"tui-history": [["if (transcript) nativeReplays++", "nativeReplays++", "historyOnce", "exit"]],
+	"tui-footer-scroll": [["if (viewportTop - prevViewportTop !== lineCountDelta) plan = false", "if (false) plan = false", "noContentBelowFooter", "queueBatch"]],
 	"file-mutation-queue": [
 		['if (previous[id] === "b" && !released.b) return', "", "fifo", "turn"],
 		["relay[id] = true", "free(id)", "fifo", "abort"],
