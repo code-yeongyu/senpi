@@ -15,7 +15,7 @@ export interface ExecChildRequest {
 	/** Its abort ends the command and everything it started, and stops the wait for output. */
 	readonly killed: AbortSignal;
 	readonly killTree: (pid: number) => void;
-	readonly onSpawn: (pid: number) => void;
+	readonly onSpawn: (pid: number, endTree?: () => void) => void;
 	readonly onExit: (pid: number) => void;
 	readonly onData: (chunk: Buffer, stream: "stdout" | "stderr") => void;
 	/** Nothing more of this stream arrives. */
@@ -90,10 +90,12 @@ async function runInWindowsJob(request: ExecChildRequest): Promise<ExecChildExit
 	});
 	const stopData = session.onData(request.onData);
 	let release: NodeJS.Timeout | undefined;
+	const inJob = () => session.windowsJobOwnership?.kind === "job";
+	const endJob = () => void session.kill("SIGKILL");
 	const givenUp = new Promise<undefined>((resolve) => {
 		whenKilled(request.killed, () => {
 			// Without a job (no Bun on this machine) the host's own tree kill is what is left.
-			if (session.windowsJobOwnership?.kind === "job") session.kill("SIGKILL");
+			if (inJob()) endJob();
 			else if (session.pid !== undefined) request.killTree(session.pid);
 			release = setTimeout(() => resolve(undefined), KILLED_EXIT_GRACE_MS);
 		});
@@ -105,7 +107,7 @@ async function runInWindowsJob(request: ExecChildRequest): Promise<ExecChildExit
 		session.closeInput();
 		const pid = session.pid;
 		if (pid !== undefined) {
-			request.onSpawn(pid);
+			request.onSpawn(pid, inJob() ? endJob : undefined);
 			session.onExit(() => request.onExit(pid));
 		}
 		const exit = await Promise.race([session.waitExit(), givenUp]);

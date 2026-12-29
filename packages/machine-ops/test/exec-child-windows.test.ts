@@ -20,7 +20,7 @@ vi.mock("../src/process/pty.lazy.ts", () => ({
 				windowsJobOwnership: { kind: "job" },
 				onData: () => () => {},
 				onExit: () => () => {},
-				kill: () => session.exited.resolve({ exitCode: 1, signal: null }),
+				kill: () => void session.exited.resolve({ exitCode: 1, signal: null }),
 				write: receive,
 				closeInput: () => receive("<end>"),
 				whenStarted: () => session.started.promise,
@@ -75,6 +75,12 @@ it.each([
 	session.started.resolve();
 	expect(await run).toEqual({ exitCode: 0, signal: null });
 	expect(session.received).toEqual(expected);
+});
+
+it("hands the owner of the command a way to end the whole job", async () => {
+	session.started.resolve();
+	const run = runExecChild(request({ onSpawn: (_pid, endTree) => endTree?.() }));
+	expect(await run).toEqual({ exitCode: 1, signal: null });
 });
 
 it("removes what the request leaves out, and compares names as Windows does", async () => {
