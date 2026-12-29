@@ -221,7 +221,6 @@ import { getPiUserAgent } from "../../utils/pi-user-agent.ts";
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
 import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
 import { checkForNewPiVersion, getReleaseChangelogUrl } from "../../utils/version-check.ts";
-import { abortedMessageForRendering, isCompactionPause, unrunToolCallText } from "./aborted-error-label.ts";
 import { createChatViewport } from "./chat-viewport.ts";
 import {
 	type CompactionQueuedMessage,
@@ -365,6 +364,7 @@ import { type SubmissionTicket, TuiSessionControlHost } from "./session-control-
 import type { TuiControlContext } from "./session-control-lifecycle.ts";
 import type { PresenterAccountAuthority } from "../rpc/mcp-presenter-account.ts";
 import { formatSessionFailureInfo } from "./session-failure-info.ts";
+import { assistantStreamingHeadMessage, firstToolCallIndex, SessionView } from "./session-view.ts";
 import { DEFAULT_SMOOTH_FPS, StreamingRevealController } from "./streaming-reveal.ts";
 import {
 	getAvailableThemes,
@@ -390,7 +390,6 @@ import { appendTipLine } from "./tips/tip-line.ts";
 import { resolveWorkingTipLine, WorkingTipCache, type WorkingTipLine } from "./tips/working-tip.ts";
 import { buildTmuxSetupWarning } from "./tmux-setup.ts";
 import { ToolArgsRevealController } from "./tool-args-reveal.ts";
-import { readToolProgress } from "./tool-progress.ts";
 import { ToolResultRevealController } from "./tool-result-reveal.ts";
 import { ownsForegroundTerminal } from "./terminal-foreground.ts";
 import { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
@@ -531,11 +530,6 @@ type PendingZeroDelayRetryIndicator = {
 
 export function shouldShowRetryIndicator(delayMs: number, fallbackApplied: boolean): boolean {
 	return delayMs !== 0 || !fallbackApplied;
-}
-
-function getStreamingToolCallPartialJson(content: unknown): string | undefined {
-	if (typeof content !== "object" || content === null || !("partialJson" in content)) return undefined;
-	return typeof content.partialJson === "string" ? content.partialJson : undefined;
 }
 
 function formatToolHookTerminalTitle(event: ToolHookStatusStartEvent): string {
@@ -906,36 +900,6 @@ type OptimisticUserEchoRecord = {
 	readonly handle: OptimisticUserEchoRenderHandle;
 	eligibleForCanonicalStart: boolean;
 };
-
-/**
- * Content the streaming component owns: everything through the FIRST toolCall.
- * Text painted between tool cards lives in persistent per-segment components
- * below the cards (regression 1064), so the head must never reabsorb it.
- */
-function assistantStreamingHeadMessage(
-	message: AssistantMessage,
-	firstToolIndex = firstToolCallIndex(message.content),
-): AssistantMessage {
-	if (firstToolIndex === -1) return message;
-	return { ...message, content: message.content.slice(0, firstToolIndex + 1) };
-}
-
-/** Index of the first toolCall block, or -1. */
-function firstToolCallIndex(content: AssistantMessage["content"]): number {
-	for (let index = 0; index < content.length; index++) {
-		if (content[index]?.type === "toolCall") return index;
-	}
-	return -1;
-}
-
-/** True when a text block holds more than whitespace. */
-function hasVisibleText(content: AssistantMessage["content"]): boolean {
-	for (let index = 0; index < content.length; index++) {
-		const part = content[index];
-		if (part?.type === "text" && part.text.trim()) return true;
-	}
-	return false;
-}
 
 /** One line of the pending region; `status` is the engine's, for input it records. */
 interface PendingMessageRow {
@@ -1315,16 +1279,13 @@ export class InteractiveMode {
 	private streamingComponent: AssistantMessageComponent | undefined = undefined;
 	private readonly assistantTextSegments = new Map<number, AssistantMessageComponent>();
 	private readonly entriesRenderedByBoundaryCompaction = new Set<string>();
-	private streamingMessage: AssistantMessage | undefined = undefined;
+	private sessionView: SessionView;
 	private readonly streamingReveal: StreamingRevealController;
 	private readonly toolArgsReveal: ToolArgsRevealController;
 	private readonly toolResultReveal: ToolResultRevealController;
 
 	// Tool execution tracking: toolCallId -> component
 	private pendingTools = new Map<string, ToolExecutionComponent>();
-	private requestStreamingRender(): void {
-		this.ui.requestRender();
-	}
 	/** Fullscreen reveals streamed text at the rate it renders; the main screen at the configured one. */
 	private streamingRevealFps(): number {
 		return this.renderer instanceof TuiAltScreen
@@ -1552,6 +1513,7 @@ export class InteractiveMode {
 		this.transcript = transcript;
 		this.unregisterTranscriptFigures = registerTranscriptFigures(() => transcript.transcriptFigures());
 		this.chatContainer = transcript;
+		this.sessionView = InteractiveMode.createSessionView(this);
 		this.documentContainer = new Container();
 		this.documentContainer.addChild(this.headerContainer);
 		this.documentContainer.addChild(this.loadedResourcesContainer);
@@ -3401,7 +3363,7 @@ export class InteractiveMode {
 		this.streamingReveal.stop();
 		this.toolResultReveal.stop();
 		this.streamingComponent = undefined;
-		this.streamingMessage = undefined;
+		if (this.sessionView) this.sessionView.streamingMessage = undefined;
 		this.assistantTextSegments.clear();
 		this.clearPendingTools();
 		this.clearToolHookStatuses();
@@ -5698,6 +5660,69 @@ export class InteractiveMode {
 		this.showRestoredPendingInputs(session);
 	}
 
+	private static createSessionView(mode: InteractiveMode): SessionView {
+		return new SessionView({
+			chatContainer: mode.chatContainer,
+			ui: mode.ui,
+			streamingReveal: mode.streamingReveal,
+			toolArgsReveal: mode.toolArgsReveal,
+			toolResultReveal: mode.toolResultReveal,
+			pendingTools: mode.pendingTools,
+			get streamingComponent() {
+				return mode.streamingComponent;
+			},
+			set streamingComponent(component) {
+				mode.streamingComponent = component;
+			},
+			get toolOutputExpanded() {
+				return mode.toolOutputExpanded;
+			},
+			get smoothStreaming() {
+				return mode.settingsManager.getSmoothStreaming();
+			},
+			get retryAttempt() {
+				return mode.session.retryAttempt;
+			},
+			get currentAbortSource() {
+				return mode.session.currentAbortSource;
+			},
+			createAssistant: () =>
+				new AssistantMessageComponent(
+					undefined,
+					mode.hideThinkingBlock,
+					mode.getMarkdownThemeWithSettings(),
+					mode.hiddenThinkingLabel,
+					mode.outputPad,
+					mode.getMarkdownTransformers(),
+				),
+			createTool: (name, id, args) => mode.createToolExecutionComponent(name, id, args),
+			syncTrailingAssistantText: (message, index, head) => mode.syncTrailingAssistantText(message, index, head),
+			clearAssistantTextSegments: () => mode.assistantTextSegments.clear(),
+			clearPendingTools: () => mode.clearPendingTools(),
+			clearRetry: () => {
+				mode.providerErrors?.clear();
+				mode.clearStatusIndicator("retry");
+			},
+			isRetryable: (message) => isRetryableProviderMessage(message, mode.session),
+			recordProviderError: (message) => mode.getProviderErrors().record(message, mode.toolOutputExpanded),
+			addContinuityNotice: (message) => mode.addContinuityNotice(message),
+			showDiagnostics: (message) => mode.maybeShowAssistantDiagnostics(message),
+			showThinkingDropNotice: (message) => mode.maybeShowThinkingDropNotice(message),
+			showCacheMissNotice: (message) => mode.maybeShowCacheMissNotice(message),
+			invalidateFooter: () => mode.footer.invalidate(),
+			toolStarted: (event) => mode.handleToolExecutionStart(event),
+			toolEnded: (event) => mode.handleToolExecutionEnd(event),
+			toolActivity: (id, label) => {
+				mode.activeToolExecutions.set(id, label);
+				mode.workingMessage = label;
+				mode.activeToolExecutionTerminalTitle = `${APP_TITLE} - ${label}`;
+				mode.refreshWorkingLoaderMessage();
+				mode.applyTerminalTitle();
+			},
+			toolHookStatus: (event) => mode.handleToolHookStatusEvent(event),
+		});
+	}
+
 	private async handleEvent(event: AgentSessionEvent): Promise<void> {
 		if (!this.isInitialized) {
 			await this.init();
@@ -5865,192 +5890,33 @@ export class InteractiveMode {
 				break;
 
 			case "message_start":
-				if (event.message.role === "custom") {
-					this.addMessageToChat(event.message);
-					this.ui.requestRender();
-				} else if (event.message.role === "user") {
-					await this.readAskUserAnswerHeaders([event.message]);
-					this.providerErrors?.newTurn();
-					if (!this.optimisticUserEchoes.replaceNext(event.message)) this.addMessageToChat(event.message);
-					this.updatePendingMessagesDisplay();
-					this.ui.requestRender();
-				} else if (event.message.role === "assistant") {
-					this.streamingComponent = new AssistantMessageComponent(
-						undefined,
-						this.hideThinkingBlock,
-						this.getMarkdownThemeWithSettings(),
-						this.hiddenThinkingLabel,
-						this.outputPad,
-						this.getMarkdownTransformers(),
-					);
-					this.streamingComponent.setExpanded(this.toolOutputExpanded);
-					this.streamingMessage = event.message;
-					this.chatContainer.addChild(this.streamingComponent);
-					this.streamingReveal.begin(
-						this.streamingComponent,
-						assistantStreamingHeadMessage(this.streamingMessage),
-					);
-					this.requestStreamingRender();
-				}
-				break;
-
 			case "message_update":
-				if (this.streamingComponent && event.message.role === "assistant") {
-					if (hasVisibleText(event.message.content)) {
-						this.providerErrors?.clear();
-						this.clearStatusIndicator("retry");
-					}
-					this.streamingMessage = event.message;
-					// One head per update: the reveal and the trailing-text sync below write the same object.
-					const firstToolIndex = firstToolCallIndex(event.message.content);
-					const head = assistantStreamingHeadMessage(event.message, firstToolIndex);
-					this.streamingReveal.setTarget(head);
-
-					for (const content of this.streamingMessage.content) {
-						if (content.type === "toolCall") {
-							let component = this.pendingTools.get(content.id);
-							if (!component) {
-								component = this.createToolExecutionComponent(content.name, content.id, content.arguments);
-								component.setExpanded(this.toolOutputExpanded);
-								this.chatContainer.addChild(component);
-								this.pendingTools.set(content.id, component);
-							}
-							const partialJson = getStreamingToolCallPartialJson(content);
-							if (partialJson && this.settingsManager.getSmoothStreaming()) {
-								this.toolArgsReveal.update(content.id, component, partialJson);
-							} else {
-								this.toolArgsReveal.finish(content.id);
-								component.updateArgs(content.arguments);
-							}
-						}
-					}
-					this.syncTrailingAssistantText(event.message, firstToolIndex, head);
-					this.ui.requestRender();
-				}
-				break;
-
 			case "message_end":
-				if (event.message.role === "user") break;
-				this.programResume?.sync(programResumeTarget(this.sessionManager));
-				if (this.streamingComponent && event.message.role === "assistant") {
-					this.streamingMessage = event.message;
-					this.streamingReveal.stop();
-					for (const content of this.streamingMessage.content) {
-						if (content.type !== "toolCall") continue;
-						const component = this.pendingTools.get(content.id);
-						if (component && !this.toolArgsReveal.flush(content.id, content.arguments)) {
-							component.updateArgs(content.arguments);
-						}
-					}
-					this.toolArgsReveal.flushAll();
-					const renderedMessage = abortedMessageForRendering(
-						this.streamingMessage,
-						this.session.retryAttempt,
-						this.session.currentAbortSource,
-					);
-					if (isRetryableProviderMessage(renderedMessage, this.session)) {
-						this.getProviderErrors().record(renderedMessage.errorMessage ?? "", this.toolOutputExpanded);
-					} else if (renderedMessage.stopReason === "stop" || renderedMessage.stopReason === "toolUse") {
-						this.providerErrors?.clear();
-						this.clearStatusIndicator("retry");
-					}
-					this.syncTrailingAssistantText(renderedMessage);
-					this.assistantTextSegments.clear();
-					this.addContinuityNotice(renderedMessage);
-
-					if (this.streamingMessage.stopReason === "aborted" || this.streamingMessage.stopReason === "error") {
-						const text = unrunToolCallText(renderedMessage);
-						for (const [, component] of this.pendingTools.entries()) {
-							component.updateResult({
-								content: [{ type: "text", text }],
-								isError: !isCompactionPause(renderedMessage),
-							});
-						}
-						this.clearPendingTools();
-					} else {
-						// Args are now complete - trigger diff computation for edit tools
-						for (const [, component] of this.pendingTools.entries()) {
-							component.setArgsComplete();
-						}
-						this.maybeShowAssistantDiagnostics(this.streamingMessage);
-						// Thinking-drop notices are live-only: on replay the branch's last assistant message is not the
-						// previous response the dedupe compares against.
-						await this.maybeShowThinkingDropNotice(this.streamingMessage);
-						await this.maybeShowCacheMissNotice(this.streamingMessage);
-					}
-					this.streamingComponent = undefined;
-					this.streamingMessage = undefined;
-					this.footer.invalidate();
-				}
-				this.ui.requestRender();
-				break;
-
 			case "bash_execution_update":
-				// The bash execution callback handles TUI output rendering.
-				break;
-
-			case "tool_execution_start": {
-				// Nested calls (made through ctx.executeTool()) are shown inside their parent's row.
-				if (event.parentToolCallId) break;
-				this.handleToolExecutionStart(event);
-				let component = this.pendingTools.get(event.toolCallId);
-				if (!component) {
-					component = this.createToolExecutionComponent(event.toolName, event.toolCallId, event.args);
-					component.setExpanded(this.toolOutputExpanded);
-					this.chatContainer.addChild(component);
-					this.pendingTools.set(event.toolCallId, component);
-				}
-				if (!this.toolArgsReveal.flush(event.toolCallId, event.args)) {
-					component.updateArgs(event.args);
-				}
-				component.markExecutionStarted();
-				this.ui.requestRender();
-				break;
-			}
-
+			case "tool_execution_start":
 			case "tool_hook_status":
-				this.handleToolHookStatusEvent(event);
-				break;
-
-			case "tool_execution_update": {
-				const component = this.pendingTools.get(event.toolCallId);
-				if (component) {
-					if (!this.toolResultReveal.update(event.toolCallId, component, event.partialResult)) {
-						component.updateResult({ ...event.partialResult, isError: false }, true);
+			case "tool_execution_update":
+			case "tool_execution_end":
+				if (event.type === "message_start") {
+					if (event.message.role === "custom") {
+						this.addMessageToChat(event.message);
+						this.ui.requestRender();
+						break;
 					}
-					const activity = readToolProgress(event.partialResult.details)?.activity;
-					if (activity) {
-						const label = formatActiveToolWorkingLabel(event.toolName, {
-							command: activity,
-						});
-						this.activeToolExecutions.set(event.toolCallId, label);
-						this.workingMessage = label;
-						this.activeToolExecutionTerminalTitle = `${APP_TITLE} - ${label}`;
-						this.refreshWorkingLoaderMessage();
-						this.applyTerminalTitle();
+					if (event.message.role === "user") {
+						await this.readAskUserAnswerHeaders([event.message]);
+						this.providerErrors?.newTurn();
+						if (!this.optimisticUserEchoes.replaceNext(event.message)) this.addMessageToChat(event.message);
+						this.updatePendingMessagesDisplay();
+						this.ui.requestRender();
+						break;
 					}
-					this.requestStreamingRender();
+				} else if (event.type === "message_end" && event.message.role !== "user") {
+					this.programResume?.sync(programResumeTarget(this.sessionManager));
 				}
-				break;
-			}
-
-			case "tool_execution_end": {
-				if (event.parentToolCallId) break;
-				this.handleToolExecutionEnd(event);
-				this.toolArgsReveal.finish(event.toolCallId);
-				let component = this.pendingTools.get(event.toolCallId);
-				if (!component) {
-					component = this.createToolExecutionComponent(event.toolName, event.toolCallId, {});
-					component.setExpanded(this.toolOutputExpanded);
-					this.chatContainer.addChild(component);
-					this.pendingTools.set(event.toolCallId, component);
-				}
-				this.toolResultReveal.finish(event.toolCallId);
-				component.updateResult({ ...event.result, isError: event.isError });
-				this.pendingTools.delete(event.toolCallId);
-				this.ui.requestRender();
-				break;
-			}
+				// A surface borrowing handleEvent without the constructor binds its view on first use.
+				this.sessionView ??= InteractiveMode.createSessionView(this);
+				return this.sessionView.handleEvent(event);
 
 			case "agent_end":
 				this.saveWorkingTip?.();
@@ -6067,7 +5933,7 @@ export class InteractiveMode {
 				if (this.streamingComponent) {
 					this.chatContainer.removeChild(this.streamingComponent);
 					this.streamingComponent = undefined;
-					this.streamingMessage = undefined;
+					if (this.sessionView) this.sessionView.streamingMessage = undefined;
 				}
 				this.detachAssistantTextSegments();
 				this.clearPendingTools();
@@ -8189,7 +8055,7 @@ export class InteractiveMode {
 		// and embedding fakes may omit the rebuild seam; preserve their live chat.
 		// If streaming, re-add the streaming component with updated visibility, after the rebuilt transcript.
 		const reattachStreaming = () => {
-			if (this.streamingComponent && this.streamingMessage) {
+			if (this.streamingComponent && this.sessionView.streamingMessage) {
 				this.streamingComponent.setHideThinkingBlock(this.hideThinkingBlock);
 				this.streamingReveal.resyncVisibility();
 				this.chatContainer.addChild(this.streamingComponent);
@@ -8904,7 +8770,7 @@ export class InteractiveMode {
 							}
 						}
 						this.queueChatRebuild(() => {
-							if (this.streamingComponent && this.streamingMessage) {
+							if (this.streamingComponent && this.sessionView.streamingMessage) {
 								this.streamingComponent.setHideThinkingBlock(hidden);
 								this.streamingReveal.resyncVisibility();
 								this.chatContainer.addChild(this.streamingComponent);
@@ -8917,8 +8783,8 @@ export class InteractiveMode {
 						this.applySmoothStreamingRenderFps();
 						this.toolArgsReveal.refresh();
 						this.toolResultReveal.refresh();
-						if (this.streamingMessage) {
-							this.streamingReveal.setTarget(this.streamingMessage);
+						if (this.sessionView.streamingMessage) {
+							this.streamingReveal.setTarget(this.sessionView.streamingMessage);
 						}
 						this.ui.requestRender();
 					},
@@ -8928,8 +8794,8 @@ export class InteractiveMode {
 						this.applySmoothStreamingRenderFps();
 						this.toolArgsReveal.refresh();
 						this.toolResultReveal.refresh();
-						if (this.settingsManager.getSmoothStreaming() && this.streamingMessage) {
-							this.streamingReveal.setTarget(this.streamingMessage);
+						if (this.settingsManager.getSmoothStreaming() && this.sessionView.streamingMessage) {
+							this.streamingReveal.setTarget(this.sessionView.streamingMessage);
 						}
 					},
 					onMermaidRenderingModeChange: (mode) => {
