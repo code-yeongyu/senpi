@@ -127,8 +127,11 @@ jobs:
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=$arch -host_arch=x64"
           Add-Content $env:GITHUB_PATH (Split-Path (Get-Command dumpbin.exe).Source)
           rustup show active-toolchain
-          cargo test --locked --profile ci -p omp-shell --bin senpi-timeout --target $env:TARGET
-          cargo build --locked --profile ci -p omp-shell --bin senpi-bash --bin senpi-sh --bin senpi-timeout --target $env:TARGET
+          # Package-scoped features: upstream's workspace feature unification pulls wasmtime/cranelift (omp-ast's wasm
+          # feature, enabled by another workspace member) into a -p omp-shell build, which the shell-only artifact does
+          # not ship and the notices do not credit.
+          cargo --config 'resolver.feature-unification="package"' test --locked --profile ci -p omp-shell --bin senpi-timeout --target $env:TARGET
+          cargo --config 'resolver.feature-unification="package"' build --locked --profile ci -p omp-shell --bin senpi-bash --bin senpi-sh --bin senpi-timeout --target $env:TARGET
       - name: Stage executables
         run: |
           New-Item -ItemType Directory -Force "$env:OUT/tools" | Out-Null
@@ -172,7 +175,7 @@ jobs:
             [IO.File]::AppendAllText($notices, "`n## upstream/$path`n" + [IO.File]::ReadAllText((Resolve-Path $path).Path))
           }
           Copy-Item LICENSE "$outDir/LICENSE"
-          cargo tree --locked -p omp-shell --edges normal,build --target $env:TARGET --format "{p}" --prefix none > $tree
+          cargo --config 'resolver.feature-unification="package"' tree --locked -p omp-shell --edges normal,build --target $env:TARGET --format "{p}" --prefix none > $tree
           node ../scripts/shell-notices-check.mjs --tree $tree --notices $notices
       # The update and the scan are separate facts: a failed update is recorded and the scan runs on the signatures the
       # runner has. MpCmdRun exits 0 for "remediated" and 2 for a scan error too, so clean also needs its own words.
