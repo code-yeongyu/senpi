@@ -92,7 +92,10 @@ const INTERNAL_HOP_LEAVES = new Set(
 		// One clock domain per platform for the recorded supervisor start (senpi#3816 delta review): /proc start ticks
 		// on Linux, ps lstart elsewhere. Measured: 61 modules with it (5 hop leaves before it), 2,512 source /
 		// 2,184 built bytes, 40 code lines; its only repo import, process-identity, was already in the graph.
-		.concat("packages/coding-agent/dist/utils/process-start-identity.js"),
+		.concat("packages/coding-agent/dist/utils/process-start-identity.js")
+		// How our own programs are started on Bun: `valid-cwd` reads the hand-over, the supervisor writes it for its host.
+		// 4,786 source bytes, 91 code lines; its only repo import, bun-global-launcher, was already in the graph.
+		.concat("packages/coding-agent/dist/start-folder.js"),
 );
 
 // senpi#3815: the public endpoint's challenge-response (wire contract v1.1) adds exactly these three leaves, each

@@ -466,6 +466,8 @@ process.on("unhandledRejection", (reason) => {
 });
 
 const cwd = process.env.SENPI_CODEMODE_PROCESS_CWD ?? process.cwd();
+// The host starts this process beside this file.
+process.chdir(cwd);
 const poolWidth = Number.parseInt(process.env.SENPI_CODEMODE_PROCESS_POOL_WIDTH ?? "1", 10) || 1;
 // Kernel plumbing, not the session's environment: cells and their children do not inherit it.
 delete process.env.SENPI_CODEMODE_PROCESS_CWD;

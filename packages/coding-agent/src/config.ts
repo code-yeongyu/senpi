@@ -219,6 +219,7 @@ function readCommandOutput(
 	options: { requireSuccess?: boolean } = {},
 ): string | undefined {
 	const result = spawnProcessSync(command, args, {
+		cwd: homedir(),
 		encoding: "utf-8",
 		stdio: ["ignore", "pipe", "pipe"],
 	});
