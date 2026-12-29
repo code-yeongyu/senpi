@@ -2,11 +2,13 @@ import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 
 export const WINDOWS_SHELL_MODE_ENV = "SENPI_WINDOWS_SHELL";
-export function readWindowsShellMode(env: NodeJS.ProcessEnv): "auto" | "bundled" {
+/** `auto` takes the bundled shell first, `installed` a bash of the machine first, `bundled` nothing but the bundled one. */
+export type WindowsShellMode = "auto" | "installed" | "bundled";
+export function readWindowsShellMode(env: NodeJS.ProcessEnv): WindowsShellMode {
 	const mode = env[WINDOWS_SHELL_MODE_ENV];
 	if (!mode || mode === "auto") return "auto";
-	if (mode === "bundled") return mode;
-	throw new Error(`${WINDOWS_SHELL_MODE_ENV} must be auto or bundled`);
+	if (mode === "bundled" || mode === "installed") return mode;
+	throw new Error(`${WINDOWS_SHELL_MODE_ENV} must be auto, installed or bundled`);
 }
 
 export function gitBashCandidates(env: NodeJS.ProcessEnv): string[] {
@@ -200,15 +202,15 @@ export function locateBundledShell(options: BundledShellOptions): BundledShellRe
 }
 
 /**
- * The answer to an explicit `SENPI_WINDOWS_SHELL`: the bundled shell, or why it cannot be given. Undefined in auto mode.
- * An explicit choice never falls through to another shell, so an unknown value is a failure too.
+ * The answer to `SENPI_WINDOWS_SHELL=bundled`: the bundled shell, or why it cannot be given. Undefined in the other modes,
+ * which only order the shells. This choice never falls through to another shell, so an unknown value is a failure too.
  */
 export function explicitWindowsShell(
 	env: NodeJS.ProcessEnv,
 	locateBundled: () => BundledShellResult,
 ): { bash: string } | { failure: string } | undefined {
 	try {
-		if (readWindowsShellMode(env) === "auto") return undefined;
+		if (readWindowsShellMode(env) !== "bundled") return undefined;
 	} catch (error) {
 		return { failure: error instanceof Error ? error.message : String(error) };
 	}

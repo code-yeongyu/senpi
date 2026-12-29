@@ -424,7 +424,7 @@ describe("kernelShellEnv (omo#10894)", () => {
 	});
 });
 
-it("answers as the shell-resolve model for all 864 kernel machines (senpi#9395)", () => {
+it("answers as the shell-resolve model for all 1296 kernel machines (senpi#9395)", () => {
 	const pathDir = String.raw`C:\msys64\bin`;
 	const pathBash = win32.join(pathDir, "bash.exe");
 	const custom = String.raw`D:\custom\bash.exe`;
@@ -468,7 +468,7 @@ it("answers as the shell-resolve model for all 864 kernel machines (senpi#9395)"
 		}
 		if (answer !== expected) wrong.push({ ...facts, expected, answer });
 	}
-	expect(machines).toHaveLength(864);
+	expect(machines).toHaveLength(1296);
 	expect(wrong).toEqual([]);
 });
 

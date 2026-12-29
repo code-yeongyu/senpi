@@ -97,7 +97,8 @@ it("mode parsing", () => {
 	expect(WINDOWS_SHELL_MODE_ENV).toBe("SENPI_WINDOWS_SHELL");
 	for (const value of [undefined, "", "auto"])
 		expect(readWindowsShellMode({ SENPI_WINDOWS_SHELL: value })).toBe("auto");
-	expect(readWindowsShellMode({ SENPI_WINDOWS_SHELL: "bundled" })).toBe("bundled");
+	for (const value of ["installed", "bundled"])
+		expect(readWindowsShellMode({ SENPI_WINDOWS_SHELL: value })).toBe(value);
 	expect(() => readWindowsShellMode({ SENPI_WINDOWS_SHELL: "Bundled" })).toThrow(/SENPI_WINDOWS_SHELL.*auto.*bundled/);
 });
 it("message contains every searched path", () => {

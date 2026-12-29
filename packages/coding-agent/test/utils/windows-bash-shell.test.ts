@@ -135,7 +135,7 @@ it("forced bundled reports searched paths when absent", () => {
 	).toThrow(/SENPI_WINDOWS_SHELL=bundled[\s\S]*beside[\s\S]*package/);
 });
 
-it("auto mode uses bundled only after Git Bash and PATH", () => {
+it("takes the bundled shell before Git Bash and PATH, and after them when set to installed (senpi#10005)", () => {
 	const bundled = join(root, "bundled", "bash.exe");
 	const locate = () =>
 		({
@@ -145,31 +145,18 @@ it("auto mode uses bundled only after Git Bash and PATH", () => {
 			sh: join(dirname(bundled), "sh.exe"),
 			manifest: { target: "win32-x64", files: {} as never },
 		}) as const;
-	expect(
+	const resolve = (git: boolean, path: string | null) =>
 		resolveWindowsBashShell(
 			process.env,
-			() => false,
-			() => null,
+			(candidate) => git && candidate === first,
+			() => path,
 			"tool",
 			locate,
-		).shell,
-	).toBe(bundled);
-	expect(
-		resolveWindowsBashShell(
-			process.env,
-			(path) => path === first,
-			() => onPath,
-			"tool",
-			locate,
-		).shell,
-	).toBe(first);
-	expect(
-		resolveWindowsBashShell(
-			process.env,
-			() => false,
-			() => onPath,
-			"tool",
-			locate,
-		).shell,
-	).toBe(onPath);
+		).shell;
+	expect(resolve(true, onPath)).toBe(bundled);
+	expect(resolve(false, onPath)).toBe(bundled);
+	vi.stubEnv("SENPI_WINDOWS_SHELL", "installed");
+	expect(resolve(true, onPath)).toBe(first);
+	expect(resolve(false, onPath)).toBe(onPath);
+	expect(resolve(false, null)).toBe(bundled);
 });

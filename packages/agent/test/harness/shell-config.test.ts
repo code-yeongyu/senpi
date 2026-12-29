@@ -71,7 +71,7 @@ const found = (bash: string) => ({
 const transportOf = (answer: string | undefined) =>
 	answer === "wsl-bash" ? "stdin" : answer === "git-bash" || answer === "path-bash" ? "env" : undefined;
 
-it("answers as the shell-resolve model for all 864 machines (senpi#9395)", async () => {
+it("answers as the shell-resolve model for all 1296 machines (senpi#9395)", async () => {
 	const git = "C:\\Program Files\\Git\\bin\\bash.exe";
 	const launcher = "C:\\Windows\\System32\\bash.exe";
 	const onPath = { real: "C:\\msys\\bash.exe", wsl: launcher, "wsl-empty": launcher, "wsl-broken": launcher };
@@ -127,7 +127,7 @@ it("answers as the shell-resolve model for all 864 machines (senpi#9395)", async
 		)
 			wrong.push({ ...facts, expected, answer, transport, firstOption, first, asked });
 	}
-	expect(machines).toHaveLength(864);
+	expect(machines).toHaveLength(1296);
 	expect(wrong).toEqual([]);
 });
 
@@ -175,7 +175,7 @@ it("answers as the shell-resolve model for several where matches, including the 
 		)
 			wrong.push({ ...facts, expected, answer, transport, firstOption, first, asked });
 	}
-	expect(machines).toHaveLength(72);
+	expect(machines).toHaveLength(108);
 	expect(wrong).toEqual([]);
 });
 
@@ -190,7 +190,7 @@ it("off Windows takes /bin/bash, then bash on PATH, then sh", async () => {
 });
 
 it("ends a refused bundled start with the documented hint", async () => {
-	for (const mode of ["auto", "bundled"]) {
+	for (const mode of ["auto", "installed", "bundled"]) {
 		vi.stubEnv("SENPI_WINDOWS_SHELL", mode);
 		const result = await getShellConfig(
 			runCommand,
@@ -267,11 +267,15 @@ it("forced bundled wins and reports a missing bundled shell", async () => {
 	expect(missing.error.message).toMatch(/SENPI_WINDOWS_SHELL=bundled[\s\S]*beside[\s\S]*package/);
 });
 
-it("auto mode keeps Git Bash and PATH ahead of bundled, then falls back to bundled", async () => {
+it("takes the bundled shell before Git Bash and PATH, and after them when set to installed (senpi#10005)", async () => {
 	const git = "C:\\Program Files\\Git\\bin\\bash.exe";
 	const pathBash = "C:\\msys\\bash.exe";
 	const bundled = () => found("bundled/bash.exe");
 	const runPath = async () => ({ stdout: `${pathBash}\r\n`, status: 0 });
+	expect(shell(await getShellConfig(runPath, undefined, async (path) => path === git, bundled))).toBe(
+		"bundled/bash.exe",
+	);
+	vi.stubEnv("SENPI_WINDOWS_SHELL", "installed");
 	expect(shell(await getShellConfig(runPath, undefined, async (path) => path === git, bundled))).toBe(git);
 	expect(shell(await getShellConfig(runPath, undefined, async (path) => path === pathBash, bundled))).toBe(pathBash);
 	expect(shell(await getShellConfig(runCommand, undefined, async () => false, bundled))).toBe("bundled/bash.exe");
@@ -348,7 +352,7 @@ it("answers as the model for a registered but broken WSL and names the bundled s
 		)
 			wrong.push({ ...facts, expected, answer, wayOut, hint, asked });
 	}
-	expect(machines).toHaveLength(12);
+	expect(machines).toHaveLength(18);
 	expect(wrong).toEqual([]);
 });
 
@@ -379,6 +383,7 @@ it("takes a real bash after the System32 launcher and the Store alias (finding 9
 });
 
 it("keeps the first launcher when PATH lists only the two WSL launchers (finding 9)", async () => {
+	vi.stubEnv("SENPI_WINDOWS_SHELL", "installed");
 	const paths = [WSL_LAUNCHER, STORE_ALIAS];
 	vi.mocked(mayHaveWslDistribution).mockReturnValue(true);
 	const result = await getShellConfig(

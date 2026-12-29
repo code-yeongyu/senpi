@@ -108,7 +108,8 @@ function findExecutableOnPath(executable: string): string | null {
  * Resolve shell configuration based on platform and an optional explicit shell path.
  * Resolution order:
  * 1. User-specified shellPath
- * 2. On Windows: the shell SENPI_WINDOWS_SHELL names, else Git Bash in known locations, bash on PATH, the bundled shell
+ * 2. On Windows: the bundled shell, else Git Bash in known locations, bash on PATH. SENPI_WINDOWS_SHELL=installed puts
+ *    the bundled shell last, =bundled allows no other
  * 3. On Unix: /bin/bash, then bash on PATH, then fallback to sh
  */
 export function getShellConfig(customShellPath?: string, options: { caller?: ShellCaller } = {}): ShellConfig {

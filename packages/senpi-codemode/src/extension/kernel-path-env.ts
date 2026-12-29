@@ -6,6 +6,7 @@ import {
 	explicitWindowsShell,
 	type ExtensionContext,
 	locateBundledWindowsShell,
+	readWindowsShellMode,
 	SettingsManager,
 	shellFailureLogFields,
 	withBundledBunCommands,
@@ -68,10 +69,11 @@ interface KernelBash {
 	readonly promotable: boolean;
 }
 
-// The bash tool's win32 order (`getShellConfig`): the `shellPath` setting, then `SENPI_GIT_BASH_PATH`, then the Git for
-// Windows install, bash.exe on PATH and the bundled shell. Its PATH step runs `where bash.exe` synchronously for up to
-// 5 s, and the WSL launcher it usually finds first is no use here (senpi#3990), so the kernel scans PATH itself and
-// skips the launcher. A configured path that is missing names nothing; the bash tool reports it.
+// The bash tool's win32 order (`getShellConfig`): the `shellPath` setting, then `SENPI_GIT_BASH_PATH`, then the bundled
+// shell, the Git for Windows install and bash.exe on PATH; `SENPI_WINDOWS_SHELL=installed` puts the bundled shell last.
+// Its PATH step runs `where bash.exe` synchronously for up to 5 s, and the WSL launcher it usually finds first is no use
+// here (senpi#3990), so the kernel scans PATH itself and skips the launcher. A configured path that is missing names
+// nothing; the bash tool reports it.
 // Only absolute paths count: a relative PATH entry or configured path is the kernel's working directory, a project the
 // agent works in, whose own bash.exe must never run for a bare `bash`. The install and PATH steps probe only local
 // drive paths, so a UNC or device entry never makes runtime creation wait on the network.
@@ -92,6 +94,20 @@ function resolveKernelBash(
 		if ("failure" in explicit) throw new Error(explicit.failure);
 		return { path: explicit.bash, promotable: true };
 	}
+	const fromBundle = (): KernelBash | undefined => {
+		const bundled = locateBundled();
+		if (bundled.kind === "found") return { path: bundled.bash, promotable: true };
+		if (bundled.kind === "invalid" && bundled.blocked) {
+			const hint = bundledShellBlockedHint(win32.join(bundled.dir, "bash.exe"));
+			createSessionLogger(agentDir).warn("bundled_shell_blocked", shellFailureLogFields(hint));
+		}
+		return undefined;
+	};
+	const bundledFirst = readWindowsShellMode(env) === "auto";
+	if (bundledFirst) {
+		const bundled = fromBundle();
+		if (bundled !== undefined) return bundled;
+	}
 	const bashIn = (dirs: readonly (string | undefined)[]) =>
 		dirs
 			.flatMap((dir) => (dir !== undefined && isLocalDrivePath(dir) ? [win32.join(dir, "bash.exe")] : []))
@@ -102,13 +118,7 @@ function resolveKernelBash(
 	if (install !== undefined) return { path: install, promotable: true };
 	const onPath = bashIn(pathEntries(env));
 	if (onPath !== undefined) return { path: onPath, promotable: false };
-	const bundled = locateBundled();
-	if (bundled.kind === "found") return { path: bundled.bash, promotable: true };
-	if (bundled.kind === "invalid" && bundled.blocked) {
-		const hint = bundledShellBlockedHint(win32.join(bundled.dir, "bash.exe"));
-		createSessionLogger(agentDir).warn("bundled_shell_blocked", shellFailureLogFields(hint));
-	}
-	return undefined;
+	return bundledFirst ? undefined : fromBundle();
 }
 
 // A bare `bash` in a cell resolves through the kernel's PATH, where a default Git for Windows install

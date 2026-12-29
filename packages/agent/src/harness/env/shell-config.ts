@@ -11,6 +11,7 @@ import {
 	gitBashCandidates,
 	mayHaveWslDistribution,
 	noBashShellMessage,
+	readWindowsShellMode,
 	wslLauncherFailureHint,
 } from "./windows-bash.ts";
 
@@ -82,6 +83,9 @@ export async function getShellConfig(
 				? ok(getBundledShellConfig(explicit.bash))
 				: err(new ExecutionError("shell_unavailable", explicit.failure));
 		}
+		// omp's order: its own shell runs, and a bash of this machine is the way out when that shell cannot (senpi#10005).
+		const first = readWindowsShellMode(process.env) === "auto" ? locateBundled() : undefined;
+		if (first?.kind === "found") return ok(getBundledShellConfig(first.bash));
 		const candidates = gitBashCandidates(process.env);
 		for (const candidate of candidates) {
 			if (await pathExists(candidate)) {
@@ -92,7 +96,7 @@ export async function getShellConfig(
 		const installed = bashOnPath ? getBashShellConfig(bashOnPath) : undefined;
 		// Only the WSL launcher reads its command from stdin. It is installed without a distribution too (senpi#9497).
 		if (installed && installed.commandTransport !== "stdin") return ok(installed);
-		const bundled = locateBundled();
+		const bundled = first ?? locateBundled();
 		// A WSL launcher known to have no distribution counts as no shell, so a corrupt bundle reaches its recovery message.
 		if (installed && mayHaveWslDistribution()) {
 			return ok(bundled.kind === "found" ? { ...installed, failureHint: wslLauncherFailureHint() } : installed);
