@@ -2,9 +2,8 @@ name: PTY prebuild refresh
 
 # Rebuilds packages/pty's checked-in darwin-arm64 PTY prebuild from an open pull request's head on a hosted macOS
 # arm64 runner and commits it back to that pull request's branch. The checked-in prebuild is what a darwin-arm64
-# checkout loads (packages/pty/src/loader.ts) and what `npm run check:prebuild -w packages/pty` compares byte for
-# byte with a fresh macOS build, so a Rust change under crates/senpi-pty needs these bytes from a real Mac; a Linux
-# cross build cannot stand in. The commit names this run, so the binary's provenance is the run itself.
+# checkout loads (packages/pty/src/loader.ts). It carries a hash of its sources, which CI compares with the checkout
+# (scripts/check-pty-prebuild-fresh.test.mjs), so a Rust change under crates/senpi-pty needs a new build from a real Mac. The commit names this run, so the binary's provenance is the run itself.
 #
 # The build job runs the pull request's code and holds no secret. The commit job runs none of it, but the checkout it
 # writes into and the artifact are both the pull request's, so it places and commits through
@@ -106,7 +105,7 @@ jobs:
       - name: Rebuild the checked-in prebuild
         run: node packages/pty/native/check-prebuild-fresh.mjs --host darwin-arm64 --update
 
-      # A second build compared byte for byte with the file the first one wrote: the freshness gate passes on this head.
+      # The same gate CI runs: the file carries the mark of this head's sources.
       - name: Check prebuild freshness
         run: node packages/pty/native/check-prebuild-fresh.mjs --host darwin-arm64
 
@@ -217,8 +216,8 @@ jobs:
           build(pty): rebuild the darwin-arm64 prebuild on hosted macOS (#${PR})
 
           Built from ${SHA} by ${RUN_URL}
-          (pty-prebuild-refresh.yml, macos-latest). The run's freshness check
-          rebuilt it and compared the bytes; sha256 ${SHA256}.
+          (pty-prebuild-refresh.yml, macos-latest). It carries the mark of
+          those sources; sha256 ${SHA256}.
           EOF
           commit="$("${TRUSTED}/scripts/pty-prebuild-place.sh" commit "${CHECKOUT}" "${PREBUILD_PATH}" "${message}" "${CONFIG_DIGEST}")"
           echo "sha=${commit}" >> "${GITHUB_OUTPUT}"

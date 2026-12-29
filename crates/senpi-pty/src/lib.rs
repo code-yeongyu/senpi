@@ -27,6 +27,10 @@ use std::time::Duration;
 /// binaries. See the sentinel export below.
 const NATIVE_PTY_ABI_VERSION: &str = "1";
 
+/// Names the sources of the checked-in prebuild, which `packages/pty/native/check-prebuild-fresh.mjs` sets and reads.
+#[used]
+static SOURCE_MARK: Option<&str> = option_env!("SENPI_PTY_SOURCE_MARK");
+
 #[napi(object)]
 pub struct NativePtySessionOptions {
     pub command: String,
