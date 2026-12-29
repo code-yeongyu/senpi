@@ -107,8 +107,9 @@ export async function compactOpen(
 					if (superseded) retire("reopen_superseded");
 					else if (announced) retire(announced);
 					else retireAfterReply = retire;
-					// A failed physical open already rolled back its attachment.
-					if (physicalSucceeded) {
+					// A failed physical open already rolled back its attachment, and a peer that left gave it back itself: a second
+					// release would take another client's (senpi#10023).
+					if (physicalSucceeded && host.sessionsByConnection.get(peer)?.has(sessionId) === true) {
 						releaseOwnerAttachment(host, peer, sessionId);
 						await releaseDisconnectAttachment(host, sessionId);
 					}

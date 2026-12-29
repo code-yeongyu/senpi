@@ -102,12 +102,14 @@ export async function runExec(req: ExecRequest, ctx: OpContext, deps: ExecDepend
 		// A child of the runtime is a sweep target, never runtime itself.
 		delete env[RUNTIME_ENV];
 	}
-	const viaStdin = shell.commandTransport === "stdin";
+	const { commandTransport = "argv" } = shell;
+	const viaStdin = commandTransport === "stdin";
+	if (typeof commandTransport === "object") env[commandTransport.env] = req.command;
 	const startedAtMs = Date.now();
 	const started = performance.now();
 	let child: ReturnType<typeof spawn>;
 	try {
-		child = spawn(shell.path, viaStdin ? [...shell.args] : [...shell.args, req.command], {
+		child = spawn(shell.path, commandTransport === "argv" ? [...shell.args, req.command] : [...shell.args], {
 			cwd: req.cwd,
 			detached: process.platform !== "win32",
 			env,

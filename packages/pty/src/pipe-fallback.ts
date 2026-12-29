@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { tmpdir } from "node:os";
+import { dirname } from "node:path";
 import { resolve } from "node:path";
 import type { Duplex } from "node:stream";
 import { WINDOWS_STOP_LOOKUP_MS } from "../runtime/windows-process-tree.mjs";
@@ -347,7 +347,7 @@ export class PipeFallbackSession {
 		void control.connected.catch(() => {});
 
 		const child = spawn(supervisor.path, ["--no-env-file", "--no-install", scriptPath, pipeName], {
-			cwd: tmpdir(),
+			cwd: dirname(scriptPath),
 			env: supervisorEnvironment(supervisor, process.env, secret),
 			stdio: ["pipe", "pipe", "pipe"],
 			detached: false,

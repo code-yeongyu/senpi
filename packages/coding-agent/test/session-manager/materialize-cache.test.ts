@@ -23,13 +23,22 @@ function heldEntries(session: SessionManager): unknown {
 
 describe("SessionManager reads keep no materialized view", () => {
 	let materializeSpy: ReturnType<typeof vi.spyOn>;
+	let materializeAsyncSpy: ReturnType<typeof vi.spyOn>;
+	/** Strings read back, by either way: an awaited read uses the asynchronous one. */
+	const materializeCalls = () => materializeSpy.mock.calls.length + materializeAsyncSpy.mock.calls.length;
+	const clearMaterializeCalls = () => {
+		materializeSpy.mockClear();
+		materializeAsyncSpy.mockClear();
+	};
 
 	beforeEach(() => {
 		materializeSpy = vi.spyOn(ResidentStringStore.prototype, "materialize");
+		materializeAsyncSpy = vi.spyOn(ResidentStringStore.prototype, "materializeAsync");
 	});
 
 	afterEach(() => {
 		materializeSpy.mockRestore();
+		materializeAsyncSpy.mockRestore();
 	});
 
 	describe("getEntries()", () => {
@@ -37,7 +46,7 @@ describe("SessionManager reads keep no materialized view", () => {
 			const session = SessionManager.inMemory();
 			session.appendMessage(userMsg("hello"));
 			session.appendMessage(assistantMsg("hi"));
-			materializeSpy.mockClear();
+			clearMaterializeCalls();
 
 			const first = await session.getEntries();
 			const second = await session.getEntries();
@@ -45,19 +54,19 @@ describe("SessionManager reads keep no materialized view", () => {
 			expect(first).toHaveLength(2);
 			expect(second).not.toBe(first);
 			expect(second[0]).toBe(first[0]);
-			expect(materializeSpy).not.toHaveBeenCalled();
+			expect(materializeCalls()).toBe(0);
 		});
 
 		it("materializes a resident string for each read and holds only its token", async () => {
 			const session = SessionManager.inMemory();
 			session.appendMessage(userMsg(LARGE_TEXT));
-			materializeSpy.mockClear();
+			clearMaterializeCalls();
 
 			expect(JSON.stringify(await session.getEntries())).toContain(LARGE_TEXT);
-			const firstReadCalls = materializeSpy.mock.calls.length;
+			const firstReadCalls = materializeCalls();
 			expect(firstReadCalls).toBeGreaterThan(0);
 			expect(JSON.stringify(await session.getEntries())).toContain(LARGE_TEXT);
-			expect(materializeSpy.mock.calls.length).toBeGreaterThan(firstReadCalls);
+			expect(materializeCalls()).toBeGreaterThan(firstReadCalls);
 
 			const held = strings(heldEntries(session));
 			expect(held.some((text) => text.startsWith(RESIDENT_STRING_PREFIX))).toBe(true);
@@ -106,11 +115,11 @@ describe("SessionManager reads keep no materialized view", () => {
 			const session = SessionManager.inMemory();
 			session.appendMessage(userMsg("hello"));
 			session.appendMessage(assistantMsg("hi"));
-			materializeSpy.mockClear();
+			clearMaterializeCalls();
 
 			expect(await session.getBranch()).toHaveLength(2);
 			expect(await session.getBranch()).toHaveLength(2);
-			expect(materializeSpy).not.toHaveBeenCalled();
+			expect(materializeCalls()).toBe(0);
 		});
 
 		it("follows branch() and later appends", async () => {
@@ -145,10 +154,10 @@ describe("SessionManager reads keep no materialized view", () => {
 			session.appendMessage(userMsg("hello"));
 			session.appendSessionInfo("My Session");
 			expect(session.getSessionName()).toBe("My Session");
-			materializeSpy.mockClear();
+			clearMaterializeCalls();
 
 			expect(session.getSessionName()).toBe("My Session");
-			expect(materializeSpy).not.toHaveBeenCalled();
+			expect(materializeCalls()).toBe(0);
 		});
 
 		it("empty name clears the title", () => {

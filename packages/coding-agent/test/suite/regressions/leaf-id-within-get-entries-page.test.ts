@@ -28,6 +28,7 @@ function racingAppendSession() {
 	const walk = { pulled: 0, closed: false };
 	let appended = false;
 	const sessionManager = {
+		walkHistory: async () => ({ kind: "unavailable" }),
 		entries(): AsyncIterableIterator<SessionEntry> {
 			let next = 0;
 			const iterator: AsyncIterableIterator<SessionEntry> = {

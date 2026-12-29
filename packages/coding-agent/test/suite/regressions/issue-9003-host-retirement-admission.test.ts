@@ -20,7 +20,11 @@ afterEach(async () => {
 function fixture() {
 	const dir = mkdtempSync(join(tmpdir(), "host-admission-"));
 	dirs.push(dir);
-	const local = { pending: new Map<string, Set<() => void>>(), graceMs: 10_000 };
+	const local = {
+		pending: new Map<string, Set<() => void>>(),
+		graceMs: 10_000,
+		busy: () => new Error("still opening"),
+	};
 	async function open(durableSessionId = id, explicit = false) {
 		const held = await admitRetirement(dir, { durableSessionId }, explicit, local);
 		if (!held) throw new Error("expected a durable admission");
@@ -109,7 +113,8 @@ describe("host-local RPC retirement admission (senpi#9003)", () => {
 		const { dir, local, open } = fixture();
 		const first = await open();
 		try {
-			await expect(admitRetirement(dir, target, false, { ...local, graceMs: 0 })).rejects.toMatchObject(unavailable);
+			// The store is healthy, so the refusal is the caller's own: another open is running (senpi#10023).
+			await expect(admitRetirement(dir, target, false, { ...local, graceMs: 0 })).rejects.toThrow("still opening");
 			await first.check(id);
 			expect(local.pending.get(id)?.size).toBe(0);
 		} finally {
@@ -149,6 +154,19 @@ describe("host-local RPC retirement admission (senpi#9003)", () => {
 		await accepted.consume();
 		await accepted.release();
 		await (await open()).release();
+		expect(local.pending.size).toBe(0);
+	});
+
+	it("restores the marker of a reopen that fails after it gave the identity on, unless others hold the session", async () => {
+		const { dir, local, open } = fixture();
+		for (const sessionSurvives of [true, false]) {
+			const marker = await recordRetirement(dir, id, "requested");
+			const reopening = await open(id, true);
+			await reopening.consume();
+			await reopening.release();
+			await reopening.rollback(sessionSurvives);
+			expect(await readSessionRetirement(dir, id)).toEqual(sessionSurvives ? undefined : marker);
+		}
 		expect(local.pending.size).toBe(0);
 	});
 

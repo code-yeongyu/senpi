@@ -45,8 +45,7 @@ export async function recordRetainedSession(
 	const durableSessionId = retained.runtime?.session.sessionId ?? retained.durableSessionId;
 	// A park of a session a live standalone process (a TUI) holds is that process's: it would make every later start of
 	// this endpoint adopt the session again (oh-my-openagent#16533). Its entry goes, and nothing is written in its place.
-	// Only a park asks: a resident write follows an open this host made, which the same holder check admitted, and it
-	// runs inside the open's retirement lock, which a process listing must not hold longer.
+	// Only a park asks: a resident write follows an open this host made, which the same holder check admitted.
 	if (
 		!resident &&
 		(await heldByStandaloneProcess(

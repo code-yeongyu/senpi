@@ -1,6 +1,7 @@
 import { closeSync, fstatSync, readSync, writeSync } from "node:fs";
 import { HOST_STARTUP_EVENTS_ENV, HOST_WATCH_ENV_NAMES } from "./modes/rpc/host-identity-env.ts";
 import { PRIVATE_FDS_TABLE_ENV } from "./private-fd-table.ts";
+import { isStartFlag, startInOwnFolder } from "./start-folder.ts";
 
 /**
  * The OSC 7577 token hand-off (senpi#7493), part of the private-descriptor contract because it creates, passes and
@@ -84,7 +85,7 @@ function relaunchArgv(argv: readonly string[]): { readonly args: string[]; reado
 	for (let index = 0; index < process.execArgv.length; index++) {
 		const arg = process.execArgv[index] ?? "";
 		if (arg === "--cwd") index++;
-		else if (!arg.startsWith("--cwd=")) runtimeArgs.push(arg);
+		else if (!arg.startsWith("--cwd=") && !isStartFlag(arg)) runtimeArgs.push(arg);
 	}
 	return { args: [process.argv0, ...runtimeArgs, entry, ...rest], markerAt: runtimeArgs.length + 2 };
 }
@@ -114,8 +115,11 @@ async function execWithoutToken(
 	// A token is far below PIPE_BUF, so this write never blocks and is read whole.
 	writeSync(writeFd, token);
 	closeSync(writeFd);
-	const args = [...relaunch.args];
-	args.splice(relaunch.markerAt, 0, `${FLAG}${readFd}`);
+	const here = process.cwd();
+	const [argv0 = "", ...launched] = relaunch.args;
+	const start = startInOwnFolder(process.execPath, launched, { env });
+	const args = [argv0, ...start.args];
+	args.splice(relaunch.markerAt + start.args.length - launched.length, 0, `${FLAG}${readFd}`);
 	const strings: Buffer[] = [];
 	const cString = (text: string) => {
 		const bytes = Buffer.from(`${text}\0`, "utf8");
@@ -129,11 +133,13 @@ async function execWithoutToken(
 		});
 		return table;
 	};
-	const childEnv = Object.entries(env).flatMap(([name, value]) =>
+	const childEnv = Object.entries(start.options.env).flatMap(([name, value]) =>
 		value === undefined || name === TOKEN ? [] : [`${name}=${value}`],
 	);
+	if (start.options.cwd !== undefined) process.chdir(start.options.cwd);
 	libc.symbols.execve(ptr(cString(process.execPath)), ptr(pointerTable(args)), ptr(pointerTable(childEnv)));
 	// Reached only when the exec failed: this process keeps the token, and takeProgramResumeToken() still removes it
 	// from process.env and libc at main().
+	process.chdir(here);
 	closeSync(readFd);
 }

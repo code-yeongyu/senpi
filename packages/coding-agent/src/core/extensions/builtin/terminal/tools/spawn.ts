@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { shellInvocation } from "@earendil-works/pi-agent-core/node";
 import { getAgentDir } from "../../../../../config.ts";
 import { getShellConfig } from "../../../../../utils/shell.ts";
 import { commandForShell } from "../../../../tools/windows-nul-redirect.ts";
@@ -10,6 +11,7 @@ import type { TerminalExitView, TerminalToolContext } from "./context.ts";
 
 export interface SpawnRequest {
 	readonly command: string;
+	readonly foreground?: boolean;
 	readonly cols: number;
 	readonly rows: number;
 	/** Kill deadline in ms for foreground runs; omit for background sessions. */
@@ -31,7 +33,7 @@ const PTY_GO_SHIM = 'IFS= read -r _go || exit 127; exec "$0" "$@"';
 /**
  * Resolve the configured shell (honoring `SENPI_GIT_BASH_PATH` + shell kind) and spawn a
  * terminal session that runs `command` through it. For stdin-transport shells (legacy WSL
- * bash `-s`) the command is written to the PTY after start; otherwise it rides in argv.
+ * bash `-s`) the command is written to the PTY after start; for Git Bash it rides in the environment, else in argv.
  *
  * A command attested to a session, or launched behind the tool child's barrier, starts gated: the PTY runs the go-line
  * shim, the session-spawn record is written and the barrier admits the launch, and only then is the go-line written
@@ -49,8 +51,7 @@ export async function spawnCommandSession(
 		() => process.platform,
 		() => shell,
 	);
-	const useStdin = shell.commandTransport === "stdin";
-	const args = useStdin ? [...shell.args] : [...shell.args, command];
+	const { args, env: commandEnv, stdin } = shellInvocation(shell, command);
 
 	// A session-spawn record can be written only where `readKernelProcessIdentity` reads a pid, so only there does the
 	// command wait for one.
@@ -63,7 +64,7 @@ export async function spawnCommandSession(
 			command: gated ? "/bin/sh" : shell.shell,
 			args: gated ? ["-c", PTY_GO_SHIM, shell.shell, ...args] : args,
 			cwd: request.cwd ?? ctx.cwd,
-			env: { ...ctx.getEnv(), ...request.envOverrides } as Record<string, string | undefined>,
+			env: { ...ctx.getEnv(), ...request.envOverrides, ...commandEnv } as Record<string, string | undefined>,
 			cols: request.cols,
 			rows: request.rows,
 			timeoutMs: request.timeoutMs,
@@ -94,7 +95,10 @@ export async function spawnCommandSession(
 		});
 	}
 	if (request.sessionId !== undefined && session.pid !== undefined) {
-		const attestation = attestSessionSpawn(request.sessionId, session.pid);
+		const attestation = attestSessionSpawn(request.sessionId, session.pid, {
+			foreground:
+				request.foreground && session.processGroupId === session.pid ? { command: request.command } : undefined,
+		});
 		session.onExit(() => void attestation.release());
 		await attestation.recorded;
 	}
@@ -113,8 +117,8 @@ export async function spawnCommandSession(
 		}
 		session.write(`${goLine}\n`);
 	}
-	if (useStdin) {
-		session.write(`${command}\n`);
+	if (stdin !== undefined) {
+		session.write(`${stdin}\n`);
 	}
 	return created;
 }

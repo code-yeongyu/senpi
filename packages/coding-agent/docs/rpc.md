@@ -3727,11 +3727,20 @@ Retirement does not add a file-only session to the resident list.
 
 The store is `<agentDir>/retired-sessions/<durable-id>.json`, keyed by the transcript header.
 When an open overlaps another open of the same durable ID on this host, including a restart
-restore, it waits up to the host's close grace period for its turn. It then acquires the store lock
+restore, it waits up to 45 seconds for its turn (the restore itself up to the host's close grace period, and it
+tries again later). It then acquires the store lock
 and checks the marker for itself. Opens of different IDs proceed independently.
+An open's turn ends when the session is loaded, not when the open is answered. A later open then attaches
+to the loaded session (`attached: true`), even while the first one still waits for its extensions to
+start. Until they have started, the session answers `get_state`, `get_messages`, `get_entries`, `abort` and
+`extension_ui_response`; every other session command waits for them, and so does an `abort` sent after one that
+waits. If a client disconnects while its open still loads the session, the load goes on and the next open
+attaches once it is done. The turn of a session in a worker ends once its extensions have started.
+If the wait for a turn runs out, the answer is `session_path_in_use` with
+`errorData.reason: "open_in_progress"` and `errorData.retry_after_ms`: the store is healthy, so retry.
 Opening and retiring the same session share a lock. After a host exits, a successor can reclaim
 its lock as soon as it confirms the owner is gone. A live or unverifiable owner keeps the lock.
-If contention outlasts the bounded wait, the host returns `retirement_store_unavailable` with
+If another process holds the lock past the bounded wait, the host returns `retirement_store_unavailable` with
 `errorData.action: "check_retirement_store_and_retry"`. Recovery leaves any retirement marker intact.
 
 An absent directory means no retirements. A malformed or unreadable marker refuses that identity
