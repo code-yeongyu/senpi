@@ -66,8 +66,8 @@ function spawnThroughBashTool(cmd: string): Promise<unknown> {
 		.catch(() => undefined);
 }
 
-function spawnWithoutHide(cmd: string): Promise<unknown> {
-	const shell = getShellConfig();
+async function spawnWithoutHide(cmd: string): Promise<unknown> {
+	const shell = await getShellConfig();
 	const { args, env, stdin } = shellInvocation(shell, cmd);
 	const child = spawn(shell.shell, args, {
 		cwd: dir,

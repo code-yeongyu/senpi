@@ -1,3 +1,39 @@
+## 2026-12-28 - Mark foreground commands in the spawn record (#9977)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/bash.ts` and `packages/coding-agent/src/core/extensions/builtin/terminal/tools/spawn.ts` identify foreground launches before releasing the shell.
+
+### Why
+
+- Only a command that a call waits for belongs to an interrupted call. Background sessions and monitors have their own records.
+
+### Why an extension could not handle it
+
+- This is the terminal builtin itself. It owns the foreground launch and the gate before the command starts.
+
+### Expected merge conflict zones
+
+- LOW: foreground spawn options.
+
+## 2026-12-28 - Terminal sessions reach Git Bash whole (senpi#9822)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/spawn.ts`: starts the shell with `shellInvocation`.
+
+### Why
+
+- Git Bash parses its command line again: it cut a command over about 8 KB, exited with 0, and turned `\\` into `\`.
+
+### Why an extension could not handle it
+
+- The terminal extension is built in; this is its own start code.
+
+### Expected merge conflict zones
+
+- LOW: `spawnCommandSession`.
+
 ## 2026-12-26 - A reload ends a recorded age notice's wait, and the lost-source wake does not repeat it (senpi#9759)
 
 ### What changed

@@ -9,6 +9,8 @@ import type { CreatedTerminalSession } from "../manager.ts";
 import { stopWarning } from "../stop-result.ts";
 import type { TerminalExitView, TerminalToolContext } from "./context.ts";
 
+export const COMMAND_ABORTED = "Command aborted";
+
 export interface SpawnRequest {
 	readonly command: string;
 	readonly foreground?: boolean;
@@ -22,6 +24,8 @@ export interface SpawnRequest {
 	readonly envOverrides?: Readonly<Record<string, string>>;
 	/** The session the command runs for; its pid is attested to that session (senpi#6972). */
 	readonly sessionId?: string;
+	/** Aborted before the shell is known, the command is not started. After that the caller ends the session. */
+	readonly signal?: AbortSignal;
 }
 
 /**
@@ -45,12 +49,14 @@ export async function spawnCommandSession(
 	ctx: TerminalToolContext,
 	request: SpawnRequest,
 ): Promise<CreatedTerminalSession> {
-	const shell = getShellConfig(ctx.shellPath);
-	const command = commandForShell(
+	const shell = await getShellConfig(ctx.shellPath);
+	const command = await commandForShell(
 		request.command,
 		() => process.platform,
 		() => shell,
 	);
+	// The first look at a new shell takes seconds; a command stopped meanwhile must not start.
+	if (request.signal?.aborted) throw new Error(COMMAND_ABORTED);
 	const { args, env: commandEnv, stdin } = shellInvocation(shell, command);
 
 	// A session-spawn record can be written only where `readKernelProcessIdentity` reads a pid, so only there does the

@@ -12,6 +12,35 @@
 
 ### Removed
 
+## [2026.12.29-5] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.29-4] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Anthropic request bodies with images are compressed without copying the whole body three times or holding the event loop ([#9957](https://github.com/code-yeongyu/senpi/pull/9957))
+- Provider retries recognize dropped connections and incomplete replies, and stop when a tool call may already have run ([#9991](https://github.com/code-yeongyu/senpi/pull/9991)).
+- Transport notices can keep the recovery step chosen by the caller ([#10011](https://github.com/code-yeongyu/senpi/pull/10011)).
+- After a switch from another model, Gemini 3+ no longer sees past tool calls as its own words, which it could repeat as text instead of calling the tool ([#10018](https://github.com/code-yeongyu/senpi/pull/10018))
+
+### Removed
+
 ## [2026.12.29-2] - 2026-12-29
 
 ### Breaking Changes

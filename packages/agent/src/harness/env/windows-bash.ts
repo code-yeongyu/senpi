@@ -134,6 +134,7 @@ export function bundledShellHost(platform: string, arch: string): Host | undefin
 
 const executables = ["bash.exe", "sh.exe", "tools/timeout.exe"] as const;
 type Files = Record<(typeof executables)[number], { size: number; sha256?: string }>;
+type Awaitable<T> = T | Promise<T>;
 export interface BundledShellOptions {
 	platform: string;
 	arch: string;
@@ -141,12 +142,12 @@ export interface BundledShellOptions {
 	/** How the running program was installed. */
 	install: BundledShellInstall;
 	packageDir?: (name: string) => string | undefined;
-	readText: (path: string) => string | undefined;
+	readText: (path: string) => Awaitable<string | undefined>;
 	/** Return stat.size for existing paths (including directories), undefined for missing paths. */
-	fileSize: (path: string) => number | undefined;
+	fileSize: (path: string) => Awaitable<number | undefined>;
 	/** The first of `files` in `dir` whose content is not the pinned one, undefined when none is known to differ. */
-	damagedFile?: (dir: string, files: Files) => string | undefined;
-	canStart?: (bashPath: string) => { ok: true } | { ok: false; code: string };
+	damagedFile?: (dir: string, files: Files) => Awaitable<string | undefined>;
+	canStart?: (bashPath: string) => Awaitable<{ ok: true } | { ok: false; code: string }>;
 	expected: { version: string; artifacts: Partial<Record<Host, { files: Files }>> } | null;
 }
 /**
@@ -164,23 +165,23 @@ export type BundledShellResult =
 	| BundledShellFailure
 	| { kind: "found"; dir: string; bash: string; sh: string; manifest: Manifest };
 
-function inspect(
+async function inspect(
 	dir: string,
 	install: BundledShellInstall,
 	host: Host,
 	{ readText, fileSize, expected, damagedFile, canStart }: BundledShellOptions,
-): BundledShellResult {
+): Promise<BundledShellResult> {
 	const invalid = (reason: string): BundledShellFailure => ({ kind: "invalid", dir, reason, install });
 	if (!expected) return { kind: "missing", searched: [] };
 	let manifest: Manifest;
 	try {
-		manifest = JSON.parse(readText(join(dir, "manifest.json")) ?? "");
+		manifest = JSON.parse((await readText(join(dir, "manifest.json"))) ?? "");
 	} catch {
 		return invalid("Missing, unreadable or malformed manifest.json");
 	}
 	if (manifest?.target !== host) return invalid(`manifest.json target ${manifest?.target} does not match ${host}`);
 	for (const name of executables) {
-		const actual = fileSize(join(dir, name));
+		const actual = await fileSize(join(dir, name));
 		if (actual === undefined) return invalid(`Missing ${name}; antivirus software may have quarantined the file`);
 		const recorded = manifest.files?.[name]?.size;
 		if (actual !== recorded) return invalid(`${name}: ${actual} bytes, manifest.json expects ${recorded}`);
@@ -188,24 +189,25 @@ function inspect(
 		if (actual !== pinned) return invalid(`${name}: ${actual} bytes, pin ${expected.version} expects ${pinned}`);
 	}
 	const pinnedFiles = expected.artifacts[host]?.files;
-	const damaged = pinnedFiles && damagedFile?.(dir, pinnedFiles);
+	const damaged = pinnedFiles && (await damagedFile?.(dir, pinnedFiles));
 	if (damaged !== undefined)
 		return invalid(`${damaged}: its content was changed or damaged and does not match pin ${expected.version}`);
 	const bash = join(dir, "bash.exe");
-	const probe = canStart?.(bash);
+	const probe = await canStart?.(bash);
 	if (probe && !probe.ok)
 		return { kind: "invalid", dir, reason: `refused to start (${probe.code})`, install, blocked: true };
 	return { kind: "found", dir, bash, sh: join(dir, "sh.exe"), manifest };
 }
 
-export function locateBundledShell(options: BundledShellOptions): BundledShellResult {
+/** Asynchronous throughout: the check of a new shell reads ~76 MB and starts a program, and a host serves many sessions. */
+export async function locateBundledShell(options: BundledShellOptions): Promise<BundledShellResult> {
 	const host = bundledShellHost(options.platform, options.arch);
 	if (!host || !options.expected) return { kind: "missing", searched: [] };
 	const beside = join(dirname(options.execPath), "native", "shell", host);
-	if (options.fileSize(beside) !== undefined) return inspect(beside, options.install, host, options);
+	if ((await options.fileSize(beside)) !== undefined) return inspect(beside, options.install, host, options);
 	const name = `@code-yeongyu/senpi-shell-${host}`;
 	const pkg = options.packageDir?.(name);
-	if (pkg && options.fileSize(pkg) !== undefined) return inspect(pkg, "npm", host, options);
+	if (pkg && (await options.fileSize(pkg)) !== undefined) return inspect(pkg, "npm", host, options);
 	return { kind: "missing", searched: [beside, pkg ?? name], install: options.install };
 }
 
@@ -213,16 +215,16 @@ export function locateBundledShell(options: BundledShellOptions): BundledShellRe
  * The answer to `SENPI_WINDOWS_SHELL=bundled`: the bundled shell, or why it cannot be given. Undefined in the other modes,
  * which only order the shells. This choice never falls through to another shell, so an unknown value is a failure too.
  */
-export function explicitWindowsShell(
+export async function explicitWindowsShell(
 	env: NodeJS.ProcessEnv,
-	locateBundled: () => BundledShellResult,
-): { bash: string } | { failure: string } | undefined {
+	locateBundled: () => Awaitable<BundledShellResult>,
+): Promise<{ bash: string } | { failure: string } | undefined> {
 	try {
 		if (readWindowsShellMode(env) !== "bundled") return undefined;
 	} catch (error) {
 		return { failure: error instanceof Error ? error.message : String(error) };
 	}
-	const bundled = locateBundled();
+	const bundled = await locateBundled();
 	if (bundled.kind === "found") return { bash: bundled.bash };
 	return {
 		failure:

@@ -49,7 +49,7 @@ export interface BashOperations {
 /** What a shell run needs from the host it runs for: the shell, the cwd check, the environment and pid tracking. */
 export interface ShellExecHost {
 	/** The shell the command runs in; undefined lets the machine choose (`/bin/sh -c` on POSIX). */
-	resolveShell(): ExecShell | undefined;
+	resolveShell(): ExecShell | undefined | Promise<ExecShell>;
 	/** Rejects when `cwd` does not exist where the command runs. */
 	checkCwd(cwd: string, signal: AbortSignal | undefined): Promise<void>;
 	/** "exact" runs with the tool's environment alone; "overlay" lays it over the machine's curated base. */
@@ -93,12 +93,15 @@ export function createShellOperations(shellName: string, machine: ToolMachine, h
 			if (signal?.aborted) {
 				throw new Error("aborted");
 			}
-			const shell = host.resolveShell();
+			const shell = await host.resolveShell();
 			try {
 				await host.checkCwd(cwd, signal);
 			} catch {
 				throw new Error(`Working directory does not exist: ${cwd}\nCannot execute ${shellName} commands.`);
 			}
+
+			// Finding a new shell takes seconds; a command stopped meanwhile must not start.
+			if (signal?.aborted) throw new Error("aborted");
 
 			let streamCallbackError: unknown;
 			let hasStreamCallbackError = false;

@@ -25,10 +25,11 @@ import { mkdir, readFile, rename, rm, writeFile } from "fs/promises";
 import { homedir } from "os";
 import { dirname, join, relative } from "path";
 import {
-	clearPersonTrustedFolder,
-	isLaunchApprovedFolder,
 	isLaunchTrustRefused,
 	isPersonTrustedFolder,
+	isPersonTrustUnsettled,
+	personTrustsFolder,
+	settlePersonTrust,
 } from "./session-project-trust.ts";
 import { isDeepStrictEqual } from "util";
 import { assertSettingsWriteAllowedInTests, getAgentDir } from "../config.ts";
@@ -77,14 +78,9 @@ import {
 	resolveHintPolicySettings,
 	resolveRetryFallbackSettings,
 } from "./retry-fallback/settings.ts";
-import {
-	executableSettingPathsIn,
-	readSavedProjectTrust,
-	savedProjectTrusted,
-	withoutSettingPaths,
-} from "./project-executable-settings.ts";
+import { executableSettingPathsIn, readSavedProjectTrust, withoutSettingPaths } from "./project-executable-settings.ts";
 import { ProjectTrustFolder } from "./project-trust-folder.ts";
-import type { ProjectTrustDecision } from "./trust-manager.ts";
+import { type SavedProjectTrust, savedTrustOf } from "./trust-manager.ts";
 import { parseSettingsJson } from "./settings-json.ts";
 import { withoutOverride } from "./settings-overrides.ts";
 import { misplacedSettingsKeyWarnings } from "./settings-misplaced-keys.ts";
@@ -585,7 +581,7 @@ export interface SettingsManagerCreateOptions {
 	 * `projectTrusted` takes the read that decides its saved trust as the basis. One given a decision without a basis
 	 * reads nothing at creation (a throwaway reader, not a session's gate): its first look at the store is the basis.
 	 */
-	projectTrustBasis?: ProjectTrustDecision;
+	projectTrustBasis?: SavedProjectTrust;
 }
 
 /** The decision a create option set names: a vacuous trust is `false`, whatever `projectTrusted` says. */
@@ -917,12 +913,13 @@ export class SettingsManager {
 	 * this folder on every read of the project file, not only the first (senpi#6362, #7635).
 	 */
 	private savedTrustFolder: { readonly cwd: string; readonly agentDir: string } | undefined;
-	/** The decision saved for `savedTrustFolder`, read with the project file; only meaningful without a decision. */
-	private savedTrust = false;
 	/** The folder this manager reads settings for; absent only for snapshot and in-memory managers. */
 	private trustStoreFolder: { readonly cwd: string; readonly agentDir: string } | undefined;
-	/** The saved-trust basis handed to the manager (main and the loopless runtime pass the worktree-aware decision). */
-	private projectTrustBasisOption: ProjectTrustDecision | undefined;
+	/**
+	 * What is saved for the folder, as last learned: from the opener (main and the loopless runtime pass the worktree-aware
+	 * word), a look at the store, or a withdrawal. `undefined`: not known.
+	 */
+	private savedProjectTrust: SavedProjectTrust | undefined;
 	/** Set by `create()`: the folder this manager decides trust for, with the cached facts that withdraw that trust. */
 	private trustFolder: ProjectTrustFolder | undefined;
 	/** CLI/SDK overrides (`applyOverrides`): never persisted, re-applied on every recompute. */
@@ -977,12 +974,15 @@ export class SettingsManager {
 		const savedTrustFolder = projectTrustedOf(options) === undefined ? { cwd, agentDir } : undefined;
 		// One synchronous read at most: a reader without a decision reads the saved one, and that read is also the basis a
 		// later "Do not trust" is compared with. A given decision reads nothing here: per-turn readers create one.
-		const saved = savedTrustFolder === undefined ? undefined : readSavedProjectTrust(cwd, agentDir);
+		const entry = savedTrustFolder === undefined ? undefined : readSavedProjectTrust(cwd, agentDir);
+		const saved = entry === undefined ? undefined : savedTrustOf(entry);
+		if (entry !== undefined) settlePersonTrust(cwd, agentDir, entry);
 		const manager = SettingsManager.build(
 			new FileSettingsStorage(cwd, agentDir),
 			options,
 			savedTrustFolder,
-			savedTrustFolder === undefined ? undefined : saved === true,
+			// A store that can't be read saves nothing, and isn't read a second time.
+			savedTrustFolder === undefined ? undefined : (saved ?? null),
 			{ cwd, agentDir },
 		);
 		const readBasis = savedTrustFolder === undefined ? undefined : (saved ?? "unreadable");
@@ -1004,7 +1004,7 @@ export class SettingsManager {
 		storage: SettingsStorage,
 		options: SettingsManagerCreateOptions,
 		savedTrustFolder: SettingsManager["savedTrustFolder"],
-		saved?: boolean,
+		saved?: SavedProjectTrust,
 		trustStoreFolder?: { readonly cwd: string; readonly agentDir: string },
 	): SettingsManager {
 		const projectTrusted = projectTrustedOf(options);
@@ -1049,7 +1049,7 @@ export class SettingsManager {
 		manager.projectTrustLocked = options.projectTrustLocked === true;
 		manager.savedTrustFolder = savedTrustFolder;
 		manager.trustStoreFolder = trustStoreFolder;
-		manager.projectTrustBasisOption = options.projectTrustBasis;
+		manager.savedProjectTrust = options.projectTrustBasis;
 		if (manager.dropUntrustedProjectKeys(saved))
 			manager.settings = deepMergeSettings(manager.globalSettings, manager.projectSettings);
 		return manager;
@@ -1067,50 +1067,47 @@ export class SettingsManager {
 	}
 
 	/**
-	 * The one decision for every project setting that names a program or chooses a built-in extension. Only a person's
-	 * saved yes, an explicit approval for this run, or the terminal dialog's "this session only" counts. A plain trust
-	 * flag from a parent, a default, or a session preset does not.
-	 */
-	private personDecidedProjectTrust(folder: { readonly cwd: string; readonly agentDir: string }): boolean {
-		return (
-			isLaunchApprovedFolder(folder.cwd) ||
-			this.projectTrustBasisOption === true ||
-			isPersonTrustedFolder(folder.cwd, folder.agentDir)
-		);
-	}
-
-	/**
 	 * Whether the person decided to trust this folder. Unlike `isProjectTrusted()`, a permission mode or a default never
-	 * makes this true. For a manager given no decision, which follows the saved one; it reads nothing itself.
+	 * makes this true. For a manager given no decision, which follows the saved one; it reads nothing itself. Ask
+	 * `isProjectTrusted()` first: that takes in what was saved since.
 	 */
 	isProjectTrustedByPerson(): boolean {
 		const folder = this.trustStoreFolder;
 		// Settings that live in no folder belong to whoever embeds senpi, and so does the word on their project.
 		if (folder === undefined) return this.projectTrusted === true;
-		return !isLaunchTrustRefused() && (this.savedTrust || this.personDecidedProjectTrust(folder));
+		return personTrustsFolder(folder.cwd, folder.agentDir, this.savedProjectTrust);
 	}
 
 	/**
-	 * Drops the project keys the person did not trust and reports them together as one notice (senpi#6362). Runs after
-	 * every read of the project file (senpi#7635, #8324); true when it dropped any. A snapshot manager already holds
-	 * settings its source manager filtered, so it keeps them.
+	 * Drops the project keys that name a program or choose a built-in extension unless the person trusted the folder
+	 * (`personTrustsFolder`: a plain trust flag from a parent, a default or a preset doesn't count), and reports them
+	 * together as one notice (senpi#6362). Runs after every read of the project file (senpi#7635, #8324) with what is
+	 * `saved` where the caller just learned it; true when it dropped any. A snapshot manager already holds settings its
+	 * source manager filtered, so it keeps them.
 	 */
-	private dropUntrustedProjectKeys(saved?: boolean, withdrawn = false): boolean {
+	private dropUntrustedProjectKeys(saved?: SavedProjectTrust): boolean {
 		const folder = this.trustStoreFolder;
 		const keys = executableSettingPathsIn(this.projectSettings);
-		// The saved decision is read only where it decides something: for a reader without a decision, which follows it, and
-		// for these keys when nothing this process knows counts for them.
-		const follows = this.savedTrustFolder !== undefined;
-		const decided = folder !== undefined && !withdrawn && keys.length > 0 && this.personDecidedProjectTrust(folder);
-		const savedYes =
+		if (saved !== undefined) this.savedProjectTrust = saved;
+		// The store is read only where a saved yes would decide: for a reader without a decision, which follows it, once after
+		// this process saved something that may end the yes it remembers, and for these keys when neither the opener nor this
+		// process knows of one.
+		else if (
 			folder !== undefined &&
-			(follows || (keys.length > 0 && !decided)) &&
-			(saved ?? savedProjectTrusted(folder.cwd, folder.agentDir));
-		if (follows) this.savedTrust = savedYes;
+			(this.savedTrustFolder !== undefined ||
+				isPersonTrustUnsettled(folder.cwd, folder.agentDir) ||
+				(keys.length > 0 &&
+					this.savedProjectTrust === undefined &&
+					!isPersonTrustedFolder(folder.cwd, folder.agentDir)))
+		) {
+			const entry = readSavedProjectTrust(folder.cwd, folder.agentDir);
+			this.savedProjectTrust = savedTrustOf(entry ?? null);
+			if (entry !== undefined) settlePersonTrust(folder.cwd, folder.agentDir, entry);
+		}
 		if (keys.length === 0) return false;
 		if (folder === undefined) {
 			if (this.projectTrusted !== undefined) return false;
-		} else if (withdrawn ? isLaunchApprovedFolder(folder.cwd) : decided || savedYes) {
+		} else if (personTrustsFolder(folder.cwd, folder.agentDir, this.savedProjectTrust)) {
 			return false;
 		}
 		this.projectSettings = withoutSettingPaths(this.projectSettings, keys);
@@ -1515,7 +1512,7 @@ export class SettingsManager {
 	isProjectTrusted(): boolean {
 		this.withdrawStaleTrust();
 		if (this.trustFolder?.unreadable === true && !this.projectTrustLocked) return false;
-		return this.projectTrusted ?? this.savedTrust;
+		return this.projectTrusted ?? (this.savedProjectTrust === true && !isLaunchTrustRefused());
 	}
 
 	/**
@@ -1528,24 +1525,19 @@ export class SettingsManager {
 	}
 
 	/**
-	 * Withdraws, from the cache alone, a trust a "Do not trust" covers (saved in this process, or found saved by another one
-	 * at the last `refreshProjectTrust()`). A launch flag's trust is never withdrawn. That "Do not trust" is also the
-	 * decision a vacuous trust waited for: the folder is untrusted from then on, and nothing more is written into it.
+	 * Withdraws, from the cache alone, a trust a "Do not trust" or `no_inherit` ends (saved in this process, or found saved
+	 * by another one at the last `refreshProjectTrust()`). A launch flag's trust is never withdrawn. It is also the decision
+	 * a vacuous trust waited for: the folder is untrusted from then on, and nothing more is written into it.
 	 */
 	private withdrawStaleTrust(): void {
 		const folder = this.trustFolder;
 		if (folder === undefined) return;
-		const withdrawn = folder.takeStoreWithdrawal();
-		if (withdrawn) folder.decided();
-		if (withdrawn) {
-			if (this.trustStoreFolder !== undefined) {
-				clearPersonTrustedFolder(this.trustStoreFolder.cwd, this.trustStoreFolder.agentDir);
-			}
-			this.projectTrustBasisOption = undefined;
-			if (this.dropUntrustedProjectKeys(false, true)) this.updateSettings(this.mergedSettings());
-		}
-		if (this.projectTrusted !== true || this.projectTrustLocked) return;
-		if (withdrawn) this.applyProjectTrusted(false);
+		const withdrawal = folder.takeStoreWithdrawal();
+		if (withdrawal === undefined) return;
+		folder.decided();
+		settlePersonTrust(folder.cwd, folder.agentDir, withdrawal);
+		if (this.dropUntrustedProjectKeys(savedTrustOf(withdrawal))) this.updateSettings(this.mergedSettings());
+		if (this.projectTrusted === true && !this.projectTrustLocked) this.applyProjectTrusted(false);
 	}
 
 	/** Why project content is or is not read: "vacuous" until a decision, else from `isProjectTrusted()`. */
@@ -1581,6 +1573,8 @@ export class SettingsManager {
 	/** A trust decision: the session's trust is no longer vacuous. */
 	setProjectTrusted(trusted: boolean): void {
 		this.trustFolder?.decided();
+		// A decision against what this manager last learned to be saved is newer than that.
+		if (trusted !== (this.savedProjectTrust === true)) this.savedProjectTrust = undefined;
 		this.applyProjectTrusted(trusted);
 	}
 
@@ -1645,7 +1639,9 @@ export class SettingsManager {
 			this.projectSettings = projectLoad.settings;
 			this.projectSettingsLoadError = null;
 			for (const warning of projectLoad.warnings) this.recordError("project", warning);
-			this.dropUntrustedProjectKeys();
+			// The look above is what a reader without a decision follows. Nothing saved says nothing against a decision given.
+			const saved = this.trustFolder?.saved;
+			this.dropUntrustedProjectKeys(this.savedTrustFolder === undefined ? (saved ?? undefined) : saved);
 		} else {
 			this.projectSettingsLoadError = projectLoad.error;
 			this.recordError("project", projectLoad.error);

@@ -1,3 +1,21 @@
+## 2026-12-27 - Repeated text goes out whole after compaction is handed back (senpi#9750)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/sent-once.ts`: the lane remembers how many messages a session had while `compactionOwner` was `"sdk"`. After a switch back to `"senpi"` these stay whole and do not count as shown, until senpi compacts the session (`session-registry-wiring.ts`) and Claude Code starts a new copy.
+
+### Why
+
+- Claude Code may have summarized its copy of them. The next repeat was sent as a line pointing at a text the model no longer had.
+
+### Why an extension could not handle it
+
+- This is the builtin provider that sends the messages.
+
+### Expected merge conflict zones
+
+- LOW: `sentOncePerRequest` in `sent-once.ts`, the `session_compact` handler in `session-registry-wiring.ts`.
+
 ## 2026-12-25 - Forked questions on the Claude subscription lane (senpi#9600)
 
 ### What changed

@@ -1,5 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { GOAL_CONTINUATION_MESSAGE_TYPE } from "../../../messages.ts";
+import type { RepeatableText } from "../../../repeated-text.ts";
 import type { SessionEntry } from "../../../session-manager.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../types.ts";
 import {
@@ -28,6 +29,8 @@ export type SessionStartContinuationOptions = {
 	readonly limitWait?: boolean;
 	/** The monitor's live idle-reply count (#5160), so every admission path reads the same value. */
 	readonly idleReplyStreak: number;
+	/** From the monitor too, so this continuation and the wakes after it name the same instructions. */
+	readonly repeatableText: (content: string) => readonly RepeatableText[];
 };
 
 /**
@@ -134,6 +137,7 @@ export async function queueGoalContinuation(
 			...(options.limitWait === true ? { limitWait: true } : {}),
 		},
 		content: () => buildContinuationPrompt(goal, { modelId: ctx.model?.id }),
+		repeatableText: options.repeatableText,
 		markContinuationPending: options.markContinuationPending,
 	});
 }

@@ -55,17 +55,35 @@ export class EvalNotifier implements EvalDetachedCellNotifier {
 		if (pending.length === 0) return;
 		for (const cell of pending) this.#notified.add(cell.cellId);
 		// Cells a client's background stop ended wait for the next turn; one still owed a wake wakes the batch.
-		const quiet = pending.every((cell) => cell.nextTurn === true);
+		this.#send(
+			pending,
+			pending.every((cell) => cell.nextTurn === true),
+		);
+	}
+
+	/**
+	 * Cells the session's last process left without an end (senpi#10052). They wake the session as a completion does; a
+	 * print or JSON run reads them with its own prompt. False when nothing was sent because no model could read it yet.
+	 */
+	notifyLost(cells: readonly EvalDetachedCellNotification[]): boolean {
+		const ctx = this.#deps.getContext();
+		if (ctx?.model === undefined) return false;
+		for (const cell of cells) this.#notified.add(cell.cellId);
+		this.#send(cells, NON_INTERACTIVE_MODES.has(ctx.mode));
+		return true;
+	}
+
+	#send(cells: readonly EvalDetachedCellNotification[], quiet: boolean): void {
 		this.#deps.sendMessage(
 			{
 				customType: EVAL_NOTIFICATION_CUSTOM_TYPE,
-				content: notificationContent(pending),
+				content: notificationContent(cells),
 				display: false,
-				details: { repeatableText: repeatableText(pending) },
+				details: { repeatableText: repeatableText(cells) },
 			},
 			quiet
 				? { triggerTurn: false, deliverAs: "nextTurn" }
-				: { triggerTurn: true, deliverAs: mode === "wake" ? "steer" : "followUp" },
+				: { triggerTurn: true, deliverAs: this.#deps.getMode() === "wake" ? "steer" : "followUp" },
 		);
 	}
 }

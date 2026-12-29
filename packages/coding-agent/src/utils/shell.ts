@@ -114,7 +114,10 @@ function findExecutableOnPath(executable: string): string | null {
  *    the bundled shell last, =bundled allows no other
  * 3. On Unix: /bin/bash, then bash on PATH, then fallback to sh
  */
-export function getShellConfig(customShellPath?: string, options: { caller?: ShellCaller } = {}): ShellConfig {
+export async function getShellConfig(
+	customShellPath?: string,
+	options: { caller?: ShellCaller } = {},
+): Promise<ShellConfig> {
 	// 1. Check user-specified shell path
 	if (customShellPath && customShellPath !== SYSTEM_SHELL) {
 		if (existsSync(customShellPath)) return getShellConfigForPath(customShellPath);

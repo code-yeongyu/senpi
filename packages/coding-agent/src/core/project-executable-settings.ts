@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { resolvePath } from "../utils/paths.ts";
-import { type ProjectTrustDecision, ProjectTrustStore } from "./trust-manager.ts";
+import { knownMainCheckoutKey } from "./linked-worktree-checkout.ts";
+import { type ProjectTrustNearestEntry, ProjectTrustStore } from "./trust-manager.ts";
 
 /**
  * Settings that name an executable or a command line, enable a provider that runs one a project can choose (senpi#6362),
@@ -24,18 +25,21 @@ export function projectTrustFilePath(agentDir: string): string {
 	return join(resolvePath(agentDir), "trust.json");
 }
 
-/** The decision the person saved for `cwd` (or the nearest folder above it; `null`: none); `undefined` when the store cannot be read. */
-export function readSavedProjectTrust(cwd: string, agentDir: string): ProjectTrustDecision | undefined {
+/**
+ * The saved entry that decides for `cwd` (`null`: nothing is saved): its nearest one, else, in a linked worktree, the one
+ * of the main checkout last learned for it. `undefined` when the store cannot be read.
+ */
+export function readSavedProjectTrust(cwd: string, agentDir: string): ProjectTrustNearestEntry | null | undefined {
 	try {
-		return new ProjectTrustStore(agentDir).getNearestEntry(cwd)?.decision ?? null;
+		return new ProjectTrustStore(agentDir).getNearestEntry(cwd, knownMainCheckoutKey);
 	} catch {
 		return undefined;
 	}
 }
 
-/** The decision the person saved for `cwd` (or the nearest folder above it); anything else is not trust. */
+/** Whether the person's saved decision for `cwd` is trust; anything else is not. */
 export function savedProjectTrusted(cwd: string, agentDir: string): boolean {
-	return readSavedProjectTrust(cwd, agentDir) === true;
+	return readSavedProjectTrust(cwd, agentDir)?.decision === true;
 }
 
 function hasPath(value: unknown, path: string): boolean {
