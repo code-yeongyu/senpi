@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, it } from "vitest";
 import {
 	ConfigReloadWatchEngine,
 	createFsWatchEventSource,
+	type WatchEventSource,
 	type WatchTarget,
 } from "../../src/core/extensions/builtin/config-reload/watch-engine.ts";
 
@@ -16,7 +17,11 @@ describe.runIf(process.platform === "linux")("config reload after a watched dire
 	let target: string;
 	let changed: Set<string>;
 	let arrived: (() => void) | undefined;
+	let inPlace: (() => void) | undefined;
+	let edits = 0;
+	const unplaced = new Set<object>();
 	const engines: ConfigReloadWatchEngine[] = [];
+	const source = createFsWatchEventSource();
 
 	beforeEach(() => {
 		root = mkdtempSync(join(tmpdir(), "config-reload-replaced-"));
@@ -31,21 +36,17 @@ describe.runIf(process.platform === "linux")("config reload after a watched dire
 		rmSync(root, { recursive: true, force: true });
 	});
 
-	/** Edits `path` until the edit is reported: the watch is set in a worker, so the first edits may come before it. */
-	async function expectEditSeen(path: string, file = path): Promise<void> {
-		changed.clear();
-		const seen = new Promise<void>((resolve) => {
-			arrived = () => changed.has(path) && resolve();
+	/** Resolves once every watch the engine asked for is in place; until then an edit has nobody to see it. */
+	function watchesInPlace(): Promise<void> {
+		return new Promise((resolve) => {
+			inPlace = () => unplaced.size === 0 && resolve();
+			inPlace();
 		});
-		let edit = 0;
-		const write = () => writeFileSync(file, `${file} edit ${edit++}`);
-		write();
-		const timer = setInterval(write, 1000);
-		try {
-			await seen;
-		} finally {
-			clearInterval(timer);
-		}
+	}
+
+	async function expectEditSeen(path: string, file = path): Promise<void> {
+		await watchesInPlace();
+		await expectReported(path, () => writeFileSync(file, `edit ${++edits}`));
 	}
 
 	async function expectReported(path: string, act: () => void): Promise<void> {
@@ -57,11 +58,33 @@ describe.runIf(process.platform === "linux")("config reload after a watched dire
 		await seen;
 	}
 
+	/** The production source, asked to say when each watch is in place. */
+	const subscribe: WatchEventSource = (path, listener, options) => {
+		const watch = {};
+		const placed = () => {
+			unplaced.delete(watch);
+			inPlace?.();
+		};
+		unplaced.add(watch);
+		const unsubscribe = source(
+			path,
+			(eventType, filename) => {
+				listener(eventType, filename);
+				if (filename === null) placed();
+			},
+			{ recursive: false, ...options, catchUp: true },
+		);
+		return () => {
+			placed();
+			return unsubscribe();
+		};
+	};
+
 	function watchTarget(kind: WatchTarget["kind"] = "dir-recursive", options: Partial<WatchTarget> = {}): void {
 		engines.push(
 			new ConfigReloadWatchEngine({
 				targets: [{ id: "skills", kind, path: target, ...options }],
-				subscribe: createFsWatchEventSource(),
+				subscribe,
 				debounceMs: 20,
 				onRealChange: ({ changedPaths }) => {
 					for (const path of changedPaths) changed.add(path);
@@ -107,6 +130,17 @@ describe.runIf(process.platform === "linux")("config reload after a watched dire
 			writeFileSync(settings, "second");
 		});
 		await expectEditSeen(settings);
+	});
+
+	it("waits for a target that is missing when the engine starts, as after the reload its removal causes", async () => {
+		rmSync(target, { recursive: true });
+		watchTarget();
+		await watchesInPlace();
+		await expectReported(join(target, "a.md"), () => {
+			mkdirSync(target);
+			writeFileSync(join(target, "a.md"), "first");
+		});
+		await expectEditSeen(join(target, "a.md"));
 	});
 
 	it.each([

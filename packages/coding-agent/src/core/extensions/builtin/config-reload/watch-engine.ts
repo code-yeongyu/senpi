@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, type Stats } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, type Stats, statSync } from "node:fs";
 import { basename, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { ConfigFileLinkTracker, type LinkTargetStat } from "./config-file-links.ts";
 
@@ -164,7 +164,7 @@ export class ConfigReloadWatchEngine {
 	 * OS-level cost.
 	 *
 	 * An inotify watch stays on the directory it was given, not on the path, so a directory that was replaced or has
-	 * come back is watched again.
+	 * come back is watched again. A target that is missing is waited for, also by an engine that starts without it.
 	 */
 	#attach(state: TargetState, catchUp: boolean): void {
 		const { path: root, kind } = state.target;
@@ -176,7 +176,8 @@ export class ConfigReloadWatchEngine {
 			if (current && current.identity === identity) {
 				continue;
 			}
-			const unsubscribe = this.#subscribeDirectory(state, directory, catchUp);
+			const missing = !state.scannedDirectories.has(directory);
+			const unsubscribe = this.#subscribeDirectory(state, directory, catchUp || missing);
 			if (!unsubscribe) continue;
 			state.watchedDirectories.set(directory, { identity, unsubscribe });
 			if (current) this.#release(directory, current.unsubscribe);
@@ -445,7 +446,8 @@ export class ConfigReloadWatchEngine {
 		}
 		let entry: Stats;
 		try {
-			entry = lstatSync(absolutePath);
+			// The target itself may be a link, such as an agent directory kept in a dotfiles repository.
+			entry = relPath ? lstatSync(absolutePath) : statSync(absolutePath);
 		} catch (error) {
 			if (state && !isMissing(error)) {
 				this.#reportError(error, absolutePath);
