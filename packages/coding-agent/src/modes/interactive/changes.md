@@ -1,3 +1,39 @@
+## 2026-12-29 - The terminal names what an untrusted project holds back
+
+### What changed
+
+- `interactive-mode.ts`: the line about an untrusted project names what did not load; a full-access session shows that line instead of the trust question.
+
+### Why
+
+- A person sees what is off and how to turn it on.
+
+### Why an extension could not handle it
+
+- Trust is decided before a project's extensions load.
+
+### Expected merge conflict zones
+
+- LOW: `renderProjectTrustWarningIfNeeded` and the check after a reload.
+
+## 2026-12-28 - Theme and appearance repaints use the scrollback-safe TUI path (senpi#9960)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/theme/theme-controller.ts`: color reports and committed theme changes request `ui.requestThemeRepaint()`. The first color report remains a differential render; a fixed theme answered with the same complete colors writes nothing, while partial answers and timeouts still repaint once.
+
+### Why
+
+- Under fixed and auto themes, every report forced a full render into multiplexer scrollback (senpi#9960).
+
+### Why an extension could not handle it
+
+- The theme controller owns the terminal color query, DEC 2031 subscription and committed theme changes.
+
+### Expected merge conflict zones
+
+- LOW: `applyTerminalColors`, `redrawAll`, and the theme setters in `theme-controller.ts`.
+
 ## 2026-11-12 - Long-session animation has a separate presentation cadence (senpi#6537)
 
 ### What changed

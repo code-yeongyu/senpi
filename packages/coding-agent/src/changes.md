@@ -1,3 +1,21 @@
+## 2026-12-29 - The start decides trust by the person's decision
+
+### What changed
+
+- `main.ts`: `--approve` counts for the start folder, full access trusts no project, and one line says what `defaultProjectTrust` set to `"always"` lets run.
+
+### Why
+
+- The start is where the flag, the saved decision and the default meet.
+
+### Why an extension could not handle it
+
+- Trust is decided before a project's extensions load.
+
+### Expected merge conflict zones
+
+- LOW: the session runtime factory in `main.ts`.
+
 ## 2026-12-29 - senpi starts its own programs on Bun with an explicit runtime config file
 
 ### What changed

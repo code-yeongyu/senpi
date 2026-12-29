@@ -1,3 +1,57 @@
+## 2026-12-29 - A project's program settings count once you have trusted it
+
+### What changed
+
+- `packages/coding-agent/src/core/project-executable-settings.ts`: `npmCommand`, `shellPath`, `shellCommandPrefix`, `externalEditor`, `sessionDir`, the two `cursorCliOauthProvider` settings, `enabledBuiltinExtensions` and `disabledBuiltinExtensions` count only for a project you trust.
+- `packages/coding-agent/src/core/settings-manager.ts`: one decision decides it: a saved yes, `--approve` for the folder senpi was started in, or the terminal dialog's "Trust, this session only". A default or a trust passed on without the person's decision does not count. A saved "do not trust" withdraws the settings at once. A linked worktree follows its main checkout unless it has its own decision; opening a session there reads that once and every reader in the process uses it.
+- An ignored setting is recorded as a notice, not a failed load, and is reported in one sentence listing every ignored key:
+  `project settings npmCommand and shellPath in .senpi/settings.json are ignored because you haven't trusted this project. Type /trust and restart, or start with --approve for this run.`
+- A malformed or unreadable settings file refuses every tool call.
+- The notice is shown once per start: in the terminal, on stderr in print and JSON modes (stdout is unchanged), and as an RPC notify with a client-readable `code`. Other notices are sent separately.
+- The rules are read from the files each time they load; the session's own settings manager only supplies the notice.
+- A project you haven't trusted can't choose which built-in extensions load.
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/index.ts`, `settings.ts`: a project's permission rules and preset loosen the person's only once the person trusted the project (saved, `--approve`, or "this session only"); a permission mode or `defaultProjectTrust` doesn't decide that. Until then they only tighten, and a notice names what was ignored.
+- `packages/coding-agent/src/core/session-project-trust.ts`, `packages/coding-agent/src/main.ts`, `packages/coding-agent/src/modes/rpc/loopless-runtime-settings.ts`, `loopless-worker.ts`, `session-worker.ts`: `--approve` trusts the project in the folder senpi was started in, also when it is opened through a link. A session in another folder is decided as if the flag weren't there, and only the start folder reports `locked`. `--no-approve` refuses every folder.
+- `packages/coding-agent/src/engine/command-settings.ts`: `--approve` on a package or resource command, and `trust: true` given to its engine function, count as the person's approval for that command.
+
+- `packages/coding-agent/src/main.ts`: with `defaultProjectTrust` set to `"always"`, one line on stderr at each start says that the extensions, hooks and MCP servers of every project you open run. `docs/security.md` lists what `"always"` covers and which project settings still need your own decision.
+
+- `packages/coding-agent/src/main.ts`, `packages/coding-agent/src/modes/rpc/loopless-runtime-settings.ts`: `full-access` decides about tool calls: it asks nothing and trusts no project. Without a saved decision, `--approve`, or another decision that trusts the project, the project opens untrusted, and one notice names what did not load. In `packages/coding-agent/src/core/agent-session-runtime.ts` and `settings-manager.ts` a change of the preset changes no trust.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the terminal's line about an untrusted project names what did not load. After a reload a full-access session shows that line and not the trust question.
+
+### Why
+
+- Which programs run for a project is the person's decision. A person who trusted it, or named the approval for this run in that folder, keeps the settings they chose. Ignoring a setting must not close every tool (senpi#2624, senpi#6556).
+
+### Why an extension could not handle it
+
+- The trust decision and the notice belong where settings are loaded and where the guard decides whether a load failure closes the tools.
+
+### Expected merge conflict zones
+
+- LOW: the settings manager trust decision, the settings diagnostics drain, and the rules load guard.
+
+## 2026-12-29 - Where the person's trust decision is read
+
+### What changed
+
+- `agent-session.ts`: each session registers its settings manager, so that a decision made or taken back reaches every open session of the project.
+- `project-trust.ts`: `isFullAccessChosen` replaces `presetTrustsProject`; `untrustedProjectNotice` names what an untrusted project holds back; the terminal dialog reports "Trust, this session only" as the person's own choice.
+- `trust-manager.ts`: `readSavedProjectTrust` reads the saved decision for a known folder without blocking.
+- `settings-diagnostics.ts`: a report of settings that failed to load doesn't take the notices with it.
+
+### Why
+
+- One decision, read in one way wherever a project's content counts.
+
+### Why an extension could not handle it
+
+- Trust is decided before a project's extensions load.
+
+### Expected merge conflict zones
+
+- LOW: `project-trust.ts` and the imports of `agent-session.ts`.
+
 ## 2026-12-29 - A read of a session costs what it asks for, not the session file (senpi#9978)
 
 ### What changed

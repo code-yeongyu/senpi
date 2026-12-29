@@ -1,5 +1,20 @@
 # Changelog
 
+## [2026.12.29-3] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- When a short conversation grows past the bottom of the terminal, the editor and footer no longer appear twice in scrollback ([#9989](https://github.com/code-yeongyu/senpi/pull/9989)).
+- In a multiplexer and on Windows, a switch between light and dark repaints only the visible screen, so scrolling back shows the conversation once. Lines that arrive while you come back to the window are kept ([#9960](https://github.com/code-yeongyu/senpi/issues/9960))
+
+### Removed
+
 ## [2026.12.29-2] - 2026-12-29
 
 ### Breaking Changes
