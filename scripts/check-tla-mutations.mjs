@@ -540,6 +540,81 @@ faults["host-ensure-registration"] = [
 	['  reported = false\n  expectsReport = true\n  stop = "none"\n}', '  expectsReport = true\n  stop = "none"\n}', "normalEnsureLeavesHost", "ensureEnds"],
 ];
 
+faults["resume-host-takeback"] = [
+	[
+		'if (phase !== "waiting" || hostHolder) return',
+		'if (phase !== "waiting") return',
+		"holderGoneBeforeSwitch",
+		"tSwitch",
+	],
+	[
+		'  hostOwns = false\n  phase = "waiting"',
+		'  phase = "waiting"',
+		"neverTwoWriters",
+		"tSwitch",
+	],
+	[
+		'  admission = "closed"\n  if (turn === "running")',
+		'  if (turn === "running")',
+		"acceptedMessageOnce",
+		"cSend",
+	],
+	[
+		'  if (message === "queued") message = "handed"\n',
+		'',
+		"noHandedTextLeftOnResume",
+		"tSwitch",
+	],
+	[
+		'  if (message === "handed") {\n    message = "restored"\n    localRan++\n  }',
+		'  if (message === "handed") {\n  }',
+		"noHandedTextLeftOnResume",
+		"tSwitch",
+	],
+	[
+		'  if (message === "handed") {\n    message = "restored"\n    localRan++\n  }',
+		'  if (message === "handed") {\n    message = "restored"\n    localRan += 2\n  }',
+		"acceptedMessageOnce",
+		"tSwitch",
+	],
+	[
+		'export function tCancel() {\n  if (phase !== "choosing") return\n  phase = "cancelled"\n  claim = "none"\n}',
+		'export function tCancel() {\n  if (phase !== "choosing") return\n  phase = "cancelled"\n}',
+		"claimOwnedOrReleased",
+		"tCancel",
+	],
+	[
+		'  if (host !== "alive" || !hostOwns || !hostHolder) {\n    phase = "refused"\n    claim = "none"\n    return\n  }',
+		'  if (host !== "alive" || !hostOwns || !hostHolder) {\n    phase = "refused"\n    return\n  }',
+		"claimOwnedOrReleased",
+		"tProbe",
+	],
+	[
+		'  hostOwns = false\n  phase = "waiting"',
+		'  hostOwns = false\n  otherAlive = false\n  phase = "waiting"',
+		"otherSessionsSurvive",
+		"hostRelease",
+	],
+	[
+		'  hostOwns = false\n  phase = "waiting"',
+		'  hostOwns = false\n  hostSignalled = true\n  phase = "waiting"',
+		"neverSignalsHost",
+		"hostRelease",
+	],
+	[
+		'  if (message === "handed") message = "returned"\n  phase = "refused"\n  claim = "none"',
+		'  if (message === "handed") message = "returned"\n  tLocal = true\n  phase = "resumed"',
+		"neverTwoWriters",
+		"tTimeout",
+	],
+	[
+		'  if (claim !== "none") {\n    t2 = "refused"\n    return\n  }',
+		'  if (false) {\n    t2 = "refused"\n    return\n  }',
+		"claimOwnedOrReleased",
+		"t2Attempt",
+	],
+];
+
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");
 faults["turn-start-open-circuit"] = [

@@ -660,6 +660,20 @@
         "packages/coding-agent/src/modes/rpc/host-startup-wire.ts"
       ],
       "description": "An ensure reports registration over the existing startup pipe; EOF before it stops the host, while old handoffs and old ensures keep the host alive (senpi#9820)"
+    },
+    {
+      "id": "resume-host-takeback",
+      "spec": "specs/tla/resume-host-takeback.tla.ts",
+      "checkDeadlock": true,
+      "watch": [
+        "packages/coding-agent/src/modes/interactive/interactive-mode.ts",
+        "packages/coding-agent/src/modes/interactive/host-session-takeover.ts",
+        "packages/coding-agent/src/core/foreign-session-holders.ts",
+        "packages/coding-agent/src/modes/rpc/session-release.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-attachments.ts",
+        "packages/coding-agent/src/modes/rpc/session-attachment-gate.ts"
+      ],
+      "description": "/resume takes back a host-held session only through the host's per-session release, never signals the host, keeps another session alive, waits for the holder record, retains the claim until switch, and restores handed-back queued text once (senpi#9979)"
     }
   ]
 }
