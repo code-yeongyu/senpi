@@ -3724,7 +3724,8 @@ Retirement does not add a file-only session to the resident list.
 
 The store is `<agentDir>/retired-sessions/<durable-id>.json`, keyed by the transcript header.
 When an open overlaps another open of the same durable ID on this host, including a restart
-restore, it waits up to 45 seconds for its turn. It then acquires the store lock
+restore, it waits up to 45 seconds for its turn (the restore itself up to the host's close grace period, and it
+tries again later). It then acquires the store lock
 and checks the marker for itself. Opens of different IDs proceed independently.
 An open's turn ends when the session is loaded, not when the open is answered. A later open then attaches
 to the loaded session (`attached: true`), even while the first one still waits for its extensions to

@@ -116,10 +116,11 @@
 		"src/core/session-retirement.ts admitRetirement <- src/modes/rpc/session-router-open-turn.ts takeOpenTurn": "Moved, not new (senpi#10023): this call was in open() of session-router-open.ts and runs once per open as before.",
 		"src/modes/rpc/session-registry.ts close <- src/modes/rpc/session-router-open-rollback.ts rollBackOpen": "Moved, not new (senpi#10023): this call was in open() of session-router-open.ts and runs once per open as before.",
 		"src/modes/rpc/session-router-attachments.ts releaseOwnedSession <- src/modes/rpc/session-router-open-rollback.ts rollBackOpen": "Moved, not new (senpi#10023): this call was in open() of session-router-open.ts and runs once per open as before.",
-		"src/modes/rpc/session-router-open-binding.ts bindOpenedSession <- src/modes/rpc/session-router-open.ts open": "Moved, not new (senpi#10023): this call was in open() of session-router-open.ts and runs once per open as before.",
 		"src/modes/rpc/session-router-open-binding.ts installOpenBinding <- src/modes/rpc/session-router-open-binding.ts bindOpenedSession": "Moved, not new (senpi#10023): this call was in open() of session-router-open.ts and runs once per open as before.",
 		"src/modes/rpc/session-router-open-rollback.ts rollBackOpen <- src/modes/rpc/session-router-open.ts open": "Moved, not new (senpi#10023): this call was in open() of session-router-open.ts and runs once per open as before.",
-		"src/modes/rpc/session-router-open-turn.ts takeOpenTurn <- src/modes/rpc/session-router-open.ts open": "Moved, not new (senpi#10023): this call was in open() of session-router-open.ts and runs once per open as before."
+		"src/modes/rpc/session-router-open-turn.ts takeOpenTurn <- src/modes/rpc/session-router-open.ts open": "Moved, not new (senpi#10023): this call was in open() of session-router-open.ts and runs once per open as before.",
+		"src/modes/rpc/session-router-open-binding.ts bindOpenedSession <- src/modes/rpc/session-router-open.ts bind": "Moved, not new (senpi#10023): this call was in open() of session-router-open.ts and runs once per open as before.",
+		"src/modes/rpc/session-router-open.ts bind <- src/modes/rpc/session-router-open.ts open": "senpi#10023: a session gets its one binding here, before its turn ends in process and after it is ready in a worker. An open builds it once, as before; the other call finds it."
 	},
 	"edges": {
 		"src/core/session-manager.ts dispose <- src/core/agent-session-runtime.ts importFromJsonl": 1,
@@ -2521,9 +2522,10 @@
 		"src/core/session-retirement.ts admitRetirement <- src/modes/rpc/session-router-open-turn.ts takeOpenTurn": 1,
 		"src/modes/rpc/session-registry.ts close <- src/modes/rpc/session-router-open-rollback.ts rollBackOpen": 1,
 		"src/modes/rpc/session-router-attachments.ts releaseOwnedSession <- src/modes/rpc/session-router-open-rollback.ts rollBackOpen": 1,
-		"src/modes/rpc/session-router-open-binding.ts bindOpenedSession <- src/modes/rpc/session-router-open.ts open": 1,
 		"src/modes/rpc/session-router-open-binding.ts installOpenBinding <- src/modes/rpc/session-router-open-binding.ts bindOpenedSession": 1,
 		"src/modes/rpc/session-router-open-rollback.ts rollBackOpen <- src/modes/rpc/session-router-open.ts open": 1,
-		"src/modes/rpc/session-router-open-turn.ts takeOpenTurn <- src/modes/rpc/session-router-open.ts open": 1
+		"src/modes/rpc/session-router-open-turn.ts takeOpenTurn <- src/modes/rpc/session-router-open.ts open": 1,
+		"src/modes/rpc/session-router-open-binding.ts bindOpenedSession <- src/modes/rpc/session-router-open.ts bind": 1,
+		"src/modes/rpc/session-router-open.ts bind <- src/modes/rpc/session-router-open.ts open": 2
 	}
 }
