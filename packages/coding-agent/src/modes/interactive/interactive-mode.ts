@@ -92,7 +92,7 @@ import { formatNoModelsAvailableMessage } from "../../core/auth-guidance.ts";
 import { isApiKeyLoginProvider, loginRowStatus } from "../../core/auth-providers.ts";
 import { describeCredentialReplacement } from "../../core/auth-storage.ts";
 import { markModeCrashHandler } from "../../core/bootstrap-crash-listeners.ts";
-import { compactionFailureForDisplay } from "../../core/compaction-failure-text.ts";
+import { compactionTransportNotice } from "../../core/compaction-failure-text.ts";
 import { envValue } from "../../core/brand.ts";
 import {
 	CACHE_TTL_MS,
@@ -6278,18 +6278,20 @@ export class InteractiveMode {
 					this.footer?.setCompactionDelegated?.(false);
 				} else if (event.errorMessage) {
 					const errorMessage = sanitizeTerminalLabel(event.errorMessage);
+					const notice = compactionTransportNotice(errorMessage);
 					// The quiet provider-retry banner's finish() closes out a retry recorded in the CURRENT
 					// episode. A terminal compaction failure after an episode that already finished (or one
 					// that never retried) must always surface as an error, even when its message looks
 					// transient ("timeout", "truncated generator").
-					if (isRetryableProviderError(errorMessage) && this.providerErrors?.awaitingRetryFinish === true) {
+					const retried = this.providerErrors?.awaitingRetryFinish === true;
+					if (!notice && retried && isRetryableProviderError(errorMessage)) {
 						this.getProviderErrors().finish(errorMessage);
-					} else if (event.reason === "manual") {
-						this.showError(compactionFailureForDisplay(errorMessage));
 					} else {
-						this.chatContainer.addChild(
-							new Text(theme.fg("error", compactionFailureForDisplay(errorMessage)), 1, 0),
-						);
+						// Compaction owns its recovery step even when the summary request was retried.
+						if (notice && retried) this.providerErrors?.clear();
+						const display = notice ?? transportErrorText(errorMessage);
+						if (event.reason === "manual") this.showError(display);
+						else this.chatContainer.addChild(new Text(theme.fg("error", display), 1, 0));
 					}
 				} else if (event.accepted === false) {
 					// Exhaustive fallback per plan Section 1: compaction_end must never fall
@@ -8252,10 +8254,8 @@ export class InteractiveMode {
 			this.ui.requestRender();
 			return;
 		}
-		// showError also receives tool and local command failures. They are not model requests.
-		const display = /^(?:Tool\b|Bash command failed:)/i.test(errorMessage)
-			? providerErrorDetail(errorMessage)
-			: transportErrorText(errorMessage);
+		// Only the envelope above identifies a provider. A local operation can report the same socket code.
+		const display = providerErrorDetail(errorMessage);
 		this.chatContainer.addChild(new Spacer(1));
 		this.chatContainer.addChild(
 			new ThemedText(
