@@ -1,5 +1,24 @@
 # changes.md — dynamic-prompt
 
+## 2026-12-29 - Section options for the Neon preset (senpi#8279)
+
+### What changed
+
+- `packages/coding-agent/src/core/dynamic-prompt/intent-gate.ts`: `terminalRouting` replaces the terminal routing paragraphs.
+- `packages/coding-agent/src/core/dynamic-prompt/style.ts`: `askRule` and `finalMessage` replace those two rules in the full wording. Every other prompt is byte-identical.
+
+### Why
+
+- The Neon preset changes these spots and should keep receiving edits to the rest of each shared section.
+
+### Why an extension could not handle it
+
+- The shared section builders render in core.
+
+### Expected merge conflict zones
+
+- LOW: the touched lines only.
+
 ## 2026-12-22 - Optional handoff wording for a preset (senpi#9393)
 
 ### What changed

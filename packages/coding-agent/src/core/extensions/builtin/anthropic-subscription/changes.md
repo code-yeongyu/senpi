@@ -1,3 +1,39 @@
+## 2026-12-16 - Recheck a blocked Claude CLI account after sign-in (senpi#8797)
+
+### What changed
+
+- Record the attempted login revision in the auth verdict, also when an expired login fails in its renewal. Before the retry deadline, recheck a different readable login and clear only the matching block if the CLI confirms sign-in.
+
+### Why
+
+- A user who signed in after a rejected, expired or missing login still had to wait for the old 15-minute block.
+
+### Why an extension could not handle it
+
+- The built-in provider owns both the attempted login and the account selection that refuses a turn before dispatch.
+
+### Expected merge conflict zones
+
+- MEDIUM: Claude CLI preparation, failover verdicts and pre-turn recovery in the subscription extension.
+
+## 2026-12-27 - Repeated text goes out whole after compaction is handed back (senpi#9750)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/sent-once.ts`: the lane remembers how many messages a session had while `compactionOwner` was `"sdk"`. After a switch back to `"senpi"` these stay whole and do not count as shown, until senpi compacts the session (`session-registry-wiring.ts`) and Claude Code starts a new copy.
+
+### Why
+
+- Claude Code may have summarized its copy of them. The next repeat was sent as a line pointing at a text the model no longer had.
+
+### Why an extension could not handle it
+
+- This is the builtin provider that sends the messages.
+
+### Expected merge conflict zones
+
+- LOW: `sentOncePerRequest` in `sent-once.ts`, the `session_compact` handler in `session-registry-wiring.ts`.
+
 ## 2026-12-25 - Forked questions on the Claude subscription lane (senpi#9600)
 
 ### What changed

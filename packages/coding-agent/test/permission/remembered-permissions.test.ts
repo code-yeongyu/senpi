@@ -9,9 +9,11 @@ import {
 	approvedStorePath,
 	approvedStoreText,
 	loadApproved,
+	migratedMarkerPath,
 } from "../../src/core/extensions/builtin/permission-system/storage.ts";
 import { listRememberedPermissions, removeRememberedPermissions } from "../../src/modes/rpc/remembered-permissions.ts";
 import { lockWithLossHandling } from "../../src/core/file-lock.ts";
+import { ProjectTrustStore } from "../../src/core/trust-manager.ts";
 import { closeLiveHosts, createLiveHost, SHELL_FIXTURE_INPUT } from "./live-permission-host.ts";
 
 const roots: string[] = [];
@@ -75,8 +77,9 @@ describe("remembered permission rules of a project (senpi#8870)", () => {
 		expect(await listRememberedPermissions(agentDir, cwd)).toEqual([{ permission: "bash", pattern: "tool-0 *" }]);
 	});
 
-	it("shows rules a project still keeps in its old file, and a removed one does not come back from there", async () => {
+	it("shows rules a trusted project still keeps in its old file, and a removed one does not come back from there", async () => {
 		const { agentDir, cwd } = project();
+		await new ProjectTrustStore(agentDir).set(cwd, true);
 		mkdirSync(join(cwd, ".senpi"));
 		writeFileSync(
 			join(cwd, ".senpi", "permissions-approved.jsonl"),
@@ -84,7 +87,27 @@ describe("remembered permission rules of a project (senpi#8870)", () => {
 		);
 		expect(await listRememberedPermissions(agentDir, cwd)).toHaveLength(2);
 		expect(await removeRememberedPermissions(agentDir, cwd, { permission: "bash", pattern: "git *" })).toBe(1);
-		expect(loadApproved(agentDir, cwd)).toEqual([rule("edit", "src/*")]);
+		expect(loadApproved(agentDir, cwd, true)).toEqual([rule("edit", "src/*")]);
+		// The rest was taken over from the project by the removal, so it counts only with the person's trust.
+		expect(loadApproved(agentDir, cwd)).toEqual([]);
+	});
+
+	it("keeps an answer for its session while the project's store does not count yet, and stores it once", async () => {
+		const host = await createLiveHost({ preset: "ask" });
+		const store = approvedStorePath(host.agentDir, host.cwd);
+		appendApproved(host.agentDir, host.cwd, [rule("bash", "git *")]);
+		writeFileSync(migratedMarkerPath(store), "");
+		await host.bind();
+		const run = () => host.runProbe("shell_fixture", SHELL_FIXTURE_INPUT, "run shell");
+		const asked = run();
+		(await host.waitForPrompt()).resolve("Allow always");
+		await asked;
+		await run();
+		expect(host.prompts()).toBe(1);
+
+		await host.runtimeHost.dispose();
+		expect(loadApproved(host.agentDir, host.cwd)).toEqual([]);
+		expect(loadApproved(host.agentDir, host.cwd, true)).toHaveLength(2);
 	});
 
 	it("does not ask again for an answer the store cannot hold", async () => {

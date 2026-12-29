@@ -147,7 +147,9 @@ export function findTodoEntries(entries: SessionEntry[], options?: { branchId?: 
 }
 
 export async function createTodoSnapshot(ctx: ExtensionContext): Promise<TodoSnapshotPayload> {
-	const { phases, ask } = getLatestTodoStateFromBranchEntries(await ctx.sessionManager.getBranch());
+	const { phases, ask } = getLatestTodoStateFromBranchEntries(
+		await ctx.sessionManager.getBranch(undefined, { withoutImages: true }),
+	);
 	return {
 		schema: TODO_SNAPSHOT_SCHEMA,
 		todos: phases,
@@ -202,7 +204,7 @@ export function restoreTodosIfMissing(
 }
 
 async function restoreSessionTodosIfMissing(pi: SendMessageTarget, ctx: ExtensionContext): Promise<void> {
-	const branch = await ctx.sessionManager.getBranch();
+	const branch = await ctx.sessionManager.getBranch(undefined, { withoutImages: true });
 	if (getLatestPhasesFromBranchEntries(branch).length > 0) return;
 
 	const snapshot = findLatestTodoSnapshot(branch);

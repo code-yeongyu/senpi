@@ -72,7 +72,9 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 	});
 
 	const syncFromSession = async (ctx: ExtensionContext): Promise<void> => {
-		currentState = getLatestTodoStateFromBranchEntries(await ctx.sessionManager.getBranch());
+		currentState = getLatestTodoStateFromBranchEntries(
+			await ctx.sessionManager.getBranch(undefined, { withoutImages: true }),
+		);
 		syncWidget(ctx);
 	};
 
@@ -156,7 +158,7 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 				? event.systemPrompt
 				: `${event.systemPrompt}\n${section}`;
 			if (event.preview) return { systemPrompt };
-			const branchEntries = await ctx.sessionManager.getBranch();
+			const branchEntries = await ctx.sessionManager.getBranch(undefined, { withoutImages: true });
 			const setting = readFirstTurnPlan(ctx, presetFirstTurnPlanDefault(preset));
 			const armed = shouldArmFirstTurn({
 				preview: event.preview,

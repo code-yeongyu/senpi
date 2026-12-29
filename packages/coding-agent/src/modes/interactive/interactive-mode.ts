@@ -71,7 +71,6 @@ import {
 	APP_NAME,
 	APP_TITLE,
 	BRAND,
-	CONFIG_DIR_NAME,
 	DISPLAY_VERSION,
 	expandTildePath,
 	getAgentDir,
@@ -93,7 +92,7 @@ import { formatNoModelsAvailableMessage } from "../../core/auth-guidance.ts";
 import { isApiKeyLoginProvider, loginRowStatus } from "../../core/auth-providers.ts";
 import { describeCredentialReplacement } from "../../core/auth-storage.ts";
 import { markModeCrashHandler } from "../../core/bootstrap-crash-listeners.ts";
-import { compactionFailureForDisplay } from "../../core/compaction-failure-text.ts";
+import { compactionTransportNotice } from "../../core/compaction-failure-text.ts";
 import { envValue } from "../../core/brand.ts";
 import {
 	CACHE_TTL_MS,
@@ -203,6 +202,8 @@ import { formatThinkingClampWarning } from "../../core/thinking-levels.ts";
 import { formatTimings, resetTimings, time } from "../../core/timings.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
+import { isFullAccessChosen, untrustedProjectNotice } from "../../core/project-trust.ts";
+import { clearPersonTrustedFolder } from "../../core/session-project-trust.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
 import { buildDeadlineStoppedStatus } from "../../core/turn-deadline.ts";
 import { UnknownCommandError } from "../../core/unknown-command.ts";
@@ -4165,7 +4166,7 @@ export class InteractiveMode {
 		this.mcpMrtrPresentationLifetime ??= new AbortController();
 		if (this.isShuttingDown) this.mcpMrtrPresentationLifetime.abort();
 		const context: ExtensionUIContext = {
-			capabilities: { secretInput: true },
+			capabilities: { secretInput: true, singleDialog: true },
 			select: (title, options, opts) =>
 				this.withBlockedHostDialog(
 					crypto.randomUUID(),
@@ -6278,18 +6279,20 @@ export class InteractiveMode {
 					this.footer?.setCompactionDelegated?.(false);
 				} else if (event.errorMessage) {
 					const errorMessage = sanitizeTerminalLabel(event.errorMessage);
+					const notice = compactionTransportNotice(errorMessage);
 					// The quiet provider-retry banner's finish() closes out a retry recorded in the CURRENT
 					// episode. A terminal compaction failure after an episode that already finished (or one
 					// that never retried) must always surface as an error, even when its message looks
 					// transient ("timeout", "truncated generator").
-					if (isRetryableProviderError(errorMessage) && this.providerErrors?.awaitingRetryFinish === true) {
+					const retried = this.providerErrors?.awaitingRetryFinish === true;
+					if (!notice && retried && isRetryableProviderError(errorMessage)) {
 						this.getProviderErrors().finish(errorMessage);
-					} else if (event.reason === "manual") {
-						this.showError(compactionFailureForDisplay(errorMessage));
 					} else {
-						this.chatContainer.addChild(
-							new Text(theme.fg("error", compactionFailureForDisplay(errorMessage)), 1, 0),
-						);
+						// Compaction owns its recovery step even when the summary request was retried.
+						if (notice && retried) this.providerErrors?.clear();
+						const display = notice ?? transportErrorText(errorMessage);
+						if (event.reason === "manual") this.showError(display);
+						else this.chatContainer.addChild(new Text(theme.fg("error", display), 1, 0));
 					}
 				} else if (event.accepted === false) {
 					// Exhaustive fallback per plan Section 1: compaction_end must never fall
@@ -7588,27 +7591,16 @@ export class InteractiveMode {
 	}
 
 	private renderProjectTrustWarningIfNeeded(): void {
-		if (
-			this.settingsManager.isProjectTrusted() ||
-			!hasTrustRequiringProjectResources(this.sessionManager.getCwd(), this.runtimeHost.services.agentDir)
-		) {
-			return;
-		}
+		if (this.settingsManager.isProjectTrusted()) return;
+		const cwd = this.sessionManager.getCwd();
+		const { agentDir } = this.runtimeHost.services;
+		if (!hasTrustRequiringProjectResources(cwd, agentDir)) return;
+		const notice = untrustedProjectNotice(cwd, agentDir);
 
 		if (this.chatContainer.children.length > 0) {
 			this.chatContainer.addChild(new Spacer(1));
 		}
-		this.chatContainer.addChild(
-			new ThemedText(
-				() =>
-					theme.fg(
-						"warning",
-						`This project is not trusted. Project ${CONFIG_DIR_NAME} resources and packages are ignored, except skills that are only text. Use /trust to save a trust decision, then restart pi.`,
-					),
-				1,
-				0,
-			),
-		);
+		this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", notice), 1, 0));
 	}
 
 	async getUserInput(): Promise<InteractiveUserInput> {
@@ -8263,10 +8255,8 @@ export class InteractiveMode {
 			this.ui.requestRender();
 			return;
 		}
-		// showError also receives tool and local command failures. They are not model requests.
-		const display = /^(?:Tool\b|Bash command failed:)/i.test(errorMessage)
-			? providerErrorDetail(errorMessage)
-			: transportErrorText(errorMessage);
+		// Only the envelope above identifies a provider. A local operation can report the same socket code.
+		const display = providerErrorDetail(errorMessage);
 		this.chatContainer.addChild(new Spacer(1));
 		this.chatContainer.addChild(
 			new ThemedText(
@@ -9406,7 +9396,15 @@ export class InteractiveMode {
 		if (!trustNeededDecision || this.settingsManager.isProjectTrusted()) return;
 		const trustStore = new ProjectTrustStore(this.runtimeHost.services.agentDir);
 		if (trustStore.get(this.sessionManager.getCwd()) !== null) return;
-		this.showTrustSelector();
+		// Full access asks nothing (#2465); the line that names what did not load stands in for the question.
+		if (
+			isFullAccessChosen(
+				this.session.extensionRunner.getFlagValues().get("permission-preset"),
+				this.settingsManager.getRawPermissionPreset("global"),
+			)
+		)
+			this.renderProjectTrustWarningIfNeeded();
+		else this.showTrustSelector();
 	}
 
 	private showTrustSelector(): void {
@@ -9421,10 +9419,14 @@ export class InteractiveMode {
 				onSelect: (selection) => {
 					done();
 					trustStore.setMany(selection.updates).then(
-						() =>
+						() => {
+							if (!selection.trusted) clearPersonTrustedFolder(cwd, this.runtimeHost.services.agentDir);
 							this.showStatus(
-								`Saved trust decision: ${selection.trusted ? "trusted" : "untrusted"}. Restart ${APP_NAME} for this to take effect.`,
-							),
+								selection.trusted
+									? `Saved trust decision: trusted. Restart ${APP_NAME} for this to take effect.`
+									: `Saved trust decision: untrusted. It holds from now on; restart ${APP_NAME} to end what the project already started.`,
+							);
+						},
 						(error: unknown) =>
 							this.showWarning(
 								`Could not save trust decision: ${error instanceof Error ? error.message : String(error)}`,

@@ -7639,7 +7639,8 @@ A project's remembered "Always allow" rules, for a client that shows them to the
 
 `data` is `{"rules":[{"permission":"bash","pattern":"git *"}]}`: each rule once, in the order the answers were given. A
 store that cannot be read, or that is a link, is refused with `remembered_permissions_unavailable`. It is never answered
-with an empty list, so "none" always means none.
+with an empty list, so "none" always means none. Answers an older version kept in the project's own folder are listed once
+the person has trusted the project.
 
 #### remove_remembered_permission
 
@@ -7814,8 +7815,8 @@ the terminal: the device's `trust.json` and the project's own settings file.
   only a decision saved for the folder itself.)
 - `requiresTrust`: whether the folder has anything trust gates; a folder without such files counts as trusted.
 - `saved`: the nearest decision saved at or above the folder, or `null`.
-- `locked`: the engine was launched with `--approve` or `--no-approve`; that flag outranks every saved decision,
-  so `set_project_trust` is refused.
+- `locked`: the engine was launched with `--no-approve`, or with `--approve` in this folder; that flag outranks every
+  saved decision, so `set_project_trust` is refused.
 - `choices`: exactly the choices the terminal's `/trust` command offers. `set_project_trust` also takes
   `no_inherit`, which is never listed here.
 
@@ -7834,11 +7835,10 @@ does), `do_not_trust`, or `no_inherit`. The response carries the same `data` as 
 
 `no_inherit` is for clients, not people, and `get_project_trust` never lists it: it saves an explicit `null` for the
 folder in `trust.json`, an entry that holds no decision. The folder then inherits no decision from a folder above it or,
-for a linked git worktree, from its main checkout, so it is decided as if nothing were saved: a Full access session
-trusts it, and a session that may ask asks; an answer the host process gave the folder before the entry was
-saved does not apply either. `saved` reads `null` afterwards. It never adds trust to the session it is
-sent in: a trust that came only from Full access stays, any other trust goes, unless a `project_trust` handler decides
-the folder is trusted (that handler is not overruled, so it never refuses `no_inherit`). An engine older than this
+for a linked git worktree, from its main checkout, so it is decided as if nothing were saved: a session that may ask
+asks, and any other, a Full access session among them, opens it untrusted; an answer the host process gave the folder
+before the entry was saved does not apply either. `saved` reads `null` afterwards. It never adds trust to the session it is
+sent in: the session's trust goes, unless a `project_trust` handler decides the folder is trusted (that handler is not overruled, so it never refuses `no_inherit`). `no_inherit` and `do_not_trust` hold for every other open session of the folder as well, and of a linked worktree that inherits the folder's decision: each drops its trust at its next use of project content. An engine older than this
 answers `invalid_argument`, and reads such an entry as no entry at all, so the folder inherits there as before.
 A later `trust`, `trust_parent` or `do_not_trust` replaces the entry.
 Errors: `invalid_argument` for an unknown choice or an `expectedCwd` that is not a string, `project_cwd_mismatch` when `expectedCwd` names another folder than the session's (nothing is saved or applied), `project_trust_locked` when the launch named the trust, and
