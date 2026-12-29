@@ -1,6 +1,5 @@
 import type { EvalStatusEvent } from "../../bridge/protocol.ts";
 import type { SessionSpawnAttestation } from "@code-yeongyu/senpi";
-import { preferAsOomVictim } from "../shared/oom-score.ts";
 import type { AttestKernelSpawn } from "../shared/session-spawn-attestation.ts";
 import { terminateProcessTrees } from "./process-tree-host.ts";
 
@@ -21,9 +20,6 @@ export class WorkerChildren {
 	track(event: EvalStatusEvent): void {
 		const pid = event.pid;
 		if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return;
-		// A worker cell runs in the session's own process, so each of its children inherits the session's score, also one
-		// that the cell detached and that is not tracked here.
-		if (event.state === "spawned" || event.state === "detached") preferAsOomVictim(pid);
 		if (event.state === "spawned") {
 			if (!this.#pids.has(pid)) this.#pids.set(pid, this.#attest?.(pid));
 		} else if (event.state === "exited") {

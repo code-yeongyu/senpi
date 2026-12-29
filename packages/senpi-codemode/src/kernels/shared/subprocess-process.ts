@@ -1,7 +1,7 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import { createInterface, type Interface as ReadlineInterface } from "node:readline";
+import { preferAsOomVictim } from "../js/oom-score.js";
 import { killWindowsTree } from "../js/windows-tree-kill-host.ts";
-import { preferAsOomVictim } from "./oom-score.ts";
 
 export interface SubprocessLike {
 	readonly pid?: number;

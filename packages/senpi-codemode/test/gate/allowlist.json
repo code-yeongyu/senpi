@@ -920,11 +920,14 @@
 		},
 		"senpi#10003": {
 			"additions": [
+				"imports/extension/packages/senpi-codemode/src/kernels/js/oom-score.js",
+				"imports/firstKernel/packages/senpi-codemode/src/kernels/js/oom-score.js",
 				"legacyContracts/test/kernel-oom-score.test.ts/the OOM killer's first victim is a Ruby, Julia or process kernel",
 				"legacyContracts/test/kernel-oom-score.test.ts/the OOM killer's first victim is the Python kernel and what its cells start, not the session",
-				"legacyContracts/test/kernel-oom-score.test.ts/the OOM killer's first victim is what a JavaScript cell starts, detached or not"
+				"legacyContracts/test/kernel-oom-score.test.ts/the OOM killer's first victim is what a JavaScript cell starts, detached or not in a session on Bun",
+				"legacyContracts/test/kernel-oom-score.test.ts/the OOM killer's first victim is what a JavaScript cell starts, detached or not in a session on Node, and the write asks no permission of the cell"
 			],
-			"reason": "senpi#10003: on Linux a cell's processes go before the session when memory runs out; three contracts read their oom_score_adj."
+			"reason": "senpi#10003: on Linux a cell's processes go before the session when memory runs out. One new module in the import graphs, which imports nothing; four contracts read the oom_score_adj of kernels and of a cell's children."
 		},
 		"senpi#6978": {
 			"additions": [

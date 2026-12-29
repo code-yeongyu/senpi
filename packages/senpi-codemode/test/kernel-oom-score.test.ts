@@ -1,11 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { JavaScriptKernel } from "../src/kernels/js/context-manager.ts";
 import { spawnSubprocess } from "../src/kernels/shared/subprocess-process.ts";
+import { NO_CELL_DEADLINE, parseJavaScriptResult, runJavaScriptCell } from "./eval/js-kernel-harness.ts";
 import { hasPython3, liveKernel, runCell } from "./py-kernel/fixtures.ts";
 
 // Platform contract: when memory runs out on Linux, what a cell started goes before the session that started it.
@@ -36,32 +36,57 @@ describe.runIf(linux)("the OOM killer's first victim", () => {
 		expect(scoreOf(child.pid ?? 0)).toBe(1000);
 	});
 
-	// The suite host is Node, where a worker has no Bun.spawn, so the real worker kernel runs in a Bun of its own.
-	it.runIf(bunAvailable)("is what a JavaScript cell starts, detached or not", async () => {
-		const dir = await mkdtemp(join(tmpdir(), "senpi-oom-score-"));
-		onTestFinished(() => rm(dir, { recursive: true, force: true }));
-		const report = join(dir, "report.json");
+	describe("is what a JavaScript cell starts, detached or not", () => {
 		const cell = [
-			'const { spawn } = await import("node:child_process"); const { readFileSync } = await import("node:fs");',
-			'const kids = [Bun.spawn(["sleep", "30"]), Bun.spawn(["sleep", "30"], { detached: true }), spawn("sleep", ["30"])];',
+			'const { exec, execFile, spawn } = await import("node:child_process"); const { readFileSync } = await import("node:fs");',
+			'const kids = [spawn("sleep", ["30"]), spawn("sleep", ["30"], { detached: true }), exec("exec sleep 30"), execFile("sleep", ["30"])];',
+			'if (globalThis.Bun) kids.push(Bun.spawn(["sleep", "30"]), Bun.spawn(["sleep", "30"], { detached: true }));',
 			'const score = (pid) => Number(readFileSync("/proc/" + pid + "/oom_score_adj", "utf8"));',
-			// The host marks a child when it hears of it: wait for that, and give up well after it should have been.
-			"for (let round = 0; round < 400 && kids.some((kid) => score(kid.pid) !== 1000); round += 1) await Bun.sleep(5);",
-			`await Bun.write(${JSON.stringify(report)}, JSON.stringify({ kids: kids.map((kid) => score(kid.pid)), session: score(process.pid) }));`,
+			"const scores = { kids: kids.map((kid) => score(kid.pid)), session: score(process.pid) };",
 			'for (const kid of kids) kid.kill("SIGKILL");',
+			"return JSON.stringify(scores);",
 		].join("\n");
-		const driver = [
-			`import { JavaScriptKernel } from ${JSON.stringify(kernelModule)};`,
-			'const kernel = new JavaScriptKernel({ sessionId: "oom-score", cwd: process.cwd(), parallelPoolWidth: 1 });',
-			`await kernel.run({ cellId: "oom-score", code: ${JSON.stringify(cell)}, timeoutMs: 30_000, onMessage: () => {} });`,
-			"await kernel.close();",
-		].join("\n");
-		const run = spawnSync("bun", ["-e", driver], { encoding: "utf8", cwd: dir });
 
-		expect(run.stderr).toBe("");
-		expect(JSON.parse(await readFile(report, "utf8"))).toEqual({
-			kids: [1000, 1000, 1000],
-			session: scoreOf(process.pid),
+		it("in a session on Node, and the write asks no permission of the cell", async () => {
+			const calls: { readonly tool: string }[] = [];
+			const kernel = new JavaScriptKernel({
+				sessionId: "oom-score",
+				cwd: tmpdir(),
+				parallelPoolWidth: 1,
+				permissions: {
+					state: () => ({ active: true, epoch: 1, rules: [{ permission: "write", pattern: "*", layer: "user" }] }),
+					decide: (_token, call) => {
+						calls.push(call);
+						return { action: "pass" };
+					},
+				},
+			});
+			onTestFinished(() => kernel.close());
+
+			const run = await runJavaScriptCell(kernel, cell, NO_CELL_DEADLINE);
+
+			expect(JSON.parse(String(parseJavaScriptResult(run.result)))).toEqual({
+				kids: [1000, 1000, 1000, 1000],
+				session: scoreOf(process.pid),
+			});
+			expect(calls.filter((call) => call.tool === "write")).toEqual([]);
+		});
+
+		it.runIf(bunAvailable)("in a session on Bun", async () => {
+			const driver = [
+				`import { JavaScriptKernel } from ${JSON.stringify(kernelModule)};`,
+				'const kernel = new JavaScriptKernel({ sessionId: "oom-score", cwd: process.cwd(), parallelPoolWidth: 1 });',
+				`const run = await kernel.run({ cellId: "oom-score", code: ${JSON.stringify(cell)}, timeoutMs: 0, onMessage: () => {} });`,
+				"await kernel.close();",
+				"console.log(JSON.stringify(run));",
+			].join("\n");
+			const run = spawnSync("bun", ["-e", driver], { encoding: "utf8", cwd: tmpdir() });
+
+			expect(run.stderr).toBe("");
+			expect(JSON.parse(String(parseJavaScriptResult(JSON.parse(run.stdout))))).toEqual({
+				kids: [1000, 1000, 1000, 1000, 1000, 1000],
+				session: scoreOf(process.pid),
+			});
 		});
 	});
 });
