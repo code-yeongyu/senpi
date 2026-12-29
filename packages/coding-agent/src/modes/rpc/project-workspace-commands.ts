@@ -26,7 +26,7 @@ import { createHeadlessProjectTrustContext } from "../../cli/project-trust-headl
 import type { AgentSession } from "../../core/agent-session.ts";
 import { emitProjectTrustEvent } from "../../core/extensions/runner.ts";
 import { getSettingsPath, type ProjectSettingsFile, type ProjectTrustBasis } from "../../core/settings-manager.ts";
-import { markPersonTrustedFolder } from "../../core/session-project-trust.ts";
+import { clearPersonTrustedFolder, markPersonTrustedFolder } from "../../core/session-project-trust.ts";
 import { listTrustGatedProjectContentAsync } from "../../core/trust-gated-content.ts";
 import {
 	getProjectTrustNoInheritOption,
@@ -176,6 +176,7 @@ export async function writeProjectTrust(
 		const trusted = decided ?? (!noInherit && selected.option.trusted);
 		const changed = wasTrusted !== trusted || settings.isProjectTrusted() !== trusted;
 		if (trusted && selected.option.trusted && !noInherit) markPersonTrustedFolder(cwd, session.agentDir);
+		else clearPersonTrustedFolder(cwd, session.agentDir);
 		settings.setProjectTrusted(trusted);
 		if (changed) await session.applyProjectTrustChange();
 		return { ok: true, data: await readProjectTrust(session) };
