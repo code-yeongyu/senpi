@@ -4122,12 +4122,11 @@ export class SessionManager {
 							};
 						}
 						combined = aligned.tail.length > 0 ? [...diskEntries, ...aligned.tail] : diskEntries;
-					} else if (diskEntries.length < count && attempt === 0) {
-						// A mid-read compaction trimmed entries between `diskEntries.length` and `verbatimFromCount`; the
-						// completed flight has cleared, so one sequential retry catches up without overlapping reads.
-						continue;
 					}
 				}
+				// The shared read may have reached EOF before this caller's last write. A trim can hide the tail,
+				// and a reload or fork makes the live mirror unsafe to use. Retry once against the captured file.
+				if (combined.length < count && attempt === 0) continue;
 				return pick(combined);
 			}
 			return pick([]);
