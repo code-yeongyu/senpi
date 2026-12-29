@@ -31,6 +31,7 @@ export interface RunOptions {
 export type ScheduleRunEvent =
 	| RunnerEvent
 	| { readonly event: "lease_error"; readonly error: string }
+	| { readonly event: "watch_error"; readonly error: string }
 	| { readonly event: "watching"; readonly pid: number; readonly dir: string; readonly pollSeconds: number }
 	| { readonly event: "stopped"; readonly pid: number };
 
@@ -96,6 +97,24 @@ async function guardedPass(pass: () => Promise<RunDueResult>): Promise<RunDueRes
 }
 
 /**
+ * A job created by another process wakes the runner at once instead of at the next poll. The poll finds it anyway, so a
+ * watch the system refuses (ENOSPC, EMFILE) or ends is reported and the runner goes on.
+ */
+function watchPending(dir: string, wake: () => void, onError: (error: Error) => void): FSWatcher | undefined {
+	try {
+		const watcher = watch(dir, wake);
+		watcher.on("error", (error) => {
+			watcher.close();
+			onError(error);
+		});
+		return watcher;
+	} catch (error) {
+		onError(error instanceof Error ? error : new Error(String(error)));
+		return undefined;
+	}
+}
+
+/**
  * Runs the passes: once, or until `signal` aborts with `watch`. Answers whether every delivery of a
  * single pass succeeded; a watching runner answers true when it stops.
  */
@@ -150,10 +169,13 @@ export async function runPasses(
 
 		if (signal?.aborted) stop();
 		signal?.addEventListener("abort", stop);
-		// A job created by another process wakes the runner at once instead of at the next poll.
 		const pendingDir = join(dir, "pending");
 		mkdirSync(pendingDir, { recursive: true, mode: 0o700 });
-		watcher = watch(pendingDir, () => wake?.());
+		watcher = watchPending(
+			pendingDir,
+			() => wake?.(),
+			(error) => emit({ event: "watch_error", error: error.message }),
+		);
 		emit({ event: "watching", pid: process.pid, dir, pollSeconds: options.pollSeconds });
 		while (!stopping) {
 			let rescan = false;
