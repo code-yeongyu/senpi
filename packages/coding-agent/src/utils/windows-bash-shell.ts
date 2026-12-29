@@ -2,6 +2,7 @@ import {
 	type BundledShellResult,
 	explicitWindowsShell,
 	getBashShellConfig as getBashInvocation,
+	getBundledShellConfig,
 	gitBashCandidates,
 	mayHaveWslDistribution,
 	noBashShellMessage,
@@ -29,7 +30,7 @@ export function resolveWindowsBashShell(
 	const explicit = explicitWindowsShell(env, locateBundled);
 	if (explicit) {
 		if ("failure" in explicit) throw new BundledShellUnavailableError(explicit.failure);
-		return getBashShellConfig(explicit.bash);
+		return { ...getBundledShellConfig(explicit.bash), kind: "bash" };
 	}
 	const gitBashSearched = gitBashCandidates(env);
 	const path = gitBashSearched.find(exists) ?? findOnPath("bash.exe");
@@ -45,6 +46,6 @@ export function resolveWindowsBashShell(
 			? { ...installed, failureHint: wslLauncherFailureHint() }
 			: installed;
 	}
-	if (bundled.kind === "found") return getBashShellConfig(bundled.bash);
+	if (bundled.kind === "found") return { ...getBundledShellConfig(bundled.bash), kind: "bash" };
 	throw new Error(noBashShellMessage({ gitBashSearched, bundled }));
 }

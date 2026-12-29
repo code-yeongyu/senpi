@@ -17385,7 +17385,8 @@ export class AgentSession {
 		let toolCalls = 0;
 		const usageTotals = createUsageTotals();
 
-		for (const entry of await this.sessionManager.getEntries()) {
+		const entries = await this.sessionManager.getEntries();
+		for (const entry of entries) {
 			if (entry.type === "usage") {
 				addUsageToTotals(usageTotals, entry.usage);
 			} else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
@@ -17431,7 +17432,7 @@ export class AgentSession {
 			cost: usageTotals.cost,
 			...(usageTotals.costUnknown ? { costUnknown: true as const } : {}),
 			contextUsage: this.getContextUsage(),
-			failures: computeSessionFailureReport(await this.sessionManager.getEntries()),
+			failures: computeSessionFailureReport(entries),
 		};
 	}
 

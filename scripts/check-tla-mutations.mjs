@@ -540,6 +540,15 @@ faults["host-ensure-registration"] = [
 	['  reported = false\n  expectsReport = true\n  stop = "none"\n}', '  expectsReport = true\n  stop = "none"\n}', "normalEnsureLeavesHost", "ensureEnds"],
 ];
 
+faults["host-handover-parked-reopen"] = [
+	[
+		'if (ownFamily()) return\n  park = "dropped"',
+		'if (holder === "family") return\n  park = "dropped"',
+		"familyIsNeverStandalone",
+		"successorProbes",
+	],
+];
+
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");
 faults["turn-start-open-circuit"] = [

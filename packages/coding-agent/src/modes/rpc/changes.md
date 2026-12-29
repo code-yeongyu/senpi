@@ -1,3 +1,23 @@
+## 2026-12-29 - `get_entries`, `get_snapshot` and message admission don't load the session file (senpi#9978)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/get-entries-command.ts`, `get-entries-page.ts`: a page is read from the end of the range it lies at: `tail` pages from the newest entry backward (`NewestFirstEntryPage`), `limit` pages forward from `since`. The answers are the same. A history that can only be read whole takes the old walk.
+- `packages/coding-agent/src/modes/rpc/get-snapshot.ts`: reads the newest `tail` entries instead of the whole history.
+- `packages/coding-agent/src/modes/rpc/admission-id-book.ts`, `admit-external-message-command.ts`: the prompts a transcript records are one fold for all sessions instead of a new one per call, and the three admission folds are computed while the session loads, or in one pass.
+
+### Why
+
+- These requests come from other sessions and clients, often several at once and again and again. They have to stay cheap in a session of any size.
+
+### Why an extension could not handle it
+
+- They are RPC commands of the engine.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/modes/rpc/get-entries-command.ts`, `get-snapshot.ts`, `admission-id-book.ts`.
+
 ## 2026-12-28 - steer and follow_up can say that a message is only text (senpi#9594)
 
 ### What changed

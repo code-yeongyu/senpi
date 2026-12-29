@@ -29,7 +29,8 @@ export async function getSnapshot(
 	let history: SessionEntry[];
 	do {
 		count = sessionManager.getEntryCount();
-		history = await sessionManager.getEntries();
+		history = [];
+		if (tail > 0) for await (const entry of sessionManager.entries({ tail })) history.push(entry);
 	} while (sessionManager.getEntryCount() !== count);
 	const state = buildRpcSessionState(session, cursor.lastAbortSource);
 	const entries = [];
@@ -44,7 +45,7 @@ export async function getSnapshot(
 		bytes += size;
 	}
 	entries.reverse();
-	const history_truncated = entries.length < history.length;
+	const history_truncated = entries.length < count;
 	const markerId = randomUUID();
 	// Some state fields and entry payloads are live references: detach them before yielding, too.
 	const data = structuredClone({

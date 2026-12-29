@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import {
+	type CommandTransport,
 	chooseBashMatch,
 	listWindowsProcessRowsSync,
 	type WindowsProcessRow,
@@ -20,7 +21,7 @@ export type ShellKind = "bash" | "sh" | "cmd" | "powershell";
 export interface ShellConfig {
 	shell: string;
 	args: string[];
-	commandTransport?: "argv" | "stdin";
+	commandTransport?: CommandTransport;
 	/** Detected shell family. Lets PTY callers pass the right command transport per shell. */
 	kind?: ShellKind;
 	/** The way out named when this WSL launcher fails, beside a usable bundled shell. */
@@ -60,7 +61,7 @@ function getShellConfigForPath(shellPath: string): ShellConfig {
 		case "powershell":
 			return { shell: shellPath, args: ["-NoProfile", "-Command"], kind };
 		case "sh":
-			return { shell: shellPath, args: ["-c"], kind };
+			return { ...getBashShellConfig(shellPath), kind };
 		default:
 			return getBashShellConfig(shellPath);
 	}

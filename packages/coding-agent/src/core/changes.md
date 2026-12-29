@@ -1,3 +1,28 @@
+## 2026-12-29 - A read of a session costs what it asks for, not the session file (senpi#9978)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-older-entries.ts` (new): reads the entries a compaction trimmed from the mirror line by line, backward from the mirror's window or forward from the start, and finds one entry's line by its id. It never holds the file.
+- `packages/coding-agent/src/core/session-manager.ts`: `walkHistory()` hands over one range of the history (`since`, `before`) from the end the caller names, and stops when the caller has enough. What the mirror holds is found by its structure; the rest comes from `session-older-entries.ts`. The search for an entry's line runs once: callers share it, one runs at a time, and the result is remembered. `entries({ tail })` behind the mirror's window goes the same way. A file with an entry id that occurs twice, or below the current version, is still read whole.
+- `packages/coding-agent/src/core/session-manager.ts`: readers that need the whole history share one load of the file. Entries appended meanwhile are added from the mirror, and the loaded index is kept for the next reader. A load that restores bodies isn't joined for an entry appended after it began.
+- `packages/coding-agent/src/core/session-history-reduce.ts`: callers of the same fold share its read; a caller that aborts ends only its own wait, and a read that is ending because its last caller left isn't joined. A branch fold is remembered.
+- `packages/coding-agent/src/core/delivery-ids.ts`: `writtenDeliveryIds` is folded while the session file loads.
+- `packages/coding-agent/src/core/session-summary-cache.ts`: callers that ask for the summary of one file at the same time share its read.
+- `packages/coding-agent/src/core/agent-session.ts`: `getSessionStats` reads the entries once.
+
+### Why
+
+- Other sessions read a session with `get_entries`. In a compacted session each such read loaded the whole file, and every page further back walked it from the start. On a file of 200 MB and more the asker had given up before the answer came and asked again, so the reads piled up until they held tens of gigabytes.
+
+### Why an extension could not handle it
+
+- The session file, its index and the mirror belong to the session manager.
+
+### Expected merge conflict zones
+
+- MEDIUM: `packages/coding-agent/src/core/session-manager.ts` (`entries`, `_historySnapshot`, `_openReader`).
+- LOW: `packages/coding-agent/src/core/session-history-reduce.ts`, `packages/coding-agent/src/core/session-summary-cache.ts`.
+
 ## 2026-12-29 - Update checks run in the folder a package belongs to
 
 ### What changed
