@@ -161,8 +161,10 @@ export async function open(
 			),
 		);
 		timer.mark("registry_open");
-		options?.signal?.throwIfAborted();
 		const openedSession = opened;
+		const entry = host.registry.getForCommand(openedSession.sessionId, "open_session");
+		if (!opened.attached) host.unannouncedOpens.add(entry);
+		options?.signal?.throwIfAborted();
 		if (host.writer.isSessionSealed(openedSession.sessionId)) {
 			// Lost output cannot be replayed. Undo only this attachment; keep the runtime and
 			// seal intact until an explicit unload safely parks it for a fresh open by path.
@@ -174,8 +176,6 @@ export async function open(
 				action: "unload_and_reopen",
 			});
 		}
-		const entry = host.registry.getForCommand(openedSession.sessionId, "open_session");
-		if (!opened.attached) host.unannouncedOpens.add(entry);
 		if (!opened.attached && options?.contextOverlay !== undefined) entry.contextOverlay = options.contextOverlay;
 		const state = entry.worker?.snapshot?.state;
 		await turn?.check(entry.runtime?.session.sessionId ?? state?.sessionId ?? entry.durableSessionId);
@@ -260,15 +260,15 @@ export async function open(
 			unattached: options?.unattached === true,
 			unannounced: options?.park !== undefined || options?.signal?.aborted === true,
 		};
-		const survives = failed !== undefined && survivesFailedOpen(host, failed);
+		const reopened = failed !== undefined && !failed.opened.attached && survivesFailedOpen(host, failed);
 		// Its failure keeps neither the session nor a fork file: the caller still gets the open's own refusal.
-		await turn?.rollback(survives && opened?.attached !== true).catch((failure: unknown) => {
+		await turn?.rollback(reopened).catch((failure: unknown) => {
 			process.stderr.write(
 				`senpi rpc failed open kept no retirement: ${describeRetirementFailure(failure).hostLog}\n`,
 			);
 		});
 		turn = undefined;
-		if (failed) await rollBackOpen(host, failed, survives);
+		if (failed) await rollBackOpen(host, failed);
 		// A fork that could not be opened leaves no file behind: the caller gets the refusal, never an orphan copy.
 		await forked?.discard();
 		if (cause instanceof CompactAdmissionError) throw cause;

@@ -35,10 +35,10 @@ export function survivesFailedOpen(host: RouterContext, failed: FailedOpen): boo
 }
 
 /** Undoes what an open did to its session: its own attachment, or the whole session when nothing else keeps it. */
-export async function rollBackOpen(host: RouterContext, failed: FailedOpen, survives: boolean): Promise<void> {
+export async function rollBackOpen(host: RouterContext, failed: FailedOpen): Promise<void> {
 	const { opened, attachedOwner, unattached, unannounced } = failed;
 	const { sessionId } = opened;
-	if (survives) {
+	if (survivesFailedOpen(host, failed)) {
 		if (attachedOwner !== undefined) {
 			if (!holds(host, attachedOwner, sessionId)) return;
 			releaseOwnerAttachment(host, attachedOwner, sessionId);
