@@ -59,11 +59,28 @@ export async function answerGetEntries(session: AgentSession, command: GetEntrie
 	let firstInRange: string | undefined;
 	let lastInRange: string | undefined;
 	// One extra entry lets the existing window establish hasMore, including when the byte cap binds.
-	// Named bounds still need the full walk to validate both ids and preserve error precedence.
-	const options =
-		pager.kind === "tail" && command.tail !== undefined && since === undefined && before === undefined
-			? { tail: command.tail + 1 }
-			: undefined;
+	// Named bounds inside the retained verbatim suffix also stay on the suffix path (senpi#9978) without reading the
+	// entire session file, while trimmed or absent bounds fall back to the full walk to preserve error precedence.
+	let options: { readonly tail: number } | undefined;
+	if (pager.kind === "tail" && command.tail !== undefined && since === undefined && before === undefined) {
+		options = { tail: command.tail + 1 };
+	} else if (typeof session.sessionManager.verbatimSuffixCountFrom === "function") {
+		const sinceTail = since === undefined ? undefined : session.sessionManager.verbatimSuffixCountFrom(since);
+		const beforeTail = before === undefined ? undefined : session.sessionManager.verbatimSuffixCountFrom(before);
+		if (since !== undefined && before === undefined && sinceTail !== undefined) {
+			options = { tail: sinceTail };
+		} else if (since !== undefined && before !== undefined && sinceTail !== undefined && beforeTail !== undefined) {
+			options = { tail: Math.max(sinceTail, beforeTail) };
+		} else if (
+			since === undefined &&
+			before !== undefined &&
+			beforeTail !== undefined &&
+			pager.kind === "tail" &&
+			command.tail !== undefined
+		) {
+			options = { tail: beforeTail + command.tail + 1 };
+		}
+	}
 	for await (const entry of session.sessionManager.entries(options)) {
 		if (before !== undefined && entry.id === before) beforeSeen = true;
 		else if (sinceSeen && !beforeSeen) {
