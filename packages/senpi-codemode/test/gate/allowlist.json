@@ -8950,6 +8950,18 @@
 			"reason": "senpi#9713: a finished cell's output is declared by its source, so that one request does not carry it twice. One small module builds that declaration, and one contract covers a notice that joins several cells. No prompt, schema or helper changes.",
 			"changes": []
 		},
+		"senpi#9974": {
+			"additions": [
+				"legacyContracts/test/process-lookup-without-ps.test.ts/ending a cell's programs on a machine without ps ends the program and its child (host)",
+				"legacyContracts/test/process-lookup-without-ps.test.ts/ending a cell's programs on a machine without ps ends the program and its child (worker)",
+				"legacyContracts/test/process-lookup-without-ps.test.ts/ending a cell's programs on a machine without ps still ends the program itself where /proc cannot be listed (host)",
+				"legacyContracts/test/process-lookup-without-ps.test.ts/ending a cell's programs on a machine without ps still ends the program itself where /proc cannot be listed (worker)",
+				"legacyContracts/test/process-lookup-without-ps.test.ts/ending a cell's programs on a machine without ps ends a group whose leader has exited",
+				"legacyContracts/test/process-lookup-without-ps.test.ts/the cleanup's unchecked reads (worker) open nothing but /proc/<pid>/stat for a cell",
+				"legacyContracts/test/process-lookup-without-ps.test.ts/the cleanup's unchecked reads (inline) open nothing but /proc/<pid>/stat for a cell"
+			],
+			"reason": "senpi#9974: a cell's leftover programs are ended through /proc on a machine without ps."
+		},
 		"senpi#9700": {
 			"additions": [
 				"imports/extension/packages/senpi-codemode/src/written-files/index-copy.ts",
