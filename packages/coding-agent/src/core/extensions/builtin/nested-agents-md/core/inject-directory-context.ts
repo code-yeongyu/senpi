@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { InstructionScope } from "../../../../instruction-scope.ts";
@@ -24,6 +25,8 @@ export interface InjectDirectoryContextInput {
 	sessionKey: string;
 	config?: Partial<InjectionConfig>;
 	scope?: InstructionScope;
+	/** Paths (and realpaths) already loaded into the session's system prompt. */
+	skipPaths?: ReadonlySet<string>;
 }
 
 const EMPTY_RESULT: InjectionResult = Object.freeze({
@@ -56,6 +59,7 @@ export async function injectDirectoryContext(input: InjectDirectoryContextInput)
 	for (const agentsPath of candidates) {
 		const agentsDir = dirname(agentsPath);
 		if (input.cache.hasInjected(input.sessionKey, agentsDir)) continue;
+		if (isSkipped(agentsPath, input.skipPaths)) continue;
 		if (bytesBudget <= 0) break;
 
 		let content: string;
@@ -99,6 +103,16 @@ function resolveConfig(partial: Partial<InjectionConfig> | undefined): Injection
 		maxBytesPerFile: partial?.maxBytesPerFile ?? DEFAULT_MAX_BYTES_PER_FILE,
 		maxBytesPerRead: partial?.maxBytesPerRead ?? DEFAULT_MAX_BYTES_PER_READ,
 	};
+}
+
+function isSkipped(filePath: string, skipPaths: ReadonlySet<string> | undefined): boolean {
+	if (!skipPaths || skipPaths.size === 0) return false;
+	if (skipPaths.has(filePath)) return true;
+	try {
+		return skipPaths.has(realpathSync.native(filePath));
+	} catch {
+		return false;
+	}
 }
 
 function cloneEmpty(): InjectionResult {

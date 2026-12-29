@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import type { TextContent } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "../../types.ts";
 import { isReadToolResult } from "../../types.ts";
@@ -27,6 +28,7 @@ export default function nestedAgentsMd(pi: ExtensionAPI): void {
 	const cache = new InjectionCache();
 	const filesPerSession = new Map<string, Map<string, InjectedFileMeta>>();
 	const errorsPerSession = new Map<string, boolean>();
+	const nativeContextPathsPerSession = new Map<string, Set<string>>();
 	// Widget visibility is extension-scoped because command registration currently has no session-local state hook.
 	let widgetVisible = false;
 	let disabled = false;
@@ -38,6 +40,23 @@ export default function nestedAgentsMd(pi: ExtensionAPI): void {
 			clearWidget(ctx);
 		}
 	});
+
+	pi.on(
+		"before_agent_start",
+		async (event, ctx) => {
+			// Previews do not mutate session state.
+			if (event.preview === true) return undefined;
+			const contextPaths = new Set<string>();
+			for (const contextFile of event.systemPromptOptions.contextFiles ?? []) {
+				for (const key of pathKeys(contextFile.path)) {
+					contextPaths.add(key);
+				}
+			}
+			nativeContextPathsPerSession.set(getSessionKey(ctx), contextPaths);
+			return undefined;
+		},
+		{ previewSafe: true },
+	);
 
 	pi.on(
 		"tool_result",
@@ -52,12 +71,14 @@ export default function nestedAgentsMd(pi: ExtensionAPI): void {
 			if (!hasText) return undefined;
 
 			const sessionKey = getSessionKey(ctx);
+			const skipPaths = nativeContextPathsPerSession.get(sessionKey);
 			const result = await injectDirectoryContext({
 				filePath,
 				rootDir: ctx.cwd,
 				cache,
 				sessionKey,
 				...(ctx.instructionScope === undefined ? {} : { scope: ctx.instructionScope }),
+				...(skipPaths === undefined ? {} : { skipPaths }),
 			});
 
 			const errorsRecorded = errorsPerSession.get(sessionKey) === true;
@@ -106,6 +127,7 @@ export default function nestedAgentsMd(pi: ExtensionAPI): void {
 		cache.clearSession(sessionKey);
 		filesPerSession.delete(sessionKey);
 		errorsPerSession.delete(sessionKey);
+		nativeContextPathsPerSession.delete(sessionKey);
 	});
 
 	pi.registerCommand(COMMAND_TOGGLE, {
@@ -126,4 +148,12 @@ export default function nestedAgentsMd(pi: ExtensionAPI): void {
 			);
 		},
 	});
+}
+
+function pathKeys(filePath: string): string[] {
+	try {
+		return [filePath, realpathSync.native(filePath)];
+	} catch {
+		return [filePath];
+	}
 }
