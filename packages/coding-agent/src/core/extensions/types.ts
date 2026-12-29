@@ -330,6 +330,8 @@ export interface ExtensionUIContext {
 		 * now would wait for nobody; read it at ask time. Absent or `"present"` otherwise.
 		 */
 		readonly answerer?: "present" | "absent";
+		/** This UI shows one dialog: a second one dismisses the first, which then settles without an answer. */
+		readonly singleDialog?: true;
 	};
 	/** Show a selector and return the user's choice. */
 	select(title: string, options: string[], opts?: ExtensionUIDialogOptions): Promise<string | undefined>;
