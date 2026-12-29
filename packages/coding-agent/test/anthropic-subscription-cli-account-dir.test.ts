@@ -93,6 +93,31 @@ describe("claude CLI account dir", () => {
 		expect(existsSync(join(accountDir, "projects", "x.jsonl"))).toBe(true);
 	});
 
+	it("a shared folder that is gone is made again behind its link", () => {
+		const { agentDir, sharedRoot } = setup();
+		const accountDir = ensureAccountDir({ agentDir, dirId: DIR_ID, sharedRoot });
+		rmSync(sharedRoot, { recursive: true });
+
+		ensureAccountDir({ agentDir, dirId: DIR_ID, sharedRoot });
+
+		mkdirSync(join(accountDir, "projects", "-work"));
+		expect(readdirSync(join(sharedRoot, "projects"))).toEqual(["-work"]);
+		expect(existsSync(join(sharedRoot, "settings.json"))).toBe(false);
+	});
+
+	it("a shared folder that is the user's own link is left alone, also when it leads nowhere", () => {
+		const { agentDir, sharedRoot } = setup();
+		const accountDir = ensureAccountDir({ agentDir, dirId: DIR_ID, sharedRoot });
+		const skills = join(sharedRoot, "skills");
+		rmSync(skills, { recursive: true });
+		symlinkSync(join(sharedRoot, "not-mounted"), skills, process.platform === "win32" ? "junction" : "dir");
+
+		expect(ensureAccountDir({ agentDir, dirId: DIR_ID, sharedRoot })).toBe(accountDir);
+
+		expect(lstatSync(skills).isSymbolicLink()).toBe(true);
+		expect(existsSync(skills)).toBe(false);
+	});
+
 	it("removal leaves the shared transcript root intact", async () => {
 		const { agentDir, sharedRoot, executable, parentEnv } = setup();
 		const accountDir = ensureAccountDir({ agentDir, dirId: DIR_ID, sharedRoot });
