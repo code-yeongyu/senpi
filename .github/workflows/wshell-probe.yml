@@ -32,6 +32,13 @@ jobs:
       - run: bun zz-measure.ts shells
         shell: cmd
         working-directory: packages/coding-agent
+      # Not run on a pull request: these are the real-Windows tests of #10026.
+      - run: node ../../node_modules/vitest/vitest.mjs --run test/suite/regressions/9822-git-bash-whole-command.test.ts
+        shell: cmd
+        working-directory: packages/coding-agent
+      - run: node ../../node_modules/vitest/vitest.mjs --run test/local-conformance.test.ts
+        shell: cmd
+        working-directory: packages/machine-ops
   # Pull requests build the crate on Linux only; this runs its tests where the fixes of #10041 and the held output matter.
   terminal-tests:
     strategy:
