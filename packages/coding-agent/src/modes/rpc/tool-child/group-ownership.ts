@@ -94,9 +94,9 @@ async function drain(
 	return remaining;
 }
 
-function processGroupOf(pid: number): Promise<number | undefined> {
-	if (process.platform === "win32") return Promise.resolve(undefined);
-	if (process.platform === "linux") return Promise.resolve(readLinuxProcess(pid)?.pgid);
+async function processGroupOf(pid: number): Promise<number | undefined> {
+	if (process.platform === "win32") return undefined;
+	if (process.platform === "linux") return (await readLinuxProcess(pid))?.pgid;
 	return new Promise((resolve) => {
 		execFile("ps", ["-o", "pgid=", "-p", String(pid)], { timeout: 2_000 }, (error, stdout) => {
 			const text = String(stdout).trim();

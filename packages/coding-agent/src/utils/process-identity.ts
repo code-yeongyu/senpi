@@ -1,5 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
 
 const WINDOWS_FILETIME_EPOCH = 116444736000000000n;
 export const PROCESS_START_TOLERANCE_MS = 3_000;
@@ -354,13 +355,15 @@ export interface LinuxProcess {
  * One process as `/proc/<pid>/stat` has it, or `undefined` once it is gone. A minimal image has no `ps` or `pgrep`,
  * so nothing about a Linux process may depend on them.
  */
-export function readLinuxProcess(pid: number): LinuxProcess | undefined {
-	let stat: string;
+export async function readLinuxProcess(pid: number): Promise<LinuxProcess | undefined> {
 	try {
-		stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+		return parseLinuxStat(await readFile(`/proc/${pid}/stat`, "utf8"));
 	} catch {
 		return undefined;
 	}
+}
+
+function parseLinuxStat(stat: string): LinuxProcess {
 	// The command name may hold spaces and parentheses: the fields start after its last ")".
 	const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
 	return {
@@ -372,10 +375,22 @@ export function readLinuxProcess(pid: number): LinuxProcess | undefined {
 	};
 }
 
-export function listLinuxPids(): number[] {
-	return readdirSync("/proc")
-		.filter((entry) => /^\d+$/u.test(entry))
-		.map(Number);
+/** Quick enough, and a machine with thousands of processes does not run this one out of descriptors. */
+const LINUX_READS_AT_ONCE = 32;
+
+/** The children of every process that has any, from one reading of `/proc`. */
+export async function readLinuxChildren(): Promise<ReadonlyMap<number, readonly number[]>> {
+	const pids = (await readdir("/proc")).filter((entry) => /^\d+$/u.test(entry)).map(Number);
+	const children = new Map<number, number[]>();
+	for (let next = 0; next < pids.length; next += LINUX_READS_AT_ONCE) {
+		const batch = pids.slice(next, next + LINUX_READS_AT_ONCE);
+		for (const [index, found] of (await Promise.all(batch.map(readLinuxProcess))).entries()) {
+			const pid = batch[index];
+			if (found === undefined || pid === undefined) continue;
+			children.set(found.ppid, [...(children.get(found.ppid) ?? []), pid]);
+		}
+	}
+	return children;
 }
 
 /** The Linux USER_HZ every supported kernel exports to userspace. */
@@ -390,15 +405,15 @@ export function linuxStartUtc(bootSeconds: number, startTicks: number): string {
 	return `${osStartUtc(start).replace(/ (\d) /u, "  $1 ")} UTC`;
 }
 
-function readLinuxIdentity(pid: number, isLive: (pid: number) => boolean): ProcessIdentityResult {
-	const found = readLinuxProcess(pid);
+async function readLinuxIdentity(pid: number, isLive: (pid: number) => boolean): Promise<ProcessIdentityResult> {
+	const found = await readLinuxProcess(pid);
 	if (found === undefined)
 		return isLive(pid)
 			? { kind: "error", error: new Error(`cannot read process identity for live pid ${pid}`) }
 			: { kind: "absent" };
 	if (found.state === "Z") return { kind: "absent" };
 	try {
-		const bootSeconds = Number(/^btime (\d+)$/mu.exec(readFileSync("/proc/stat", "utf8"))?.[1]);
+		const bootSeconds = Number(/^btime (\d+)$/mu.exec(await readFile("/proc/stat", "utf8"))?.[1]);
 		if (!(bootSeconds > 0)) throw new Error("/proc/stat names no boot time");
 		return { kind: "present", identity: linuxStartUtc(bootSeconds, found.startTicks) };
 	} catch (error) {
@@ -408,10 +423,14 @@ function readLinuxIdentity(pid: number, isLive: (pid: number) => boolean): Proce
 
 function kernelZombieState(pid: number): boolean | undefined {
 	if (process.platform === "linux") {
-		const found = readLinuxProcess(pid);
-		// A killed process whose main thread has ended reads Z at once. Its other threads can hold its sockets some
-		// milliseconds longer, so it has ended only with the last of them.
-		return found === undefined ? undefined : found.state === "Z" && found.threads <= 1;
+		try {
+			const { state, threads } = parseLinuxStat(readFileSync(`/proc/${pid}/stat`, "utf8"));
+			// A killed process whose main thread has ended reads Z at once. Its other threads can hold its sockets some
+			// milliseconds longer, so it has ended only with the last of them.
+			return state === "Z" && threads <= 1;
+		} catch {
+			return undefined;
+		}
 	}
 	return process.platform === "darwin" ? readDarwinProcess(pid)?.zombie : undefined;
 }

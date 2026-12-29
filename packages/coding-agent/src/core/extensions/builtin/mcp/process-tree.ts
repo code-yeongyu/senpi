@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { windowsSystemTool } from "@earendil-works/pi-agent-core/node";
-import { listLinuxPids, readLinuxProcess } from "../../../../utils/process-identity.ts";
+import { readLinuxChildren } from "../../../../utils/process-identity.ts";
 import { type McpErrorLogger, safeDelay } from "./wrap.ts";
 
 export interface ProcessTreeDeps {
@@ -39,14 +39,15 @@ const defaultDeps: ProcessTreeDeps = {
 
 export async function collectProcessTree(rootPid: number, deps: ProcessTreeDeps = defaultDeps): Promise<number[]> {
 	if (!isSignalablePid(rootPid)) return [];
-	const childrenOf = deps.platform === "linux" ? linuxChildPids() : (pid: number) => childPids(pid, deps);
+	// A minimal Linux image has no `pgrep`.
+	const table = deps.platform === "linux" ? await readLinuxChildren() : undefined;
 	const seen = new Set<number>();
 	const queue = [rootPid];
 	for (let index = 0; index < queue.length; index++) {
 		const pid = queue[index];
 		if (seen.has(pid)) continue;
 		seen.add(pid);
-		for (const childPid of await childrenOf(pid)) {
+		for (const childPid of table?.get(pid) ?? (await childPids(pid, deps))) {
 			if (!seen.has(childPid)) queue.push(childPid);
 		}
 	}
@@ -120,12 +121,6 @@ function isTaskkillNotFound(error: unknown): boolean {
 
 export function delay(ms: number): Promise<void> {
 	return safeDelay(ms);
-}
-
-/** The children of any pid, from one reading of /proc: a minimal Linux image has no `pgrep`. */
-function linuxChildPids(): (parentPid: number) => readonly number[] {
-	const children = Map.groupBy(listLinuxPids(), (pid) => readLinuxProcess(pid)?.ppid);
-	return (parentPid) => children.get(parentPid) ?? [];
 }
 
 async function childPids(parentPid: number, deps: ProcessTreeDeps): Promise<number[]> {
