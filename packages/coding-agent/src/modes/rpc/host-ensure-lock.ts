@@ -15,7 +15,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { link, lstat, mkdir, open, rm, writeFile } from "node:fs/promises";
+import { access, link, lstat, mkdir, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { canonicalEndpointPath } from "./host-daemon-paths.ts";
@@ -107,11 +107,12 @@ export async function acquireHostEnsureLock(
 }
 
 /**
- * The lock beside the socket; `undefined` where there can be none: a named pipe, an abstract socket, and a directory
- * this process cannot write to, where it cannot replace the socket either.
+ * The lock beside the socket; `undefined` where there can be none: a named pipe, an abstract socket, a file system
+ * without hard links, and a directory this process cannot write to, where it cannot replace the socket either.
  *
- * The holder removes the file before it lets go, so an endpoint leaves nothing behind. A waiter may then hold the lock
- * of the removed file: it holds the endpoint only when the file at the path is still the one it saw before it waited.
+ * The file stays while the socket is there. The holder that leaves no socket behind removes it before it lets go. A
+ * waiter may then hold the lock of the removed file: it holds the endpoint only when the file at the path is still the
+ * one it saw before it waited.
  */
 async function acquireSocketSideLock(
 	socket: string,
@@ -119,56 +120,73 @@ async function acquireSocketSideLock(
 	createDirectory: boolean,
 ): Promise<(() => Promise<void>) | undefined> {
 	if (process.platform === "win32" || socket.startsWith("\0")) return undefined;
-	const lockPath = `${canonicalEndpointPath(socket)}.ensure.lock`;
+	const socketPath = canonicalEndpointPath(socket);
+	const lockPath = `${socketPath}.ensure.lock`;
 	if (createDirectory) await mkdir(dirname(lockPath), { recursive: true, mode: 0o700 });
-	while (await publishLockFile(lockPath)) {
-		const expected = await lockFileInode(lockPath);
-		if (expected === undefined) continue;
+	if (!(await isWritable(dirname(lockPath)))) return undefined;
+	for (;;) {
+		const expected = await lockFileStat(lockPath);
+		if (expected === undefined) {
+			if (await publishLockFile(lockPath)) continue;
+			return undefined;
+		}
 		const release = await acquireOwnershipSafeLock(
 			lockPath,
 			hostEnsureLockOptions(Math.max(0, deadline - Date.now())),
 		);
 		let held = false;
 		try {
-			held = (await lockFileInode(lockPath)) === expected;
+			held = (await lockFileStat(lockPath))?.ino === expected.ino;
 		} finally {
 			if (!held) await release();
 		}
 		if (!held) continue;
 		return async () => {
 			try {
-				await rm(lockPath, { force: true });
+				// A file without its database page still has a journal under this name, so it stays until it has one.
+				if (expected.size > 0 && (await isGone(socketPath))) await rm(lockPath, { force: true });
 			} finally {
 				await release();
 			}
 		};
 	}
-	return undefined;
 }
 
 /**
- * Puts an empty lock file at `lockPath` unless there is one; false where this process cannot. It is linked into place
- * and never opened there: POSIX drops every lock a process has on a file as soon as it closes any handle to it.
+ * What SQLite writes for a new, empty database. Without it the first holder makes SQLite write this page through
+ * `<lock>-journal`, a name that two files at one path would share.
+ */
+function emptyDatabase(): Buffer {
+	const page = Buffer.alloc(4096);
+	page.write("SQLite format 3\0", "latin1");
+	page.set([0x10, 0, 1, 1, 0, 64, 32, 32], 16); // page size 4096, rollback journal, fixed payload fractions
+	page[31] = 1; // one page
+	page.set([0x0d, 0, 0, 0, 0, 0x10, 0], 100); // an empty table leaf whose cells start at the page's end
+	return page;
+}
+
+/**
+ * Puts a lock file at `lockPath` unless there is one; false on a file system without hard links. It is linked into
+ * place and never opened there: POSIX drops every lock a process has on a file as soon as it closes any handle to it.
  */
 async function publishLockFile(lockPath: string): Promise<boolean> {
 	const staged = `${lockPath}.${process.pid}-${randomUUID()}`;
 	try {
-		await writeFile(staged, "", { flag: "wx", mode: 0o600 });
+		await writeFile(staged, emptyDatabase(), { flag: "wx", mode: 0o600 });
 		await link(staged, lockPath);
 		return true;
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code ?? "";
 		if (code === "EEXIST") return true;
-		// No such directory, no right to write there, or a file system without hard links.
-		if (/^(?:ENOENT|ENOTDIR|EACCES|EPERM|EROFS|ENOSYS|ENOTSUP|EOPNOTSUPP)$/.test(code)) return false;
+		if (/^(?:EPERM|ENOSYS|ENOTSUP|EOPNOTSUPP)$/.test(code)) return false;
 		throw error;
 	} finally {
-		await rm(staged, { force: true }).catch(() => undefined);
+		await rm(staged, { force: true });
 	}
 }
 
-/** The inode at `lockPath`, `undefined` when it is gone. In a shared directory anyone can plant the name first. */
-async function lockFileInode(lockPath: string): Promise<number | undefined> {
+/** The file at `lockPath`, `undefined` when it is gone. In a shared directory anyone can plant the name first. */
+async function lockFileStat(lockPath: string): Promise<{ readonly ino: number; readonly size: number } | undefined> {
 	const stats = await lstat(lockPath).catch((error: NodeJS.ErrnoException) => {
 		if (error.code === "ENOENT") return undefined;
 		throw error;
@@ -176,8 +194,20 @@ async function lockFileInode(lockPath: string): Promise<number | undefined> {
 	if (!stats) return undefined;
 	const uid = process.getuid?.();
 	if (!stats.isFile() || (stats.uid !== uid && uid !== 0)) throw new HostLockFileUnsafeError(lockPath);
-	return stats.ino;
+	return stats;
 }
+
+const isWritable = (directory: string): Promise<boolean> =>
+	access(directory, constants.W_OK).then(
+		() => true,
+		() => false,
+	);
+
+const isGone = (path: string): Promise<boolean> =>
+	lstat(path).then(
+		() => false,
+		(error: NodeJS.ErrnoException) => error.code === "ENOENT",
+	);
 
 export function hostEnsureLockOptions(waitMs: number) {
 	return {

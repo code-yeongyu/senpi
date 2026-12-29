@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -32,6 +32,11 @@ describe.skipIf(process.platform === "win32")("the ensure lock of one socket", (
 		return acquireHostEnsureLock(socket, waitMs);
 	}
 
+	async function takeOnce(name: string): Promise<void> {
+		const release = await acquireFrom(name);
+		await release();
+	}
+
 	/** As an engine from before the lock beside the socket takes it. */
 	async function acquireAsOlderEngine(name: string): Promise<() => Promise<void>> {
 		process.env.TMPDIR = join(root, name);
@@ -45,11 +50,23 @@ describe.skipIf(process.platform === "win32")("the ensure lock of one socket", (
 	it("is one lock for two processes with different temp directories, and leaves no file at the socket", async () => {
 		const release = await acquireFrom("a");
 		await expect(acquireFrom("b")).rejects.toThrow(busy);
+		// A journal beside it would be shared by the two files a replaced lock has for a moment.
+		expect(readdirSync(socketDir)).toEqual(["host.sock.ensure.lock"]);
 		await release();
 		expect(readdirSync(socketDir)).toEqual([]);
-		await (
-			await acquireFrom("b")
-		)();
+		await takeOnce("b");
+		expect(readdirSync(socketDir)).toEqual([]);
+	});
+
+	it("keeps its file while the socket is there, and removes it with the socket", async () => {
+		writeFileSync(socket, "");
+		await takeOnce("a");
+		const first = statSync(`${socket}.ensure.lock`).ino;
+		await takeOnce("b");
+		expect(statSync(`${socket}.ensure.lock`).ino).toBe(first);
+		const release = await acquireFrom("a");
+		rmSync(socket);
+		await release();
 		expect(readdirSync(socketDir)).toEqual([]);
 	});
 
@@ -60,9 +77,7 @@ describe.skipIf(process.platform === "win32")("the ensure lock of one socket", (
 		const releaseOlder = await acquireAsOlderEngine("a");
 		await expect(acquireFrom("a")).rejects.toThrow(busy);
 		await releaseOlder();
-		await (
-			await acquireFrom("a")
-		)();
+		await takeOnce("a");
 	});
 
 	it("is held by one of many waiters at a time, although each holder removes the file they wait on", async () => {
@@ -81,11 +96,10 @@ describe.skipIf(process.platform === "win32")("the ensure lock of one socket", (
 		expect(readdirSync(socketDir)).toEqual([]);
 	});
 
-	it("is free again after a holder died with its file in place", async () => {
+	it("is free again after a holder died with its file in place, also with an empty one", async () => {
 		writeFileSync(`${socket}.ensure.lock`, "", { mode: 0o600 });
-		await (
-			await acquireFrom("a")
-		)();
+		await takeOnce("a");
+		await takeOnce("b");
 		expect(readdirSync(socketDir)).toEqual([]);
 	});
 
@@ -101,9 +115,7 @@ describe.skipIf(process.platform === "win32")("the ensure lock of one socket", (
 
 	it("does not bring back a socket directory that is gone, unless a host is about to start there", async () => {
 		rmSync(socketDir, { recursive: true });
-		await (
-			await acquireFrom("a")
-		)();
+		await takeOnce("a");
 		expect(readdirSync(root)).not.toContain("rpc");
 		const release = await acquireHostEnsureLock(socket, 200, { createDirectory: true });
 		await expect(acquireFrom("b")).rejects.toThrow(busy);
