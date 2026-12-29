@@ -124,7 +124,7 @@ async function configAnswer(): Promise<string | undefined> {
 it.each<[ModelCaller, (facts: MachineFacts) => string | undefined | Promise<string | undefined>]>([
 	["tool", toolAnswer],
 	["config", configAnswer],
-])("caller %s answers as the model for all 864 machines", async (caller, answerOn) => {
+])("caller %s answers as the model for all 1296 machines", async (caller, answerOn) => {
 	const machines = modelAnswers(caller);
 	const wrong = [];
 	const mayHaveDistribution = vi.mocked(mayHaveWslDistribution);
@@ -136,7 +136,7 @@ it.each<[ModelCaller, (facts: MachineFacts) => string | undefined | Promise<stri
 		if (answer !== expected || asked > (mayAskWsl(facts, caller) ? 1 : 0))
 			wrong.push({ ...facts, expected, answer, asked });
 	}
-	expect(machines).toHaveLength(864);
+	expect(machines).toHaveLength(1296);
 	expect(wrong).toEqual([]);
 });
 
@@ -187,7 +187,7 @@ it.each<ModelCaller>(["tool", "config"])(
 			)
 				wrong.push({ ...facts, expected, answer, first, firstOption, transport, asked });
 		}
-		expect(machines).toHaveLength(72);
+		expect(machines).toHaveLength(108);
 		expect(wrong).toEqual([]);
 	},
 );
@@ -242,7 +242,7 @@ it.each<ModelCaller>(["tool", "config"])(
 			)
 				wrong.push({ ...facts, expected, answer, wayOut, hint, asked });
 		}
-		expect(machines).toHaveLength(12);
+		expect(machines).toHaveLength(18);
 		expect(wrong).toEqual([]);
 	},
 );
@@ -299,7 +299,7 @@ it("keeps the first launcher when PATH lists only the two WSL launchers (finding
 		gitBash: "no",
 		pathBash: "wsl",
 		bundled: "ok",
-		mode: "auto",
+		mode: "installed",
 	});
 	present.add(WSL);
 	present.add(WINDOWS_APPS);

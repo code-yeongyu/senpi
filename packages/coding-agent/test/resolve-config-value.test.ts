@@ -74,7 +74,7 @@ describe("config commands and the bundled Windows shell", () => {
 	test.each([
 		["bundled", "absent", "Bundled shell missing", "reinstall with optional dependencies"],
 		["bundled", "corrupt", "Smart App Control", "install Git for Windows or set shellPath"],
-		["Bundled", "ok", "SENPI_WINDOWS_SHELL must be auto or bundled", undefined],
+		["Bundled", "ok", "SENPI_WINDOWS_SHELL must be auto, installed or bundled", undefined],
 	] as const)(
 		"SENPI_WINDOWS_SHELL=%s with the bundled shell %s starts nothing and logs once",
 		async (mode, state, cause, action) => {
