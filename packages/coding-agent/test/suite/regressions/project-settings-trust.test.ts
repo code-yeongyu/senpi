@@ -575,7 +575,7 @@ describe("a person who trusts every project by default is told so at each start"
 				cwd: r.project,
 				encoding: "utf8",
 				input: "",
-				env: { PATH: process.env.PATH, HOME: r.root, SENPI_CODING_AGENT_DIR: r.agentDir },
+				env: { PATH: process.env.PATH, HOME: r.root, TMPDIR: r.root, SENPI_CODING_AGENT_DIR: r.agentDir },
 			},
 		);
 		return { stdout, told: stderr.split(line).length - 1 };
