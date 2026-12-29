@@ -5,7 +5,11 @@ import { join } from "node:path";
 import type { AssistantMessage, AssistantMessageEvent } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type RunSlot, runCredentialFailover, TURN_RETRY_SUPPRESSION_PREFIX } from "../../../src/core/credential-pool/failover.ts";
+import {
+	type RunSlot,
+	runCredentialFailover,
+	TURN_RETRY_SUPPRESSION_PREFIX,
+} from "../../../src/core/credential-pool/failover.ts";
 import { streamWithCredentialRotation } from "../../../src/core/credential-pool/rotation-stream.ts";
 import { CredentialSlotRepository } from "../../../src/core/credential-pool/state-store.ts";
 import { createHarness, getAssistantTexts, type Harness } from "../harness.ts";
@@ -58,7 +62,12 @@ function makeErrorEvent(partial: Partial<AssistantMessage> = {}): AssistantMessa
 }
 
 function makeTextDelta(delta: string): AssistantMessageEvent {
-	return { type: "text_delta", contentIndex: 0, delta, partial: baseAssistant({ stopReason: "stop", errorMessage: undefined }) };
+	return {
+		type: "text_delta",
+		contentIndex: 0,
+		delta,
+		partial: baseAssistant({ stopReason: "stop", errorMessage: undefined }),
+	};
 }
 
 describe("runCredentialFailover mid-stream pool retry signal (senpi#9994)", () => {
@@ -71,10 +80,7 @@ describe("runCredentialFailover mid-stream pool retry signal (senpi#9994)", () =
 			runCredentialFailover<AssistantMessageEvent, RunSlot>({
 				listSlots: () =>
 					blocked
-						? [
-								{ name: "alpha", blockReason: "rate_limit", blockedUntil: NOW + 60_000 },
-								{ name: "beta" },
-							]
+						? [{ name: "alpha", blockReason: "rate_limit", blockedUntil: NOW + 60_000 }, { name: "beta" }]
 						: [{ name: "alpha" }, { name: "beta" }],
 				select: (slots) => slots[0]!,
 				runAttempt: () => streamEvents(makeTextDelta("partial answer "), terminal),
@@ -177,7 +183,8 @@ describe("streamWithCredentialRotation mid-stream usage-limit marking (senpi#999
 		);
 		expect(
 			suppressed.at(-1)?.type === "error"
-				? (suppressed.at(-1) as Extract<AssistantMessageEvent, { type: "error" }>).error.credentialPoolRemainingSlots
+				? (suppressed.at(-1) as Extract<AssistantMessageEvent, { type: "error" }>).error
+						.credentialPoolRemainingSlots
 				: undefined,
 		).toBeUndefined();
 
@@ -206,7 +213,8 @@ describe("streamWithCredentialRotation mid-stream usage-limit marking (senpi#999
 		);
 		expect(
 			withToolCall.at(-1)?.type === "error"
-				? (withToolCall.at(-1) as Extract<AssistantMessageEvent, { type: "error" }>).error.credentialPoolRemainingSlots
+				? (withToolCall.at(-1) as Extract<AssistantMessageEvent, { type: "error" }>).error
+						.credentialPoolRemainingSlots
 				: undefined,
 		).toBeUndefined();
 	});
