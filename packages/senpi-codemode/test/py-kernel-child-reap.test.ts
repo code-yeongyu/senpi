@@ -111,6 +111,14 @@ describe.skipIf(!python)("the Python kernel reaps children whose Popen handle th
 
 		await vi.waitFor(() => expect(processStat(pid)).toBeNull(), STATE_WAIT);
 		expect(existsSync(ranBetweenCells)).toBe(false);
-		expect(cellValue(await runCell(kernel, "await child.wait()"))).toBe("7");
+		// The pid may belong to somebody else by now, so a late kill() must not signal it.
+		const next = [
+			"sent, kill = [], os.kill",
+			"os.kill = lambda *call: sent.append(call)",
+			"child.kill()",
+			"os.kill = kill",
+			"(sent, await child.wait())",
+		];
+		expect(cellValue(await runCell(kernel, next.join("\n")))).toBe("([], 7)");
 	});
 });

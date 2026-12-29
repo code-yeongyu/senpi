@@ -65,6 +65,7 @@ initialize_permissions = _permission_module.initialize
 # The kernel's own signals (parent watch, retirement) keep these originals: the kill guard wraps the cell-visible ones.
 _SIGNAL_PROCESS = os.kill
 _SIGNAL_GROUP = getattr(os, "killpg", None)
+_POLL = getattr(select, "poll", None)
 
 sys.__stdout__.write('{"type":"status","event":{"op":"kernel-startup","stage":"runtime-init"}}\n')
 sys.__stdout__.flush()
@@ -2666,12 +2667,38 @@ def _reap_discarded_children() -> None:
     _reap_asyncio_children()
 
 
+def _never_signal_reaped_children() -> None:
+    # A child that was read between cells has given its pid back, but its transport learns that only once the loop runs,
+    # which is after the first lines of the next cell. Since Python 3.13 asyncio signals the bare pid, so a kill() there
+    # could hit another process. The kernel knows whether the pid is still a child of ours; WNOWAIT leaves it unread.
+    waitid = getattr(os, "waitid", None)
+    if waitid is None:
+        return
+    look = os.WEXITED | os.WNOHANG | os.WNOWAIT
+    transport = asyncio.base_subprocess.BaseSubprocessTransport
+    send = transport.send_signal
+
+    def send_signal(self: Any, signal: int) -> None:
+        if self._proc is not None:
+            try:
+                waitid(os.P_PID, self._proc.pid, look)
+            except ChildProcessError:
+                return
+        send(self, signal)
+
+    transport.send_signal = send_signal
+
+
+if os.name == "posix":
+    _never_signal_reaped_children()
+
+
 def _reap_asyncio_children() -> None:
     # Asyncio reads the exit status of a child on the event loop, which runs only while a cell does: a child that ends
     # between cells stays a zombie. Only that one step of asyncio's own runs here. It queues the status on the loop, so
-    # the next cell sees the real code and no user task runs now. The pid is free from then on, as it is for a child
-    # that ends while a cell runs. A loop of another make, without these private fields, is left alone.
-    if os.name != "posix" or LOOP.is_closed():
+    # the next cell sees the real code and no user task runs now. The pid is free from then on, which
+    # _never_signal_reaped_children allows for. A loop of another make, without these private fields, is left alone.
+    if os.name != "posix" or _POLL is None or LOOP.is_closed():
         return
     steps = [*_exited_pidfd_waits(), *_queued_thread_waits()]
     if not steps:
@@ -2686,7 +2713,10 @@ def _reap_asyncio_children() -> None:
 
 def _waits_for_child(handle: Any, watcher: str) -> bool:
     owner = getattr(getattr(handle, "_callback", None), "__self__", None)
-    return type(owner).__name__.lstrip("_") == watcher
+    if type(owner).__name__.lstrip("_") != watcher:
+        return False
+    # A handler that a cell added to the watcher itself is user code, and waits for the next cell.
+    return any(argument == LOOP._child_watcher_callback for argument in handle._args)
 
 
 def _exited_pidfd_waits() -> list[Any]:
@@ -2700,7 +2730,7 @@ def _exited_pidfd_waits() -> list[Any]:
             waits[key.fd] = key.data[0]
     if not waits:
         return []
-    exited = select.poll()
+    exited = _POLL()
     for fd in waits:
         exited.register(fd, select.POLLIN)
     return [waits[fd] for fd, events in exited.poll(0) if events & select.POLLIN]
