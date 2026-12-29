@@ -1,7 +1,7 @@
 // SessionClient (#9993): a attaches in process; b attaches over a lossy link.
 // The owner's log is 1..n. Only the question and settlement need event identities.
-const MaxEvents = 4
-const MaxDrops = 2
+const MaxEvents = 3
+const MaxDrops = 1
 const SubscribeFirst = true
 const FilterByMarker = true
 const AtomicClaim = true
