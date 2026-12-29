@@ -22,6 +22,7 @@ import { loadSkills } from "../src/core/skills.ts";
 import type { SourceInfo } from "../src/core/source-info.ts";
 import type { AuthSelectorProvider } from "../src/modes/interactive/components/oauth-selector.ts";
 import { InteractiveMode, showsStartupDetails, showsStartupHeader } from "../src/modes/interactive/interactive-mode.ts";
+import { ToolCallProvenance } from "../src/modes/interactive/tool-call-provenance.ts";
 import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 
@@ -111,6 +112,7 @@ type TerminalTitleThis = {
 	hookStatusContainer: Container;
 	sessionManager: {
 		getCwd(): string;
+		getSessionId?(): string;
 		getSessionName(): string | undefined;
 	};
 	startToolHookStatusTimer(): void;
@@ -137,6 +139,8 @@ type ActiveToolLifecyclePrototype = TerminalTitlePrototype & {
 };
 
 type ActiveToolLifecycleThis = TerminalTitleThis & {
+	toolCallProvenance: ToolCallProvenance;
+	isRegisteredToolTrustedBuiltIn(toolName: string): boolean;
 	activeToolExecutionTerminalTitle: string | undefined;
 	activeToolExecutions: Map<string, string>;
 	chatContainer: Container;
@@ -158,6 +162,7 @@ type ActiveToolLifecycleThis = TerminalTitleThis & {
 		string,
 		{
 			markExecutionStarted(): void;
+			setTrustedBuiltIn(trustedBuiltIn: boolean): void;
 			updateArgs(args: unknown): void;
 			updateResult(result: unknown): void;
 		}
@@ -166,6 +171,7 @@ type ActiveToolLifecycleThis = TerminalTitleThis & {
 	requestStreamingRender(): void;
 	session: {
 		isStreaming: boolean;
+		resolveToolCallName(name: string): string;
 	};
 	settingsManager: {
 		getImageWidthCells(): number;
@@ -256,6 +262,31 @@ describe("InteractiveMode.showManagedToolStatus", () => {
 			"fd downloading\n rg downloading\n Warning: rg failed",
 		);
 	});
+});
+
+test("flushes pending reveals before a rebuild disposes the chat cards", () => {
+	const order: string[] = [];
+	const fakeThis = {
+		loadedResourcesContainer: { clear: () => order.push("resources") },
+		chatContainer: { clear: () => order.push("chat") },
+		pendingMessagesContainer: { clear: () => order.push("pending-messages") },
+		compactionTransferAbortControllers: new Map(),
+		compactionQueueGeneration: 0,
+		streamingReveal: { stop: () => {} },
+		toolResultReveal: { stop: () => {} },
+		assistantTextSegments: new Map(),
+		clearPendingTools: () => order.push("reveal"),
+		clearToolHookStatuses: () => {},
+		renderInitialMessages: async () => {},
+		updatePendingMessagesDisplay: () => {},
+	};
+	const renderCurrentSessionState = Reflect.get(InteractiveMode.prototype, "renderCurrentSessionState") as (
+		this: typeof fakeThis,
+	) => void;
+
+	renderCurrentSessionState.call(fakeThis);
+
+	expect(order.indexOf("reveal")).toBeLessThan(order.indexOf("chat"));
 });
 
 describe("InteractiveMode terminal title state", () => {
@@ -365,6 +396,7 @@ describe("InteractiveMode terminal title state", () => {
 		const setTitle = vi.fn();
 		const setMessage = vi.fn();
 		const toolComponent = {
+			setTrustedBuiltIn: vi.fn(),
 			markExecutionStarted: vi.fn(),
 			updateArgs: vi.fn(),
 			updateResult: vi.fn(),
@@ -390,8 +422,11 @@ describe("InteractiveMode terminal title state", () => {
 			refreshToolHookStatuses: prototype.refreshToolHookStatuses,
 			refreshWorkingLoaderMessage: prototype.refreshWorkingLoaderMessage,
 			requestStreamingRender: vi.fn(),
-			session: { isStreaming: true },
+			session: { isStreaming: true, resolveToolCallName: (name) => name },
+			toolCallProvenance: new ToolCallProvenance(),
+			isRegisteredToolTrustedBuiltIn: () => false,
 			sessionManager: {
+				getSessionId: () => "session",
 				getCwd: () => "/tmp/senpi-project",
 				getSessionName: () => "Visible Session",
 			},
@@ -463,19 +498,20 @@ describe("InteractiveMode.setToolsExpanded", () => {
 		const header = { setExpanded: vi.fn() };
 		const loadedResourcesChild = { setExpanded: vi.fn() };
 		const chatChild = { setExpanded: vi.fn() };
-		const fakeThis: any = {
-			toolOutputExpanded: false,
+		const fakeThis: any = Object.assign(Object.create(InteractiveMode.prototype), {
+			toolOutputMode: "collapsed",
 			customHeader: undefined,
 			builtInHeader: header,
 			loadedResourcesContainer: { children: [loadedResourcesChild] },
 			chatContainer: { children: [chatChild] },
+			pendingTools: new Map(),
 			ui: { requestRender: vi.fn() },
 			showStatus: vi.fn(),
-		};
+		});
 
 		(InteractiveMode as any).prototype.setToolsExpanded.call(fakeThis, true);
 
-		expect(fakeThis.toolOutputExpanded).toBe(true);
+		expect(fakeThis.toolOutputMode).toBe("expanded");
 		expect(header.setExpanded).toHaveBeenCalledWith(true);
 		expect(loadedResourcesChild.setExpanded).toHaveBeenCalledWith(true);
 		expect(chatChild.setExpanded).toHaveBeenCalledWith(true);

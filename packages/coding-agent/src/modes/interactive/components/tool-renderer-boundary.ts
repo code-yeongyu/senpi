@@ -17,11 +17,18 @@ export class ToolRendererBoundary implements Component {
 	private fallback?: Component;
 	private failed = false;
 	private onFailure: () => void;
+	private disposeOwnedComponent: () => void;
 
-	constructor(component: Component, createFallback: () => Component | undefined, onFailure: () => void) {
+	constructor(
+		component: Component,
+		createFallback: () => Component | undefined,
+		onFailure: () => void,
+		disposeComponent: () => void = () => component.dispose?.(),
+	) {
 		this.component = component;
 		this.createFallback = createFallback;
 		this.onFailure = onFailure;
+		this.disposeOwnedComponent = disposeComponent;
 	}
 
 	/** A rebuild that keeps this boundary hands it the fallback for the newer state. */
@@ -65,21 +72,25 @@ export class ToolRendererBoundary implements Component {
 
 	dispose(): void {
 		this.disposeComponent();
-		this.fallback?.dispose?.();
+		try {
+			this.fallback?.dispose?.();
+		} catch {
+			// Renderer boundary: cleanup failures stay contained.
+		}
 	}
 
 	private fail(): void {
 		if (this.failed) return;
 		this.failed = true;
-		this.onFailure();
 		this.disposeComponent();
+		this.onFailure();
 	}
 
 	private disposeComponent(): void {
 		if (this.componentDisposed) return;
 		this.componentDisposed = true;
 		try {
-			this.component.dispose?.();
+			this.disposeOwnedComponent();
 		} catch {
 			return;
 		}

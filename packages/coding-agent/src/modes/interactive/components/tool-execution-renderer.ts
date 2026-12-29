@@ -60,9 +60,11 @@ export class ToolExecutionRenderer extends Container {
 	private readonly contentText: Text;
 	private readonly selfRenderContainer = new Container();
 	private readonly rendererState: Record<string, unknown> = {};
+	private readonly disposedRendererComponents = new WeakSet<Component>();
 	private readonly onInvalidate: () => void;
 	private readonly onToggleExpanded: (() => void) | undefined;
 	private state: ToolExecutionRenderState;
+	private suspended = false;
 	/** Whether the last `update` read the spinner frame: a progress line, or a renderer that read `spinnerFrame`. */
 	#readSpinnerFrame = true;
 	private callSlot?: RenderedSlot;
@@ -120,6 +122,7 @@ export class ToolExecutionRenderer extends Container {
 	}
 
 	update(state: ToolExecutionRenderState): void {
+		this.suspended = false;
 		this.state = state;
 		const background = state.isPartial
 			? (text: string) => theme.bg("toolPendingBg", text)
@@ -160,6 +163,25 @@ export class ToolExecutionRenderer extends Container {
 		// The last render state held its own filtered copy of the result (about 2 KB per card); the card keeps the
 		// original and passes a fresh state to `update` when it is painted again (#2537).
 		this.state = RELEASED_STATE;
+	}
+
+	/**
+	 * `releaseContent` plus the resources the renderers own, for a view that is hidden or going away: render state
+	 * (timers) and components are disposed. The next `update` builds everything again.
+	 */
+	suspend(): void {
+		if (this.suspended) return;
+		this.suspended = true;
+		const components = new Set([this.callSlot?.component, this.resultSlot?.component]);
+		this.releaseContent();
+		this.disposeRenderState(this.identity.toolDefinition);
+		if (this.builtInDefinition !== this.identity.toolDefinition) this.disposeRenderState(this.builtInDefinition);
+		for (const component of components) this.disposeRendererComponent(component);
+	}
+
+	override dispose(): void {
+		this.suspend();
+		super.dispose();
 	}
 
 	private getCallRenderer(): ToolRenderers["renderCall"] {
@@ -210,7 +232,7 @@ export class ToolExecutionRenderer extends Container {
 			const component = renderer(args, theme, this.getRenderContext(this.callSlot?.component));
 			this.addRendererComponent(children, "call", component, createFallback);
 		} catch {
-			this.callSlot = undefined;
+			this.setSlot("call", undefined);
 			children.push(this.clickToExpand(createFallback()));
 		}
 	}
@@ -233,7 +255,7 @@ export class ToolExecutionRenderer extends Container {
 			);
 			this.addRendererComponent(children, "result", component, createFallback);
 		} catch {
-			this.resultSlot = undefined;
+			this.setSlot("result", undefined);
 			this.addFallback(children, createFallback());
 		}
 	}
@@ -256,9 +278,15 @@ export class ToolExecutionRenderer extends Container {
 			children.push(current.child);
 			return;
 		}
-		const boundary = new ToolRendererBoundary(value, createFallback, () => {
-			if (this.getSlot(slot)?.component === value) this.setSlot(slot, undefined);
-		});
+		const boundary = new ToolRendererBoundary(
+			value,
+			createFallback,
+			() => {
+				if (this.callSlot?.component === value) this.callSlot = undefined;
+				if (this.resultSlot?.component === value) this.resultSlot = undefined;
+			},
+			() => this.disposeRendererComponent(value),
+		);
 		const child = this.clickToExpand(boundary);
 		this.setSlot(slot, { component: value, boundary, child });
 		children.push(child);
@@ -273,7 +301,31 @@ export class ToolExecutionRenderer extends Container {
 	}
 
 	private setSlot(slot: RendererSlot, rendered: RenderedSlot | undefined): void {
+		const previous = this.getSlot(slot)?.component;
 		if (slot === "call") this.callSlot = rendered;
 		else this.resultSlot = rendered;
+		if (previous !== this.callSlot?.component && previous !== this.resultSlot?.component) {
+			this.disposeRendererComponent(previous);
+		}
+	}
+
+	private disposeRenderState(definition: ToolRenderers | undefined): void {
+		try {
+			definition?.disposeRenderState?.(this.rendererState);
+		} catch {
+			// Extension cleanup is a boundary: a throwing hook must not stop the remaining cleanup.
+		}
+	}
+
+	/** Both slots may share one component, and a failed boundary disposes early: dispose each only once. */
+	private disposeRendererComponent(component: Component | undefined): void {
+		if (!component || this.disposedRendererComponents.has(component)) return;
+		this.disposedRendererComponents.add(component);
+		try {
+			const dispose: unknown = Reflect.get(component, "dispose");
+			if (typeof dispose === "function") Reflect.apply(dispose, component, []);
+		} catch {
+			// Same boundary as above: `dispose` may be a throwing accessor or method.
+		}
 	}
 }
