@@ -8,19 +8,23 @@
  * - Elsewhere (macOS): `ps lstart` on both sides. macOS stores it as the wall time at fork and does not move it.
  */
 import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { createDarwinSysctlReader, processStartTimeMs, sameProcessStartMs } from "./process-identity.ts";
 
 /** `/proc/<pid>/stat` field 22 (start time in clock ticks since boot), or `undefined` when unreadable or off Linux. */
 export function readProcessStartTicks(pid: number, platform: NodeJS.Platform = process.platform): string | undefined {
 	if (platform !== "linux") return undefined;
 	try {
-		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-		// The command name (field 2) may contain spaces and parentheses; fields resume after its last ")".
-		const ticks = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-		return ticks !== undefined && /^\d+$/.test(ticks) ? ticks : undefined;
+		return startTicksOf(readFileSync(`/proc/${pid}/stat`, "utf8"));
 	} catch {
 		return undefined;
 	}
+}
+
+function startTicksOf(stat: string): string | undefined {
+	// The command name (field 2) may contain spaces and parentheses; fields resume after its last ")".
+	const ticks = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+	return ticks !== undefined && /^\d+$/.test(ticks) ? ticks : undefined;
 }
 
 export interface RecordedStart {
@@ -88,10 +92,29 @@ export function matchesExactStart(
 	return observed === undefined ? undefined : observed === record.exactStart;
 }
 
+/** The exact start of `pid`, read without blocking, for code on a session's path. */
+export async function exactStartOf(
+	pid: number,
+	platform: NodeJS.Platform = process.platform,
+): Promise<string | undefined> {
+	if (platform !== "linux") return platform === "darwin" ? darwinExactStart(pid) : undefined;
+	try {
+		const ticks = startTicksOf(await readFile(`/proc/${pid}/stat`, "utf8"));
+		linuxBootId ??= (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim();
+		return ticks === undefined || linuxBootId === "" ? undefined : `linux:${linuxBootId}:${ticks}`;
+	} catch {
+		return undefined;
+	}
+}
+
 function readExactStart(pid: number, platform: NodeJS.Platform = process.platform): string | undefined {
 	if (platform === "linux") return linuxExactStart(pid);
-	if (platform === "darwin") return (darwinStart ??= loadDarwinStart())(pid);
-	return undefined;
+	return platform === "darwin" ? darwinExactStart(pid) : undefined;
+}
+
+function darwinExactStart(pid: number): string | undefined {
+	darwinStart ??= loadDarwinStart();
+	return darwinStart(pid);
 }
 
 function linuxExactStart(pid: number): string | undefined {

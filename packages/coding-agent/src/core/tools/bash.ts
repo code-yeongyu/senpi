@@ -54,7 +54,7 @@ export function createLocalShellOperations(
 			return {
 				path: shellConfig.shell,
 				args: shellConfig.args,
-				commandTransport: shellConfig.commandTransport === "stdin" ? "stdin" : "argv",
+				commandTransport: shellConfig.commandTransport ?? "argv",
 			};
 		},
 		checkCwd: (cwd) => fsAccess(cwd, constants.F_OK),

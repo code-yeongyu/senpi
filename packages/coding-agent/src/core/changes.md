@@ -1,3 +1,218 @@
+## 2026-12-29 - A read of a session costs what it asks for, not the session file (senpi#9978)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-older-entries.ts` (new): reads the entries a compaction trimmed from the mirror line by line, backward from the mirror's window or forward from the start, and finds one entry's line by its id. It never holds the file.
+- `packages/coding-agent/src/core/session-manager.ts`: `walkHistory()` hands over one range of the history (`since`, `before`) from the end the caller names, and stops when the caller has enough. What the mirror holds is found by its structure; the rest comes from `session-older-entries.ts`. The search for an entry's line runs once: callers share it, one runs at a time, and the result is remembered. `entries({ tail })` behind the mirror's window goes the same way. A file with an entry id that occurs twice, or below the current version, is still read whole.
+- `packages/coding-agent/src/core/session-manager.ts`: readers that need the whole history share one load of the file. Entries appended meanwhile are added from the mirror, and the loaded index is kept for the next reader. A load that restores bodies isn't joined for an entry appended after it began.
+- `packages/coding-agent/src/core/session-history-reduce.ts`: callers of the same fold share its read; a caller that aborts ends only its own wait, and a read that is ending because its last caller left isn't joined. A branch fold is remembered.
+- `packages/coding-agent/src/core/delivery-ids.ts`: `writtenDeliveryIds` is folded while the session file loads.
+- `packages/coding-agent/src/core/session-summary-cache.ts`: callers that ask for the summary of one file at the same time share its read.
+- `packages/coding-agent/src/core/agent-session.ts`: `getSessionStats` reads the entries once.
+
+### Why
+
+- Other sessions read a session with `get_entries`. In a compacted session each such read loaded the whole file, and every page further back walked it from the start. On a file of 200 MB and more the asker had given up before the answer came and asked again, so the reads piled up until they held tens of gigabytes.
+
+### Why an extension could not handle it
+
+- The session file, its index and the mirror belong to the session manager.
+
+### Expected merge conflict zones
+
+- MEDIUM: `packages/coding-agent/src/core/session-manager.ts` (`entries`, `_historySnapshot`, `_openReader`).
+- LOW: `packages/coding-agent/src/core/session-history-reduce.ts`, `packages/coding-agent/src/core/session-summary-cache.ts`.
+
+## 2026-12-29 - Update checks run in the folder a package belongs to
+
+### What changed
+
+- `packages/coding-agent/src/core/package-manager.ts`: `npm view` runs in the home folder for a person's own packages and in the working folder for the packages listed there.
+
+### Why
+
+- npm takes its settings from the folder it runs in.
+
+### Why an extension could not handle it
+
+- The package manager installs the extensions.
+
+### Expected merge conflict zones
+
+- LOW: `getLatestNpmVersion()`.
+
+## 2026-12-28 - Validate the Anthropic request compression switch (senpi#9891)
+
+### What changed
+
+- `packages/coding-agent/src/core/model-config-schema.ts` checks the optional `supportsGzipRequestBody` boolean across the compatibility union for providers, models and overrides.
+- `packages/coding-agent/src/core/egress/classify.ts` classifies the boolean as public configuration at all three scopes.
+
+### Why
+
+- A quoted false value used to enable gzip. Each permissive union member could accept the field unchecked.
+
+### Why an extension could not handle it
+
+- Core parses the model configuration before provider extensions run.
+
+### Expected merge conflict zones
+
+- LOW: the compatibility fields in `packages/coding-agent/src/core/egress/classify.ts`.
+- LOW: the compatibility union in `packages/coding-agent/src/core/model-config-schema.ts`.
+
+## 2026-12-28 - Queued input can be taken as text (senpi#9594)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `steer()` and `followUp()` accept `expandPromptTemplates: false`, which skips the command check, skills and templates.
+
+### Why
+
+- A message passed on from someone else has to reach the model unchanged on a busy session, too.
+
+### Why an extension could not handle it
+
+- The session owns its input queue.
+
+### Expected merge conflict zones
+
+- LOW: `_admitQueuedInput()`.
+
+## 2026-12-28 - An unset goal backstop is reported as unset (senpi#3877)
+
+### What changed
+
+- `packages/coding-agent/src/core/settings-manager.ts`: `getPromptCacheGoalBackstopMaxSeconds()` answers `undefined` when the period is not set, instead of the default of 270.
+
+### Why
+
+- The goal may leave more time between its looks only when the user set no period. With the default filled in, a period of exactly 270 s that a user set looked the same as none.
+
+### Why an extension could not handle it
+
+- The settings manager owns the resolved setting.
+
+### Expected merge conflict zones
+
+- LOW: one getter.
+
+## 2026-12-23 - Reset fallback attempts when an idle wake starts on the primary (senpi#9519)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` resets the previous turn's fallback attempts and failure list after preparing an idle custom turn if no fallback remains active.
+
+### Why
+
+- A monitor wake does not start with a user message. If the primary failed again, the previous turn's fallback could be skipped as already tried. A wake still running on a fallback must keep its current attempts and network hold.
+
+### Why an extension could not handle it
+
+- The session prepares the model and owns the retry controller before it calls the extension hooks for the new turn.
+
+### Expected merge conflict zones
+
+- Idle custom turn admission between fallback preparation and model readiness in `packages/coding-agent/src/core/agent-session.ts`.
+
+## 2026-12-28 - A required question stays required after a restart
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/saved-question.ts` (new), `tool.ts`, `notify.ts`: an opening question is recorded in the session file as it was put to the user, with its time limit.
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/resume.ts`, `extension.ts`, `pending.ts`, `registry.ts`: a restart restores the question from that record with its remaining time; a required question without an answer ends as refused.
+- `packages/coding-agent/src/core/agent-session.ts`, `lifecycle-session-binding.ts`: a run that waited for a required question goes on only once the question is settled.
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/schema.ts`: a question is required if either parameter name says so.
+
+### Why
+
+- A question that must be answered has to stay so across a restart of the engine.
+
+### Why an extension could not handle it
+
+- The built-in question tool owns the record, and the session decides when a run goes on.
+
+### Expected merge conflict zones
+
+- LOW: `findDanglingQuestions()`, `_continueAfterHostRestart()`, `recordInterruptedTools()`.
+
+## 2026-12-25 - A failed import leaves no copy behind (senpi#9896)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session-runtime.ts`: `importFromJsonl()` removes the copy it made when the session cannot be opened.
+
+### Why
+
+- The copy showed up as a session of its own, and continuing the import stored a second one.
+
+### Why an extension could not handle it
+
+- The runtime makes the copy.
+
+### Expected merge conflict zones
+
+- LOW: the open and folder check in `importFromJsonl()`.
+
+## 2026-12-25 - An announced session switch is closed when it does not happen (senpi#9890)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session-runtime.ts`: `switchSession()`, `newSession()` and `importFromJsonl()` run through `announcedSwitch()`, which emits `session_switch_failed` when the running session stays.
+
+### Why
+
+- Extensions prepared for a switch at `session_before_switch` and were never told that it did not happen.
+
+### Why an extension could not handle it
+
+- Only the runtime knows that a replacement was refused or failed.
+
+### Expected merge conflict zones
+
+- MEDIUM: the first and last lines of the three methods.
+
+## 2026-12-25 - What is known about a message is kept with it (senpi#9886)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: the idle release, the secret scrub and the `message_end` replacement say which message they edited in place.
+- `packages/coding-agent/src/core/session-manager.ts`: the same for the copy the session keeps, in `adoptReleasedValue()` and `noteMessageEdited()`.
+
+### Why
+
+- Trusting a token estimate cost a full read of the message, about five times per request for every message.
+
+### Why an extension could not handle it
+
+- The estimates run in core for every request, and only core sees all its in-place edits.
+
+### Expected merge conflict zones
+
+- MEDIUM: the import block and three one-line calls in `agent-session.ts`; `adoptReleasedValue()`.
+
+## 2026-12-27 - A session's holder is known by its kernel start stamp (senpi#9680, senpi#9857)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-holders.ts`: holder records and start claims carry `exactStart` beside the wall-clock values. `provesSessionHolder` proves a holder for a take-over.
+- `packages/coding-agent/src/core/session-holder-records.ts`: `provesByStamp` compares the stamp. `provesHolder` asks a record without one by moving it aside: a process that holds the session publishes it again.
+- `packages/coding-agent/src/core/foreign-session-holders.ts`: `stopSessionHolders` takes that proof right before each signal, and sends nothing without it.
+- `packages/coding-agent/src/core/session-start-claim.ts`: `START_CLAIM` is exported for that proof.
+
+### Why
+
+- On Linux, setting the clock moves the boot instant and every observed start time. A running holder then looked like a stranger, and its record was deleted.
+- A take-over signalled the pid of a record that had matched within a few seconds.
+
+### Why an extension could not handle it
+
+- Extensions load after a session is admitted.
+
+### Expected merge conflict zones
+
+- MEDIUM: `stopSessionHolders` and `identityRecord`.
+
 ## 2026-12-27 - A refused turn that a wake started leaves the conversation (senpi#9847)
 
 ### What changed

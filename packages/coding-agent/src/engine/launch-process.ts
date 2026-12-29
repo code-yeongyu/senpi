@@ -6,6 +6,7 @@ import { isBunBinary } from "../config.ts";
 import { resolveCliMainPath } from "../modes/rpc/host-cli-entry.ts";
 import { PRIVATE_FDS_FINAL_ENV } from "../private-fds.ts";
 import { PRIVATE_FDS_TABLE_ENV } from "../private-fd-table.ts";
+import { startInOwnFolder } from "../start-folder.ts";
 import { runtimeExecArgv } from "../utils/runtime-exec-argv.ts";
 import type { LaunchKeyHandle } from "./launch-options.ts";
 
@@ -108,7 +109,11 @@ export function startEngine(
 	return new Promise((resolve) => {
 		let child: ChildProcess;
 		try {
-			child = ports.spawn(entry.command, [...entry.args, ...argv], { env, stdio: slots(stdio, extra) });
+			const start = startInOwnFolder(entry.command, [...entry.args, ...argv], { env });
+			child = ports.spawn(entry.command, start.args, {
+				...start.options,
+				stdio: slots(stdio, extra),
+			});
 		} catch (error: unknown) {
 			resolve(error instanceof Error ? error : new Error(String(error)));
 			return;

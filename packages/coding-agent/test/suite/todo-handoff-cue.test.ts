@@ -12,6 +12,7 @@ import {
 	GPT_HANDOFF_LABELS,
 	HANDOFF_CUES,
 	handoffMomentOf,
+	PROGRESS_BLOCK_CLOSING_CUE,
 	type TodoPhase,
 } from "../../src/core/extensions/builtin/todotools/state.ts";
 import { createHarness, getMessageText, type Harness } from "./harness.ts";
@@ -181,10 +182,24 @@ describe("the cue names the handoff block the active preset defines (senpi#6977)
 		},
 	);
 
+	it("cues the block for open work and closes without it under gemini-4-neon (senpi#8279)", async () => {
+		// given: a session on the preset whose prompt drops the block once every task is closed
+		vi.stubEnv("SENPI_PROMPT_SURFACE", "terminal");
+
+		// when
+		const texts = await runFourTodoCalls("gemini-4-neon");
+
+		// then
+		expect(texts[0]?.endsWith(HANDOFF_CUES["list-created"])).toBe(true);
+		expect(texts[2]?.endsWith(HANDOFF_CUES["phase-closed"])).toBe(true);
+		expect(texts[3]?.endsWith(PROGRESS_BLOCK_CLOSING_CUE)).toBe(true);
+		expect(texts[3]).not.toContain("Ask / For you / Now / Next");
+	});
+
 	it("maps every preset to the cue kind its rendered prompt implies", () => {
 		// given: the preset case table covers every preset family; the expectation is DERIVED from
 		// each case's rendered prompt (the outcome-first block maps to gpt-block, the Ask block to default,
-		// neither to none), so a preset that starts or stops rendering a block fails here until the table
+		// or to progress-block where the prompt ends without it, neither to none), so a preset that starts or stops rendering a block fails here until the table
 		// is set deliberately
 		for (const { providerID, modelID, preset } of PROMPT_PRESET_MODEL_CASES) {
 			const model = createModel(modelID, providerID);
@@ -192,7 +207,9 @@ describe("the cue names the handoff block the active preset defines (senpi#6977)
 			const expected = prompt.includes("[Outcome so far] toward")
 				? "gpt-block"
 				: prompt.includes("Ask: [the user's original request]")
-					? "default"
+					? prompt.includes("write no handoff")
+						? "progress-block"
+						: "default"
 					: "none";
 			expect(presetHandoffCueKind(preset, model), modelID).toBe(expected);
 		}

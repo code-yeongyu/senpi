@@ -25,6 +25,10 @@ on:
         type: string
         default: ''
 
+# What a job gets that names nothing itself; a job that needs more says so.
+permissions:
+  contents: read
+
 # A pull request has one run group (its ref is refs/pull/<n>/merge): a push or restack cancels the run it
 # supersedes. A main push gets its own group per commit, so its run never waits behind another main run and is
 # never cancelled or replaced by a later merge: every main commit ends with its own "Check and test" result, which
@@ -801,7 +805,7 @@ jobs:
     # a slow Windows runner stays inside it, while a hung suite fails within minutes. The job cap is the sum of the
     # suite step caps plus 10 minutes of shared setup, so one hung suite holds the runner only for its own budget
     # and the later suites still run (#7192).
-    timeout-minutes: 36
+    timeout-minutes: 38
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1043,7 +1047,7 @@ jobs:
         id: terminal_extension
         timeout-minutes: 2
         shell: bash
-        run: node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/shell-config-kind.test.ts test/suite/regressions/issue-1229-win-fswatch-noncanonical-abort.test.ts test/suite/regressions/9454-kill-bash-programs-may-remain.test.ts
+        run: node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/shell-config-kind.test.ts test/suite/regressions/issue-1229-win-fswatch-noncanonical-abort.test.ts test/suite/regressions/9454-kill-bash-programs-may-remain.test.ts test/suite/regressions/9822-git-bash-whole-command.test.ts
         working-directory: packages/coding-agent
 
       # senpi#8526: the guard's case-variant and directory-link cases run only where the file system is
@@ -1064,6 +1068,15 @@ jobs:
         timeout-minutes: 2
         shell: bash
         run: node ../../scripts/run-tests.mjs vitest run test/suite/regressions/5350-login-expired-recovery.test.ts test/suite/regressions/5350-login-expired-lane.test.ts test/suite/regressions/5350-login-expired-notice.test.ts --reporter=verbose
+        working-directory: packages/coding-agent
+
+      # senpi#9588: a runner's temp folder has a short name on Windows, so a skill's file has two spellings only there.
+      - name: Skill locations on the Claude subscription route
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.terminal_test_temp_snapshot.outcome == 'success' }}
+        id: subscription_skill_read
+        timeout-minutes: 2
+        shell: bash
+        run: node ../../scripts/run-tests.mjs vitest run test/suite/regressions/6107-subscription-skill-read.test.ts --reporter=verbose
         working-directory: packages/coding-agent
 
       - name: Check OS temp after tests
@@ -2283,7 +2296,7 @@ jobs:
         id: terminal_extension
         timeout-minutes: 15
         shell: bash
-        run: node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/shell-config-kind.test.ts test/suite/regressions/issue-1229-win-fswatch-noncanonical-abort.test.ts test/suite/regressions/9454-kill-bash-programs-may-remain.test.ts
+        run: node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/shell-config-kind.test.ts test/suite/regressions/issue-1229-win-fswatch-noncanonical-abort.test.ts test/suite/regressions/9454-kill-bash-programs-may-remain.test.ts test/suite/regressions/9822-git-bash-whole-command.test.ts
         working-directory: packages/coding-agent
 
       # The macOS copy of the Windows step: macOS volumes are case-insensitive by default (senpi#8526).

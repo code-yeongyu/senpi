@@ -51,6 +51,7 @@ import { shortHash } from "../utils/hash.ts";
 import { StreamingJsonAccumulator, parseStreamingJson } from "../utils/json-parse.ts";
 import { reportedCount } from "../utils/reported-count.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
+import { policyStopDetails } from "../utils/stop-details.ts";
 import { normalizeToolParametersForObjectRoot } from "../utils/tool-schema-compat.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import { getCurrentTools, getDeclaredTools, resolveTranscript, resolveTranscriptTools } from "../utils/transcript.ts";
@@ -1185,6 +1186,8 @@ export async function processResponsesStream<TApi extends Api>(
 		const incompleteDetails = response?.incomplete_details as { reason?: unknown } | null | undefined;
 		const incompleteReason = typeof incompleteDetails?.reason === "string" ? incompleteDetails.reason : undefined;
 		output.rawStopReason = incompleteReason ? `${status}.${incompleteReason}` : status;
+		const refused = policyStopDetails(output.rawStopReason);
+		if (refused) output.stopDetails = refused;
 		const mappedStop = mapStopReason(status, incompleteReason);
 		output.stopReason = mappedStop.stopReason;
 		if (mappedStop.errorMessage === undefined) delete output.errorMessage;

@@ -10,7 +10,7 @@ import { SessionEventWriterState } from "./session-event-writer-state.ts";
 import type { SocketEventSinkActor } from "./socket-event-fanout.ts";
 
 /** Await every actor's drain; a failed actor is a cut peer, not a writer failure. */
-export const settleActors = (actors: readonly SocketEventSinkActor[]): Promise<void> =>
+const settleActors = (actors: readonly SocketEventSinkActor[]): Promise<void> =>
 	Promise.all(actors.map((actor) => actor.flush().catch(() => undefined))).then(() => undefined);
 
 /** Await every actor's ACCEPTANCE of what it was given; never the peer's kernel drain. */

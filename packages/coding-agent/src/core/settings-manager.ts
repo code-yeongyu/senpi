@@ -1364,11 +1364,11 @@ export class SettingsManager {
 		for (const listener of this.providerSettingsListeners) listener();
 	}
 
-	getPromptCacheGoalBackstopMaxSeconds(): number {
+	/** The period the user set, or `undefined`: the goal then picks its own and may let a quiet wait grow. */
+	getPromptCacheGoalBackstopMaxSeconds(): number | undefined {
 		return (
 			this.projectSettings.promptCache?.goalBackstopMaxSeconds ??
-			this.globalSettings.promptCache?.goalBackstopMaxSeconds ??
-			270
+			this.globalSettings.promptCache?.goalBackstopMaxSeconds
 		);
 	}
 

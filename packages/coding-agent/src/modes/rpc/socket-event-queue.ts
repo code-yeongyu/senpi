@@ -9,10 +9,24 @@ export type DeferredSocketLine = (live: () => boolean) => Promise<
 	| undefined
 >;
 
+/** A line whose text is built only when it is written. */
+export interface UnbuiltLine {
+	readonly text: string;
+	/** The text's size, or about that while it is not built. */
+	readonly bytes: number;
+}
+
+export const lineText = (line: string | UnbuiltLine): string => (typeof line === "string" ? line : line.text);
+export const lineBytes = (line: string | UnbuiltLine): number =>
+	typeof line === "string" ? Buffer.byteLength(line) : line.bytes;
+
 export type QueueEntry = {
-	line: string;
+	line: string | UnbuiltLine;
 	bytes: number;
+	/** Names the session's message while this is its newest update. */
 	key?: string;
+	/** An update of a streaming message; it stays one when a newer update takes `key` from it. */
+	readonly update?: boolean;
 	/**
 	 * The record with its cumulative snapshot fields blanked (delta kept). When a
 	 * later record with the same key supersedes this one, the entry is rewritten to
@@ -64,10 +78,25 @@ export class SocketEventQueue {
 		if (!isBarrier(item)) this.charged += item.bytes;
 	}
 
-	shift(): QueueItem | undefined {
-		const item = this.items.shift();
-		if (item !== undefined && !isBarrier(item)) this.charged -= item.bytes;
-		return item;
+	/**
+	 * Takes the first record that may be written now, or answers how long until one may. An update waits for
+	 * `waitMs(update)`, and only updates of other sessions pass it: any other record behind it sends it out first.
+	 */
+	next(
+		waitMs: (update: QueueEntry) => number,
+	): { readonly item: QueueItem } | { readonly waitMs: number } | undefined {
+		const fixed = this.items.findLastIndex((item) => isBarrier(item) || !item.update);
+		let soonest = Number.POSITIVE_INFINITY;
+		for (const [index, item] of this.items.entries()) {
+			const wait = index > fixed && !isBarrier(item) && item.key !== undefined ? waitMs(item) : 0;
+			if (wait <= 0) {
+				this.items.splice(index, 1);
+				if (!isBarrier(item)) this.charged -= item.bytes;
+				return { item };
+			}
+			soonest = Math.min(soonest, wait);
+		}
+		return this.items.length === 0 ? undefined : { waitMs: soonest };
 	}
 
 	/** A record takes its place ahead of `before` while that is still queued, else the tail. */
@@ -90,7 +119,7 @@ export class SocketEventQueue {
 		if (existing.demotedLine !== undefined) {
 			this.charged -= existing.bytes;
 			existing.line = existing.demotedLine;
-			existing.bytes = Buffer.byteLength(existing.line);
+			existing.bytes = Buffer.byteLength(existing.demotedLine);
 			this.charged += existing.bytes;
 			existing.demotedLine = undefined;
 			// The enqueued line never reaches the peer (an event lease it named is released, S13a review).

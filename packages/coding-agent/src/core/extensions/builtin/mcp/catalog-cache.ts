@@ -34,6 +34,8 @@ export interface McpCatalogCacheFile {
 export interface McpCachedServerCatalog {
 	readonly modern?: boolean;
 	readonly configHash: string;
+	/** Matches the same local server started in any folder (`folderFreeHash`). */
+	readonly folderFreeHash?: string;
 	readonly credentialIdentity?: string;
 	readonly fetchedAt: number;
 	readonly tools: ListedTool[];
@@ -87,6 +89,7 @@ export async function collectServerCatalogForCache(
 	config: Pick<McpServerDeclaredConfig, "requestTimeoutMs">,
 	configHash: string,
 	credentialIdentity?: string,
+	folderFreeHash?: string,
 ): Promise<McpCachedServerCatalog> {
 	const client = connection.client;
 	const hints = new McpListCacheHintsRecorder();
@@ -125,6 +128,7 @@ export async function collectServerCatalogForCache(
 	const listCacheHints = hints.result();
 	return {
 		configHash,
+		...(folderFreeHash === undefined ? {} : { folderFreeHash }),
 		...(isModernMcpClient(client) ? { modern: true } : {}),
 		credentialIdentity,
 		fetchedAt: Date.now(),
@@ -221,6 +225,7 @@ function normalizeCachedServer(value: unknown): McpCachedServerCatalog | undefin
 	const listCacheHints = normalizeListCacheHints(value.listCacheHints);
 	return {
 		configHash: value.configHash,
+		...(typeof value.folderFreeHash === "string" ? { folderFreeHash: value.folderFreeHash } : {}),
 		...(value.modern === true ? { modern: true } : {}),
 		credentialIdentity: typeof value.credentialIdentity === "string" ? value.credentialIdentity : undefined,
 		fetchedAt: value.fetchedAt,

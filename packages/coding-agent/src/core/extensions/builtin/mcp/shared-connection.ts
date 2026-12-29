@@ -1,6 +1,7 @@
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { collectServerCatalogForCache, type McpCachedServerCatalog, writeMcpCachedServer } from "./catalog-cache.ts";
 import { McpConfigGenerationChangedError } from "./config-generation.ts";
+import { folderFreeHash } from "./config-identity.ts";
 import type { McpServerConfig } from "./config-schema.ts";
 import { ServerConnection } from "./connection.ts";
 import type { ServerConnectionOptions } from "./connection-types.ts";
@@ -215,11 +216,13 @@ export class SharedMcpConnection {
 			generation === this.connection.generation &&
 			!this.#disposed &&
 			[...this.leases].some((lease) => lease.options.credentialsCurrent?.() !== false);
+		const { config, configHash, agentDir } = this.#options;
 		const catalog = await collectServerCatalogForCache(
 			this.connection,
-			this.#options.config,
-			this.#options.configHash,
+			config,
+			configHash,
 			this.#options.credentialIdentity,
+			folderFreeHash(config, configHash, agentDir),
 		);
 		if (!ownsCatalog()) return catalog;
 		if (this.#cacheGeneration !== generation) {

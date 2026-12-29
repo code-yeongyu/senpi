@@ -8933,6 +8933,49 @@
 			],
 			"reason": "senpi#9713: a finished cell's output is declared by its source, so that one request does not carry it twice. One small module builds that declaration, and one contract covers a notice that joins several cells. No prompt, schema or helper changes.",
 			"changes": []
+		},
+		"senpi#9700": {
+			"additions": [
+				"imports/extension/packages/senpi-codemode/src/written-files/index-copy.ts",
+				"imports/extension/packages/senpi-codemode/src/written-files/private-index.ts",
+				"imports/extension/packages/senpi-codemode/src/written-files/scan-command.ts",
+				"imports/extension/packages/senpi-codemode/src/written-files/scan-mode.ts",
+				"imports/extension/packages/senpi-codemode/src/written-files/scan-signatures.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/written-files/index-copy.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/written-files/private-index.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/written-files/scan-command.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/written-files/scan-mode.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/written-files/scan-signatures.ts",
+				"legacyContracts/test/written-files-index-lifecycle.test.ts/written-files index refresh lifecycle waits for a long refresh without a strike or a saved over_budget verdict",
+				"legacyContracts/test/written-files-index-lifecycle.test.ts/written-files index refresh lifecycle ends the refresh process when the session closes",
+				"legacyContracts/test/written-files-index-lifecycle.test.ts/written-files index refresh lifecycle does not keep the process alive once its scan's budget ends",
+				"legacyContracts/test/written-files-index-workspace.test.ts/written files with a private index lists and hooks written files in the second cell of a fresh clone and a fresh worktree",
+				"legacyContracts/test/written-files-index-workspace.test.ts/written files with a private index reports the committed and modified files after a branch switch inside a cell",
+				"legacyContracts/test/written-files-index-workspace.test.ts/written files with a private index lists a file written in a linked worktree without touching its index",
+				"legacyContracts/test/written-files-index-workspace.test.ts/written files with a private index lists only the files inside a subfolder workspace",
+				"legacyContracts/test/written-files-index-workspace.test.ts/written files with a private index leaves out excluded folders at the repository root",
+				"legacyContracts/test/written-files-index-workspace.test.ts/written files with a private index keeps reporting the right files when the user's index changes between and during cells",
+				"legacyContracts/test/written-files-index.test.ts/written-files private index does not read file contents on a later scan of a racily clean checkout",
+				"legacyContracts/test/written-files-index.test.ts/written-files private index clears a leftover lock between two scans so the refreshed copy keeps working",
+				"legacyContracts/test/written-files-index.test.ts/written-files private index clears a leftover lock before the first scan of a resumed session",
+				"legacyContracts/test/written-files-index.test.ts/written-files private index keeps a same-size edit in the index's own second visible after copying the index",
+				"legacyContracts/test/written-files-index.test.ts/written-files private index leaves the user's index bytes and mtime untouched with no lock beside it",
+				"legacyContracts/test/written-files-index.test.ts/written-files private index works with a split index and an fsmonitor extension without touching the user's index files",
+				"legacyContracts/test/written-files-index.test.ts/written-files private index does not create a shared index in a repository configured to split its index",
+				"legacyContracts/test/written-files-index.test.ts/written-files private index does not start a configured fsmonitor hook",
+				"legacyContracts/test/written-files-index.test.ts/written-files private index drops the status pathspec at the repository root only without exclusions and keeps it in a subfolder"
+			],
+			"reason": "senpi#9700: the written-files scanner copies the user's index into its scratch directory and refreshes it there; five new extension and first-kernel imports and eighteen contracts cover the private index.",
+			"changes": []
+		},
+		"senpi#9980": {
+			"additions": [
+				"legacyContracts/test/js-process-kernel-start-folder.test.ts/starts beside the kernel's own program",
+				"legacyContracts/test/js-process-kernel-start-folder.test.ts/runs its cells in the session's folder under bun",
+				"legacyContracts/test/js-process-kernel-start-folder.test.ts/runs its cells in the session's folder under node"
+			],
+			"reason": "senpi#9980: a JavaScript kernel in a process of its own starts beside its program and runs its cells in the session's folder.",
+			"changes": []
 		}
 	}
 }

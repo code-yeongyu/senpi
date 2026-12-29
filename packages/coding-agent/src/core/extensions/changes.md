@@ -1,3 +1,57 @@
+## 2026-12-28 - Extensions see whether the goal backstop is set (senpi#3877)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` and `runner.ts`: `getPromptCacheGoalBackstopMaxSeconds` may answer `undefined`, which means that the user set no period.
+
+### Why
+
+- The goal extension owns its default and has to tell it from a period the user set.
+
+### Why an extension could not handle it
+
+- The context an extension receives is built here.
+
+### Expected merge conflict zones
+
+- LOW: one signature in each of two interfaces and one default.
+
+## 2026-12-25 - `session_switch_failed` (senpi#9890)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`, `packages/coding-agent/src/core/extensions/event-placement.ts`, `packages/coding-agent/src/core/extensions/index.ts`: the event, its handler overload and its placement on the loop.
+
+### Why
+
+- See `src/core/changes.md`.
+
+### Why an extension could not handle it
+
+- Event types are declared in core.
+
+### Expected merge conflict zones
+
+- LOW: next to `session_before_switch`.
+
+## 2026-12-25 - Handlers that may edit a message in place are followed by a declaration (senpi#9886)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: after each `message_end` handler the message counts as edited, so what was known about it is read again.
+
+### Why
+
+- A `message_end` handler gets the message itself and may write into it.
+
+### Why an extension could not handle it
+
+- The runner is what hands the message out.
+
+### Expected merge conflict zones
+
+- LOW: one line in the `settle` step of `emitMessageEnd()`.
+
 ## 2026-12-25 - `ctx.streamConversationFork` (senpi#9600)
 
 ### What changed

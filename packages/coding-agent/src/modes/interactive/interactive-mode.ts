@@ -15,6 +15,8 @@ import {
 	contentText,
 	legacyProviderIdRejection,
 	modelsAreEqual,
+	providerErrorDetail,
+	transportErrorText,
 } from "@earendil-works/pi-ai";
 import type { AssistantMessage, ImageContent, Message, Model, Usage } from "@earendil-works/pi-ai/compat";
 import type { PromptMedia } from "../../core/tools/media-file.ts";
@@ -91,6 +93,7 @@ import { formatNoModelsAvailableMessage } from "../../core/auth-guidance.ts";
 import { isApiKeyLoginProvider, loginRowStatus } from "../../core/auth-providers.ts";
 import { describeCredentialReplacement } from "../../core/auth-storage.ts";
 import { markModeCrashHandler } from "../../core/bootstrap-crash-listeners.ts";
+import { compactionFailureForDisplay } from "../../core/compaction-failure-text.ts";
 import { envValue } from "../../core/brand.ts";
 import {
 	CACHE_TTL_MS,
@@ -242,6 +245,7 @@ import {
 } from "./components/ask-user-async-widget.ts";
 import { AskUserQuestionComponent } from "./components/ask-user-question.ts";
 import { formatCountdownLabel, type QuestionDraft } from "./components/ask-user-question-state.ts";
+import { AnimatedStatusText } from "./components/animated-status-text.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
 import { BashExecutionView } from "./components/bash-execution.ts";
 import { BorderedLoader } from "./components/bordered-loader.ts";
@@ -397,12 +401,11 @@ import { reportUnknownCommand, submitsCommandAsText } from "./unknown-command-fe
 import { formatDisplayVersion } from "./version-label.ts";
 import {
 	formatActiveToolWorkingLabel,
-	formatToolHookStatusMessageFrame,
-	formatWorkingStatusMessageFrame,
 	largeSessionWorkingStatusInterval,
 	sanitizeWorkingStatusPlainText,
 	WorkingStatusShimmer,
 } from "./working-status.ts";
+import { hookStatusAnimation, workingStatusAnimation } from "./working-status-animation.ts";
 
 /** Footer statuses the host owns: an extension UI reset (e.g. /reload) keeps them. */
 const HOST_STATUS_KEYS: ReadonlySet<string> = new Set([LIFECYCLE_STATUS_KEY]);
@@ -3589,18 +3592,10 @@ export class InteractiveMode {
 				nextRevealInMs = nextRevealInMs === undefined ? revealInMs : Math.min(nextRevealInMs, revealInMs);
 				continue;
 			}
-			const elapsedSeconds = Math.floor(elapsedMs / 1000);
 			this.hookStatusContainer.addChild(
-				new Text(
-					formatToolHookStatusMessageFrame(
-						hook.hookName,
-						hook.statusMessage,
-						elapsedSeconds,
-						elapsedMs,
-						workingStatusFrameStyle(),
-					),
-					1,
-					0,
+				new AnimatedStatusText(
+					() => this.ui.requestRender(),
+					hookStatusAnimation(hook.hookName, hook.statusMessage, hook.startedAt, workingStatusFrameStyle),
 				),
 			);
 		}
@@ -3758,18 +3753,15 @@ export class InteractiveMode {
 				theme.getColorMode() === "truecolor"
 					? (frame, elapsedMs) => workingStatusShimmer.frameShimmer()(frame, elapsedMs)
 					: undefined,
-			messageFormatter: (message, animationElapsedMs) =>
-				formatWorkingStatusMessageFrame(
-					message,
-					this.getWorkingElapsedSeconds(),
-					keyText("app.interrupt"),
-					animationElapsedMs,
-					workingStatusFrameStyle(),
+			...workingStatusAnimation(
+				() => this.getWorkingElapsedSeconds(),
+				keyText("app.interrupt"),
+				workingStatusFrameStyle,
+				largeSessionWorkingStatusInterval(
+					sessionEntryCount,
+					DEFAULT_WORKING_STATUS_MESSAGE_ANIMATION_INTERVAL_MS,
+					LARGE_SESSION_WORKING_STATUS_MESSAGE_INTERVAL_MS,
 				),
-			messageIntervalMs: largeSessionWorkingStatusInterval(
-				sessionEntryCount,
-				DEFAULT_WORKING_STATUS_MESSAGE_ANIMATION_INTERVAL_MS,
-				LARGE_SESSION_WORKING_STATUS_MESSAGE_INTERVAL_MS,
 			),
 		};
 	}
@@ -5961,6 +5953,11 @@ export class InteractiveMode {
 					);
 					if (isRetryableProviderMessage(renderedMessage, this.session)) {
 						this.getProviderErrors().record(renderedMessage.errorMessage ?? "", this.toolOutputExpanded);
+					} else if (renderedMessage.stopReason === "error") {
+						// A refusal after a dropped attempt owns its own row, not the previous retry's notice.
+						this.providerErrors?.clear(
+							renderedMessage.content.at(-1)?.type === "toolCall" ? undefined : renderedMessage.errorMessage,
+						);
 					} else if (renderedMessage.stopReason === "stop" || renderedMessage.stopReason === "toolUse") {
 						this.providerErrors?.clear();
 						this.clearStatusIndicator("retry");
@@ -6288,9 +6285,11 @@ export class InteractiveMode {
 					if (isRetryableProviderError(errorMessage) && this.providerErrors?.awaitingRetryFinish === true) {
 						this.getProviderErrors().finish(errorMessage);
 					} else if (event.reason === "manual") {
-						this.showError(errorMessage);
+						this.showError(compactionFailureForDisplay(errorMessage));
 					} else {
-						this.chatContainer.addChild(new Text(theme.fg("error", errorMessage), 1, 0));
+						this.chatContainer.addChild(
+							new Text(theme.fg("error", compactionFailureForDisplay(errorMessage)), 1, 0),
+						);
 					}
 				} else if (event.accepted === false) {
 					// Exhaustive fallback per plan Section 1: compaction_end must never fall
@@ -6498,7 +6497,11 @@ export class InteractiveMode {
 				}
 				this.clearStatusIndicator("retry");
 				// Show error only on final failure (success shows normal response)
-				if (event.success || event.finalError === "Retry cancelled") {
+				if (
+					event.success ||
+					event.finalError === "Retry cancelled" ||
+					this.providerErrors?.alreadyShown(event.finalError)
+				) {
 					this.providerErrors?.clear();
 				} else if (this.providerErrors?.hasActiveRetry === true || isRetryableProviderError(event.finalError)) {
 					this.getProviderErrors().finish(event.finalError, event.attempt);
@@ -8260,10 +8263,14 @@ export class InteractiveMode {
 			this.ui.requestRender();
 			return;
 		}
+		// showError also receives tool and local command failures. They are not model requests.
+		const display = /^(?:Tool\b|Bash command failed:)/i.test(errorMessage)
+			? providerErrorDetail(errorMessage)
+			: transportErrorText(errorMessage);
 		this.chatContainer.addChild(new Spacer(1));
 		this.chatContainer.addChild(
 			new ThemedText(
-				() => theme.fg("error", `Error: ${sanitizeTuiErrorMessage(interactiveErrorText(errorMessage))}`),
+				() => theme.fg("error", `Error: ${sanitizeTuiErrorMessage(interactiveErrorText(display))}`),
 				1,
 				0,
 			),
@@ -10676,7 +10683,8 @@ export class InteractiveMode {
 			return;
 		}
 
-		const reloadBox = new Container();
+		const typed: string[] = [];
+		const reloadBox = Object.assign(new Container(), { handleInput: (data: string) => void typed.push(data) });
 		const borderColor = (s: string) => theme.fg("border", s);
 		reloadBox.addChild(new DynamicBorder(borderColor));
 		reloadBox.addChild(new Spacer(1));
@@ -10701,6 +10709,7 @@ export class InteractiveMode {
 			this.editorContainer.clear();
 			this.editorContainer.addChild(editor);
 			this.ui.setFocus(editor);
+			for (const data of typed) editor.handleInput?.(data);
 			this.ui.requestRender();
 		};
 

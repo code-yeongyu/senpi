@@ -13,7 +13,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { homedir as osHomedir } from "node:os";
-import { posix, win32 } from "node:path";
+import { dirname, posix, win32 } from "node:path";
 
 /** Value accepted by the runtime pin environment variable. */
 export type RuntimeName = "node" | "bun";
@@ -179,7 +179,8 @@ export function findBunBinary(options: BunRuntimeOptions): string | undefined {
 	}
 	const names = pathCandidateNames(options);
 	for (const directory of pathValue.split(path.delimiter)) {
-		if (directory === "") continue;
+		// A relative entry names a folder below wherever senpi was called, not an installation.
+		if (!path.isAbsolute(directory)) continue;
 		for (const name of names) {
 			const candidate = path.join(directory, name);
 			if (options.exists(candidate)) {
@@ -239,7 +240,8 @@ export function resolveBunReexec(input: BunReexecInput): BunReexecDecision {
 /** Run `<bun> --version`; any failure (missing, not executable, timeout) means "unknown". */
 export function readBunVersion(bunPath: string): string | undefined {
 	try {
-		const result = spawnSync(bunPath, ["--version"], { encoding: "utf8", timeout: 5_000, windowsHide: true });
+		const cwd = dirname(bunPath);
+		const result = spawnSync(bunPath, ["--version"], { cwd, encoding: "utf8", timeout: 5_000, windowsHide: true });
 		if (result.status !== 0) return undefined;
 		const version = result.stdout.trim();
 		return version === "" ? undefined : version;

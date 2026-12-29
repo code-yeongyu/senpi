@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { readFile, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { messageEdited } from "./message-facts.ts";
 import type { SessionEntryPager } from "./session-entry-file.ts";
 import { transformJson } from "./session-resident-json.ts";
 import { ResidentSizeAccounting, type ResidentStoreSize } from "./session-resident-store-size.ts";
@@ -270,6 +271,33 @@ export class ResidentStringStore {
 	}
 
 	/**
+	 * `materialize` without a synchronous read: strings that aren't in memory are read from their blobs first. A string can
+	 * leave memory while a blob is read, so it looks again until every string is at hand or known to be lost.
+	 */
+	async materializeAsync<T>(value: T, onMissing: (id: string) => string | undefined): Promise<T> {
+		if (typeof value === "object" && value !== null && this.tokenFree.has(value)) return value;
+		const read = new Map<string, string | undefined>();
+		const absent = (): string[] => {
+			const ids: string[] = [];
+			walkStrings(value, "copy", (text) => {
+				const id = text.startsWith(RESIDENT_STRING_PREFIX) ? text.slice(RESIDENT_STRING_PREFIX.length) : undefined;
+				if (id !== undefined && !id.startsWith(PAGE_ID_MARK) && !this.strings.has(id) && !read.has(id))
+					ids.push(id);
+				return text;
+			});
+			return ids;
+		};
+		for (let ids = absent(); ids.length > 0; ids = absent()) {
+			for (const id of ids) read.set(id, await this._readBlobAsync(id));
+		}
+		return transformJson(value, (text) => {
+			if (!text.startsWith(RESIDENT_STRING_PREFIX)) return text;
+			const id = text.slice(RESIDENT_STRING_PREFIX.length);
+			return this._residentString(id) ?? read.get(id) ?? onMissing(id) ?? text;
+		});
+	}
+
+	/**
 	 * Whether `externalize` returned this value without any resident token: it is then the store's
 	 * JSON-normalized copy and `materialize` returns it as is.
 	 */
@@ -304,34 +332,61 @@ export class ResidentStringStore {
 	}
 
 	/**
-	 * Hydrate resident tokens reachable from `value` in place, such as the copies `externalizeCopy` made. Returns the ids
-	 * whose string is neither in memory nor in the blob directory: their tokens stay in `value`, which must then not reach
-	 * a consumer. Another process that opens the session removes the directory under a live one (senpi#1631).
+	 * Hydrate resident tokens reachable from `messages` in place, such as the copies `externalizeCopy` made, and declare
+	 * each message that got a string back as edited. Returns the ids whose string is neither in memory nor in the blob
+	 * directory: their tokens stay in the message, which must then not reach a consumer. Another process that opens the
+	 * session removes the directory under a live one (senpi#1631).
 	 */
-	materializeInPlace(value: unknown): ReadonlySet<string> {
+	materializeInPlace(
+		messages: readonly object[],
+		onEdited: (message: object) => void = messageEdited,
+	): ReadonlySet<string> {
 		const missing = new Set<string>();
-		if (typeof value === "object" && value !== null)
-			walkStrings(value, "hydrate", (text) =>
+		this._hydrateInPlace(
+			messages,
+			(text) =>
 				this.materializeString(text, (id) => {
 					if (id.startsWith(PAGE_ID_MARK)) throw new Error(PAGED_BODY_READ_ERROR);
 					missing.add(id);
 					return undefined;
 				}),
-			);
+			onEdited,
+		);
 		return missing;
 	}
 
 	/** `materializeInPlace` for strings that are back in memory: it reads no blob. Returns the ids still missing. */
-	hydrateFromMemory(value: object): ReadonlySet<string> {
+	hydrateFromMemory(
+		messages: readonly object[],
+		onEdited: (message: object) => void = messageEdited,
+	): ReadonlySet<string> {
 		const missing = new Set<string>();
-		walkStrings(value, "hydrate", (text) => {
-			if (!text.startsWith(RESIDENT_STRING_PREFIX)) return text;
-			const id = text.slice(RESIDENT_STRING_PREFIX.length);
-			const resident = this.strings.get(id);
-			if (resident === undefined) missing.add(id);
-			return resident ?? text;
-		});
+		this._hydrateInPlace(
+			messages,
+			(text) => {
+				if (!text.startsWith(RESIDENT_STRING_PREFIX)) return text;
+				const id = text.slice(RESIDENT_STRING_PREFIX.length);
+				const resident = this.strings.get(id);
+				if (resident === undefined) missing.add(id);
+				return resident ?? text;
+			},
+			onEdited,
+		);
 		return missing;
+	}
+
+	private _hydrateInPlace(
+		messages: readonly object[],
+		hydrate: (text: string) => string,
+		onEdited: (message: object) => void,
+	): void {
+		for (const message of messages) {
+			walkStrings(message, "hydrate", (text) => {
+				const hydrated = hydrate(text);
+				if (hydrated !== text) onEdited(message);
+				return hydrated;
+			});
+		}
 	}
 
 	/** A copy of `value` with `replacement` in place of every token; `value` itself when it holds none. */
@@ -388,13 +443,8 @@ export class ResidentStringStore {
 			if (onMissing) return onMissing(id) ?? text;
 			throw new Error(PAGED_BODY_READ_ERROR);
 		}
-		const resident = this.strings.get(id);
-		if (resident !== undefined) {
-			// Map insertion order is the eviction order; a read refreshes recency.
-			this.strings.delete(id);
-			this.strings.set(id, resident);
-			return resident;
-		}
+		const resident = this._residentString(id);
+		if (resident !== undefined) return resident;
 		// Hydration is transient on purpose: the string must not re-enter the
 		// resident cache, or one bulk read would refill the entire budget. The
 		// caller's JSONL recovery remains the authority for a missing blob.
@@ -403,6 +453,16 @@ export class ResidentStringStore {
 			return hydrated;
 		}
 		return onMissing?.(id) ?? text;
+	}
+
+	private _residentString(id: string): string | undefined {
+		const resident = this.strings.get(id);
+		if (resident !== undefined) {
+			// Map insertion order is the eviction order; a read refreshes recency.
+			this.strings.delete(id);
+			this.strings.set(id, resident);
+		}
+		return resident;
 	}
 
 	private _enforceBudget(): void {
@@ -464,6 +524,19 @@ export class ResidentStringStore {
 			await rm(temp, { force: true }).catch(() => undefined);
 			return false;
 		}
+	}
+
+	/** `_readBlob` without blocking. */
+	private async _readBlobAsync(id: string): Promise<string | undefined> {
+		const dir = this.blobsDir?.();
+		if (!dir) return undefined;
+		const file = join(dir, `${id}.blob`);
+		try {
+			const parsed = JSON.parse(await readFile(file, "utf8")) as { text?: unknown };
+			if (typeof parsed.text === "string") return parsed.text;
+		} catch {}
+		await rm(file, { force: true }).catch(() => undefined);
+		return undefined;
 	}
 
 	private _readBlob(id: string): string | undefined {

@@ -1,3 +1,59 @@
+## 2026-12-08 - Automatic 1-hour Anthropic prompt-cache TTL for turns that can outlive 5 minutes (senpi#3280)
+
+### What changed
+
+- `packages/ai/src/api/anthropic-messages.ts`: `turnCanOutliveShortCache` upgrades the unset prompt-cache retention fallback in `getCacheControl` (and the session-affinity `resolveCacheRetention` call in `stream`) from `"short"` to `"long"` when a turn can outlive the 5-minute default TTL: `effort` is `"high"`, `"xhigh"`, or `"max"` (with thinking not disabled), budget-based `thinkingBudgetTokens >= 16384`, or an explicit caller `maxTokens >= 16384`. `streamSimple` tags options whose `maxTokens` came solely from `buildBaseOptions`'s `model.maxTokens` ceiling so short/low/medium simple turns on 32k-128k-output Claude models keep the 5-minute default. Explicit `options.cacheRetention`, `model.cacheRetention`, and `PI_CACHE_RETENTION` (from either `ProviderEnv` or `process.env`) always win, and `"1h"` continues to be emitted only when `allowsAnthropicLongCacheRetention(model)` is true.
+- `packages/ai/test/anthropic-auto-cache-ttl.test.ts`: unit coverage for adaptive reasoning effort, budget-based thinking, explicit `maxTokens >= 16384`, short turns through `stream` and `streamSimple`, explicit `cacheRetention` / `PI_CACHE_RETENTION=short` overrides, and non-first-party gateways.
+
+### Why
+
+- Responses with high/max reasoning or long outputs frequently take more than 5 minutes, causing the default 5-minute prompt-cache entry to expire before the next request and forcing full-cost prefix rewrites. Selecting the 1-hour tier automatically for those turns only avoids repeated cache misses without paying the 2x 1-hour cache-write cost on short turns.
+
+### Why an extension could not handle it
+
+- `cache_control` breakpoints and their `ttl` fields are constructed inside the `packages/ai` Anthropic Messages request builder from resolved per-request effort, thinking budget, and `maxTokens` options, including direct `@earendil-works/pi-ai` consumers that run without coding-agent extensions.
+
+### Expected merge conflict zones
+
+- LOW: `resolveCacheRetention`, `getCacheControl`, `streamSimple`, and `buildParams`'s `getCacheControl` call in `packages/ai/src/api/anthropic-messages.ts`.
+
+## 2026-12-28 - A content filter stop is marked as a refusal on every route (senpi#9570)
+
+### What changed
+
+- `packages/ai/src/api/openai-completions.ts`, `openai-responses-shared.ts`, `google-generative-ai.ts`, `google-vertex.ts`, `bedrock-converse-stream.ts`: a stop reason that names the provider's policy sets `stopDetails: { type: "refusal" }`.
+- `packages/ai/src/utils/stop-details.ts`: `policyStopDetails()` holds those stop reasons. `isClassifierRefusal()` also reads them from a recorded message, so older sessions recover.
+
+### Why
+
+- Only the Anthropic routes marked a refusal. On the others the turn moved to a fallback model and the refused input stayed in the conversation.
+
+### Why an extension could not handle it
+
+- The stop reason is mapped inside the provider adapters.
+
+### Expected merge conflict zones
+
+- LOW: the lines that set `rawStopReason` in each adapter.
+
+## 2026-12-25 - Bundled providers are registered as loaders (senpi#9887)
+
+### What changed
+
+- `packages/ai/src/api/bedrock-converse-stream.lazy.ts`, `packages/ai/src/api/cursor-agent.lazy.ts`, `packages/ai/src/api/devin-agent.lazy.ts`: `setBedrockProviderModule()`, `setCursorAgentProviderModule()` and `setDevinAgentProviderModule()` also take a function that loads the module, run by the first use. Passing the module itself works as before.
+
+### Why
+
+- Registering a loaded module made every start of the compiled binary evaluate the AWS SDK and the Cursor and Devin transports.
+
+### Why an extension could not handle it
+
+- The provider modules load below the extension API.
+
+### Expected merge conflict zones
+
+- MEDIUM: `setBedrockProviderModule()`; upstream takes only the module.
+
 ## 2026-12-25 - `pi-messages` leaves out a user message's `repeatableText` (senpi#9713)
 
 ### What changed

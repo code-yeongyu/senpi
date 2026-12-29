@@ -1,3 +1,79 @@
+## 2026-12-29 - senpi starts its own programs on Bun with an explicit runtime config file
+
+### What changed
+
+- `packages/coding-agent/src/start-folder.ts` (new), `valid-cwd.ts`, `cli.ts`, `bun-runtime.ts`, `tool-child-main.ts`, `private-fd-token-handoff.ts`, `utils/runtime-exec-argv.ts`, `engine/launch-process.ts`, `cli/schedule-delivery.ts`, `beta/omo-local-update-worker.ts`: a program of senpi's that runs on Bun starts in its own folder, with the runtime config file it ships, and moves to the working folder with its first import.
+- `packages/coding-agent/src/config.ts`, `package-manager-cli.ts`, `self-update-bootstrap.ts`, `bun-global-launcher.ts`: the self-update steps run in the home folder, and the launcher starts senpi the same way.
+- `packages/coding-agent/src/modes/rpc/host-ensure-start.ts`, `host-successor.ts`, `host-lifecycle-launch.ts`, `tool-child/launch.ts`, `tool-child/shim-launch.ts`, `tool-child/gated-child-process.ts`, `tool-child/gated-bun.ts`: hosts and tool children start that way, too.
+- `packages/coding-agent/src/core/extensions/bun-extension-importer.ts`, `bun-extension-registry.ts`: a data file an extension imports is loaded by its own path.
+- `packages/coding-agent/src/core/kill-guard/shim-script.ts`: the check starts in its entry's folder.
+
+### Why
+
+- The runtime settings of senpi's own programs are senpi's, on every kind of installation.
+
+### Why an extension could not handle it
+
+- These programs start before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: the spawn options in the files above.
+
+## 2026-12-25 - `SessionSwitchFailedEvent` is exported (senpi#9890)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: exports the event type.
+
+### Why
+
+- Extensions type their handlers with it.
+
+### Why an extension could not handle it
+
+- It is the package's public entry.
+
+### Expected merge conflict zones
+
+- LOW: the list of exported event types.
+
+## 2026-12-25 - Extensions get an estimate that always reads its message (senpi#9886)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: the exported `estimateTokens` is the plain reading, not the one core keeps with the message.
+
+### Why
+
+- An extension may edit its own messages freely, without saying so.
+
+### Why an extension could not handle it
+
+- It is the public export.
+
+### Expected merge conflict zones
+
+- LOW: one export line.
+
+## 2026-12-25 - The binary registers provider loaders (senpi#9887)
+
+### What changed
+
+- `packages/coding-agent/src/bun/runtime-modules.ts`: `registerBunRuntimeModules()` passes loaders for Bedrock, Cursor and Devin.
+
+### Why
+
+- Loading them took about 62 ms of every start.
+
+### Why an extension could not handle it
+
+- It runs before the CLI graph is imported.
+
+### Expected merge conflict zones
+
+- LOW: `registerBunRuntimeModules()`.
+
 ## 2026-12-27 - The menus say that persistent runs as max (senpi#9839)
 
 ### What changed

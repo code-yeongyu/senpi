@@ -76,5 +76,6 @@ describe("OpenAI completions raw stop reasons", () => {
 		expect(message.stopReason).toBe("error");
 		expect(message.rawStopReason).toBe("content_filter");
 		expect(message.errorMessage).toBe("Provider finish_reason: content_filter");
+		expect(message.stopDetails).toEqual({ type: "refusal" });
 	});
 });

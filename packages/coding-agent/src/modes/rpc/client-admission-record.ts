@@ -98,7 +98,11 @@ export function clientInputFingerprint(command: RpcClientInput): string {
 					expandPromptTemplates: command.expandPromptTemplates ?? true,
 					unknownCommandAsText: command.unknownCommandAsText ?? false,
 				}
-			: {}),
+			: {
+					// Only when they change something, so the records of older hosts keep their fingerprints.
+					...(command.expandPromptTemplates === false ? { expandPromptTemplates: false } : {}),
+					...(command.unknownCommandAsText === true ? { unknownCommandAsText: true } : {}),
+				}),
 	};
 	return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
