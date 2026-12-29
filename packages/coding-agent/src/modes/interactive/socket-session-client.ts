@@ -1,4 +1,3 @@
-import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { TelemetryConsent } from "../../core/telemetry-consent.ts";
 import { REQUEST_DEADLINE_MS } from "../rpc/rpc-request-deadline.ts";
 import type { RpcCommand, RpcExtensionUIResponse, RpcSnapshotMarker } from "../rpc/rpc-types.ts";
@@ -19,6 +18,7 @@ import {
 	type UserInput,
 	type Watchable,
 } from "./session-client.ts";
+import { SessionMessageStream } from "./session-message-stream.ts";
 
 interface SocketSessionClientOptions {
 	readonly address: string;
@@ -33,43 +33,6 @@ interface SocketSessionClientOptions {
 type StreamRecord = AttachRecord | RpcSnapshotMarker;
 type Listener = (record: SessionRecord) => void;
 type SocketRequest = (RpcCommand & { observe?: boolean }) | (RpcExtensionUIResponse & { sessionId: string });
-
-function accumulate(active: AssistantMessage | null, update: Extract<AttachRecord, { type: "message_update" }>) {
-	if (update.message) return update.message;
-	if (!active) return null;
-	// Keep earlier records stable even when a whole batch is delivered in one turn.
-	const content = active.content.slice();
-	const event = update.assistantMessageEvent;
-	switch (event.type) {
-		case "text_start":
-			content[event.contentIndex] = { type: "text", text: "" };
-			break;
-		case "thinking_start":
-			content[event.contentIndex] = { type: "thinking", thinking: "" };
-			break;
-		case "text_delta": {
-			const part = content[event.contentIndex];
-			content[event.contentIndex] =
-				part?.type === "text" ? { ...part, text: part.text + event.delta } : { type: "text", text: event.delta };
-			break;
-		}
-		case "thinking_delta": {
-			const part = content[event.contentIndex];
-			content[event.contentIndex] =
-				part?.type === "thinking"
-					? { ...part, thinking: part.thinking + event.delta }
-					: { type: "thinking", thinking: event.delta };
-			break;
-		}
-		case "toolcall_start":
-			content[event.contentIndex] = { type: "toolCall", id: event.id, name: event.toolName, arguments: {} };
-			break;
-		case "toolcall_end":
-			content[event.contentIndex] = event.toolCall;
-			break;
-	}
-	return { ...active, content, usage: update.usage };
-}
 
 export class SocketSessionClient implements SessionClient {
 	readonly kind = "socket";
@@ -89,7 +52,7 @@ export class SocketSessionClient implements SessionClient {
 	private readonly buffer: StreamRecord[] = [];
 	private marker?: { id: string; resolve: () => void; reject: (error: Error) => void };
 	private listener?: Listener;
-	private active: AssistantMessage | null = null;
+	private readonly stream = new SessionMessageStream();
 
 	constructor(options: SocketSessionClientOptions) {
 		this.options = options;
@@ -112,7 +75,7 @@ export class SocketSessionClient implements SessionClient {
 		this.marker?.reject(new SessionClientError("link_closed", "Disconnected while awaiting snapshot marker"));
 		this.sessionId = undefined;
 		this.listener = undefined;
-		this.active = null;
+		this.stream.clear();
 		this.buffer.length = 0;
 		this.notify("closed");
 	}
@@ -120,7 +83,7 @@ export class SocketSessionClient implements SessionClient {
 	private receive(record: StreamRecord): void {
 		if (!this.sessionId || (record.sessionId && record.sessionId !== this.sessionId)) return;
 		if (record.type === "snapshot_marker" && this.marker?.id === record.markerId) {
-			this.buffer.length = 0;
+			this.consumeBaseline(this.buffer.length);
 			this.marker.resolve();
 			this.marker = undefined;
 			return;
@@ -129,21 +92,19 @@ export class SocketSessionClient implements SessionClient {
 			this.buffer.push(record);
 			return;
 		}
-		if (record.type === "snapshot_marker") return;
-		if (record.type === "message_start") this.active = record.message.role === "assistant" ? record.message : null;
-		if (record.type === "message_end") this.active = null;
-		if (record.type === "message_update") {
-			this.active = accumulate(this.active, record);
-			this.listener({ ...record, message: this.active });
-		} else {
-			this.listener(record);
+		if (record.type !== "snapshot_marker") this.listener(this.stream.accept(record));
+	}
+
+	private consumeBaseline(count: number): void {
+		for (const record of this.buffer.splice(0, count)) {
+			if (record.type !== "snapshot_marker") this.stream.accept(record);
 		}
 	}
 
 	private async waitForMarker(id: string): Promise<void> {
 		const index = this.buffer.findIndex((record) => record.type === "snapshot_marker" && record.markerId === id);
 		if (index !== -1) {
-			this.buffer.splice(0, index + 1);
+			this.consumeBaseline(index + 1);
 			return;
 		}
 		const { promise, resolve, reject } = Promise.withResolvers<void>();
@@ -161,6 +122,7 @@ export class SocketSessionClient implements SessionClient {
 	}
 
 	attach(listener: Listener): Promise<SessionSnapshot> {
+		if (this.state !== "closed") return Promise.reject(new SessionClientError("refused", "Already attached"));
 		this.notify("connecting");
 		const ready = this.handshake().catch((error: unknown) => {
 			this.close();
@@ -206,6 +168,8 @@ export class SocketSessionClient implements SessionClient {
 		if (row.retain_on_disconnect !== true)
 			throw new SessionClientError("attachment_refused", `Session ${ref} is not retained on disconnect`);
 		const { sessionId } = row;
+		// The writer can deliver the active assistant's replay before acknowledging attach_session.
+		this.sessionId = sessionId;
 		await this.request({
 			type: "attach_session",
 			sessionId,
@@ -213,13 +177,15 @@ export class SocketSessionClient implements SessionClient {
 			durableSessionId: row.durableSessionId ?? sessionId,
 			...(telemetryConsent !== undefined ? { telemetry: { consent: telemetryConsent } } : {}),
 		});
-		this.sessionId = sessionId;
 		await this.request({ type: "subscribe_sessions", sessions: { ids: [sessionId] }, mirror: "all", dialogs: true });
 		const snapshot = await this.call("get_snapshot", { observe: true });
 		await this.waitForMarker(snapshot.markerId);
-		const commands = await this.call("get_commands", {}).then(
-			(data) => data.commands,
-			() => [],
+		const catalog = await this.call("get_commands", {}).then(
+			(data) => ({ commands: data.commands }),
+			(error: unknown) => {
+				if (!(error instanceof SessionClientError)) throw error;
+				return { commands: [], commandsError: error };
+			},
 		);
 		if (!this.sessionId) throw new SessionClientError("link_closed", "Disconnected during attach");
 		this.notify("live");
@@ -227,7 +193,8 @@ export class SocketSessionClient implements SessionClient {
 			state: snapshot.state,
 			entries: snapshot.entries,
 			nextBefore: snapshot.next_before,
-			commands,
+			...catalog,
+			...(this.stream.current && { streamingMessage: this.stream.current }),
 			marker: snapshot.markerId,
 		};
 	}
@@ -284,7 +251,7 @@ export class SocketSessionClient implements SessionClient {
 				clientMessageId: options.id,
 			});
 		return {
-			disposition: data.disposition === "handled" ? "held" : data.disposition,
+			disposition: data.disposition,
 			clientMessageId: data.clientMessageId ?? options.id,
 			...("replayed" in data && data.replayed ? { replayed: true } : {}),
 			...("duplicate" in data && data.duplicate ? { duplicate: true } : {}),
