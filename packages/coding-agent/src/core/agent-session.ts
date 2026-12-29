@@ -97,7 +97,7 @@ import {
 import { getCursorContextLimit } from "@earendil-works/pi-ai/utils/cursor-context-limit";
 import { isOAuthRefreshUnavailableError } from "@earendil-works/pi-ai/utils/oauth-refresh-error";
 import { isNonRecoverableFixedOverheadOverflow } from "@earendil-works/pi-ai/utils/overflow";
-import { retryTransientCall } from "@earendil-works/pi-ai/utils/retry";
+import { isProviderReplaySuppressed, retryTransientCall } from "@earendil-works/pi-ai/utils/retry";
 import { extract429RetryAfterMs, parseRetryAfterMsMarker } from "@earendil-works/pi-ai/utils/retry-hint";
 import { retryBackoffDelayMs } from "@earendil-works/pi-ai/utils/retry-profile/backoff";
 import type { ToolRuntimeKind } from "../cli/tool-runtime.ts";
@@ -3826,7 +3826,7 @@ export class AgentSession {
 		}
 		if (event.type === "message_end" && event.message.role === "assistant") {
 			const message = event.message as AssistantMessage;
-			if (message.stopReason !== "error") return;
+			if (message.stopReason !== "error" && !isProviderTimeoutError(message)) return;
 			const kind = isProviderStreamStallError(message)
 				? "stall"
 				: isProviderTimeoutError(message)
@@ -4706,6 +4706,7 @@ export class AgentSession {
 		if (
 			!lastAssistant ||
 			this._isLocalFailure(lastAssistant) ||
+			lastAssistant.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX) ||
 			(this._forcedToolChoiceRecovery.decide(lastAssistant, this.model, this._manualSwitchAwaitingRequest) !==
 				"recover" &&
 				!this._isRetryableError(lastAssistant) &&
@@ -4958,7 +4959,11 @@ export class AgentSession {
 		}
 		const lastAssistant = this._lastAssistantMessage ?? this._findLastAssistantInMessages(messages);
 		// The predictor agrees with the agent_end handler: a local failure never retries (senpi#3890).
-		if (!lastAssistant || this._isLocalFailure(lastAssistant)) {
+		if (
+			!lastAssistant ||
+			this._isLocalFailure(lastAssistant) ||
+			lastAssistant.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX)
+		) {
 			return false;
 		}
 		if (
@@ -5291,9 +5296,10 @@ export class AgentSession {
 			const retryAfterRequiredCompaction =
 				requiredAutoCompaction !== undefined && this._isRequiredCompactionError(msg);
 
-			const requestShape = localFailure
-				? "not-request-shape"
-				: this._requestShapeRecovery.decide(msg, this.model?.contextWindow ?? 0);
+			const mayReplay = !localFailure && !isProviderReplaySuppressed(msg);
+			const requestShape = mayReplay
+				? this._requestShapeRecovery.decide(msg, this.model?.contextWindow ?? 0)
+				: "not-request-shape";
 			if (requestShape === "not-request-shape") this._requestShapeRecovery.endStreak();
 			if (
 				requestShape !== "not-request-shape" &&
@@ -5317,9 +5323,12 @@ export class AgentSession {
 			// Retry transient failures normally and eligible hard errors only through a fallback.
 			const retryableError = requestShape === "not-request-shape" && this._isRetryableError(msg);
 			const hardErrorFallbackEligible = this._isHardErrorFallbackEligible(msg);
-			const cursorZeroTokenRe = !localFailure && isCursorZeroTokenResourceExhausted(msg);
-			const cursorQuotaRe = !localFailure && isCursorQuotaResourceExhausted(msg, this.model?.contextWindow ?? 0);
-			const claudeSdkSameModelRemint = !localFailure && this._isClaudeSdkSameModelRemintError(msg);
+			// Cursor quota recovery retires unpaired partial calls. An explicit
+			// provider replay barrier still takes precedence over that recovery.
+			const mayRecoverCursor = !localFailure && !msg.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX);
+			const cursorZeroTokenRe = mayRecoverCursor && isCursorZeroTokenResourceExhausted(msg);
+			const cursorQuotaRe = mayRecoverCursor && isCursorQuotaResourceExhausted(msg, this.model?.contextWindow ?? 0);
+			const claudeSdkSameModelRemint = mayReplay && this._isClaudeSdkSameModelRemintError(msg);
 			const retryCanAdmitProvider =
 				!userAbortSuppressedQueuedContinuation &&
 				this.settingsManager.getRetrySettings().enabled &&
@@ -16005,7 +16014,7 @@ export class AgentSession {
 	/** A model configuration error hops only when `retry.modelConfigFallback` allows it (senpi#4282, omo#10832). */
 	private _isHardErrorFallbackEligible(message: AssistantMessage): boolean {
 		return (
-			!message.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX) &&
+			!isProviderReplaySuppressed(message) &&
 			!this._isLocalFailure(message) &&
 			!this._isRequiredCompactionError(message) &&
 			(!isModelConfigFailure(message) ||
@@ -16019,7 +16028,6 @@ export class AgentSession {
 			!isCursorZeroTokenResourceExhausted(message) &&
 			!isClassifierRefusal(message) &&
 			!isToolCallRecoveryStreamFailure(message) &&
-			!message.content.some((content) => content.type === "toolCall") &&
 			this._retryFallback.canTryFallback(refusesProvider(message) ? message.provider : undefined)
 		);
 	}

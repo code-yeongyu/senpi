@@ -361,7 +361,12 @@ describe("AgentSession retry and event characterization", () => {
 		expect(harness.faux.state.callCount).toBe(4);
 		expect(harness.eventsOfType("auto_retry_start").map((event) => event.attempt)).toEqual([1, 2]);
 		expect(harness.eventsOfType("auto_retry_end")).toMatchObject([
-			{ success: false, attempt: 2, finalError: "Request timed out." },
+			{
+				success: false,
+				attempt: 2,
+				finalError:
+					"The request to the provider for faux/faux-1 timed out. 2 retries failed. Check your connection and try again.",
+			},
 		]);
 		expect(harness.eventsOfType("auto_retry_end").some((event) => event.success)).toBe(false);
 		expect(harness.session.getSteeringMessages()).toEqual([]);

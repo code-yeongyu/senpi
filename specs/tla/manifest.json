@@ -321,6 +321,16 @@
       "description": "Coalesce resizes, erase removed rows and publish synchronized frames with in-bounds cursor requests"
     },
     {
+      "id": "tui-footer-scroll",
+      "spec": "specs/tla/tui-footer-scroll.tla.ts",
+      "watch": [
+        "packages/tui/src/viewport-insert-scroll.ts",
+        "packages/tui/src/tui.ts",
+        "packages/tui/src/viewport-shift.ts"
+      ],
+      "description": "A growth frame scrolls into history only when the viewport top advances by the same amount, so the live area never lands in scrollback below its own footer (senpi#9985)"
+    },
+    {
       "id": "tui-history",
       "spec": "specs/tla/tui-history.tla.ts",
       "watch": [
