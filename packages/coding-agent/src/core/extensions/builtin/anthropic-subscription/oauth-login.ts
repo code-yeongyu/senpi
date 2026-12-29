@@ -45,6 +45,7 @@ import {
 	type DefaultModelSelection,
 	runClaudeCliConnectionTest,
 } from "./claude-cli-connection-test.ts";
+import { remainingKeychainItem } from "./claude-cli-keychain.ts";
 import { recordClaudeCliLoginOutcome } from "./claude-cli-login-outcome.ts";
 import type { ClaudeCliRun } from "./claude-cli-process.ts";
 import {
@@ -392,11 +393,12 @@ export function createOAuthConfig(deps: {
 					const signedOut = await logoutClaudeCli(run).catch(() => false);
 					// Before the CLI reported success it may have saved nothing, and logout also fails when there is nothing
 					// to sign out, so only a finished CLI login is reported as a login that could not be signed out.
+					const item = await remainingKeychainItem(configDir, env);
 					if (!signedOut)
 						callbacks.onProgress?.(
 							loginSaved
-								? "Claude sign-in was undone, but the Claude login it made could not be signed out (claude auth logout failed); its account dir was removed"
-								: "Claude sign-in was undone and its account dir was removed; claude auth logout failed, so a Claude login the CLI may have saved before it stopped is not confirmed signed out",
+								? `Claude sign-in was undone, but the Claude login it made${item} could not be signed out (claude auth logout failed); its account dir was removed`
+								: `Claude sign-in was undone and its account dir was removed; claude auth logout failed, so a Claude login the CLI may have saved before it stopped${item} is not confirmed signed out`,
 						);
 				}
 				discardAccountDir(agentDir(), dirId);
@@ -505,7 +507,7 @@ export function createOAuthConfig(deps: {
 				});
 				if (retired === "removed_without_sign_out")
 					callbacks.onProgress?.(
-						"Signed in; the previous Claude login could not be signed out, its dir was removed",
+						`Signed in; the previous Claude login${await remainingKeychainItem(accountDirFor(agentDir(), retiring.dirId), env)} could not be signed out, its dir was removed`,
 					);
 			}
 			return signedInCredential;
