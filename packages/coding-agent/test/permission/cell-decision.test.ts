@@ -267,3 +267,11 @@ it.each([
 	await fx.runner.emit({ type: "session_start", reason: "startup" });
 	expect(cellEnforcementState(fx.session)).toMatchObject({ alive: true, active: next.includes("deny") });
 });
+
+it("checks a rule under the operation tool's own name", async () => {
+	const fx = await fixture("ls=deny");
+	expect(await decideCellOperation(fx.session, { tool: "ls", input: { path: "." }, cwd: fx.ctx.cwd })).toMatchObject({
+		action: "deny",
+		rule: { permission: "ls", pattern: "*" },
+	});
+});

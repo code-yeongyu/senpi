@@ -34,7 +34,11 @@ export async function openCommandSettings(
 	scope: EngineCommandScope,
 	trust: boolean | undefined,
 ): Promise<CommandSettings | EngineError<"trust_required">> {
-	const settingsManager = SettingsManager.create(scope.cwd, scope.agentDir, { projectTrusted: false });
+	const settingsManager = SettingsManager.create(scope.cwd, scope.agentDir, {
+		projectTrusted: false,
+		// `trust: true` is the person's approval for this command (`--approve`), not a trust somebody passed on.
+		...(trust === true ? { projectTrustBasis: true } : {}),
+	});
 	if (trust !== undefined) {
 		settingsManager.setProjectTrusted(trust);
 		return { settingsManager, trustDiagnostics: [] };

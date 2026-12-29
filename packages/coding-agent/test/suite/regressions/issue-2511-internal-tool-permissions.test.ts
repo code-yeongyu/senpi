@@ -138,16 +138,25 @@ describe("internal tools in real host sessions", () => {
 		expect(await readFile(host.outsidePath, "utf8")).toBe("private outside content\n");
 	});
 
-	it("keeps bookkeeping available even when a user rule denies tool names", async () => {
-		// Given a deny rule that used to remove the todo tool at session startup.
+	it.each(["*=deny", "read=deny"])(
+		"keeps bookkeeping available even when a user rule denies tool names: %s",
+		async (rule) => {
+			// Given a deny rule that doesn't name the todo tool.
+			const host = await createPermissionP0Host([tools], rule);
+			disposers.push(host.dispose);
+			// When the provider requests bookkeeping.
+			const result = await host.run("ask", { name: "todo", args: {} });
+			// Then the operation is still callable and completes without approval.
+			expect(result.activeTools).toContain("todo");
+			expect(result.approvals).toEqual([]);
+			expect(JSON.stringify(result.result)).toContain("completed todo");
+		},
+	);
+
+	it("doesn't offer a bookkeeping tool the person's rule names", async () => {
 		const host = await createPermissionP0Host([tools], "todo=deny");
 		disposers.push(host.dispose);
-		// When the provider requests bookkeeping.
-		const result = await host.run("ask", { name: "todo", args: {} });
-		// Then the operation is still callable and completes without approval.
-		expect(result.activeTools).toContain("todo");
-		expect(result.approvals).toEqual([]);
-		expect(JSON.stringify(result.result)).toContain("completed todo");
+		await expect(host.run("ask", { name: "todo", args: {} })).rejects.toThrow("Fixture tool unavailable: todo");
 	});
 
 	it("still asks before reading an outside file in accept-edits", async () => {
