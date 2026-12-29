@@ -69,25 +69,21 @@ describe.skipIf(process.platform === "win32")("senpi host stop", () => {
 
 	// senpi#9877: a parked session is listed but not held, so it is counted apart and never refuses a stop.
 	it("counts a parked session apart, and stops once only parked sessions are left", async () => {
-		const qa = await daemon("parked", { SENPI_RPC_SESSION_IDLE_EVICTION_MS: "2000" });
+		const qa = await daemon("parked");
 		const parkedHandle = await openSession(qa, { retain_on_disconnect: true });
 		const settled = qa.peer.waitFor(
 			(record) => record.type === "agent_settled" && record.sessionId === parkedHandle,
 			30_000,
-		);
-		const parked = qa.peer.waitFor(
-			(record) => record.type === "session_parked" && record.sessionId === parkedHandle,
-			60_000,
 		);
 		// A session parked before its first exchange has no transcript, so it would not be listed at all.
 		expect(
 			await qa.peer.request({ id: "prompt", type: "prompt", sessionId: parkedHandle, message: "park-me" }),
 		).toMatchObject({ success: true });
 		await settled;
+		// Parked on request: a short idle window would also park the loaded session below on a slow machine.
 		expect(
-			await qa.peer.request({ id: "release", type: "release_attachment", sessionId: parkedHandle }),
-		).toMatchObject({ success: true });
-		await parked;
+			await qa.peer.request({ id: "unload", type: "unload_session", sessionId: parkedHandle, graceful: true }),
+		).toMatchObject({ success: true, data: { outcome: "unloaded" } });
 
 		const loadedHandle = await openSession(qa);
 		const oneLoaded = {
@@ -128,7 +124,7 @@ describe.skipIf(process.platform === "win32")("senpi host stop", () => {
 			sessions: { total: 0, retained: 0, foreign_retained: 0, dormant: 1 },
 		});
 		expect(await waitForPidGone(qa.pid, 30_000)).toBe(true);
-	});
+	}, 120_000);
 });
 
 interface ConnectedDaemon {
@@ -145,12 +141,12 @@ async function occupiedDaemon(label: string): Promise<ConnectedDaemon> {
 }
 
 /** A daemon this suite started, and a second connection to it. */
-async function daemon(label: string, env: Readonly<Record<string, string>> = {}): Promise<ConnectedDaemon> {
+async function daemon(label: string): Promise<ConnectedDaemon> {
 	const sandbox = await hostCliSandbox(label);
 	const model = await startFakeModelServer();
 	models.push(model);
 	writeRpcModelsJson(sandbox.agentDir, model.origin);
-	const result = await runHostCli(sandbox, ["ensure", "--json"], env);
+	const result = await runHostCli(sandbox, ["ensure", "--json"]);
 	expect(result.exitCode, `${result.stdout}${result.stderr}`).toBe(0);
 	const ensured = onlyJsonLine(result);
 	const peer = await JsonlPeer.connect(sandbox.socket);
