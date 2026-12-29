@@ -266,6 +266,15 @@
       "description": "A pull request whose diff reaches the bundled Windows shell merges only after the proof passed on both arches, and any other starts no Windows job for it"
     },
     {
+      "id": "windows-plain-command",
+      "spec": "specs/tla/windows-plain-command.tla.ts",
+      "watch": [
+        "packages/machine-ops/src/process/exec-child.ts",
+        "packages/machine-ops/src/process/exec.ts"
+      ],
+      "description": "A plain Windows command gets its stdin also when Windows refuses the job, and a stopped one leaves no program"
+    },
+    {
       "id": "shell-timeout",
       "spec": "specs/tla/shell-timeout.tla.ts",
       "watch": [
