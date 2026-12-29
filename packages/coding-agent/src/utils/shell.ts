@@ -4,6 +4,8 @@ import {
 	type CommandTransport,
 	chooseBashMatch,
 	listWindowsProcessRowsSync,
+	shellLookupEnv,
+	SYSTEM_SHELL,
 	type WindowsProcessRow,
 	windowsTreeKillArgs,
 } from "@earendil-works/pi-agent-core/node";
@@ -107,14 +109,14 @@ function findExecutableOnPath(executable: string): string | null {
 /**
  * Resolve shell configuration based on platform and an optional explicit shell path.
  * Resolution order:
- * 1. User-specified shellPath
+ * 1. User-specified shellPath; `system` puts the machine's own shell before the bundled one instead
  * 2. On Windows: the bundled shell, else Git Bash in known locations, bash on PATH. SENPI_WINDOWS_SHELL=installed puts
  *    the bundled shell last, =bundled allows no other
  * 3. On Unix: /bin/bash, then bash on PATH, then fallback to sh
  */
 export function getShellConfig(customShellPath?: string, options: { caller?: ShellCaller } = {}): ShellConfig {
 	// 1. Check user-specified shell path
-	if (customShellPath) {
+	if (customShellPath && customShellPath !== SYSTEM_SHELL) {
 		if (existsSync(customShellPath)) return getShellConfigForPath(customShellPath);
 		throw new Error(`Custom shell path not found: ${customShellPath}`);
 	}
@@ -129,7 +131,7 @@ export function getShellConfig(customShellPath?: string, options: { caller?: She
 	if (process.platform === "win32") {
 		// Inline callbacks keep both calls attributed to getShellConfig in the session-path audit.
 		return resolveWindowsBashShell(
-			process.env,
+			shellLookupEnv(customShellPath, process.env),
 			(path) => existsSync(path),
 			(name) => findExecutableOnPath(name),
 			options.caller ?? "tool",

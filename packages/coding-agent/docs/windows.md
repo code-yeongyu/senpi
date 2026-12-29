@@ -35,7 +35,15 @@ With `SENPI_WINDOWS_SHELL` set to `installed`, senpi keeps a registered WSL laun
 
 `shellPath` and `SENPI_GIT_BASH_PATH` win over all three values. With `bundled`, senpi never switches to another shell: if the bundled shell is missing or cannot start, you get an error. Any other value is an error too.
 
-To use Git Bash first, from PowerShell:
+To use Git Bash first, set `shellPath` to `system` in `~/.senpi/agent/settings.json`. It means the same as `installed` and wins over the variable:
+
+```json
+{
+  "shellPath": "system"
+}
+```
+
+Or for one session, from PowerShell:
 
 ```powershell
 $env:SENPI_WINDOWS_SHELL = "installed"

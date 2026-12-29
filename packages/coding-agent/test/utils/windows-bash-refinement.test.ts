@@ -121,6 +121,26 @@ async function configAnswer(): Promise<string | undefined> {
 	return started.length === 0 && value === undefined ? "error" : started.join();
 }
 
+it("answers shellPath system as the model answers the installed mode, whatever the variable says (senpi#10005)", () => {
+	const machines = modelAnswers("tool").filter(({ facts }) => facts.mode === "installed" && facts.custom === "unset");
+	const wrong = [];
+	for (const { facts, expected } of machines) {
+		for (const mode of ["auto", "bundled"] as const) {
+			become({ ...facts, mode });
+			vi.mocked(mayHaveWslDistribution).mockReturnValue(facts.pathBash !== "wsl-empty");
+			let answer: string | undefined;
+			try {
+				answer = NAMES.get(getShellConfig("system").shell);
+			} catch {
+				answer = "error";
+			}
+			if (answer !== expected) wrong.push({ ...facts, mode, expected, answer });
+		}
+	}
+	expect(machines.length).toBeGreaterThan(0);
+	expect(wrong).toEqual([]);
+});
+
 it.each<[ModelCaller, (facts: MachineFacts) => string | undefined | Promise<string | undefined>]>([
 	["tool", toolAnswer],
 	["config", configAnswer],

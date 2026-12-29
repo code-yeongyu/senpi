@@ -9,6 +9,8 @@ import {
 	readWindowsShellMode,
 	SettingsManager,
 	shellFailureLogFields,
+	shellLookupEnv,
+	SYSTEM_SHELL,
 	withBundledBunCommands,
 } from "@code-yeongyu/senpi";
 
@@ -84,12 +86,14 @@ function resolveKernelBash(
 ): KernelBash | undefined {
 	const systemRoot = env.SystemRoot ?? env.windir;
 	const usable = (candidate: string) => !isWslLauncher(candidate, systemRoot) && isFile(candidate);
-	const configured = readShellPath?.() || env.SENPI_GIT_BASH_PATH;
+	const shellPath = readShellPath?.();
+	const configured = (shellPath === SYSTEM_SHELL ? undefined : shellPath) || env.SENPI_GIT_BASH_PATH;
 	if (configured)
 		return win32.isAbsolute(configured) && isBashLike(configured) && usable(configured)
 			? { path: configured, promotable: true }
 			: undefined;
-	const explicit = explicitWindowsShell(env, locateBundled);
+	const lookup = shellLookupEnv(shellPath, env);
+	const explicit = explicitWindowsShell(lookup, locateBundled);
 	if (explicit) {
 		if ("failure" in explicit) throw new Error(explicit.failure);
 		return { path: explicit.bash, promotable: true };
@@ -103,7 +107,7 @@ function resolveKernelBash(
 		}
 		return undefined;
 	};
-	const bundledFirst = readWindowsShellMode(env) === "auto";
+	const bundledFirst = readWindowsShellMode(lookup) === "auto";
 	if (bundledFirst) {
 		const bundled = fromBundle();
 		if (bundled !== undefined) return bundled;
