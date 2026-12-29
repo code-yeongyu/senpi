@@ -99,6 +99,18 @@
       "description": "Queued cancellation, FIFO handoff and retry after interpreter replacement"
     },
     {
+      "id": "terminal-host-restart",
+      "spec": "specs/tla/terminal-host-restart.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/terminal/lease-keeper.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/manifest-lease.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/orphan-reaper.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/restore-session.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/restore-handlers.ts"
+      ],
+      "description": "After a restart one host runs a session's watches, never ends a process that got a recorded pid, and says when the old watch may still run"
+    },
+    {
       "id": "monitor-restore-combined",
       "spec": "specs/tla/monitor-restore-combined.tla.ts",
       "watch": [
