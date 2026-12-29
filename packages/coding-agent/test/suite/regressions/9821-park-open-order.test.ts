@@ -60,9 +60,13 @@ it("rolls back a park released during binding before the ledger receives the ses
 	const gate = holdFirstBinding(context);
 	const pending = owner.request({ type: "park_session", cwd: host.cwd, ownerEvents: true });
 	const entry = await gate.reached;
+	const binding = context.startingBindings.get(entry.sessionId)?.binding;
+	if (!binding) throw new Error("missing starting park binding");
+	const dispose = vi.spyOn(binding, "dispose");
 	context.parks.releaseOwner("owner");
 	gate.resume();
 	expect(await pending).toMatchObject({ success: false });
+	expect(dispose).toHaveBeenCalledTimes(1);
 	expectRetired(context, entry);
 	expect(dataOf(await owner.request({ type: "park_session", cwd: host.cwd, ownerEvents: true }))).toMatchObject({
 		state: "parked",

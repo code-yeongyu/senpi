@@ -1,8 +1,9 @@
 import { compactUpdatesEnabled } from "../../core/engine-socket-flag.ts";
 import type { OpenRpcSession } from "./session-registry.ts";
 import { forgetSessionOwnership, releaseOwnedSession, releaseOwnerAttachment } from "./session-router-attachments.ts";
+import { disposeReadyBinding } from "./session-router-close.ts";
 import type { RouterContext } from "./session-router-context.ts";
-import { closePark } from "./session-router-park.ts";
+import { fencePark } from "./session-router-park.ts";
 import { endStartingBinding } from "./session-router-starting-binding.ts";
 
 export interface FailedOpen {
@@ -54,18 +55,19 @@ export async function rollBackOpen(host: RouterContext, failed: FailedOpen): Pro
 		await host.finalizations.get(sessionId)?.promise;
 		return;
 	}
+	endStartingBinding(host, sessionId);
 	// Only an open that loaded the session published session_opened and an open status, and only while the registry
 	// still holds the live entry does its rollback owe the subscribers the terminal record (#3198 review, L1).
 	const silent = unannounced && (entry === undefined || host.unannouncedOpens.has(entry));
 	if (silent && entry?.speculative) {
 		// A release can arrive after the binding is ready but before the ledger receives the park.
-		await closePark(host, opened);
+		fencePark(host, opened);
 		delete entry.parkOwner;
 		delete entry.parkOwned;
 		delete entry.parkClosed;
-		return;
+		const binding = host.bindings.get(sessionId);
+		if (binding) await disposeReadyBinding(host, sessionId, binding);
 	}
-	endStartingBinding(host, sessionId);
 	if (!silent && (entry?.runtime !== undefined || entry?.worker !== undefined))
 		host.writer.sealRolledBackOpen(sessionId, entry.sessionPath);
 	try {

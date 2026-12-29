@@ -71,8 +71,8 @@ async function buildPark(
 	return opened;
 }
 
-/** Quiet teardown: speculation never owes a public terminal record or a handover park. */
-export async function closePark(host: RouterContext, opened: OpenRpcSession): Promise<void> {
+/** Stop owner traffic before disposal and reject requests for a handle its owner already saw. */
+export function fencePark(host: RouterContext, opened: OpenRpcSession): void {
 	const entry = host.registry.peek(opened.sessionId);
 	if (entry?.parkOwned === true) {
 		host.retiredParkSessions.add(opened.sessionId);
@@ -82,6 +82,11 @@ export async function closePark(host: RouterContext, opened: OpenRpcSession): Pr
 		}
 	}
 	if (entry !== undefined) entry.parkClosed = true;
+}
+
+/** Quiet teardown: speculation never owes a public terminal record or a handover park. */
+export async function closePark(host: RouterContext, opened: OpenRpcSession): Promise<void> {
+	fencePark(host, opened);
 	const claim = tryClaimClose(host, opened.sessionId, { drainAttachments: true });
 	if (claim?.finalizer) await finalizeClose(host, opened.sessionId, host.bindings.get(opened.sessionId));
 	else await host.finalizations.get(opened.sessionId)?.promise;
