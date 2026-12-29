@@ -35,7 +35,11 @@ function footerRows(buffer: readonly string[]): number[] {
 function assertFooterIsLast(buffer: readonly string[], context: string): void {
 	const rows = buffer.map((row) => row.trimEnd());
 	const footers = footerRows(rows);
-	assert.strictEqual(footers.length, 1, `${context}: the footer appears once in the buffer, got ${JSON.stringify(rows)}`);
+	assert.strictEqual(
+		footers.length,
+		1,
+		`${context}: the footer appears once in the buffer, got ${JSON.stringify(rows)}`,
+	);
 	const lastNonEmpty = rows.findLastIndex((row) => row.length > 0);
 	assert.strictEqual(footers[0], lastNonEmpty, `${context}: no content remains below the footer`);
 	assert.strictEqual(
@@ -52,16 +56,20 @@ function assertFooterIsLast(buffer: readonly string[], context: string): void {
 
 describe("a short frame that grows past the screen (#9985)", () => {
 	it("keeps the old editor and footer out of scrollback", async () => {
-		const { terminal, ui, doc } = build(13, 99, 7);
+		const { terminal, ui, live, queued } = build(13, 99, 7);
 		await terminal.flush();
 		assertFooterIsLast(terminal.getScrollBuffer(), "initial short frame");
 
-		doc.setText(Array.from({ length: 17 }, (_, index) => `doc line ${index}`).join("\n"));
+		live.setText("eval py detached");
+		const queue = ["eval py queued", ...Array.from({ length: 8 }, (_, index) => `queued line ${index}`)];
+		queued.addChild(new Text(queue.join("\n"), 0, 0));
 		ui.renderNow();
 		await terminal.flush();
 
 		const expected = [
-			...Array.from({ length: 17 }, (_, index) => `doc line ${index}`),
+			...Array.from({ length: 7 }, (_, index) => `doc line ${index}`),
+			"eval py detached",
+			...queue,
 			"LIVE_EDITOR",
 			"LIVE_FOOTER_MAIN",
 			"LIVE_FOOTER_STATUS",
@@ -71,7 +79,10 @@ describe("a short frame that grows past the screen (#9985)", () => {
 			expected,
 			"scrollback has only the scrolled-out transcript rows; the live area appears once at the bottom",
 		);
-		assert.deepStrictEqual(terminal.getViewport().map((row) => row.trimEnd()), expected.slice(-13));
+		assert.deepStrictEqual(
+			terminal.getViewport().map((row) => row.trimEnd()),
+			expected.slice(-13),
+		);
 		ui.stop();
 	});
 
@@ -84,11 +95,11 @@ describe("a short frame that grows past the screen (#9985)", () => {
 			};
 			const rows = 6 + Math.floor(random() * 9);
 			const cols = 32 + Math.floor(random() * 30);
-			const { terminal, ui, doc, live, queued, footer } = build(rows, cols, Math.floor(random() * 6));
+			let docLines = Math.floor(random() * 6);
+			const { terminal, ui, doc, live, queued, footer } = build(rows, cols, docLines);
 			await terminal.flush();
 			assertFooterIsLast(terminal.getScrollBuffer(), `seed ${seed} initial`);
 
-			let docLines = Math.floor(random() * 6);
 			let queuedRows = 0;
 			let liveMode: "empty" | "running" | "detached" = "empty";
 			let tick = 0;
@@ -110,25 +121,34 @@ describe("a short frame that grows past the screen (#9985)", () => {
 					queuedRows = Math.min(8, queuedRows + 1 + Math.floor(random() * 3));
 					queued.clear();
 					if (queuedRows > 0) {
-						queued.addChild(new Text(Array.from({ length: queuedRows }, (_, index) => `queued row ${index}`).join("\n"), 0, 0));
+						queued.addChild(
+							new Text(Array.from({ length: queuedRows }, (_, index) => `queued row ${index}`).join("\n"), 0, 0),
+						);
 					}
 				} else if (choice < 0.84) {
 					queuedRows = Math.max(0, queuedRows - 2);
 					queued.clear();
 					if (queuedRows > 0) {
-						queued.addChild(new Text(Array.from({ length: queuedRows }, (_, index) => `queued row ${index}`).join("\n"), 0, 0));
+						queued.addChild(
+							new Text(Array.from({ length: queuedRows }, (_, index) => `queued row ${index}`).join("\n"), 0, 0),
+						);
 					}
 				} else if (choice < 0.9) {
 					footer.setText(`LIVE_FOOTER_MAIN\nLIVE_FOOTER_STATUS ${++tick}`);
 				} else if (choice < 0.96) {
 					terminal.resize(28 + Math.floor(random() * 40), 5 + Math.floor(random() * 10));
-				} else {
+				} else if (choice < 0.98) {
 					ui.setScrollbackReplayHold(true);
+				} else {
+					ui.setScrollbackReplayHold(false);
 					ui.catchUpScrollback();
 				}
 				ui.renderNow();
 				await terminal.flush();
-				assertFooterIsLast(terminal.getScrollBuffer(), `seed ${seed} step ${step} ${liveMode} doc=${docLines} queued=${queuedRows}`);
+				assertFooterIsLast(
+					terminal.getScrollBuffer(),
+					`seed ${seed} step ${step} ${liveMode} doc=${docLines} queued=${queuedRows}`,
+				);
 			}
 			ui.stop();
 		}
