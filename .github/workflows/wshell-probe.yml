@@ -32,3 +32,18 @@ jobs:
       - run: bun zz-measure.ts shells
         shell: cmd
         working-directory: packages/coding-agent
+  # Pull requests build the crate on Linux only; this runs its tests where the fixes of #10041 and the held output matter.
+  terminal-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, windows-11-arm, macos-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: for i in 1 2 3; do cargo test -p senpi-pty --locked || exit 1; done
