@@ -1,0 +1,117 @@
+import { spawn } from "node:child_process";
+import { loadPty } from "./pty.lazy.ts";
+import { waitForChildProcess } from "./wait-child.ts";
+
+const KILLED_EXIT_GRACE_MS = 5_000;
+
+export interface ExecChildRequest {
+	readonly command: string;
+	readonly args: readonly string[];
+	readonly cwd: string | undefined;
+	/** The child's whole environment. */
+	readonly env: Readonly<Record<string, string | undefined>>;
+	/** Sent on stdin; without it the child reads an empty stdin. */
+	readonly input: string | undefined;
+	/** Its abort ends the command and everything it started, and stops the wait for output. */
+	readonly killed: AbortSignal;
+	readonly killTree: (pid: number) => void;
+	readonly onSpawn: (pid: number) => void;
+	readonly onExit: (pid: number) => void;
+	readonly onData: (chunk: Buffer, stream: "stdout" | "stderr") => void;
+	/** Nothing more of this stream arrives. */
+	readonly onEnd: (stream: "stdout" | "stderr") => void;
+}
+
+export interface ExecChildExit {
+	readonly exitCode: number | null;
+	readonly signal: NodeJS.Signals | null;
+}
+
+/**
+ * Runs one command until it ended and its output paused.
+ *
+ * On Windows it runs in a Job Object. Git Bash starts programs whose parent exits at once, so a search by parent misses
+ * them, and a timeout or an abort left them running (senpi#9952). The job holds them all.
+ */
+export function runExecChild(request: ExecChildRequest): Promise<ExecChildExit> {
+	return process.platform === "win32" ? runInWindowsJob(request) : runInProcessGroup(request);
+}
+
+function whenKilled(killed: AbortSignal, action: () => void): void {
+	if (killed.aborted) action();
+	else killed.addEventListener("abort", action, { once: true });
+}
+
+async function runInProcessGroup(request: ExecChildRequest): Promise<ExecChildExit> {
+	const child = spawn(request.command, [...request.args], {
+		cwd: request.cwd,
+		detached: true,
+		env: request.env,
+		stdio: [request.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+	});
+	if (request.input !== undefined) {
+		child.stdin?.on("error", () => {});
+		child.stdin?.end(request.input);
+	}
+	const pid = child.pid;
+	if (pid !== undefined) {
+		request.onSpawn(pid);
+		child.once("exit", () => request.onExit(pid));
+		whenKilled(request.killed, () => request.killTree(pid));
+	}
+	for (const stream of ["stdout", "stderr"] as const) {
+		child[stream]?.on("data", (chunk: Buffer) => request.onData(chunk, stream));
+		child[stream]?.once("end", () => request.onEnd(stream));
+	}
+	try {
+		return { exitCode: await waitForChildProcess(child, { signal: request.killed }), signal: child.signalCode };
+	} finally {
+		// The kill grace released the wait while the child is still alive: it must not pin the event loop.
+		if (child.exitCode === null && child.signalCode === null) child.unref();
+	}
+}
+
+/** The session lays its environment over this process's own, so a name the request leaves out is removed there. */
+function wholeEnvironment(env: ExecChildRequest["env"]): Record<string, string | undefined> {
+	const absent = Object.keys(process.env).filter((name) => !(name in env));
+	return { ...Object.fromEntries(absent.map((name) => [name, undefined])), ...env };
+}
+
+async function runInWindowsJob(request: ExecChildRequest): Promise<ExecChildExit> {
+	const { createPipeFallbackSession } = await loadPty();
+	const session = createPipeFallbackSession({
+		command: request.command,
+		args: request.args,
+		cwd: request.cwd,
+		env: wholeEnvironment(request.env),
+		drainWhileWriting: true,
+	});
+	const stopData = session.onData(request.onData);
+	if (request.input !== undefined) session.write(request.input);
+	session.closeInput();
+	let release: NodeJS.Timeout | undefined;
+	const givenUp = new Promise<undefined>((resolve) => {
+		whenKilled(request.killed, () => {
+			// Without a job (no Bun on this machine) the host's own tree kill is what is left.
+			if (session.windowsJobOwnership?.kind === "job") session.kill("SIGKILL");
+			else if (session.pid !== undefined) request.killTree(session.pid);
+			release = setTimeout(() => resolve(undefined), KILLED_EXIT_GRACE_MS);
+		});
+	});
+	try {
+		await Promise.race([session.whenStarted(), givenUp]);
+		const pid = session.pid;
+		if (pid !== undefined) {
+			request.onSpawn(pid);
+			session.onExit(() => request.onExit(pid));
+		}
+		const exit = await Promise.race([session.waitExit(), givenUp]);
+		if (exit?.error !== undefined) throw new Error(exit.error.message);
+		return { exitCode: exit?.exitCode ?? null, signal: exit?.signal ?? null };
+	} finally {
+		clearTimeout(release);
+		stopData();
+		request.onEnd("stdout");
+		request.onEnd("stderr");
+	}
+}

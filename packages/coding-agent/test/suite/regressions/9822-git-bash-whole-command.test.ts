@@ -11,7 +11,7 @@ import { spawnCommandSession } from "../../../src/core/extensions/builtin/termin
 import { resolveConfigValueUncached } from "../../../src/core/resolve-config-value.ts";
 import { createLocalBashOperations } from "../../../src/core/tools/bash.ts";
 import * as shellModule from "../../../src/utils/shell.ts";
-import { processAlive, waitForPidGone } from "../../helpers/spawned-host-reaper.ts";
+import { waitForPidGone } from "../../helpers/spawned-host-reaper.ts";
 
 // senpi#9822: Git Bash cut a command near 8 KB, exited with 0, and turned \\ into \. On Windows these tests run the
 // real Git Bash. Elsewhere they hand the command to this machine's bash in the way senpi chose for Git Bash.
@@ -169,8 +169,7 @@ describe.skipIf(onWindows && gitBash === undefined).each(["timeout", "abort"])("
 		if (how === "abort") controller.abort();
 		await stopped;
 		await ended(native);
-		// Windows only, and as before senpi#9822: this path finds programs by their parent, and Git Bash's own have none.
-		if (onWindows && processAlive(bash)) process.kill(bash);
+		// Git Bash's own programs have lost their parent, so only the job they run in ends them (senpi#9952).
 		await ended(bash);
 	});
 });

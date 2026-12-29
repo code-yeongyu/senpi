@@ -38,6 +38,8 @@ export interface PipeFallbackSessionOptions {
 	readonly cwd?: string;
 	readonly env?: Readonly<Record<string, string | undefined>>;
 	readonly timeoutMs?: number;
+	/** Output that arrives after the shell's exit holds the exit back until it pauses, so no tail is cut. */
+	readonly drainWhileWriting?: boolean;
 	/** Overrides the Windows job supervisor lookup (tests, embedders); null forces the unowned fallback. */
 	readonly windowsJobSupervisor?: WindowsJobSupervisor | null;
 	/** Overrides the control channel (tests); defaults to a named pipe server. */
@@ -68,7 +70,8 @@ export type PipeFallbackOperationResult =
 	  };
 
 type ChildProcessHandle = ReturnType<typeof spawn>;
-type DataHandler = (chunk: Buffer) => void;
+type OutputStream = "stdout" | "stderr";
+type DataHandler = (chunk: Buffer, stream: OutputStream) => void;
 type ExitHandler = (exit: PipeFallbackSessionExit) => void;
 
 interface WindowsJobState {
@@ -242,8 +245,8 @@ export class PipeFallbackSession {
 			if (process.platform === "win32" && child.pid !== undefined) {
 				this.windowsRootIdentity = recordWindowsRootIdentity(child, child.pid);
 			}
-			child.stdout?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk)));
-			child.stderr?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk)));
+			child.stdout?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk), "stdout"));
+			child.stderr?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk), "stderr"));
 			child.stdin?.on("error", () => {});
 			child.on("error", (error: Error) => {
 				this.spawnError = normalizeSpawnError(this.options.command, error);
@@ -354,8 +357,8 @@ export class PipeFallbackSession {
 			windowsHide: true,
 		});
 		this.child = child;
-		child.stdout?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk)));
-		child.stderr?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk)));
+		child.stdout?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk), "stdout"));
+		child.stderr?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk), "stderr"));
 		child.stdin?.on("error", () => {});
 		child.on("error", (error: Error) => {
 			if (this.windowsJob === state && state.shellPid === undefined && !this.killed)
@@ -746,8 +749,9 @@ export class PipeFallbackSession {
 		return this.leftover.waitGone(graceMs);
 	}
 
-	private emitData(chunk: Buffer): void {
-		for (const handler of this.dataHandlers) handler(chunk);
+	private emitData(chunk: Buffer, stream: OutputStream): void {
+		if (this.options.drainWhileWriting === true && this.exitResult === null) this.drainHandle?.refresh();
+		for (const handler of this.dataHandlers) handler(chunk, stream);
 	}
 
 	private settleExit(exit: PipeFallbackSessionExit): void {
