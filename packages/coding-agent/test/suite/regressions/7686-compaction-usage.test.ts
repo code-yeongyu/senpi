@@ -122,6 +122,33 @@ describe("a compaction's model calls are recorded (senpi#7686)", () => {
 		expect(row?.usage.cost.total).toBeCloseTo(1.2 + 0.4 + 1);
 	});
 
+	it("writes a marked row for a call whose usage never arrived (senpi#9828)", async () => {
+		const answer = {
+			id: "resp",
+			created_at: 1,
+			object: "response.compaction",
+			output: [{ type: "compaction", encrypted_content: "x" }],
+		};
+		for (const [reported, incomplete] of [
+			[{}, true],
+			[{ usage: { input_tokens: 0, output_tokens: 0 } }, undefined],
+		] as const) {
+			const harness = await sessionToCompact(
+				{ api: "openai-responses", provider: "openai", models: [{ id: "gpt-5.4" }] },
+				{
+					fetch: async () =>
+						new Response(JSON.stringify({ ...answer, ...reported }), {
+							headers: { "content-type": "application/json" },
+						}),
+				},
+			);
+			await harness.session.compact();
+			const written = await rows(harness);
+			expect(written.map((row) => row.usage.incomplete)).toEqual(incomplete ? [true] : []);
+			if (incomplete) expect(written[0]?.usage).toMatchObject({ input: 0, output: 0, totalTokens: 0 });
+		}
+	});
+
 	it("names the model that was asked, although the session changed to another one meanwhile", async () => {
 		const usage = { ...none, input: 5, totalTokens: 5 };
 		const target = (id: string) => {
@@ -174,7 +201,7 @@ describe("a compaction's model calls are recorded (senpi#7686)", () => {
 		}
 	});
 
-	it("writes nothing for a provider that reports none, and survives a closed session", () => {
+	it("writes nothing for a provider that reports zero, and survives a closed session", () => {
 		const model = { provider: "p", id: "m" };
 		const recordUsage = vi.fn(() => {
 			throw new Error("stale extension generation");

@@ -238,6 +238,7 @@ function createOutput(model: Model<"mistral-conversations">): AssistantMessage {
 		provider: model.provider,
 		model: model.id,
 		usage: {
+			incomplete: true,
 			input: 0,
 			output: 0,
 			cacheRead: 0,
@@ -627,6 +628,7 @@ async function consumeChatStream(
 			const promptTokens = chunk.usage.prompt_tokens || 0;
 			const cachedPromptTokens = getMistralCachedPromptTokens(chunk.usage, promptTokens);
 
+			delete output.usage.incomplete;
 			output.usage.input = Math.max(0, promptTokens - cachedPromptTokens);
 			output.usage.output = chunk.usage.completion_tokens || 0;
 			output.usage.cacheRead = cachedPromptTokens;

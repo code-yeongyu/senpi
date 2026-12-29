@@ -88,6 +88,7 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 			provider: model.provider,
 			model: model.id,
 			usage: {
+				incomplete: true,
 				input: 0,
 				output: 0,
 				cacheRead: 0,

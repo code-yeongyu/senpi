@@ -3,14 +3,17 @@ import type { ExtensionContext } from "../../types.ts";
 
 /**
  * One row per summary call, written when the call answers: a retried, refused, cancelled or never applied summary was
- * paid for as well (senpi#7686). An all-zero usage is a provider that reported none; as a row it would read as free.
+ * paid for as well (senpi#7686). A call whose usage never arrived gets its row, too, with the `incomplete` mark, so that it
+ * doesn't read as free (senpi#9828).
  */
 export function recordSummaryUsage(
 	context: Pick<ExtensionContext, "recordUsage">,
 	model: { provider: string; id: string },
 	usage: Usage | undefined,
 ): void {
-	if (!usage || usage.input + usage.output + usage.cacheRead + usage.cacheWrite + usage.totalTokens === 0) return;
+	if (!usage) return;
+	const tokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite + usage.totalTokens;
+	if (tokens === 0 && usage.incomplete === undefined) return;
 	try {
 		context.recordUsage?.("compaction", model, usage);
 	} catch {

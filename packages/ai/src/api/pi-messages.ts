@@ -173,6 +173,7 @@ function createPiMessagesResponseError(
 
 function createEmptyUsage(): PiMessagesUsage {
 	return {
+		incomplete: true,
 		input: 0,
 		output: 0,
 		cacheRead: 0,

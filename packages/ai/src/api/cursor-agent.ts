@@ -739,6 +739,7 @@ export const stream: StreamFunction<"cursor-agent", CursorAgentOptions> = (
 			provider: model.provider,
 			model: model.id,
 			usage: {
+				incomplete: true,
 				input: 0,
 				output: 0,
 				cacheRead: 0,
@@ -4028,6 +4029,7 @@ function applyBilledTurnEndedUsage(update: TurnEndedUpdate, output: AssistantMes
 		return;
 	}
 	usageState.sawTurnEndedUsage = true;
+	delete output.usage.incomplete;
 	const usage = output.usage;
 	const cacheRead = Number(cacheReadTokens ?? 0n);
 	const cacheWrite = Number(cacheWriteTokens ?? 0n);

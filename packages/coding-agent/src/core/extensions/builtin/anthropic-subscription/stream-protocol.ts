@@ -42,11 +42,15 @@ export function updateUsage(
 	usage: SdkUsage,
 	scope: "request-start" | "request-delta" | "query",
 ): void {
+	// A request's start only opens the count; its last delta, or the query's result, closes it.
 	if (scope === "request-start") {
+		output.usage.incomplete = true;
 		output.usage.input = 0;
 		output.usage.output = 0;
 		output.usage.cacheRead = 0;
 		output.usage.cacheWrite = 0;
+	} else if (usage.output_tokens != null) {
+		delete output.usage.incomplete;
 	}
 	if (usage.input_tokens != null) output.usage.input = usage.input_tokens;
 	if (usage.output_tokens != null) output.usage.output = usage.output_tokens;
@@ -71,6 +75,7 @@ export function emptyOutput(model: Model<Api>): AssistantMessage {
 		provider: model.provider,
 		model: model.id,
 		usage: {
+			incomplete: true,
 			contextUsage: null,
 			input: 0,
 			output: 0,

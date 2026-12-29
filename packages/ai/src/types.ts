@@ -653,6 +653,12 @@ export interface Usage {
 	 * stream content.
 	 */
 	reasoningSummarized?: true;
+	/**
+	 * The provider's final usage never arrived: the reply was cut before it, or its server sent none. The counters hold
+	 * what was known by then, down to 0, so they are a lower bound and not a report (senpi#9828). Absent on a final usage,
+	 * also when the provider reported zeros.
+	 */
+	incomplete?: true;
 	totalTokens: number;
 	cost: {
 		input: number;

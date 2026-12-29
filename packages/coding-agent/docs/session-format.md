@@ -138,6 +138,7 @@ interface Usage {
   cacheWrite: number;
   cacheWrite1h?: number;
   reasoning?: number;
+  incomplete?: true;    // The final usage never arrived; the counts are what was known by then
   totalTokens: number;
   cost: {
     input: number;
@@ -148,6 +149,8 @@ interface Usage {
   };
 }
 ```
+
+`usage.incomplete` marks a reply or a `usage` entry whose final usage never arrived: it was cut off or stopped before, or its server sent none. The counts stay numbers and hold what was known by then, down to 0, so they are a lower bound. Without the mark, a zero is what the provider reported. A sum that includes a marked usage is marked too.
 
 `"pending"` is reserved for partial messages in streaming events. Terminal events replace it with a completion reason before Senpi persists the assistant message, so `"pending"` should never appear in session JSONL. `"deferred"` is a terminal reason for a provider response that will complete later; its `deferred` handle contains the provider data needed to retrieve that response.
 

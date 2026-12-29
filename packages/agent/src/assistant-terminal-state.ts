@@ -12,7 +12,9 @@ import { isOAuthRefreshUnavailableError } from "@earendil-works/pi-ai/utils/oaut
 import { OAUTH_REFRESH_UNAVAILABLE_DIAGNOSTIC } from "@earendil-works/pi-ai/utils/retry";
 import type { AgentLoopConfig } from "./types.ts";
 
+/** Of a reply that ended before the provider said anything. */
 const EMPTY_USAGE = {
+	incomplete: true,
 	input: 0,
 	output: 0,
 	cacheRead: 0,

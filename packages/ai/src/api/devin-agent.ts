@@ -76,6 +76,7 @@ async function run(
 		provider: model.provider,
 		model: model.id,
 		usage: {
+			incomplete: true,
 			input: 0,
 			output: 0,
 			cacheRead: 0,
@@ -133,6 +134,7 @@ async function run(
 		}
 
 		finalizeBlocks(output, events, state);
+		if (state.usageReported) delete output.usage.incomplete;
 		// Cascade can close a turn that carries a tool call without ever sending an
 		// explicit stop reason. Only the default "stop" is upgraded: a server-reported
 		// "length" means the turn was truncated, and a truncated tool call must not be

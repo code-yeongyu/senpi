@@ -270,6 +270,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			provider: model.provider,
 			model: model.id,
 			usage: {
+				incomplete: true,
 				input: 0,
 				output: 0,
 				cacheRead: 0,

@@ -32,5 +32,6 @@ export function addUsage(left: Usage, right: Usage): Usage {
 			total: left.cost.total + right.cost.total,
 		},
 		...(left.costUnknown || right.costUnknown ? { costUnknown: true as const } : {}),
+		...(left.incomplete || right.incomplete ? { incomplete: true as const } : {}),
 	};
 }
