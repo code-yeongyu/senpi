@@ -11,6 +11,7 @@ import type { TerminalExitView, TerminalToolContext } from "./context.ts";
 
 export interface SpawnRequest {
 	readonly command: string;
+	readonly foreground?: boolean;
 	readonly cols: number;
 	readonly rows: number;
 	/** Kill deadline in ms for foreground runs; omit for background sessions. */
@@ -94,7 +95,10 @@ export async function spawnCommandSession(
 		});
 	}
 	if (request.sessionId !== undefined && session.pid !== undefined) {
-		const attestation = attestSessionSpawn(request.sessionId, session.pid);
+		const attestation = attestSessionSpawn(request.sessionId, session.pid, {
+			foreground:
+				request.foreground && session.processGroupId === session.pid ? { command: request.command } : undefined,
+		});
 		session.onExit(() => void attestation.release());
 		await attestation.recorded;
 	}
