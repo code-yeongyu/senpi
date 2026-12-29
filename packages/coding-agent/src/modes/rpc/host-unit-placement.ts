@@ -32,6 +32,8 @@ function hostUnitName(instanceId: string): string {
 interface ScopeLimits {
 	readonly slice?: string;
 	readonly memoryMax?: string;
+	/** A tool's command that the kernel kills for memory must not take the host with it: systemd stops the scope by default. */
+	readonly surviveOom?: true;
 }
 
 /** A new scope is a sibling of the caller, so limits on the caller itself would no longer apply. */
@@ -94,6 +96,7 @@ function scopeArgs(limits: ScopeLimits, unit?: string): string[] {
 		"--quiet",
 		...(limits.slice ? [`--slice=${limits.slice}`] : []),
 		...(limits.memoryMax ? ["-p", `MemoryMax=${limits.memoryMax}`] : []),
+		...(limits.surviveOom ? ["-p", "OOMPolicy=continue"] : []),
 		"--",
 	];
 }
@@ -124,8 +127,12 @@ export async function probeHostUnitPlacement(
 					memoryMax: (path) => readFile(join("/sys/fs/cgroup", path, "memory.max"), "utf8").catch(() => undefined),
 					lingers: () => userLingers(uid, env),
 				});
-	const scopeAccepted = caller !== "no_linger" && (await scopeStarts(systemdRun, env, caller));
-	return { platform, userManager, systemdRun, scopeAccepted, caller };
+	if (caller === "no_linger") return { platform, userManager, systemdRun, scopeAccepted: false, caller };
+	// The manual names OOMPolicy for scopes since systemd 253. A manager that refuses it still gives the scope and its limit.
+	const surviving = { ...caller, surviveOom: true } as const;
+	if (await scopeStarts(systemdRun, env, surviving))
+		return { platform, userManager, systemdRun, scopeAccepted: true, caller: surviving };
+	return { platform, userManager, systemdRun, scopeAccepted: await scopeStarts(systemdRun, env, caller), caller };
 }
 
 /** The launch a generation is spawned with: in its own scope where the user manager answers, else unchanged. */

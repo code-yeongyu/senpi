@@ -241,6 +241,26 @@ describe("where a generation's supervisor is placed", () => {
 		},
 	);
 
+	it.skipIf(process.platform === "win32").each([
+		["accepts the option", "exit 0", { surviveOom: true }],
+		["refuses the option", 'case "$*" in *OOMPolicy*) exit 1;; esac', {}],
+	])("lets the host outlive a command killed for memory when the manager %s", async (_name, run, extra) => {
+		const bin = await realpath(await mkdtemp(join(tmpdir(), "s7099-bin-")));
+		onTestFinished(() => rm(bin, { recursive: true, force: true }));
+		await writeFile(join(bin, "systemctl"), "#!/bin/sh\necho running\n", { mode: 0o755 });
+		await writeFile(join(bin, "loginctl"), "#!/bin/sh\necho yes\n", { mode: 0o755 });
+		await writeFile(join(bin, "systemd-run"), `#!/bin/sh\n${run}\n`, { mode: 0o755 });
+
+		const placement = decideHostUnitPlacement(
+			"0b0e",
+			await probeHostUnitPlacement({ PATH: bin, XDG_RUNTIME_DIR: bin }, "linux"),
+		);
+
+		expect(placement).toMatchObject({ kind: "own_unit", ...extra });
+		const args = placedLaunch(launch, placement).args;
+		expect(args.includes("OOMPolicy=continue")).toBe("surviveOom" in extra);
+	});
+
 	it("names the unit a generation's cgroup belongs to and whether it is its own", () => {
 		const terminal = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/term-4c3d.service\n";
 		expect(hostUnitFromCgroupTable(terminal, "0b0e")).toEqual({
