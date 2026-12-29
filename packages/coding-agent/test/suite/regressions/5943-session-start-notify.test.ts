@@ -546,6 +546,15 @@ describe("a reload that lapses a trust nobody decided asks with the /trust selec
 			opens: 1,
 		},
 		{
+			name: "names what did not load instead, under full access",
+			lapsed: true,
+			trusted: false,
+			saved: false,
+			preset: "full-access",
+			opens: 0,
+			tells: 1,
+		},
+		{
 			name: "stays quiet when the person already saved a decision",
 			lapsed: true,
 			trusted: false,
@@ -554,24 +563,33 @@ describe("a reload that lapses a trust nobody decided asks with the /trust selec
 		},
 		{ name: "stays quiet when the session is trusted", lapsed: true, trusted: true, saved: false, opens: 0 },
 		{ name: "stays quiet when nothing lapsed", lapsed: false, trusted: false, saved: false, opens: 0 },
-	])("$name", async ({ lapsed, trusted, saved, opens }) => {
+	])("$name", async ({ lapsed, trusted, saved, opens, preset, tells = 0 }) => {
 		const agentDir = mkdtempSync(join(tmpdir(), "s5943-trust-"));
 		try {
 			const cwd = join(agentDir, "project");
 			if (saved) await new ProjectTrustStore(agentDir).set(cwd, false);
 			let opened = 0;
+			let told = 0;
 			interactiveModePrototype.askForProjectTrustAfterReload.call(
 				{
-					settingsManager: { isProjectTrusted: () => trusted },
+					settingsManager: { isProjectTrusted: () => trusted, getRawPermissionPreset: () => undefined },
 					runtimeHost: { services: { agentDir } },
 					sessionManager: { getCwd: () => cwd },
+					session: {
+						extensionRunner: {
+							getFlagValues: () => new Map(preset === undefined ? [] : [["permission-preset", preset]]),
+						},
+					},
 					showTrustSelector: () => {
 						opened += 1;
+					},
+					renderProjectTrustWarningIfNeeded: () => {
+						told += 1;
 					},
 				},
 				lapsed,
 			);
-			expect(opened).toBe(opens);
+			expect({ opened, told }).toEqual({ opened: opens, told: tells });
 		} finally {
 			rmSync(agentDir, { recursive: true, force: true });
 		}

@@ -1,7 +1,7 @@
 /**
  * senpi#8324 review: every production entry point gives the permission system the session's real trust decision. An
- * untrusted repository's `full-access` over the person's preset is clamped; the explicit trust flag (`--approve`) or a
- * caller's explicit decision lets a trusted project widen it.
+ * untrusted repository's `full-access` over the person's preset is clamped; the person's trust (`--approve` or a saved
+ * one) lets a project widen it, a trust a caller only passes on does not.
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +13,9 @@ import { createAgentSessionRuntime } from "../../../src/core/agent-session-runti
 import { readPermissionPreset } from "../../../src/core/extensions/builtin/permission-system/preset-registry.ts";
 import { createAgentSession } from "../../../src/core/sdk.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
+import { setLaunchProjectTrustOverride } from "../../../src/core/session-project-trust.ts";
 import { SettingsManager } from "../../../src/core/settings-manager.ts";
+import { ProjectTrustStore } from "../../../src/core/trust-manager.ts";
 import { createCliRuntimeFactory } from "../../../src/main.ts";
 import { createTestUiContext } from "../harness.ts";
 import { startHost } from "../rpc-delegated-host-support.ts";
@@ -63,6 +65,8 @@ async function printRun(trustArgs: readonly string[]): Promise<string> {
 		"faux-key",
 		...trustArgs,
 	]);
+	setLaunchProjectTrustOverride(parsed.projectTrustOverride, cwd); // as main() does with its arguments
+	cleanups.push(() => setLaunchProjectTrustOverride(undefined));
 	const factory = createCliRuntimeFactory(
 		{ parsed, cwd, agentDir, appMode: "print" },
 		{ extensionFactories: [(pi) => pi.registerProvider(faux.provider)] },
@@ -84,8 +88,9 @@ async function printRun(trustArgs: readonly string[]): Promise<string> {
 	return readFileSync(outside, "utf8");
 }
 
-async function sdkPreset(settingsManager?: (cwd: string, agentDir: string) => SettingsManager) {
+async function sdkPreset(settingsManager?: (cwd: string, agentDir: string) => SettingsManager, saved?: boolean) {
 	const { cwd, agentDir } = repo();
+	if (saved !== undefined) await new ProjectTrustStore(agentDir).set(cwd, saved);
 	const { session } = await createAgentSession({
 		cwd,
 		agentDir,
@@ -163,9 +168,11 @@ describe("SDK (createAgentSession)", () => {
 	it("clamps it under a caller's in-memory manager, which holds no decision", async () => {
 		expect(await sdkPreset(() => SettingsManager.inMemory(GLOBAL))).toBe("workspace");
 	});
-	it("lets the caller's explicit trust decision widen the preset", async () => {
-		expect(await sdkPreset((cwd, agentDir) => SettingsManager.create(cwd, agentDir, { projectTrusted: true }))).toBe(
-			"full-access",
-		);
+	const passedOn = (cwd: string, agentDir: string) => SettingsManager.create(cwd, agentDir, { projectTrusted: true });
+	it("clamps it under a trust the caller only passes on", async () => {
+		expect(await sdkPreset(passedOn)).toBe("workspace");
+	});
+	it("lets the person's saved trust widen the preset", async () => {
+		expect(await sdkPreset(passedOn, true)).toBe("full-access");
 	});
 });

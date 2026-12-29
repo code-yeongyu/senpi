@@ -1,5 +1,5 @@
 import { lstatSync } from "node:fs";
-import { sep } from "node:path";
+import { relative, sep } from "node:path";
 import { APP_NAME, CONFIG_DIR_NAME } from "../config.ts";
 import { reportExtensionFailureLine } from "./extensions/error-notice.ts";
 import { resolvePath } from "../utils/paths.ts";
@@ -19,15 +19,23 @@ import { savedProjectTrusted } from "./project-executable-settings.ts";
 export type AppMode = "interactive" | "print" | "json" | "rpc";
 
 /**
- * Full access means no prompt anywhere (sisyphuslabs/omo-desktop-app#2465): a session whose
- * permission preset is explicitly `full-access` trusts its project for that session. Explicit
- * means the session's `permission-preset` flag (CLI, or `open_session.permissionPreset` through
- * the launch profile), else the user's global setting. Project settings never count: they are what
- * trust gates. The implicit default never counts either, so a plain launch keeps asking.
+ * Whether the session was explicitly given full access: its `permission-preset` flag (CLI, or
+ * `open_session.permissionPreset` through the launch profile), else the user's global setting. Such a session is never
+ * asked "Trust project folder?" (sisyphuslabs/omo-desktop-app#2465), and full access covers what tools may do, never the
+ * project: without the person's decision the project opens untrusted. The implicit default does not count, so a plain
+ * launch keeps asking.
  */
-export function presetTrustsProject(presetFlag: boolean | string | undefined, globalPreset: unknown): boolean {
+export function isFullAccessChosen(presetFlag: boolean | string | undefined, globalPreset: unknown): boolean {
 	if (typeof presetFlag === "string") return presetFlag === "full-access";
 	return globalPreset === "full-access";
+}
+
+/** What an untrusted project holds back, by name, and how to load it. */
+export function untrustedProjectNotice(cwd: string, agentDir: string): string {
+	const root = resolvePath(cwd);
+	const names = listTrustGatedProjectContent(cwd, agentDir).map((path) => relative(root, path));
+	const listed = names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+	return `This project is not trusted, so ${listed} did not load, except skills that are only text. Type /trust and restart, or start with --approve.`;
 }
 
 /**
@@ -66,6 +74,8 @@ export interface ResolveProjectTrustedOptions {
 	extensionsResult?: LoadExtensionsResult;
 	projectTrustContext: ProjectTrustContext;
 	onExtensionError?: (message: string) => void;
+	/** Called only when the terminal dialog returns the person's "Trust, this session only" choice. */
+	onPersonSessionTrust?: () => void;
 }
 
 function ownerNote(path: string): string {
@@ -90,7 +100,7 @@ function outsideContentLines(cwd: string, agentDir: string): string[] {
 function formatProjectTrustPrompt(cwd: string, agentDir: string): string {
 	const outside = outsideContentLines(cwd, agentDir);
 	const alsoLoads = outside.length === 0 ? "" : `\n\nTrusting it also loads:\n${outside.join("\n")}`;
-	return `Trust project folder?\n${cwd}\n\nThis allows ${APP_NAME} to load ${CONFIG_DIR_NAME} settings and resources, install missing project packages, and execute project extensions.${alsoLoads}`;
+	return `Trust project folder?\n${cwd}\n\nThis allows ${APP_NAME} to load ${CONFIG_DIR_NAME} settings and resources, install missing project packages, and execute project extensions. This runs the project's extensions and executable settings.${alsoLoads}`;
 }
 
 async function selectProjectTrustOption(
@@ -158,6 +168,8 @@ export async function resolveProjectTrusted(options: ResolveProjectTrustedOption
 
 	const selected = await selectProjectTrustOption(options.cwd, options.agentDir, options.projectTrustContext);
 	if (selected !== undefined) {
+		const terminalPerson = options.projectTrustContext.hasUI && options.projectTrustContext.mode === "tui";
+		if (terminalPerson && selected.trusted && selected.updates.length === 0) options.onPersonSessionTrust?.();
 		await saveProjectTrustPromptResult(options.trustStore, selected);
 		return selected.trusted;
 	}
