@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { COMMIT, candidatePin, editJson, OTHER_COMMIT, publish, tempDir, writeArtifacts, writeCheckout } from "./shell-package.test-support.mjs";
-import { describeFile, SHELL_EXECUTABLES, SHELL_TARGETS } from "./shell-pin.mjs";
+import { describeFile, SHELL_TARGETS, shellExecutables } from "./shell-pin.mjs";
 
 const SCRIPTS = ["shell-pack.mjs", "shell-artifact-verify.mjs", "shell-pin.mjs", "npm-pack-json.mjs"];
 
 /** Run the pack command in a checkout that pins `pin`, on artifacts changed by `change(artifactsDir)`. */
 function pack(t, { change = () => {}, pin = candidatePin } = {}) {
 	const dir = tempDir(t);
-	const artifacts = writeArtifacts(join(dir, "artifacts"));
+	const artifacts = writeArtifacts(join(dir, "artifacts"), {}, pin.candidate ? pin : undefined);
 	change(artifacts);
 	const checkout = writeCheckout(join(dir, "checkout"), SCRIPTS, pin);
 	const out = join(dir, "out");
@@ -35,10 +35,27 @@ test("packs the artifacts' own bytes as two os/cpu-gated packages at the candida
 		assert.equal(name, manifest.name);
 		assert.ok(!manifest.scripts && !manifest.dependencies, "an install of the shell runs and pulls in nothing");
 		assert.deepEqual(readdirSync(join(unpacked, "package")).sort(), ["LICENSE", "THIRD-PARTY-NOTICES.txt", "bash.exe", "manifest.json", "package.json", "sh.exe", "tools"]);
-		for (const file of SHELL_EXECUTABLES) {
+		for (const file of shellExecutables(arch)) {
 			assert.deepEqual(describeFile(join(unpacked, "package", file)), files[file]);
 			assert.deepEqual(files[file], describeFile(join(artifacts, arch, file)));
 		}
+	}
+});
+
+test("packs every target the candidate names, and one program for a system that is not Windows", (t) => {
+	const pin = { ...candidatePin, candidate: { ...candidatePin.candidate, targets: SHELL_TARGETS } };
+	const { status, stdout, stderr } = pack(t, { pin, change: (dir) => SHELL_TARGETS.map((target) => chmodSync(join(dir, target, shellExecutables(target)[0]), 0o644)) });
+	assert.equal(status, 0, stderr);
+	const rows = stdout.trim().split("\n").map((line) => JSON.parse(line));
+	assert.deepEqual(rows.map(({ arch }) => arch), SHELL_TARGETS);
+	for (const { arch, tarball, files } of rows) {
+		assert.deepEqual(Object.keys(files), shellExecutables(arch));
+		const unpacked = tempDir(t);
+		execFileSync("tar", ["-xzf", tarball, "-C", unpacked]);
+		assert.equal(statSync(join(unpacked, "package", shellExecutables(arch)[0])).mode & 0o111, 0o111, "the program can be run");
+		const { os, cpu, libc } = JSON.parse(readFileSync(join(unpacked, "package/package.json"), "utf8"));
+		// The Linux build needs glibc; npm leaves it out on Alpine.
+		assert.deepEqual([`${os}-${cpu}`, libc], [arch, arch.startsWith("linux-") ? ["glibc"] : undefined]);
 	}
 });
 
@@ -48,7 +65,7 @@ test("refuses anything but both tested artifacts of the pinned build, before it 
 		["another commit", (dir) => editJson(manifest(dir, "win32-arm64"), (m) => (m.upstream.commit = OTHER_COMMIT)), new RegExp(`win32-arm64: built from commit ${OTHER_COMMIT}, expected ${COMMIT}`)],
 		["another size", (dir) => writeFileSync(join(dir, "win32-x64/bash.exe"), "longer than the manifest says"), /win32-x64: bash\.exe size is 29, expected 18/],
 		["another digest of the same size", (dir) => writeFileSync(join(dir, "win32-x64/sh.exe"), "x".repeat("win32-x64 sh.exe".length)), /win32-x64: sh\.exe sha256 is [0-9a-f]{64}, expected [0-9a-f]{64}/],
-		["one arch", (dir) => rmSync(join(dir, "win32-arm64"), { recursive: true }), /win32-arm64: no artifact at .*both arches form one release/],
+		["one arch", (dir) => rmSync(join(dir, "win32-arm64"), { recursive: true }), /win32-arm64: no artifact at .*all targets form one release/],
 		["swapped arches", (dir) => editJson(manifest(dir, "win32-x64"), (m) => (m.target = "win32-arm64")), /win32-x64: the artifact was built for win32-arm64/],
 		["another overlay", (dir) => editJson(manifest(dir, "win32-x64"), (m) => (m.overlaySha256 = "f".repeat(64))), /win32-x64: built with overlay f{64}, the pin has e{64}/],
 		["no notices", (dir) => rmSync(join(dir, "win32-arm64/THIRD-PARTY-NOTICES.txt")), /win32-arm64: missing THIRD-PARTY-NOTICES\.txt/],
@@ -96,7 +113,7 @@ test("--restamp changes the version and nothing else", (t) => {
 	const manifests = [before, after].map((dir) => JSON.parse(readFileSync(join(dir, "package.json"), "utf8")));
 	assert.deepEqual(manifests[1], { ...manifests[0], version: "1.2.4" });
 	assert.deepEqual(readdirSync(after, { recursive: true }).sort(), readdirSync(before, { recursive: true }).sort());
-	for (const file of SHELL_EXECUTABLES) assert.deepEqual(describeFile(join(after, file)), published.artifacts["win32-x64"].files[file]);
+	for (const file of shellExecutables("win32-x64")) assert.deepEqual(describeFile(join(after, file)), published.artifacts["win32-x64"].files[file]);
 });
 
 test("--restamp refuses a publish credential, any other flag, the same version and a version that is not x.y.z", (t) => {

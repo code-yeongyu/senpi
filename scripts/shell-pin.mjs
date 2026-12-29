@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
-// The pin of the bundled Windows shell (native/shell/pin.json): `candidate` is what shell-prebuild.yml builds,
-// `published` is what senpi ships. Imports node built-ins only, because the Windows build runs it before any install.
+// The pin of the bundled shell (native/shell/pin.json): `candidate` is what shell-prebuild.yml builds, for the targets it
+// names (the two Windows ones when it names none), and `published` is what senpi ships. Imports node built-ins only, because the Windows build runs it before any install.
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -16,8 +16,15 @@ const COMMIT = /^[0-9a-f]{40}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 const VERSION = /^\d+\.\d+\.\d+$/;
 
-export const SHELL_TARGETS = ["win32-x64", "win32-arm64"];
-export const SHELL_EXECUTABLES = ["bash.exe", "sh.exe", "tools/timeout.exe"];
+const WINDOWS_TARGETS = ["win32-x64", "win32-arm64"];
+export const SHELL_TARGETS = [...WINDOWS_TARGETS, "darwin-x64", "darwin-arm64", "linux-x64", "linux-arm64"];
+/** What a target's package holds to run. Every system but Windows has its own `sh` and `timeout`. */
+export const shellExecutables = (target) => (target.startsWith("win32-") ? ["bash.exe", "sh.exe", "tools/timeout.exe"] : ["bash"]);
+/** The targets of `candidate` or `published`, in the order of SHELL_TARGETS. They are one release. */
+export function targetsOf(record) {
+	const named = record.artifacts ? Object.keys(record.artifacts) : (record.targets ?? WINDOWS_TARGETS);
+	return SHELL_TARGETS.filter((target) => named.includes(target));
+}
 
 export const shellPackageName = (target) => `@code-yeongyu/senpi-shell-${target}`;
 export const readShellPin = () => JSON.parse(readFileSync(join(root, "native/shell/pin.json"), "utf8"));
@@ -52,12 +59,18 @@ function compareVersions(left, right) {
 	return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 }
 
+/** Both Windows targets always, and any other one only by its known name. */
+function checkTargets(names, where) {
+	const known = SHELL_TARGETS.filter((target) => names.includes(target));
+	if (known.length !== names.length || !WINDOWS_TARGETS.every((target) => names.includes(target))) throw new Error(`${where} invalid`);
+}
+
 function checkArtifacts(artifacts) {
-	if (!sameNames(artifacts, SHELL_TARGETS)) throw new Error("published.artifacts arches invalid");
-	for (const target of SHELL_TARGETS) {
+	checkTargets(Object.keys(artifacts ?? {}), "published.artifacts arches");
+	for (const target of Object.keys(artifacts)) {
 		const files = artifacts[target]?.files;
-		if (!sameNames(files, SHELL_EXECUTABLES)) throw new Error(`published.artifacts.${target}.files invalid`);
-		for (const file of SHELL_EXECUTABLES) {
+		if (!sameNames(files, shellExecutables(target))) throw new Error(`published.artifacts.${target}.files invalid`);
+		for (const file of shellExecutables(target)) {
 			const meta = files[file];
 			if (!SHA256.test(meta?.sha256 ?? "") || !Number.isInteger(meta.size) || meta.size < 0) {
 				throw new Error(`published.artifacts.${target}.files.${file} metadata invalid`);
@@ -77,6 +90,7 @@ function checkPin(pin) {
 	if (pin.overlay.sha256 !== overlayDigest(pin)) throw new Error("overlay.sha256 mismatch");
 	if (!pin.candidate && !pin.published) throw new Error("candidate or published required");
 	if (pin.published) checkArtifacts(pin.published.artifacts);
+	if (pin.candidate?.targets) checkTargets(pin.candidate.targets, "candidate.targets");
 	if (pin.candidate && pin.published && compareVersions(pin.candidate.version, pin.published.version) <= 0) {
 		throw new Error("candidate.version must exceed published.version");
 	}
@@ -86,9 +100,9 @@ function checkPin(pin) {
 	assertShellDependencies(JSON.parse(readFileSync(SENPI_MANIFEST, "utf8")), pin.published, "packages/coding-agent/package.json");
 }
 
-/** The optional dependencies senpi declares for `published`: both packages at its version, or none before the first one. */
+/** The optional dependencies senpi declares for `published`: each of its packages at its version, or none before the first one. */
 export const shellDependencies = (published) =>
-	Object.fromEntries(published ? SHELL_TARGETS.map((target) => [shellPackageName(target), published.version]) : []);
+	Object.fromEntries(published ? targetsOf(published).map((target) => [shellPackageName(target), published.version]) : []);
 
 /** Refuse a senpi manifest (named `where`) that installs any other shell than `published`, or requires one on every system. */
 export function assertShellDependencies(manifest, published, where) {
@@ -116,14 +130,15 @@ function assertCheckout(pin, dir) {
 
 function writeManifest(pin, dir, target) {
 	if (!SHELL_TARGETS.includes(target)) throw new Error("invalid target");
-	const missing = SHELL_EXECUTABLES.find((file) => !existsSync(join(dir, file)));
+	const executables = shellExecutables(target);
+	const missing = executables.find((file) => !existsSync(join(dir, file)));
 	if (missing) throw new Error(`missing ${missing}`);
 	const manifest = {
 		name: "senpi-bash",
 		target,
 		upstream: { repo: pin.upstream.repo, commit: shellBuildTarget(pin) },
 		overlaySha256: pin.overlay.sha256,
-		files: Object.fromEntries(SHELL_EXECUTABLES.map((file) => [file, describeFile(join(dir, file))])),
+		files: Object.fromEntries(executables.map((file) => [file, describeFile(join(dir, file))])),
 	};
 	writeFileSync(join(dir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 }
@@ -139,6 +154,8 @@ function main(argv) {
 			return printField(pin, operand);
 		case "--build-target":
 			return console.log(shellBuildTarget(pin));
+		case "--candidate-targets":
+			return console.log(targetsOf(pin.candidate).join(" "));
 		case "--assert-checkout":
 			return assertCheckout(pin, operand);
 		case "--write-manifest":

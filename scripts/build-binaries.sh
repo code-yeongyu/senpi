@@ -208,10 +208,8 @@ for platform in "${PLATFORMS[@]}"; do
     fi
 
     # The bundled shell lands where its locator looks beside the executable, at the bytes native/shell/pin.json records;
-    # while the pin publishes no shell, nothing is staged (senpi#9101).
-    if [[ "$platform" == windows-* ]]; then
-        node "$REPO_ROOT/scripts/stage-bundled-shell.mjs" --dest "$OUTPUT_DIR/$platform" --targets "${platform/windows-/win32-}" --from-registry
-    fi
+    # while the pin publishes no shell for a platform, nothing is staged (senpi#9101).
+    node "$REPO_ROOT/scripts/stage-bundled-shell.mjs" --dest "$OUTPUT_DIR/$platform" --targets "${platform/windows-/win32-}" --from-registry
 
     # Copy the selected architecture's native platform helpers next to the executable.
     native_platform="${platform/windows-/win32-}"
@@ -294,12 +292,7 @@ for platform in "${PLATFORMS[@]}"; do
             node "$REPO_ROOT/scripts/copy-native-pty-prebuilds.mjs" --verify --addon "$addon" --artifacts "$NATIVE_PREBUILDS" --dest "$OUTPUT_DIR/$platform" --targets "${platform/windows-/win32-}"
         done
     fi
-    if [[ "$platform" == windows-* ]]; then
-        node "$REPO_ROOT/scripts/stage-bundled-shell.mjs" --verify --dest "$OUTPUT_DIR/$platform" --targets "${platform/windows-/win32-}"
-    elif [[ -e "$platform/native/shell" ]]; then
-        echo "ERROR: pi-$platform.tar.gz carries the Windows shell" >&2
-        exit 1
-    fi
+    node "$REPO_ROOT/scripts/stage-bundled-shell.mjs" --verify --dest "$OUTPUT_DIR/$platform" --targets "${platform/windows-/win32-}"
 done
 
 # Host-platform runtime smoke test
@@ -339,14 +332,21 @@ if [[ -n "$host_target" ]]; then
             "$host_binary" \
             "$REPO_ROOT/packages/coding-agent/src/utils/image-resize-worker.ts"
         echo "binary smoke OK"
-        # Absent only while native/shell/pin.json publishes no shell: the --verify above fails on a missing one.
+        # Absent only while native/shell/pin.json publishes no shell for the host: the --verify above fails on a missing one.
         host_shell="$OUTPUT_DIR/$host_target/native/shell/${host_target/windows-/win32-}"
         if [[ -d "$host_shell" ]]; then
-            shell_output=$("$host_shell/bash.exe" -c "echo ok" | tr -d '\r')
+            # Only Windows has an sh of its own in there.
+            shell_program=bash
+            status_program=bash
+            if [[ "$host_target" == windows-* ]]; then
+                shell_program=bash.exe
+                status_program=sh.exe
+            fi
+            shell_output=$("$host_shell/$shell_program" -c "echo ok" | tr -d '\r')
             sh_status=0
-            "$host_shell/sh.exe" -c "exit 23" || sh_status=$?
+            "$host_shell/$status_program" -c "exit 23" || sh_status=$?
             if [[ "$shell_output" != ok || "$sh_status" != 23 ]]; then
-                echo "ERROR: bundled shell smoke: bash.exe printed '$shell_output' (expected ok), sh.exe exited $sh_status (expected 23)" >&2
+                echo "ERROR: bundled shell smoke: $shell_program printed '$shell_output' (expected ok), $status_program exited $sh_status (expected 23)" >&2
                 exit 1
             fi
             echo "bundled shell smoke OK"

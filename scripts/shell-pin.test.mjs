@@ -97,6 +97,8 @@ test("--check refuses each broken pin and names the field", (t) => {
 		["no upstream repository", (pin) => delete pin.upstream.repo, /upstream\.repo missing/],
 		["a tag instead of a commit", (pin) => (pin.candidate.commit = "v19.8.6"), /candidate\.commit invalid/],
 		["a version that is not x.y.z", (pin) => (pin.candidate.version = "1.0"), /candidate\.version invalid/],
+		["an unknown target", (pin) => (pin.candidate.targets = ["win32-x64", "win32-arm64", "sunos-x64"]), /candidate\.targets invalid/],
+		["a target list without both Windows ones", (pin) => (pin.candidate.targets = ["win32-x64", "linux-x64"]), /candidate\.targets invalid/],
 		["neither record", (pin) => (pin.candidate = null), /candidate or published required/],
 		["a candidate that does not exceed the published version", (pin) => (pin.published = publishedRecord(pin.candidate.version)), /candidate\.version must exceed published\.version/],
 		["one published arch", (pin) => {
@@ -198,7 +200,7 @@ test("--write-manifest records the commit, the overlay and every executable", (t
 		overlaySha256: pin.overlay.sha256,
 		files: Object.fromEntries(EXECUTABLES.map((file) => [file, { sha256: sha256(`bytes of ${file}`), size: `bytes of ${file}`.length }])),
 	});
-	const target = runPin(root, "--write-manifest", "--dir", dir, "--target", "linux-x64");
+	const target = runPin(root, "--write-manifest", "--dir", dir, "--target", "sunos-x64");
 	assert.equal(target.status, 1);
 	assert.match(target.stderr, /invalid target/);
 	rmSync(join(dir, "sh.exe"));

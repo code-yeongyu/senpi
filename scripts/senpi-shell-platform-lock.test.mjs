@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import test from "node:test";
 import { checkShellLock, lockShellPackages } from "./generate-senpi-shell-platform-lock.mjs";
-import { SHELL_TARGETS, shellDependencies, shellPackageName } from "./shell-pin.mjs";
+import { shellDependencies, shellPackageName, targetsOf } from "./shell-pin.mjs";
 
 const published = { version: "1.2.3" };
 const entry = (target) => `node_modules/${shellPackageName(target)}`;
@@ -23,7 +23,7 @@ test("the committed lock names exactly the shell packages the pin publishes", ()
 test("locks both packages for every platform at the published version, and touches a correct lock no more", async () => {
 	const lock = lockFor(published);
 	assert.throws(() => checkShellLock(lock, published), /senpi-shell-win32-x64 is missing; .*senpi-shell-win32-arm64 is missing/);
-	assert.deepEqual(await lockShellPackages(lock, published, { fetchPackage }), SHELL_TARGETS);
+	assert.deepEqual(await lockShellPackages(lock, published, { fetchPackage }), targetsOf(published));
 	checkShellLock(lock, published);
 	assert.deepEqual(lock.packages[entry("win32-arm64")], {
 		version: "1.2.3",

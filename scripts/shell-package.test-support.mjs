@@ -5,7 +5,7 @@ import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeF
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { packShells } from "./shell-pack.mjs";
-import { describeFile, SHELL_EXECUTABLES, SHELL_TARGETS } from "./shell-pin.mjs";
+import { describeFile, shellExecutables, targetsOf } from "./shell-pin.mjs";
 
 const root = join(import.meta.dirname, "..");
 export const COMMIT = "a".repeat(40);
@@ -23,15 +23,15 @@ export function tempDir(t, prefix = "shell-package-") {
 	return dir;
 }
 
-/** Write both arches' artifacts below `dir`. An executable holds `programs[file]`, or bytes that differ per arch. */
-export function writeArtifacts(dir, programs = {}) {
-	for (const target of SHELL_TARGETS) {
+/** Write the artifacts of `pin`'s candidate below `dir`. An executable holds `programs[file]`, or bytes that differ per arch. */
+export function writeArtifacts(dir, programs = {}, pin = candidatePin) {
+	for (const target of targetsOf(pin.candidate)) {
 		const artifact = join(dir, target);
 		mkdirSync(join(artifact, "tools"), { recursive: true });
-		for (const file of [...SHELL_EXECUTABLES, "LICENSE", "THIRD-PARTY-NOTICES.txt"]) {
+		for (const file of [...shellExecutables(target), "LICENSE", "THIRD-PARTY-NOTICES.txt"]) {
 			writeFileSync(join(artifact, file), programs[file] ?? `${target} ${file}`, { mode: 0o755 });
 		}
-		const files = Object.fromEntries(SHELL_EXECUTABLES.map((file) => [file, describeFile(join(artifact, file))]));
+		const files = Object.fromEntries(shellExecutables(target).map((file) => [file, describeFile(join(artifact, file))]));
 		writeFileSync(
 			join(artifact, "manifest.json"),
 			JSON.stringify({ target, upstream: { commit: COMMIT }, overlaySha256: candidatePin.overlay.sha256, files }),
@@ -62,8 +62,8 @@ export function writeFakeCommand(dir, name, source) {
 }
 
 /** Pack `artifacts` (fixture ones by default); returns the pin's `published` record for them and the tarball npm serves per package name. */
-export function publish(t, artifacts = writeArtifacts(join(tempDir(t), "artifacts"))) {
-	const rows = packShells({ artifacts, out: join(tempDir(t), "npm"), pin: candidatePin });
+export function publish(t, artifacts = writeArtifacts(join(tempDir(t), "artifacts")), pin = candidatePin) {
+	const rows = packShells({ artifacts, out: join(tempDir(t), "npm"), pin });
 	return {
 		published: { ...candidatePin.candidate, artifacts: Object.fromEntries(rows.map(({ arch, files }) => [arch, { files }])) },
 		tarballs: Object.fromEntries(rows.map(({ name, tarball }) => [name, tarball])),

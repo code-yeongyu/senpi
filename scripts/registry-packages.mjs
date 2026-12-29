@@ -18,6 +18,10 @@ export const registryPackageNames = new Map([
 export const independentlyPublishedPackages = new Set([
 	"@code-yeongyu/senpi-shell-win32-x64",
 	"@code-yeongyu/senpi-shell-win32-arm64",
+	"@code-yeongyu/senpi-shell-darwin-x64",
+	"@code-yeongyu/senpi-shell-darwin-arm64",
+	"@code-yeongyu/senpi-shell-linux-x64",
+	"@code-yeongyu/senpi-shell-linux-arm64",
 ]);
 
 export const registrySourcePackageNames = new Set(registryPackageNames.keys());

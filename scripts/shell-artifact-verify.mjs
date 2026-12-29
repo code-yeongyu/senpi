@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { parseNpmPackJson } from "./npm-pack-json.mjs";
-import { describeFile, isMainScript, readShellPin, SHELL_EXECUTABLES, SHELL_TARGETS, shellPackageName } from "./shell-pin.mjs";
+import { describeFile, isMainScript, readShellPin, shellExecutables, shellPackageName, targetsOf } from "./shell-pin.mjs";
 
 export function readShellManifest(dir, target) {
 	const path = join(dir, "manifest.json");
@@ -22,7 +22,7 @@ export function readShellManifest(dir, target) {
 export function assertShellDirectory({ dir, target, commit, files }) {
 	const built = readShellManifest(dir, target).upstream?.commit;
 	if (built !== commit) throw new Error(`${target}: built from commit ${built}, expected ${commit}`);
-	for (const file of SHELL_EXECUTABLES) {
+	for (const file of shellExecutables(target)) {
 		const path = join(dir, file);
 		if (!existsSync(path)) throw new Error(`${target}: missing ${file}`);
 		const actual = describeFile(path);
@@ -42,12 +42,12 @@ function downloadPackage({ name, version, dir }) {
 }
 
 /**
- * Download both packages of `published` into `dir` and check them against it. Returns each target's extracted package
+ * Download every package of `published` into `dir` and check them against it. Returns each target's extracted package
  * directory. `fetchPackage({name, version, dir})` puts one package's tarball into `dir` and returns `{tarball, hasProvenance}`.
  */
 export function verifyPublishedShells({ published, dir, fetchPackage = downloadPackage }) {
 	return Object.fromEntries(
-		SHELL_TARGETS.map((target) => {
+		targetsOf(published).map((target) => {
 			const unpacked = join(dir, target);
 			mkdirSync(unpacked, { recursive: true });
 			const { tarball, hasProvenance } = fetchPackage({ name: shellPackageName(target), version: published.version, dir });
@@ -70,7 +70,7 @@ function main() {
 	const dir = mkdtempSync(join(tmpdir(), "shell-artifact-verify-"));
 	try {
 		verifyPublishedShells({ published, dir });
-		console.log(`npm serves the pinned bytes of ${published.version} (${published.commit}) for ${SHELL_TARGETS.join(" and ")}`);
+		console.log(`npm serves the pinned bytes of ${published.version} (${published.commit}) for ${targetsOf(published).join(", ")}`);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

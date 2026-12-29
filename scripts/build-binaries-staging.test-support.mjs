@@ -37,9 +37,10 @@ export function writeReleaseInputs(root, platform) {
 	file("node_modules/payload/index.js", "module.exports = 'loaded payload';");
 	const esbuild = dirname(createRequire(import.meta.url).resolve("esbuild/package.json"));
 	symlinkSync(esbuild, join(root, "node_modules/esbuild"), "junction");
-	for (const script of ["copy-codemode-sidecar.mjs", "prepare-codemode-judge.mjs", "copy-native-pty-prebuilds.mjs", "native-prebuild-key.mjs", "native-prebuild-targets.json"]) {
+	for (const script of ["copy-codemode-sidecar.mjs", "prepare-codemode-judge.mjs", "copy-native-pty-prebuilds.mjs", "native-prebuild-key.mjs", "native-prebuild-targets.json", "stage-bundled-shell.mjs", "shell-artifact-verify.mjs", "shell-pack.mjs", "shell-pin.mjs", "npm-pack-json.mjs"]) {
 		file(`scripts/${script}`, readFileSync(resolve("scripts", script)));
 	}
+	file("native/shell/pin.json", JSON.stringify({ published: null }));
 	// The copier's real inputs from the checkout: the loader's table and the table it spreads in (senpi#7657).
 	for (const input of ["loader.ts", "senpi-subpath-modules.ts"]) {
 		const path = `packages/coding-agent/src/core/extensions/${input}`;

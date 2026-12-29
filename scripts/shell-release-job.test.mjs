@@ -15,11 +15,12 @@ const step = (name) => release.steps.find((candidate) => candidate.name === name
 const LIVE = ["Record the version about to be published", ...SHELL_TARGETS.map((target) => `Publish ${target}`)];
 
 test("admits, downloads, packs and records before it publishes each arch, and a dry run stops after the pack", () => {
-	const order = ["Admit the shell publication", "Download the tested artifacts", "Pack both arches", ...LIVE];
+	const order = ["Admit the shell publication", "Download the tested artifacts", "Pack every target", ...LIVE];
 	assert.deepEqual(release.steps.slice(-order.length).map(({ name }) => name), order);
-	const runs = (name, dry_run) => step(name).if === undefined || isTruthy(evaluateExpression(step(name).if, { inputs: { dry_run } }));
+	const runs = (name, dry_run, targets = SHELL_TARGETS.join()) => step(name).if === undefined || isTruthy(evaluateExpression(step(name).if, { inputs: { dry_run }, steps: { pack: { outputs: { targets } } } }));
 	assert.deepEqual(order.filter((name) => runs(name, true)), order.slice(0, 3));
 	assert.deepEqual(order.filter((name) => runs(name, false)), order);
+	assert.deepEqual(LIVE.slice(1).filter((name) => runs(name, false, "win32-x64,win32-arm64")), ["Publish win32-x64", "Publish win32-arm64"]);
 	assert.equal(release.name, "Bundled shell release");
 	assert.equal(step(LIVE[0]).with.name, "senpi-shell-packed-${{ steps.pack.outputs.version }}");
 });

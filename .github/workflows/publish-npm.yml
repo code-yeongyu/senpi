@@ -491,20 +491,21 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          for target in win32-x64 win32-arm64; do
+          for target in $(node scripts/shell-pin.mjs --candidate-targets); do
             gh run download "$SHELL_RUN_ID" --name "senpi-shell-$target" --dir "$RUNNER_TEMP/shell-artifacts/$target"
           done
 
-      - name: Pack both arches
+      - name: Pack every target
         id: pack
         run: |
           set -euo pipefail
           node scripts/shell-pack.mjs --artifacts "$RUNNER_TEMP/shell-artifacts" --out "$RUNNER_TEMP/shell-packages" > "$RUNNER_TEMP/shell-packages.jsonl"
           cat "$RUNNER_TEMP/shell-packages.jsonl"
           echo "version=$(jq -rs '.[0].version' "$RUNNER_TEMP/shell-packages.jsonl")" >> "$GITHUB_OUTPUT"
+          echo "targets=$(jq -rs 'map(.arch) | join(",")' "$RUNNER_TEMP/shell-packages.jsonl")" >> "$GITHUB_OUTPUT"
 
       # Uploaded before anything is published: the guard finds every earlier attempt of a version by this artifact and
-      # reads from the two publish steps below what npm accepted, because npm answers 404 while it scans a version.
+      # reads from the publish steps below what npm accepted, because npm answers 404 while it scans a version.
       - name: Record the version about to be published
         if: inputs.dry_run != true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -516,12 +517,28 @@ jobs:
           retention-days: 90
 
       - name: Publish win32-x64
-        if: inputs.dry_run != true
+        if: inputs.dry_run != true && contains(steps.pack.outputs.targets, 'win32-x64')
         run: npm publish "$(jq -r 'select(.arch == "win32-x64").tarball' "$RUNNER_TEMP/shell-packages.jsonl")" --provenance --access public --tag latest --ignore-scripts
 
       - name: Publish win32-arm64
-        if: inputs.dry_run != true
+        if: inputs.dry_run != true && contains(steps.pack.outputs.targets, 'win32-arm64')
         run: npm publish "$(jq -r 'select(.arch == "win32-arm64").tarball' "$RUNNER_TEMP/shell-packages.jsonl")" --provenance --access public --tag latest --ignore-scripts
+
+      - name: Publish darwin-x64
+        if: inputs.dry_run != true && contains(steps.pack.outputs.targets, 'darwin-x64')
+        run: npm publish "$(jq -r 'select(.arch == "darwin-x64").tarball' "$RUNNER_TEMP/shell-packages.jsonl")" --provenance --access public --tag latest --ignore-scripts
+
+      - name: Publish darwin-arm64
+        if: inputs.dry_run != true && contains(steps.pack.outputs.targets, 'darwin-arm64')
+        run: npm publish "$(jq -r 'select(.arch == "darwin-arm64").tarball' "$RUNNER_TEMP/shell-packages.jsonl")" --provenance --access public --tag latest --ignore-scripts
+
+      - name: Publish linux-x64
+        if: inputs.dry_run != true && contains(steps.pack.outputs.targets, 'linux-x64')
+        run: npm publish "$(jq -r 'select(.arch == "linux-x64").tarball' "$RUNNER_TEMP/shell-packages.jsonl")" --provenance --access public --tag latest --ignore-scripts
+
+      - name: Publish linux-arm64
+        if: inputs.dry_run != true && contains(steps.pack.outputs.targets, 'linux-arm64')
+        run: npm publish "$(jq -r 'select(.arch == "linux-arm64").tarball' "$RUNNER_TEMP/shell-packages.jsonl")" --provenance --access public --tag latest --ignore-scripts
 
   # Waits for npm's publish-time scan. It holds no OIDC grant, so re-running this job alone ("Re-run failed jobs") resumes
   # a pending version without publishing again.
@@ -552,7 +569,7 @@ jobs:
           name: senpi-shell-packed-${{ needs.shell-release.outputs.version }}
           path: ${{ runner.temp }}/packed
 
-      - name: Wait until npm serves both arches with provenance
+      - name: Wait until npm serves every target with provenance
         run: node scripts/shell-availability.mjs --packed "$RUNNER_TEMP/packed/shell-packages.jsonl" --git-commit "$GITHUB_SHA"
 
   # Verify npm propagation separately from the publisher so a retry never republishes (npm returns E403).
