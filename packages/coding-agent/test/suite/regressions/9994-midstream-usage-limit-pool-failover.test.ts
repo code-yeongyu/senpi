@@ -70,6 +70,12 @@ function makeTextDelta(delta: string): AssistantMessageEvent {
 	};
 }
 
+function firstAvailable(slots: readonly RunSlot[]): RunSlot {
+	const slot = slots[0];
+	if (!slot) throw new Error("no candidate slot");
+	return slot;
+}
+
 describe("runCredentialFailover mid-stream pool retry signal (senpi#9994)", () => {
 	it("marks terminalEvent after persistBlock commits when another usable slot remains and releases leases", async () => {
 		let blocked = false;
@@ -82,7 +88,7 @@ describe("runCredentialFailover mid-stream pool retry signal (senpi#9994)", () =
 					blocked
 						? [{ name: "alpha", blockReason: "rate_limit", blockedUntil: NOW + 60_000 }, { name: "beta" }]
 						: [{ name: "alpha" }, { name: "beta" }],
-				select: (slots) => slots[0]!,
+				select: firstAvailable,
 				runAttempt: () => streamEvents(makeTextDelta("partial answer "), terminal),
 				isCommittedOutput: (event) => event.type !== "start",
 				errorFromEvent: (event) => (event.type === "error" ? new Error(event.error.errorMessage) : undefined),
@@ -113,7 +119,7 @@ describe("runCredentialFailover mid-stream pool retry signal (senpi#9994)", () =
 		const seen = await collect(
 			runCredentialFailover<AssistantMessageEvent, RunSlot>({
 				listSlots: () => [{ name: "alpha" }, { name: "beta" }],
-				select: (slots) => slots[0]!,
+				select: firstAvailable,
 				runAttempt: () => streamEvents(makeTextDelta("partial "), makeErrorEvent()),
 				isCommittedOutput: (event) => event.type !== "start",
 				errorFromEvent: (event) => (event.type === "error" ? new Error(event.error.errorMessage) : undefined),
