@@ -291,6 +291,11 @@ export class SocketSessionClient implements SessionClient {
 		};
 	}
 
+	/**
+	 * Resolves on acknowledgement, not when the session becomes idle. A disconnect or
+	 * missed deadline rejects with SessionClientError("outcome_unknown"); a late reply
+	 * cannot settle the call again. Use the same effect id to check what happened.
+	 */
 	async abort(options: { id: string; intent: "stop" | "interrupt" }): Promise<void> {
 		await this.call("abort", { intent: options.intent === "interrupt" ? "abort" : "stop", effectId: options.id });
 	}

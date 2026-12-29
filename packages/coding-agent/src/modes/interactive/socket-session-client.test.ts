@@ -138,7 +138,12 @@ describe("SocketSessionClient", () => {
 		await reply("get_commands", { success: false, error: "unsupported" });
 		expect((await ready).commands).toEqual([]);
 		await client.abort({ intent: "interrupt", id: "halt" });
-		expect(host.commands.at(-1)).toMatchObject({ type: "abort", sessionId: "live", intent: "abort", effectId: "halt" });
+		expect(host.commands.at(-1)).toMatchObject({
+			type: "abort",
+			sessionId: "live",
+			intent: "abort",
+			effectId: "halt",
+		});
 		expect(seen).toEqual(["agent_start"]);
 	});
 
