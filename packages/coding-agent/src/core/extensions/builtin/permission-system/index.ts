@@ -538,8 +538,11 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 					const pending = activeService.list().filter((other) => other.sessionID === request.sessionID);
 					// Another call's "Deny" or "Allow always" answered this one while it waited for its turn.
 					if (!pending.some((other) => other.id === request.id)) return;
+					// A stopped call takes only its own request with it: its dismissed prompt is no "Deny" of the user's.
+					if (signal?.aborted) return activeService.withdraw(request.id);
 					// A "Deny" refuses every other pending request of the session too (PendingRequests.reply).
 					const shown = await showPermissionPrompt(ctx, request, signal, pending.length - 1);
+					if (signal?.aborted && shown.reply === "reject") return activeService.withdraw(request.id);
 					const reply = shown.reply === "reject" && shown.message === undefined && noAnswerer() ? noUI() : shown;
 					activeService.reply(reply);
 					if (reply.reply === "always") {
