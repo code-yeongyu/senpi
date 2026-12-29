@@ -1,6 +1,12 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, writeFileSync } from "node:fs";
 import { createAssistantMessageEventStream, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI } from "../../../src/core/extensions/types.ts";
+
+/** The test waits for the name and reads at once, so the name appears only with its whole text. */
+function publish(name: string, text: string): void {
+	writeFileSync(`${name}.part`, text);
+	renameSync(`${name}.part`, name);
+}
 
 /**
  * Its first answer starts a cell that writes `started` and never ends. The second request proves the cell is in the
@@ -31,10 +37,10 @@ export default function (pi: ExtensionAPI) {
 			requests++;
 			if (requests === 2) {
 				const messages = JSON.stringify(context.messages);
-				writeFileSync("detached", messages);
+				publish("detached", messages);
 				if (!messages.includes("answer me")) return stream;
 			}
-			if (resumed) writeFileSync("request", JSON.stringify(context.messages));
+			if (resumed) publish("request", JSON.stringify(context.messages));
 			const cell = {
 				language: "js",
 				code: 'await Bun.write("started", "1"); await new Promise(() => {})',
