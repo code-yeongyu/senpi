@@ -1,3 +1,21 @@
+## 2026-12-29 - The bundle ships its runtime config file
+
+### What changed
+
+- `scripts/build-coding-agent-bundle.mjs`: writes `runtime-config.toml` and refuses any file in the bundle folder that the build didn't make.
+
+### Why
+
+- senpi starts in that folder on Bun and names that file.
+
+### Why an extension could not handle it
+
+- Build script only.
+
+### Expected merge conflict zones
+
+- LOW: the checks at the end of `main()`.
+
 ## 2026-12-22 - The credential change model has registered faults (senpi#6511)
 
 ### What changed

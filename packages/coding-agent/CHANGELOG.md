@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.29] - 2026-12-29
 
 ### Breaking Changes
 
@@ -8,7 +8,11 @@
 
 ### Changed
 
+- senpi names its runtime config file explicitly when it starts its own programs on Bun, and its helper processes work in the runtime's own folder. ([#9980](https://github.com/code-yeongyu/senpi/pull/9980))
+
 ### Fixed
+
+- `models.json` now requires a boolean for `compat.supportsGzipRequestBody`. The models guide explains how to compress large requests through a compatible Anthropic proxy ([#9892](https://github.com/code-yeongyu/senpi/pull/9892)).
 
 ### Removed
 

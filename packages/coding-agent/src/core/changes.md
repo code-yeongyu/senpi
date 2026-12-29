@@ -1,3 +1,41 @@
+## 2026-12-29 - Update checks run in the folder a package belongs to
+
+### What changed
+
+- `packages/coding-agent/src/core/package-manager.ts`: `npm view` runs in the home folder for a person's own packages and in the working folder for the packages listed there.
+
+### Why
+
+- npm takes its settings from the folder it runs in.
+
+### Why an extension could not handle it
+
+- The package manager installs the extensions.
+
+### Expected merge conflict zones
+
+- LOW: `getLatestNpmVersion()`.
+
+## 2026-12-28 - Validate the Anthropic request compression switch (senpi#9891)
+
+### What changed
+
+- `packages/coding-agent/src/core/model-config-schema.ts` checks the optional `supportsGzipRequestBody` boolean across the compatibility union for providers, models and overrides.
+- `packages/coding-agent/src/core/egress/classify.ts` classifies the boolean as public configuration at all three scopes.
+
+### Why
+
+- A quoted false value used to enable gzip. Each permissive union member could accept the field unchecked.
+
+### Why an extension could not handle it
+
+- Core parses the model configuration before provider extensions run.
+
+### Expected merge conflict zones
+
+- LOW: the compatibility fields in `packages/coding-agent/src/core/egress/classify.ts`.
+- LOW: the compatibility union in `packages/coding-agent/src/core/model-config-schema.ts`.
+
 ## 2026-12-28 - Queued input can be taken as text (senpi#9594)
 
 ### What changed
