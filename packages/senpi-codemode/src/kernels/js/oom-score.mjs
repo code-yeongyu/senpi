@@ -1,6 +1,6 @@
 // Linux `oom_score_adj` for what an eval cell starts, as packages/pty/src/oom-score.ts gives it to the commands of a
 // terminal: the maximum, so when memory runs out the kernel ends a runaway program, and what it starts, before the
-// session. Plain JS (with oom-score.d.ts) because the worker entries install it before interpose.js captures the
+// session. Plain JS (with oom-score.d.mts) because the worker entries install it before interpose.js captures the
 // launchers. It imports nothing, and its `writeFileSync` is the original one, which no cell permission judges.
 const CELL_PROCESS_OOM_SCORE_ADJ = "1000";
 const { writeFileSync } = process.getBuiltinModule("node:fs");

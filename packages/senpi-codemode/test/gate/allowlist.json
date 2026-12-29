@@ -920,8 +920,8 @@
 		},
 		"senpi#10003": {
 			"additions": [
-				"imports/extension/packages/senpi-codemode/src/kernels/js/oom-score.js",
-				"imports/firstKernel/packages/senpi-codemode/src/kernels/js/oom-score.js",
+				"imports/extension/packages/senpi-codemode/src/kernels/js/oom-score.mjs",
+				"imports/firstKernel/packages/senpi-codemode/src/kernels/js/oom-score.mjs",
 				"legacyContracts/test/kernel-oom-score.test.ts/the OOM killer's first victim is a Ruby, Julia or process kernel",
 				"legacyContracts/test/kernel-oom-score.test.ts/the OOM killer's first victim is the Python kernel and what its cells start, not the session",
 				"legacyContracts/test/kernel-oom-score.test.ts/the OOM killer's first victim is what a JavaScript cell starts, detached or not in a session on Bun",

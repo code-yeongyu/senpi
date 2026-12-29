@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { type Readable, Writable } from "node:stream";
-import { preferAsOomVictim } from "../js/oom-score.js";
+import { preferAsOomVictim } from "../js/oom-score.mjs";
 
 export interface KernelChild {
 	readonly stdin: Writable;

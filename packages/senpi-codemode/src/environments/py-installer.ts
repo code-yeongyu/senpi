@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { devNull } from "node:os";
 import { join } from "node:path";
-import { preferAsOomVictim } from "../kernels/js/oom-score.js";
+import { preferAsOomVictim } from "../kernels/js/oom-score.mjs";
 import { terminateProcessTrees } from "../kernels/js/process-tree-host.ts";
 
 export type EnvironmentErrorCode =
