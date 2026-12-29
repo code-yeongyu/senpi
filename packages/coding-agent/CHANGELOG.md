@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.29-6] - 2026-12-29
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Claude CLI accounts can resume on the next turn after a verified new login without waiting for the previous authentication block to expire ([#8797](https://github.com/code-yeongyu/senpi/pull/8797)).
 
 ### Removed
 
