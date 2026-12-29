@@ -63,6 +63,8 @@ describe("settings that name an executable (senpi#6362)", () => {
 			externalEditor: program,
 			cursorCliOauthProvider: { enabled: true, executablePath: program },
 			sessionDir: `${program}-sessions`,
+			enabledBuiltinExtensions: [],
+			disabledBuiltinExtensions: [],
 		}));
 		const untrusted = SettingsManager.create(r.project, r.agentDir);
 		expect([untrusted.getShellPath(), untrusted.getShellCommandPrefix(), untrusted.getNpmCommand()]).toEqual([
@@ -73,7 +75,9 @@ describe("settings that name an executable (senpi#6362)", () => {
 		const ignored = untrusted.drainErrors();
 		const reasons = ignored.map((error) => error.error.message);
 		for (const key of EXECUTABLE_SETTING_PATHS)
-			expect(reasons.some((reason) => reason.includes(key) && reason.includes("not trusted"))).toBe(true);
+			expect(reasons.some((reason) => reason.includes(key) && reason.includes("haven't trusted this project"))).toBe(
+				true,
+			);
 		// senpi#7633: each notice names the file as the project knows it, never by its absolute path.
 		for (const error of ignored) {
 			expect(error.error.message).toContain(join(".senpi", "settings.json"));
@@ -177,6 +181,8 @@ describe("settings that name an executable, when the project file is read again 
 		externalEditor: program,
 		cursorCliOauthProvider: { enabled: true, executablePath: program },
 		sessionDir: `${program}-sessions`,
+		enabledBuiltinExtensions: [],
+		disabledBuiltinExtensions: [],
 	});
 
 	it("stay ignored after reload(), with a reason, and apply on the reload after the project is trusted", async () => {
@@ -192,7 +198,9 @@ describe("settings that name an executable, when the project file is read again 
 		]);
 		const reasons = manager.drainErrors().map((error) => error.error.message);
 		for (const key of EXECUTABLE_SETTING_PATHS)
-			expect(reasons.some((reason) => reason.includes(key) && reason.includes("not trusted"))).toBe(true);
+			expect(reasons.some((reason) => reason.includes(key) && reason.includes("haven't trusted this project"))).toBe(
+				true,
+			);
 
 		await r.trust();
 		await manager.reload();

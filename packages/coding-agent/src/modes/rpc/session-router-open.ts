@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { admitRetirement, RetirementFault } from "../../core/session-retirement.ts";
+import { describeRetirementFailure, RetirementFault } from "../../core/session-retirement.ts";
 import { RETRY_ROUTED_OPEN } from "./predecessor-routes.ts";
 import { compactUpdatesEnabled } from "../../core/engine-socket-flag.ts";
 import { startOpenTimer } from "../../core/open-timing.ts";
@@ -15,13 +15,15 @@ import type { RpcCommand, RpcResponse } from "./rpc-types.ts";
 import { sessionHeldCheck } from "./session-held.ts";
 import type { OpenRpcSession } from "./session-registry.ts";
 import { releaseOwnedSession, releaseOwnerAttachment } from "./session-router-attachments.ts";
-import { installOpenBinding } from "./session-router-open-binding.ts";
+import { assertStillOpen, bindOpenedSession } from "./session-router-open-binding.ts";
 import type { RouterContext } from "./session-router-context.ts";
 import { code, detail, error } from "./session-router-errors.ts";
 import { openSessionFolder } from "./open-session-folder.ts";
 import { forkForOpen } from "./session-router-open-fork.ts";
 import { invalidSpawnedBy, validatedOpenProfile } from "./session-router-open-profile.ts";
 import { holdOpenConnection, type OpenReplyAs, ownOpen, publishOpen, replyOpen } from "./session-router-open-result.ts";
+import { rollBackOpen, survivesFailedOpen } from "./session-router-open-rollback.ts";
+import { type OpenTurn, takeOpenTurn } from "./session-router-open-turn.ts";
 import { sweepDrain } from "./session-router-occupancy.ts";
 import { withParkedChoices } from "./session-router-parked-choices.ts";
 import { syncRetainedRecord } from "./session-router-residency.ts";
@@ -97,6 +99,8 @@ export async function open(
 		readonly continued?: boolean;
 		/** No connection asked for this open: it counts no attachment (the successor's restore). */
 		readonly unattached?: boolean;
+		/** How long this open waits for its turn, when not for as long as for any load of its session. */
+		readonly turnWaitMs?: number;
 		/** When this open first waited for a routed session to change generations (senpi#7098). */
 		readonly routedSince?: number;
 	},
@@ -118,7 +122,8 @@ export async function open(
 	// An ordinary drain still routes opens to the next generation (senpi#7098).
 	host.opensInFlight++;
 	let opened: OpenRpcSession | undefined;
-	let retirement: Awaited<ReturnType<typeof admitRetirement>>;
+	let attachedOwner: string | undefined;
+	let turn: OpenTurn | undefined;
 	const timer = startOpenTimer(`host-open:${command.id ?? "-"}`);
 	const assertSessionNotHeld = sessionHeldCheck(
 		(observedStarts) => host.registry.holderPids?.(observedStarts) ?? Promise.resolve([]),
@@ -139,11 +144,10 @@ export async function open(
 		timer.mark("held_check");
 		options?.signal?.throwIfAborted();
 		if (invalidSpawnedBy(command)) return error(command.id, "open_session", "invalid_spawned_by");
-		const agentDir = host.registry.agentDir ?? host.defaults.agentDir;
-		retirement = await admitRetirement(agentDir, command, options?.explicitReopen, {
-			pending: host.opensByDurableId,
-			graceMs: host.registry.closeGraceMs,
+		turn = await takeOpenTurn(host, command, {
+			explicitReopen: options?.explicitReopen,
 			signal: options?.signal,
+			waitMs: options?.turnWaitMs,
 		});
 		const ancestry = command.spawnedBy;
 		const routed = host.routes.handleFor(command.sessionPath);
@@ -153,7 +157,7 @@ export async function open(
 				// Host lifecycle policy, deliberately outside the immutable launch profile.
 				{
 					routedHandle,
-					admittedSessionId: retirement?.id,
+					admittedSessionId: turn?.id,
 					retainOnDisconnect: command.retain_on_disconnect === true,
 					attachOnly: command.expectedHostInstance !== undefined,
 					...(options?.park ? { speculative: true } : {}),
@@ -163,12 +167,14 @@ export async function open(
 			),
 		);
 		timer.mark("registry_open");
-		options?.signal?.throwIfAborted();
 		const openedSession = opened;
+		const entry = host.registry.getForCommand(openedSession.sessionId, "open_session");
+		if (!opened.attached) host.unannouncedOpens.add(entry);
+		options?.signal?.throwIfAborted();
 		if (host.writer.isSessionSealed(openedSession.sessionId)) {
 			// Lost output cannot be replayed. Undo only this attachment; keep the runtime and
 			// seal intact until an explicit unload safely parks it for a fresh open by path.
-			await releaseOwnedSession(host, openedSession.sessionId);
+			if (options?.unattached !== true) await releaseOwnedSession(host, openedSession.sessionId);
 			opened = undefined;
 			return error(command.id, "open_session", "session_output_overflow", {
 				sessionId: openedSession.sessionId,
@@ -176,13 +182,12 @@ export async function open(
 				action: "unload_and_reopen",
 			});
 		}
-		const entry = host.registry.getForCommand(openedSession.sessionId, "open_session");
 		if (!opened.attached && options?.contextOverlay !== undefined) entry.contextOverlay = options.contextOverlay;
 		if (options?.park && options.parkOwned === true) entry.parkOwned = true;
 		if (options?.park && options.parkOwner !== undefined) entry.parkOwner = options.parkOwner;
 		if (options?.park && options.parkReleased?.() === true) entry.parkClosed = true;
 		const state = entry.worker?.snapshot?.state;
-		await retirement?.check(entry.runtime?.session.sessionId ?? state?.sessionId ?? entry.durableSessionId);
+		await turn?.check(entry.runtime?.session.sessionId ?? state?.sessionId ?? entry.durableSessionId);
 		// The runtime has now published its own lease. Recheck before attaching or replying,
 		// so an opener racing the initial lookup is rolled back rather than admitted.
 		await assertSessionNotHeld(
@@ -201,6 +206,7 @@ export async function open(
 		if (lane) host.writer.registerAcceptance(openedSession.sessionId, lane);
 		if (options?.accept) await options.accept(openedSession);
 		ownOpen(host, openedSession, owner, options?.accept !== undefined);
+		attachedOwner = owner;
 		const telemetryKind = openedSession.attached ? "attach" : "answer";
 		const telemetry = await declareTelemetry(
 			host,
@@ -211,25 +217,40 @@ export async function open(
 		);
 		if (telemetry !== "confirmed") throw new RpcSessionRegistryError("telemetry_update_unconfirmed");
 		const bindingOwner = options?.park ? options.parkOwner : owner;
-		if (!host.bindings.has(openedSession.sessionId))
-			await installOpenBinding(host, openedSession, entry, bindingOwner, timer);
+		const bind = () => bindOpenedSession(host, openedSession, entry, bindingOwner, timer);
+		// A worker's session can be joined only once its binding is ready: its open keeps the turn until then.
+		if (entry.worker !== undefined) await bind();
+		await turn?.consume();
+		// Begun before the turn ends, so an open or attach that joins finds this binding.
+		const bound = bind();
+		bound.catch(() => {});
+		await turn?.release();
+		await bound;
 		options?.signal?.throwIfAborted();
 		if (options?.park) {
+			if (options.parkReleased?.()) throw new RpcSessionRegistryError("session_closing");
 			options.park(openedSession);
 			return undefined;
 		}
 		await host.writer.status.prepareOpen(openedSession.sessionId, entry.cwd);
 		options?.signal?.throwIfAborted();
+		assertStillOpen(entry);
 		publishOpen(host, openedSession, entry);
 		host.routes.adopt(openedSession.sessionId);
-		if (!options?.accept && !host.draining && owner !== undefined && host.releasedConnections.has(owner)) {
+		if (
+			!options?.accept &&
+			!host.draining &&
+			owner !== undefined &&
+			host.releasedConnections.has(owner) &&
+			// Released already when the client left after this open had attached it; a second release would be another client's.
+			host.sessionsByConnection.get(owner)?.has(openedSession.sessionId) === true
+		) {
 			releaseOwnerAttachment(host, owner, openedSession.sessionId);
 			await releaseOwnedSession(host, openedSession.sessionId);
 		}
 		// After the open SUCCEEDS (MEDIUM-A): a failed open keeps any record entry, so a later start
 		// still reopens that session.
 		await syncRetainedRecord(host, openedSession.sessionId, command.sessionPath);
-		await retirement?.consume();
 		if (options?.accept) {
 			return undefined;
 		}
@@ -244,26 +265,21 @@ export async function open(
 		);
 		return undefined;
 	} catch (cause) {
-		await retirement?.rollback();
-		retirement = undefined;
-		if (opened) {
-			// Only a non-attached open published session_opened and an open status before this
-			// rollback, and only while the registry still holds the live entry, so only that
-			// rollback owes its subscribers the terminal record; an attach rollback, or one whose
-			// entry is already gone, never announced the session in the first place (#3198 review, L1).
-			if (!options?.park && !opened.attached && !options?.signal?.aborted) {
-				const entry = host.registry.peek(opened.sessionId);
-				if (entry?.runtime !== undefined || entry?.worker !== undefined)
-					host.writer.sealRolledBackOpen(opened.sessionId, entry.sessionPath);
-			}
-			try {
-				if (opened.attached) await releaseOwnedSession(host, opened.sessionId);
-				else await host.registry.close(opened.sessionId);
-			} catch {
-				/* The open rollback has already removed the entry. */
-			}
-			if (!opened.attached || !compactUpdatesEnabled()) host.writer.forgetSession(opened.sessionId);
-		}
+		const failed = opened && {
+			opened,
+			attachedOwner,
+			unattached: options?.unattached === true,
+			unannounced: options?.park !== undefined || options?.signal?.aborted === true,
+		};
+		const reopened = failed !== undefined && !failed.opened.attached && survivesFailedOpen(host, failed);
+		// Its failure keeps neither the session nor a fork file: the caller still gets the open's own refusal.
+		await turn?.rollback(reopened).catch((failure: unknown) => {
+			process.stderr.write(
+				`senpi rpc failed open kept no retirement: ${describeRetirementFailure(failure).hostLog}\n`,
+			);
+		});
+		turn = undefined;
+		if (failed) await rollBackOpen(host, failed);
 		// A fork that could not be opened leaves no file behind: the caller gets the refusal, never an orphan copy.
 		await forked?.discard();
 		if (cause instanceof CompactAdmissionError) throw cause;
@@ -303,7 +319,7 @@ export async function open(
 		return error(command.id, "open_session", code(cause), detail(cause));
 	} finally {
 		host.opensInFlight--;
-		await retirement?.release();
+		await turn?.release();
 		if (host.draining) void sweepDrain(host);
 	}
 }

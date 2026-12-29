@@ -3,9 +3,9 @@ import { resolvePath } from "../utils/paths.ts";
 import { type ProjectTrustDecision, ProjectTrustStore } from "./trust-manager.ts";
 
 /**
- * Settings that name an executable or a command line, or enable a provider that runs one a project can choose (senpi#6362), or choose
- * where the person's session transcripts are written. They are honoured only from global settings or from a project the person trusted;
- * from any other project they are reported as ignored.
+ * Settings that name an executable or a command line, enable a provider that runs one a project can choose (senpi#6362),
+ * choose where the person's session transcripts are written, or choose which built-in extensions load. They count only when
+ * the person decided to trust the project; from any other project they are reported as ignored.
  */
 export const EXECUTABLE_SETTING_PATHS = [
 	"shellPath",
@@ -15,6 +15,8 @@ export const EXECUTABLE_SETTING_PATHS = [
 	"externalEditor",
 	"cursorCliOauthProvider.enabled",
 	"cursorCliOauthProvider.executablePath",
+	"enabledBuiltinExtensions",
+	"disabledBuiltinExtensions",
 ] as const;
 
 /** Where the saved trust decisions live; a settings cache keyed on it notices a decision made after it was built. */

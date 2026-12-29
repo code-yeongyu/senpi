@@ -29,7 +29,7 @@ Commit `settings.json` (or `settings.jsonc`), `models.json`, and `mcp.json` afte
 
 On interactive startup, senpi asks before trusting a project folder that contains project-local settings, resources, or project `.agents/skills` and has no saved decision for the folder or a parent folder in `~/.senpi/agent/trust.json`. Trusting a project allows senpi to load `.senpi/settings.json` and `.senpi` resources, install missing project packages, and execute project extensions.
 
-Non-interactive modes (`-p`, `--mode json`, and `--mode rpc`) do not show a trust prompt. Without an applicable saved trust decision, they use `defaultProjectTrust` from global settings: `ask` (default) and `never` ignore those project resources, while `always` trusts them. Pass `--approve`/`-a` or `--no-approve`/`-na` to override project trust for one run.
+Non-interactive modes (`-p`, `--mode json`, and `--mode rpc`) do not show a trust prompt. Without an applicable saved trust decision, they use `defaultProjectTrust` from global settings: `ask` (default) and `never` ignore those project resources, while `always` loads them, except the [settings that need your own decision](security.md). Pass `--approve`/`-a` to trust the project in the folder senpi starts in for one run, or `--no-approve`/`-na` to trust no project in it.
 
 If no extension or saved decision applies, `defaultProjectTrust` controls the fallback behavior. Set it to `"ask"`, `"always"`, or `"never"` in `~/.senpi/agent/settings.json`, or change it with `/settings`.
 
@@ -91,6 +91,23 @@ Flat rules apply to all patterns for that permission:
   }
 }
 ```
+
+A rule can also name a tool as you see it in the tool list. `write` counts as `edit`. `glob`, `find` and `ls` count as `list`, except that `"deny"` for the whole tool stops only that tool. Any other tool's name stands for that one tool, wherever it is called from:
+
+```json
+{
+  "permission": {
+    "write": { "docs/*": "deny" },
+    "todo": "deny"
+  }
+}
+```
+
+- `"allow"` under `write`, `glob`, `find` or `ls` is ignored with a notice; write it under `edit` or `list`.
+- Such a rule only makes things stricter. If `write` and `edit` disagree about a path in one file, the stricter one counts, whichever comes first. To open a folder again, write both rules under `edit`, where the last matching one wins.
+- A trusted project's rules can loosen your own rules; an untrusted or undecided project cannot.
+- A path pattern under a tool's own name follows the file's real path for tools that report one. A tool that reports no path cannot match a path pattern under its name, and a start notice says so.
+- A misspelled name gets a notice at the start, including on stderr in print and JSON modes. A name that resembles nothing senpi knows gets none, because its tool may be added later: check the spelling yourself.
 
 CLI overrides have the highest precedence:
 

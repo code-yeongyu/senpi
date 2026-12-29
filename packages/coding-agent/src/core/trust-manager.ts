@@ -108,8 +108,8 @@ export function getProjectTrustOptions(cwd: string, options?: { includeSessionOn
 
 /**
  * `set_project_trust`'s `no_inherit`: no decision for the folder, and none inherited from a folder above it or, for a
- * linked worktree, from its main checkout, so the folder is decided as if nothing were saved (Full access trusts it,
- * a session that may ask asks). `/trust` never offers it.
+ * linked worktree, from its main checkout, so the folder is decided as if nothing were saved (a session that may
+ * ask asks, any other opens it untrusted). `/trust` never offers it.
  */
 export function getProjectTrustNoInheritOption(cwd: string): ProjectTrustOption {
 	const trustPath = projectTrustKey(cwd);
@@ -350,6 +350,16 @@ export async function getSavedProjectTrustState(store: ProjectTrustStore, cwd: s
 	if (mainCheckoutDir === undefined) return null;
 	const main = store.getNearestEntry(mainCheckoutDir);
 	return main === null ? null : (main.decision ?? "no_inherit");
+}
+
+/** `getSavedProjectTrust` for a folder already keyed (`projectTrustKey`), read without blocking. */
+export async function readSavedProjectTrust(store: ProjectTrustStore, key: string): Promise<ProjectTrustDecision> {
+	const own = (await store.readNearestEntry(key)).entry;
+	if (own !== null) return own.decision;
+	const mainCheckoutDir = await linkedWorktreeMainCheckoutDir(key);
+	if (mainCheckoutDir === undefined) return null;
+	const mainKey = await realpath(mainCheckoutDir).catch(() => mainCheckoutDir);
+	return (await store.readNearestEntry(mainKey)).entry?.decision ?? null;
 }
 
 /** The saved decision for `cwd` (`getSavedProjectTrustState`), with both undecided values as `null`. */
