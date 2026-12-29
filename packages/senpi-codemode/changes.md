@@ -1,5 +1,23 @@
 # senpi-codemode fork changes
 
+## 2026-12-29 - The kernel's path rules take either separator on Windows
+
+### What changed
+
+- `src/kernels/shared/path-identity.mjs`: the same rule form as its twin in the engine.
+
+### Why
+
+- Both sides give one answer for a path.
+
+### Why an extension could not handle it
+
+- The kernel's own path code.
+
+### Expected merge conflict zones
+
+- LOW: `canonicalRule`.
+
 ## 2026-12-25 - Cell messages declare the output they carry (senpi#9713)
 
 ### What changed
