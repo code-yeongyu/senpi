@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { bundledShellBlockedHint, CONFIG_DIR_NAME } from "@code-yeongyu/senpi";
+import { bundledShellBlockedHint, CONFIG_DIR_NAME, ProjectTrustStore, SettingsManager } from "@code-yeongyu/senpi";
 import {
 	BUNDLED_BASH,
 	BUNDLED_DIR,
@@ -520,7 +520,8 @@ describe("sessionShellPath (omo#10894)", () => {
 		rmSync(root, { recursive: true, force: true });
 	});
 
-	it("reads the session's agent dir and, for a trusted project, its project setting, as the bash tool does", () => {
+	it("reads the session's agent dir and, for a trusted project, its project setting, as the bash tool does", async () => {
+		await new ProjectTrustStore(agentDir).set(project, true);
 		expect(
 			sessionShellPath({
 				cwd: project,
@@ -528,6 +529,35 @@ describe("sessionShellPath (omo#10894)", () => {
 				isProjectTrusted: () => true,
 			}),
 		).toBe("C:\\project\\bash.exe");
+	});
+
+	it("keeps the session's agent-dir setting for a trust nobody decided", () => {
+		expect(
+			sessionShellPath({
+				cwd: project,
+				agentDir,
+				isProjectTrusted: () => true,
+			}),
+		).toBe("C:\\global\\bash.exe");
+	});
+
+	it.each([
+		["a saved trust", true, "C:\\project\\bash.exe"],
+		["a trust nobody decided", undefined, "C:\\global\\bash.exe"],
+	])("on Windows names the bash tool's shell to the kernel, with %s", async (_name, saved, shell) => {
+		if (saved !== undefined) await new ProjectTrustStore(agentDir).set(project, saved);
+		const session = { cwd: project, agentDir, isProjectTrusted: () => true };
+		const bashTool = SettingsManager.create(project, agentDir, { projectTrusted: true }).getShellPath();
+
+		const entry = kernelShellEnv({
+			env: windowsEnv(),
+			platform: "win32",
+			isFile: windowsDisk("C:\\project\\bash.exe", "C:\\global\\bash.exe"),
+			withBundledBun: unchangedEnv,
+			readShellPath: () => sessionShellPath(session),
+		});
+
+		expect([bashTool, entry[KERNEL_BASH_ENV]]).toEqual([shell, shell]);
 	});
 
 	it("ignores an untrusted project's shellPath and keeps the session's agent-dir setting", () => {

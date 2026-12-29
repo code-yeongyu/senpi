@@ -1,15 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { AuthStorage } from "../../src/core/auth-storage.ts";
 import type { DispatchRequest } from "../../src/core/extensions/builtin/permission-system/dispatch.ts";
+import { fromConfig, rulesForPreset } from "../../src/core/extensions/builtin/permission-system/config.ts";
 import { createDispatchAuthorizer } from "../../src/core/extensions/builtin/permission-system/dispatch-policy.ts";
 import { createBuiltinParserRegistry } from "../../src/core/extensions/builtin/permission-system/parsers.ts";
-import type { PermissionService } from "../../src/core/extensions/builtin/permission-system/service.ts";
+import { PermissionService } from "../../src/core/extensions/builtin/permission-system/service.ts";
 import { ExtensionRunner } from "../../src/core/extensions/runner.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { createInMemoryModelRegistry } from "../model-runtime-test-utils.ts";
 import { createTestExtensionsResult } from "../utilities.ts";
 
-const allowAll = { dispatchDecision: () => ({ action: "allow" }) } as unknown as PermissionService;
+const allowAll = {
+	dispatchDecision: () => ({ action: "allow" }),
+	hasToolNameRule: () => false,
+} as unknown as PermissionService;
 
 function authorizer() {
 	return createDispatchAuthorizer(
@@ -55,5 +59,23 @@ describe("nested dispatch policy on a runtime with no session (#5243)", () => {
 		const sessionManager = SessionManager.inMemory(process.cwd());
 		const policy = authorizer().policy(request, (await runner(sessionManager)).createContext());
 		expect(JSON.parse(policy.fingerprint)[0]).toBe(sessionManager.getSessionId());
+	});
+
+	it("carries a rule under a tool's own name through nested dispatch", async () => {
+		const service = new PermissionService([...rulesForPreset("full-access"), ...fromConfig({ glob: "deny" })], []);
+		const dispatch = createDispatchAuthorizer(
+			{ getAllTools: () => [] },
+			() => ({ service, parsers: createBuiltinParserRegistry(), preset: null, setupError: null }),
+			async () => undefined,
+		);
+		const context = (await runner(undefined)).createContext();
+		const globRequest: DispatchRequest = {
+			toolCallId: "glob-1",
+			toolName: "glob",
+			input: { pattern: "*", path: "." },
+			identity: { owner: {}, metadata: "glob" },
+		};
+		await dispatch.prepare?.(globRequest, context);
+		expect(dispatch.policy(globRequest, context).action).toBe("deny");
 	});
 });

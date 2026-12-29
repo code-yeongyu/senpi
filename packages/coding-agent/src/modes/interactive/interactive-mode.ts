@@ -71,7 +71,6 @@ import {
 	APP_NAME,
 	APP_TITLE,
 	BRAND,
-	CONFIG_DIR_NAME,
 	DISPLAY_VERSION,
 	expandTildePath,
 	getAgentDir,
@@ -203,6 +202,7 @@ import { formatThinkingClampWarning } from "../../core/thinking-levels.ts";
 import { formatTimings, resetTimings, time } from "../../core/timings.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
+import { isFullAccessChosen, untrustedProjectNotice } from "../../core/project-trust.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
 import { buildDeadlineStoppedStatus } from "../../core/turn-deadline.ts";
 import { UnknownCommandError } from "../../core/unknown-command.ts";
@@ -7588,27 +7588,16 @@ export class InteractiveMode {
 	}
 
 	private renderProjectTrustWarningIfNeeded(): void {
-		if (
-			this.settingsManager.isProjectTrusted() ||
-			!hasTrustRequiringProjectResources(this.sessionManager.getCwd(), this.runtimeHost.services.agentDir)
-		) {
-			return;
-		}
+		if (this.settingsManager.isProjectTrusted()) return;
+		const cwd = this.sessionManager.getCwd();
+		const { agentDir } = this.runtimeHost.services;
+		if (!hasTrustRequiringProjectResources(cwd, agentDir)) return;
+		const notice = untrustedProjectNotice(cwd, agentDir);
 
 		if (this.chatContainer.children.length > 0) {
 			this.chatContainer.addChild(new Spacer(1));
 		}
-		this.chatContainer.addChild(
-			new ThemedText(
-				() =>
-					theme.fg(
-						"warning",
-						`This project is not trusted. Project ${CONFIG_DIR_NAME} resources and packages are ignored, except skills that are only text. Use /trust to save a trust decision, then restart pi.`,
-					),
-				1,
-				0,
-			),
-		);
+		this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", notice), 1, 0));
 	}
 
 	async getUserInput(): Promise<InteractiveUserInput> {
@@ -9406,7 +9395,15 @@ export class InteractiveMode {
 		if (!trustNeededDecision || this.settingsManager.isProjectTrusted()) return;
 		const trustStore = new ProjectTrustStore(this.runtimeHost.services.agentDir);
 		if (trustStore.get(this.sessionManager.getCwd()) !== null) return;
-		this.showTrustSelector();
+		// Full access asks nothing (#2465); the line that names what did not load stands in for the question.
+		if (
+			isFullAccessChosen(
+				this.session.extensionRunner.getFlagValues().get("permission-preset"),
+				this.settingsManager.getRawPermissionPreset("global"),
+			)
+		)
+			this.renderProjectTrustWarningIfNeeded();
+		else this.showTrustSelector();
 	}
 
 	private showTrustSelector(): void {

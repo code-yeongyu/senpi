@@ -66,7 +66,7 @@ export function planViewportInsertScroll(
 	}
 
 	const regionHeight = height - stableSuffixRows;
-	if (regionHeight <= 0 || regionHeight < lineCountDelta) return undefined;
+	if (regionHeight <= lineCountDelta) return undefined;
 
 	const mutatedRows: Array<{ screenRow: number; content: string }> = [];
 	for (let row = 0; row < regionHeight - lineCountDelta; row++) {

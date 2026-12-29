@@ -35,19 +35,26 @@ export function ownOpen(host: RouterContext, opened: OpenRpcSession, owner: stri
 }
 
 export function publishOpen(host: RouterContext, opened: OpenRpcSession, entry: RpcSessionEntry): void {
+	announceOpen(host, opened, entry);
 	if (opened.attached) host.writer.status.publish(opened.sessionId, "attach", "client");
-	else {
-		host.writer.publishSessionOpened({
-			type: "session_opened",
-			sessionId: opened.sessionId,
-			durableSessionId: opened.durableSessionId,
-			...(opened.sessionPath !== undefined ? { sessionPath: opened.sessionPath } : {}),
-			kind: entry.kind,
-			cwd: entry.cwd,
-			context: entry.context,
-		});
-		host.writer.status.publish(opened.sessionId, "open", "client");
-	}
+}
+
+/**
+ * Sends the `session_opened` a loaded session still owes, once. A client that joins while the session's own open is
+ * unfinished sends it, so nobody hears of an attach to a session they were never told of (senpi#10023).
+ */
+export function announceOpen(host: RouterContext, opened: OpenRpcSession, entry: RpcSessionEntry): void {
+	if (!host.unannouncedOpens.delete(entry)) return;
+	host.writer.publishSessionOpened({
+		type: "session_opened",
+		sessionId: opened.sessionId,
+		durableSessionId: opened.durableSessionId,
+		...(opened.sessionPath !== undefined ? { sessionPath: opened.sessionPath } : {}),
+		kind: entry.kind,
+		cwd: entry.cwd,
+		context: entry.context,
+	});
+	host.writer.status.publish(opened.sessionId, "open", "client");
 }
 
 /**

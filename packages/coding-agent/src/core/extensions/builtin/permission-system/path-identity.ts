@@ -86,6 +86,8 @@ export function createPathIdentity({
 }: PathIdentityPrimitives): PathIdentity {
 	const { join, dirname, basename, isAbsolute, sep, win32Resolve } = pathApi;
 	const normalizeForm = (value: string) => (platform === "darwin" ? value.normalize("NFC") : value);
+	/** A rule may write either separator on Windows, where no name can hold a slash; a canonical path has only `sep`. */
+	const patternForm = (value: string) => (platform === "win32" ? value.replaceAll("/", sep) : normalizeForm(value));
 	const foldDefault = platform === "darwin" || platform === "win32";
 	const foldByDevice = new Map<bigint, boolean>();
 
@@ -198,10 +200,10 @@ export function createPathIdentity({
 		}
 		const boundary = Math.max(pattern.lastIndexOf("/", wildcard), pattern.lastIndexOf(sep, wildcard));
 		if (boundary < 0) {
-			return { prefix: undefined, foldCase: foldDefault, suffix: normalizeForm(pattern), wildcardOnly: true };
+			return { prefix: undefined, foldCase: foldDefault, suffix: patternForm(pattern), wildcardOnly: true };
 		}
 		const { path, foldCase } = canonical(pattern.slice(0, boundary) || sep, cwd);
-		return { prefix: path, foldCase, suffix: normalizeForm(pattern.slice(boundary)), wildcardOnly: false };
+		return { prefix: path, foldCase, suffix: patternForm(pattern.slice(boundary)), wildcardOnly: false };
 	};
 
 	return { canonical, canonicalRule, volumeFoldCase };
