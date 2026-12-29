@@ -1,3 +1,21 @@
+## 2026-12-29 - TLA-ts model for the footer-below-scrollback transition (senpi#9989)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: registers the `tui-footer-scroll` planted fault (removing the viewport-advance guard) with the expected `noContentBelowFooter` violation via `queueBatch`.
+
+### Why
+
+- The short-frame growth path needs planted-fault coverage alongside its TLA-ts invariants.
+
+### Why an extension could not handle it
+
+- The mutation checker is the repository's CI control for every model in `specs/tla/manifest.json`.
+
+### Expected merge conflict zones
+
+- LOW: the `tui-footer-scroll` row in the `faults` object of `scripts/check-tla-mutations.mjs`.
+
 ## 2026-12-29 - The bundle ships its runtime config file
 
 ### What changed

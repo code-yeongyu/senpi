@@ -1,3 +1,24 @@
+## 2026-12-25 - A goal continuation declares the instructions it repeats (senpi#9750)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/prompt.ts`: the full continuation prompt is built from three parts (objective, usage, rules) with the same text as before. `repeatableContinuationText` names where the objective and the rules are.
+- `packages/coding-agent/src/core/extensions/builtin/goal/lifecycle-helpers.ts`, `session-start-continuation.ts` and `index.ts`: a continuation, also the one after `/goal`, a resume or a restart, carries these places in `details.repeatableText`.
+- `packages/coding-agent/src/core/extensions/builtin/goal/monitor-continuation.ts`: the name of the instructions is new in each process and after a change of the objective or the todo list.
+
+### Why
+
+- Every wake of a goal sent the whole instructions again, and every later request of the session carried all copies. The Claude subscription lane now sends a line that points to the earlier copy in the same request. The usage lines stay.
+- The lane decides on the messages it is about to send. When the earlier copy is not there (after a compaction, on another branch, in a child session), the continuation goes out whole.
+
+### Why an extension could not handle it
+
+- This is the extension.
+
+### Expected merge conflict zones
+
+- LOW: `buildContinuationPrompt` in `prompt.ts`, `queueHiddenGoalPrompt` in `lifecycle-helpers.ts`, `#admitAndQueue` in `monitor-continuation.ts`.
+
 ## 2026-12-28 - No todo reminder for a blocked or paused goal (senpi#9921)
 
 ### What changed

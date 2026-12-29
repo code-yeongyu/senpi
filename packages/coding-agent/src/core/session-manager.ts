@@ -3783,6 +3783,11 @@ export class SessionManager {
 		// A file below the current version is migrated in memory: its lines are not its entries.
 		if (!this.sessionFile || !this.flushed || this.pages?.paging === false) return false;
 		if (this.fullEntryCount === this.verbatimFromCount) return false;
+		return !this.repeatsEntryIds();
+	}
+
+	/** Whether an entry id stands more than once in this history (#1247). Such an id means the first of its entries. */
+	repeatsEntryIds(): boolean {
 		const { generation, count } = this.repeatedIds;
 		if (generation !== this.historyGeneration || count !== this.verbatimFromCount) {
 			const mirror = this._tokenEntries();
@@ -3796,7 +3801,7 @@ export class SessionManager {
 					mirror.some((entry) => this.trimmedIds.has(entry.id)),
 			};
 		}
-		return !this.repeatedIds.found;
+		return this.repeatedIds.found;
 	}
 
 	/**
@@ -4117,12 +4122,11 @@ export class SessionManager {
 							};
 						}
 						combined = aligned.tail.length > 0 ? [...diskEntries, ...aligned.tail] : diskEntries;
-					} else if (diskEntries.length < count && attempt === 0) {
-						// A mid-read compaction trimmed entries between `diskEntries.length` and `verbatimFromCount`; the
-						// completed flight has cleared, so one sequential retry catches up without overlapping reads.
-						continue;
 					}
 				}
+				// The shared read may have reached EOF before this caller's last write. A trim can hide the tail,
+				// and a reload or fork makes the live mirror unsafe to use. Retry once against the captured file.
+				if (combined.length < count && attempt === 0) continue;
 				return pick(combined);
 			}
 			return pick([]);

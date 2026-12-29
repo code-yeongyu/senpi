@@ -51,7 +51,10 @@ export function stripTurnRetrySuppressionPrefix(message: string): string {
 
 /** Display only. Keep the original message on the attempt for diagnostics and retry decisions. */
 export function providerErrorDetail(raw: string): string {
+	// Bun fetch can report this diagnostic for a local operation too. Keep the operation prefix intact.
+	const bunSocketClosed = /(?:ECONNRESET:\s*)?The socket connection was closed unexpectedly\.?/gi;
 	return stripTurnRetrySuppressionPrefix(raw)
+		.replace(bunSocketClosed, "The connection dropped unexpectedly.")
 		.replace(
 			/\s*For more information,\s*pass\s*[`"']?verbose:\s*true[`"']?\s*in the second argument to fetch\(\)\.?/gi,
 			"",
@@ -67,7 +70,7 @@ export function transportErrorText(raw: string): string {
 /** Short transport wording shared by the transcript, retry notice, print mode and compaction. */
 export function describeTransportFailureForUser(
 	raw: string,
-	options: { model?: string; attempts?: number; suppressed?: boolean } = {},
+	options: { model?: string; attempts?: number; suppressed?: boolean; nextStep?: string } = {},
 ): string | undefined {
 	const reason = providerTransportReason(raw);
 	if (!reason) return undefined;
@@ -98,7 +101,7 @@ export function describeTransportFailureForUser(
 	}
 	const n = options.attempts ?? 0;
 	const count = n > 0 ? ` ${n} ${n === 1 ? "retry" : "retries"} failed.` : "";
-	return `${symptom}.${count} Check your connection and try again.`;
+	return `${symptom}.${count} ${options.nextStep ?? "Check your connection and try again."}`;
 }
 
 const WEBSOCKET_CLOSED_PATTERN = /^WebSocket closed\b(?! 100[89]\b)/i;

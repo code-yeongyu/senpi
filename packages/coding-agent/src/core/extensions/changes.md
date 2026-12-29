@@ -1,3 +1,21 @@
+## 2026-12-29 - A notice can carry a code
+
+### What changed
+
+- `types.ts`: `ui.notify` takes an optional third argument, a code that a client can read.
+
+### Why
+
+- A client can tell the notice about ignored project settings from any other.
+
+### Why an extension could not handle it
+
+- Trust is decided before a project's extensions load.
+
+### Expected merge conflict zones
+
+- LOW: the signature of `notify`.
+
 ## 2026-12-28 - Extensions see whether the goal backstop is set (senpi#3877)
 
 ### What changed

@@ -1,12 +1,13 @@
 import { hasOpenerRefusal, refusesApprovals } from "../../../opener-approvals.ts";
 import { SettingsManager } from "../../../settings-manager.ts";
+import { sessionSettingsManagerOf } from "../../../session-settings-registry.ts";
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent, ToolCallEventResult } from "../../types.ts";
 import { combinedToolCallSignal } from "../../tool-call-signal.ts";
 import { extractPatchedPaths } from "../gpt-apply-patch/index.ts";
 import { decideAuto } from "./auto-policy.ts";
 import { createCellDecision, registerCellAuthorizer, updateCellEnforcement } from "./cell-decision.ts";
 import { PERMISSION_PRESET_NAMES, parsePermissionFlag, parsePermissionPresetFlag } from "./cli.ts";
-import { disabled } from "./config.ts";
+import { aliasAllowIgnoredNotice, disabled, pathPatternIgnoredNotice, unknownRuleNameNotice } from "./config.ts";
 import { findDenyProvenance } from "./deny-provenance.ts";
 import { forgetDispatchApproval, registerDispatchAuthorizer } from "./dispatch.ts";
 import { prepareMcpDispatchApproval } from "./dispatch-metadata.ts";
@@ -14,6 +15,7 @@ import { createDispatchAuthorizer } from "./dispatch-policy.ts";
 import { createEventEmitter } from "./events.ts";
 import { INTERNAL_PERMISSION_TOOLS } from "./internal-tools.ts";
 import { handleNoUI } from "./non-interactive.ts";
+import { noticeText } from "./notice-text.ts";
 import {
 	createBuiltinParserRegistry,
 	type ParserRegistry,
@@ -72,7 +74,7 @@ function denyReason(
 	service?: PermissionService,
 ): string {
 	if (settingsManager === null) return error.message;
-	const matchesIdentity = service?.identityMatcher(request.permission, error.identity);
+	const matchesIdentity = service?.identityMatcher(request.pathClass ?? request.permission, error.identity);
 	const provenance = findDenyProvenance(
 		settingsManager,
 		cliRuleset,
@@ -85,7 +87,7 @@ function denyReason(
 	// Only promise an unblock when no other layer still denies the call: naming the winning rule and
 	// telling the user to edit it is wrong when a second deny would keep blocking.
 	const unblock = provenance.otherLayerDenies ? "" : " The user can edit that entry to allow this call.";
-	return `${error.message} Denied by ${provenance.layer} permission rule ${provenance.permission}:${provenance.pattern} = deny (${source}).${unblock}`;
+	return `${error.message} Denied by ${provenance.layer} permission rule ${noticeText(provenance.permission)}:${noticeText(provenance.pattern)} = deny (${source}).${unblock}`;
 }
 
 /**
@@ -99,7 +101,8 @@ function persistAlways(agentDir: string, cwd: string, request: Request, service:
 		pattern,
 		action: "allow" as const,
 	}));
-	if (rules.length === 0) return;
+	// A store that doesn't count yet gets the answer at session shutdown; until then the service keeps it.
+	if (rules.length === 0 || service.storeRests()) return;
 	// MEDIUM 4: a failed write (EACCES, ENOSPC, or another process is changing the store) must not abort the tool call
 	// after the ask resolved; the service keeps the rule, so the shutdown append retries it.
 	try {
@@ -142,9 +145,17 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 	let setupError: string | null = null;
 	// The ignored untrusted project preset of the last load (senpi#8324), shown when a context attaches.
 	let presetNotice: string | undefined;
+	// The ignored-settings notice, kept apart so it carries the client code.
+	let settingNotice: string | undefined;
 	// The attached session's own trust decision (senpi#8324): the rules' settings manager reads the project file whatever
 	// was decided, so a declined project can still narrow, but only this decides whether it may widen.
 	let sessionProjectTrusted: () => boolean = () => false;
+	/** The session's trust the loaded rules were read under; a trust taken back anywhere in this process ends it. */
+	let loadedProjectTrust = false;
+	// The attached session's own settings manager, when it has one; sharing it keeps one owner for trust and notices.
+	let sessionSettingsManager: (() => SettingsManager | undefined) | undefined;
+	// One notice per start, not once per setting or manager.
+	const shownSettingNotices = new Set<string>();
 	let activeSettingsManager: SettingsManager | null = null;
 	// The `permission-preset` flag value the rules were last loaded from; absent until session_start.
 	let loadedPresetFlag: { readonly value: boolean | string | undefined } | undefined;
@@ -199,6 +210,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 	const attach = (ctx: ExtensionContext): void => {
 		cellSession = contextKey(ctx);
 		sessionProjectTrusted = () => ctx.isProjectTrusted();
+		sessionSettingsManager = () => sessionSettingsManagerOf(ctx.sessionManager);
 		retireCellAuthorizers.get(contextKey(ctx))?.();
 		retireCellAuthorizers.set(
 			contextKey(ctx),
@@ -206,7 +218,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 				contextKey(ctx),
 				createCellDecision(
 					() => {
-						followPresetFlag(ctx.cwd, ctx.agentDir);
+						followPresetAndTrust(ctx.cwd, ctx.agentDir);
 						return { service, parsers: parserRegistry, preset: activePreset, setupError };
 					},
 					(permission, patterns, matchesIdentity) => {
@@ -216,7 +228,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 						return rule ? { permission: rule.permission, pattern: rule.pattern, layer: rule.layer } : undefined;
 					},
 				),
-				() => followPresetFlag(ctx.cwd, ctx.agentDir),
+				() => followPresetAndTrust(ctx.cwd, ctx.agentDir),
 			),
 		);
 		// Registered before loading, so a failed load reports no preset instead of an older load's.
@@ -224,7 +236,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		retirePresetReaders.set(
 			contextKey(ctx),
 			registerPermissionPresetReader(contextKey(ctx), () => {
-				followPresetFlag(ctx.cwd, ctx.agentDir);
+				followPresetAndTrust(ctx.cwd, ctx.agentDir);
 				return setupError === null ? (activePreset ?? undefined) : undefined;
 			}),
 		);
@@ -238,13 +250,21 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 			if (cellSession) updateCellEnforcement(cellSession, staticRuleset, activePreset, true);
 			throw error;
 		}
-		if (presetNotice !== undefined) ctx.ui.notify(presetNotice, "warning");
+		if (settingNotice !== undefined) {
+			if (ctx.hasUI) ctx.ui.notify(settingNotice, "warning", "project_settings_ignored");
+			else process.stderr.write(`Warning: ${settingNotice}\n`);
+		}
+		if (presetNotice !== undefined) {
+			if (ctx.hasUI) ctx.ui.notify(presetNotice, "warning");
+			else process.stderr.write(`${presetNotice}\n`);
+		}
 		retireAuthorizers.get(contextKey(ctx))?.();
 		retireAuthorizers.set(contextKey(ctx), registerDispatchAuthorizer(contextKey(ctx), dispatchAuthorizer, ctx));
 	};
 
 	// `answered` is the service whose "Always" answers, those the store does not hold, carry over a reload.
 	const loadPermissionRules = (cwd: string, agentDir?: string, answered?: PermissionService): void => {
+		// Rules are always read fresh from the files, so a rule written during the session counts on the next load.
 		// The session's own agentDir scopes global settings; an ambient default would miss the
 		// settings a host session actually runs with (senpi#2465).
 		const settingsManager =
@@ -254,7 +274,22 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		loadedPermissionFlag = permissionFlag;
 		const permissionPresetFlag = decisionPresetFlag();
 		loadedPresetFlag = { value: permissionPresetFlag };
-		cliRuleset = typeof permissionFlag === "string" ? parsePermissionFlag(permissionFlag) : [];
+		const knownPermissionNames = new Set<string>();
+		try {
+			for (const tool of pi.getAllTools()) knownPermissionNames.add(tool.name);
+		} catch {
+			// A runtime whose tools cannot be read yet still knows the builtin names in config.ts.
+		}
+		const cliNotices: string[] = [];
+		cliRuleset =
+			typeof permissionFlag === "string"
+				? parsePermissionFlag(permissionFlag, {
+						knownPermissionNames,
+						onAliasAllowIgnored: (entry) => cliNotices.push(aliasAllowIgnoredNotice(entry)),
+						onPathPatternIgnored: (toolName) => cliNotices.push(pathPatternIgnoredNotice(toolName)),
+						onUnknownName: (entry) => cliNotices.push(unknownRuleNameNotice(entry, knownPermissionNames)),
+					})
+				: [];
 		const cliPreset =
 			typeof permissionPresetFlag === "string" ? parsePermissionPresetFlag(permissionPresetFlag) : undefined;
 
@@ -264,18 +299,37 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 			);
 		}
 
-		assertPermissionSettingsLoaded(settingsManager);
-		const loadedAt = agentDir === undefined ? undefined : { version: approvedFileVersion(agentDir, cwd) };
+		const rulesNotices = assertPermissionSettingsLoaded(settingsManager);
+		const sharedSession = sessionSettingsManager?.();
+		const sharedRead =
+			sharedSession !== undefined &&
+			sharedSession.hasLoadedProjectSettings() &&
+			sharedSession.isForFolder(cwd, agentDir);
+		const availableSettingNotices = sharedRead
+			? sharedSession.drainNotices().map((entry) => entry.error.message)
+			: [...rulesNotices, ...(sharedSession?.drainNotices() ?? []).map((entry) => entry.error.message)];
+		const settingNotices = availableSettingNotices.filter((notice) => {
+			if (shownSettingNotices.has(notice)) return false;
+			shownSettingNotices.add(notice);
+			return true;
+		});
+		// A project may loosen the person's rules, or bring answers, only once the person trusted it: a mode doesn't decide that.
+		loadedProjectTrust = sessionProjectTrusted();
+		const trustedByPerson = loadedProjectTrust && settingsManager.isProjectTrustedByPerson();
+		const loadedAt =
+			agentDir === undefined ? undefined : { version: approvedFileVersion(agentDir, cwd), trustedByPerson };
 		const loadedSettings = loadPermissionSettings(
 			settingsManager,
 			cliRuleset,
 			cwd,
 			cliPreset,
 			agentDir,
-			sessionProjectTrusted(),
+			trustedByPerson,
+			{ knownPermissionNames, extraNotices: cliNotices },
 		);
 		staticRuleset = loadedSettings.staticRuleset;
 		activePreset = loadedSettings.preset;
+		settingNotice = settingNotices.length > 0 ? settingNotices.join("\n") : undefined;
 		presetNotice = loadedSettings.notice;
 		const approved = loadedSettings.approved;
 		parserRegistry = createBuiltinParserRegistry();
@@ -307,18 +361,23 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		const disabledTools = disabled(allTools, staticRuleset);
 		const currentTools = pi.getActiveTools();
 		const activeTools = currentTools.filter(
-			(toolName) => INTERNAL_PERMISSION_TOOLS.has(toolName) || !disabledTools.has(toolName),
+			(toolName) =>
+				(INTERNAL_PERMISSION_TOOLS.has(toolName) && service?.hasToolNameRule(toolName) !== true) ||
+				!disabledTools.has(toolName),
 		);
 		if (onlyWhenNarrowed && activeTools.length === currentTools.length) return;
 		pi.setActiveTools(activeTools);
 	};
 
-	// A host moves a live session to another preset (an attach naming one) by changing the flag;
-	// the rules follow from the next tool call on, and a failed reload refuses calls like session_start.
-	const followPresetFlag = (cwd: string, agentDir?: string): void => {
+	// A host moves a live session to another preset (an attach naming one) by changing the flag, and a trust can be taken
+	// back in another session of the project; the rules follow from the next tool call on, and a failed reload refuses
+	// calls like session_start.
+	const followPresetAndTrust = (cwd: string, agentDir?: string): void => {
 		if (
 			loadedPresetFlag === undefined ||
-			(loadedPresetFlag.value === decisionPresetFlag() && loadedPermissionFlag === pi.getFlag("permission"))
+			(loadedPresetFlag.value === decisionPresetFlag() &&
+				loadedPermissionFlag === pi.getFlag("permission") &&
+				loadedProjectTrust === sessionProjectTrusted())
 		) {
 			return;
 		}
@@ -337,7 +396,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		pi,
 		(ctx) => {
 			attachWithoutSession(ctx);
-			followPresetFlag(ctx.cwd, ctx.agentDir);
+			followPresetAndTrust(ctx.cwd, ctx.agentDir);
 			return { service, parsers: parserRegistry, preset: activePreset, setupError };
 		},
 		(event, ctx, signal) => authorizeToolCall(event, ctx, signal),
@@ -353,7 +412,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		// signal does not replace the context's: the prompt runs under their union so a turn abort also ends it (senpi#6679).
 		const signal = combinedToolCallSignal(dispatchSignal, ctx.signal);
 		attachWithoutSession(ctx);
-		followPresetFlag(ctx.cwd, ctx.agentDir);
+		followPresetAndTrust(ctx.cwd, ctx.agentDir);
 		if (setupError !== null) {
 			return { block: true, reason: `Permission setup failed: ${setupError}` };
 		}
@@ -377,6 +436,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		// bookkeeping; path watches read file bytes and retain filesystem checks.
 		if (
 			INTERNAL_PERMISSION_TOOLS.has(event.toolName) &&
+			!activeService.hasToolNameRule(event.toolName) &&
 			(event.toolName === "monitor" ? event.input.action === "rearm" : toolOwnedRequests === undefined)
 		) {
 			return undefined;
@@ -385,7 +445,10 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		const facts = new PathFacts();
 		const registry = parserRegistry;
 		const permissionRequests = await decideWithPathFacts(
-			() => permissionRequestsFor(getTools, registry, event.toolName, event.input, ctx.cwd, facts),
+			() =>
+				permissionRequestsFor(getTools, registry, event.toolName, event.input, ctx.cwd, facts, (name) =>
+					activeService.hasToolNameRule(name),
+				),
 			facts,
 		);
 		const sessionID = ctx.sessionManager === undefined ? "" : ctx.sessionManager.getSessionId();
@@ -400,6 +463,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 				id: nextRequestID(),
 				sessionID,
 				permission: permissionRequest.permission,
+				...(permissionRequest.pathClass === undefined ? {} : { pathClass: permissionRequest.pathClass }),
 				patterns: permissionRequest.patterns,
 				always: permissionRequest.always,
 				...(permissionRequest.originalPaths ? { originalPaths: permissionRequest.originalPaths } : {}),
@@ -423,6 +487,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 					approveBlanketAsk: auto?.approveBlanketAsk ?? false,
 					presetBound: callPreset === "auto",
 					...(permissionRequest.ruleAliases ? { ruleAliases: permissionRequest.ruleAliases } : {}),
+					...(permissionRequest.pathClass === undefined ? {} : { identityClass: permissionRequest.pathClass }),
 					...(permissionRequest.executed ? { executed: permissionRequest.executed } : {}),
 					facts,
 				})

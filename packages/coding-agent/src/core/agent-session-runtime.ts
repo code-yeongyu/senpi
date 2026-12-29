@@ -36,9 +36,6 @@ import { assertSessionPersistable, type SessionPersistence } from "./session-per
 import { reserveSessionWrite, unregisterSessionWriter } from "./session-write-reservation.ts";
 import type { SettingsManager } from "./settings-manager.ts";
 import { resetTimings, time } from "./timings.ts";
-import { getSavedProjectTrust, ProjectTrustStore } from "./trust-manager.ts";
-import { listTrustGatedProjectContentAsync } from "./trust-gated-content.ts";
-import { DefaultResourceLoader } from "./resource-loader.ts";
 
 /**
  * Result returned by runtime creation.
@@ -290,9 +287,7 @@ export class AgentSessionRuntime {
 	}
 
 	get diagnostics(): readonly AgentSessionRuntimeDiagnostic[] {
-		return this._trustChangeDiagnostics.length === 0
-			? this._diagnostics
-			: [...this._diagnostics, ...this._trustChangeDiagnostics];
+		return this._diagnostics;
 	}
 
 	get modelFallbackMessage(): string | undefined {
@@ -323,11 +318,10 @@ export class AgentSessionRuntime {
 	setPermissionPreset(preset: string): void {
 		this._launchProfile = withClientPreset(this._launchProfile ?? { cwd: this.cwd }, preset);
 		this._session.extensionRunner.setFlagValue("permission-preset", preset);
-		// While a replacement is in flight (or after one failed) the live session is the disposed one:
-		// nothing may rebuild it. The preset is recorded above, and apply() syncs the next replacement to
-		// it before that one goes live. There is no flag to clear: the check is the session itself.
+		// While a replacement is in flight (or after one failed) the live session is the disposed one: the preset is
+		// recorded above and apply() gives it to the next replacement. There is no flag to clear: the check is the
+		// session itself.
 		if (!this._retiredSessions.has(this._session)) {
-			this.syncFullAccessTrust(this._session, preset);
 			applyClientPermissionMode(this._session, preset, { announce: true });
 		}
 	}
@@ -336,72 +330,8 @@ export class AgentSessionRuntime {
 	private readonly _retiredSessions = new WeakSet<AgentSession>();
 
 	/**
-	 * Keeps a Full-access-only project trust in step with the preset (senpi#3414, #3420). Leaving Full
-	 * access withdraws it, unless the user has since saved "trust"; going back restores it, unless the
-	 * user saved "do not trust". Either way the session's runtime is rebuilt so project extensions,
-	 * skills, hooks and MCP servers load or unload, and nothing can cancel that rebuild. The trust is
-	 * never saved. The saved decision includes the one a linked git worktree inherits from its main
-	 * checkout (senpi#4388), which is read asynchronously, so each sync runs after the previous one and
-	 * becomes `projectTrustChange` at once. A sync that fails (an unreadable trust store) is recorded as a
-	 * diagnostic and never blocks the next one. Returns when the sync, and any rebuild it started, has settled.
-	 */
-	private syncFullAccessTrust(session: AgentSession, preset: string): Promise<void> {
-		const settings = session.settingsManager;
-		const change = this._projectTrustChange
-			.then(async () => {
-				// The session's own project: a replacement can belong to another project than the retired one (#3420 review).
-				const saved = await getSavedProjectTrust(
-					new ProjectTrustStore(this.services.agentDir),
-					session.sessionManager.getCwd(),
-				);
-				// The session may have been retired while the decision was read; a retired session is never rebuilt.
-				if (this._retiredSessions.has(session)) return;
-				// The trust always follows the preset. The session is rebuilt only when that can change what it loads: a
-				// session whose loader never saw gated content under trust, in a folder that has none now, has nothing to
-				// load or unload either way, and a rebuild would only race the prompt that follows the preset change.
-				const loader = session.resourceLoader;
-				const nothingToRebuild = async (): Promise<boolean> =>
-					loader instanceof DefaultResourceLoader &&
-					!loader.hasLoadedProjectContent() &&
-					(await listTrustGatedProjectContentAsync(session.sessionManager.getCwd(), session.agentDir)).length ===
-						0;
-				if (preset !== "full-access" && settings.isTrustFromFullAccess() && saved !== true) {
-					settings.setProjectTrusted(false);
-				} else if (preset === "full-access" && settings.canRestoreFullAccessTrust() && saved !== false) {
-					settings.setProjectTrusted(true);
-				} else return;
-				if (await nothingToRebuild()) return;
-				await session.applyProjectTrustChange().catch((error: unknown) => {
-					this._trustChangeDiagnostics = [
-						...this._trustChangeDiagnostics,
-						{
-							type: "error",
-							message: `Updating project code after a Full access change failed: ${String(error)}`,
-						},
-					];
-				});
-			})
-			.catch((error: unknown) => {
-				this._trustChangeDiagnostics = [
-					...this._trustChangeDiagnostics,
-					{
-						type: "error",
-						message: `Reading the project trust after a Full access change failed: ${String(error)}`,
-					},
-				];
-			});
-		this._projectTrustChange = change;
-		return change;
-	}
-
-	/** Settles when the rebuild that followed a Full-access trust change has finished. */
-	get projectTrustChange(): Promise<void> {
-		return this._projectTrustChange;
-	}
-
-	/**
-	 * Runs `task` after every trust change already started here and before any started later (senpi#6176), so an
-	 * explicit trust decision and a Full access sync never read each other's saved value mid-change.
+	 * Runs `task` after every trust change already started here and before any started later (senpi#6176), so two
+	 * decisions never read each other's saved value mid-change.
 	 */
 	runInProjectTrustChangeOrder<T>(task: () => Promise<T>): Promise<T> {
 		const run = this._projectTrustChange.then(task);
@@ -413,8 +343,6 @@ export class AgentSessionRuntime {
 	}
 
 	private _projectTrustChange: Promise<void> = Promise.resolve();
-	/** Failed trust rebuilds; kept across session replacement so the error stays visible. */
-	private _trustChangeDiagnostics: AgentSessionRuntimeDiagnostic[] = [];
 
 	/**
 	 * Gives this process's sessions their fallback policy (`set_retry_fallback`); later replacements
@@ -669,18 +597,6 @@ export class AgentSessionRuntime {
 			hold ?? (await holdActiveSession(result.session.sessionManager, false, this._launchProfile?.holderEndpoint));
 		// The replacement was built from the profile read before its runtime was created; an attach
 		// that moved a setting while it was being built reached only the retired session (senpi#2842).
-		// Its project trust follows the CURRENT preset before it goes live: a replacement built while the
-		// session was still Full access must not be reachable with that trust's project code (#3420). A
-		// preset change that lands while that rebuild runs reaches only the retired session, so sync
-		// again until the preset stops moving, then install the profile read last.
-		let syncedPreset: string | undefined;
-		while (
-			this._launchProfile?.permissionPreset !== undefined &&
-			this._launchProfile.permissionPreset !== syncedPreset
-		) {
-			syncedPreset = this._launchProfile.permissionPreset;
-			await this.syncFullAccessTrust(result.session, syncedPreset);
-		}
 		const profile = this._launchProfile;
 		this._session = result.session;
 		this.afterSessionSwap?.();

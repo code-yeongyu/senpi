@@ -1,6 +1,7 @@
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream } from "node:fs";
+import { access, readFile, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import {
@@ -13,41 +14,64 @@ import { isBunBinary } from "../bun-global-launcher.ts";
 import { BUNDLED_SHELL_PIN } from "./bundled-shell-pin.generated.ts";
 
 type StartAnswer = { ok: true } | { ok: false; code: string };
-type SpawnProbe = (
-	file: string,
-	args: string[],
-	options: { timeout: number; windowsHide: boolean; stdio: "ignore" },
-) => { error?: NodeJS.ErrnoException };
+type StartOutcome = { exitCode: number | null } | { refused: string };
+
+function start(file: string, args: string[], verbatim = false): Promise<StartOutcome> {
+	return new Promise((resolve) => {
+		const refuse = (error: NodeJS.ErrnoException) => resolve({ refused: error.code ?? error.message });
+		try {
+			const child = spawn(file, args, {
+				timeout: 10_000,
+				windowsHide: true,
+				windowsVerbatimArguments: verbatim,
+				stdio: "ignore",
+			});
+			child.once("error", refuse);
+			child.once("exit", (exitCode) => resolve({ exitCode }));
+		} catch (error) {
+			// Node throws a code it does not expect from a start, such as the UNKNOWN of Smart App Control.
+			if (!(error instanceof Error)) throw error;
+			refuse(error);
+		}
+	});
+}
+
+function startThroughSystem(bashPath: string): Promise<StartOutcome> {
+	if (process.platform !== "win32") return start("/bin/sh", ["-c", 'exec "$0" -c "exit 0"', bashPath]);
+	const cmd = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe");
+	return start(cmd, ["/d", "/s", "/c", `""${bashPath}" -c "exit 0""`], true);
+}
 
 /**
  * Asks the operating system once per path whether it lets an executable start: antivirus software or Smart App Control
  * can refuse an unsigned one. A slow first start is not a refusal.
+ *
+ * The system holds the caller of a start until security software has looked at the file, and `spawn` calls it on this
+ * thread. The system's own shell makes that first start and waits in our place. It hides the cause of a refusal, so only
+ * a start that failed there is made once more from here.
  */
-export function createStartProbe(spawn: SpawnProbe): (bashPath: string) => StartAnswer {
+export function createStartProbe(): (bashPath: string) => Promise<StartAnswer> {
 	const allowed = new Set<string>();
-	return (bashPath) => {
+	return async (bashPath) => {
 		if (allowed.has(bashPath)) return { ok: true };
-		const { error } = spawn(bashPath, ["-c", "exit 0"], { timeout: 10_000, windowsHide: true, stdio: "ignore" });
-		// A refusal is checked again on the next command: security software can allow the file while senpi runs.
-		// A good answer is kept for the process.
-		if (error && error.code !== "ETIMEDOUT") return { ok: false, code: error.code ?? error.message };
+		const first = await startThroughSystem(bashPath);
+		// No exit code: ended at the deadline, which is slow and not refused.
+		if (!("exitCode" in first) || (first.exitCode !== 0 && first.exitCode !== null)) {
+			const again = await start(bashPath, ["-c", "exit 0"]);
+			// A refusal is checked again on the next command: security software can allow the file while senpi runs.
+			// A good answer is kept for the process.
+			if ("refused" in again) return { ok: false, code: again.refused };
+		}
 		allowed.add(bashPath);
 		return { ok: true };
 	};
 }
 
-const canStart = createStartProbe((file, args, options) => spawnSync(file, args, options));
+const canStart = createStartProbe();
 
-function sha256Of(path: string): string {
+async function sha256Of(path: string): Promise<string> {
 	const hash = createHash("sha256");
-	const chunk = Buffer.allocUnsafe(1 << 20);
-	const descriptor = openSync(path, "r");
-	try {
-		for (let size = readSync(descriptor, chunk); size > 0; size = readSync(descriptor, chunk))
-			hash.update(chunk.subarray(0, size));
-	} finally {
-		closeSync(descriptor);
-	}
+	for await (const chunk of createReadStream(path, { highWaterMark: 1 << 20 })) hash.update(chunk);
 	return hash.digest("hex");
 }
 
@@ -60,25 +84,24 @@ function sha256Of(path: string): string {
  */
 export function createDamageCheck(): NonNullable<BundledShellOptions["damagedFile"]> {
 	const answers = new Map<string, { state: string; damaged: string | undefined }>();
-	return (dir, files) => {
+	return async (dir, files) => {
 		const pinned = Object.entries(files).flatMap(([name, { sha256 }]) =>
 			sha256 === undefined ? [] : [{ name, path: join(dir, name), sha256 }],
 		);
 		if (pinned.length === 0) return undefined;
 		const record = join(dir, ".senpi-verified");
 		try {
-			const state = pinned
-				.map(({ name, path, sha256 }) => {
-					const { size, mtimeMs, ctimeMs } = statSync(path);
-					return `${name} ${sha256} ${size} ${mtimeMs} ${ctimeMs}\n`;
-				})
-				.join("");
+			const lines = pinned.map(async ({ name, path, sha256 }) => {
+				const { size, mtimeMs, ctimeMs } = await stat(path);
+				return `${name} ${sha256} ${size} ${mtimeMs} ${ctimeMs}\n`;
+			});
+			const state = (await Promise.all(lines)).join("");
 			const known = answers.get(dir);
 			if (known?.state === state) return known.damaged;
-			const isVerified = existsSync(record) && readFileSync(record, "utf8") === state;
-			const damaged = isVerified ? undefined : pinned.find(({ path, sha256 }) => sha256Of(path) !== sha256)?.name;
+			const isVerified = (await orUndefined(readFile(record, "utf8"))) === state;
+			const damaged = isVerified ? undefined : await firstDamaged(pinned);
 			answers.set(dir, { state, damaged });
-			if (!isVerified && damaged === undefined) keepRecord(record, state);
+			if (!isVerified && damaged === undefined) await keepRecord(record, state);
 			return damaged;
 		} catch (error) {
 			if (!(error instanceof Error && "code" in error)) throw error;
@@ -88,9 +111,17 @@ export function createDamageCheck(): NonNullable<BundledShellOptions["damagedFil
 	};
 }
 
-function keepRecord(record: string, state: string): void {
+async function firstDamaged(pinned: readonly { name: string; path: string; sha256: string }[]) {
+	for (const { name, path, sha256 } of pinned) if ((await sha256Of(path)) !== sha256) return name;
+	return undefined;
+}
+
+/** What `read` gives, undefined when the system does not give it. */
+const orUndefined = <T>(read: Promise<T>): Promise<T | undefined> => read.catch(() => undefined);
+
+async function keepRecord(record: string, state: string): Promise<void> {
 	try {
-		writeFileSync(record, state);
+		await writeFile(record, state);
 	} catch (error) {
 		if (!(error instanceof Error && "code" in error)) throw error;
 		// A read-only install: the answer lasts for this process.
@@ -114,37 +145,40 @@ function shellPackageDir(name: string): string | undefined {
  * runs the engine from that runtime folder and marks it with `.provisioned`. Its `OMO_NATIVE` proves nothing: every
  * program started from an omo session inherits it (senpi#9560).
  */
-function shellInstall(): BundledShellInstall {
+async function shellInstall(): Promise<BundledShellInstall> {
 	if (!isBunBinary) return "npm";
-	return existsSync(join(dirname(process.execPath), ".provisioned")) ? "unpacking" : "archive";
+	return access(join(dirname(process.execPath), ".provisioned")).then(
+		() => "unpacking",
+		() => "archive",
+	);
 }
 
-/** The one place every caller learns whether this host has a usable bundled shell. */
-export function locateHostBundledShell(): BundledShellResult {
+async function locate(): Promise<BundledShellResult> {
 	return locateBundledShell({
 		platform: process.platform,
 		arch: process.arch,
 		execPath: process.execPath,
-		install: shellInstall(),
+		install: await shellInstall(),
 		expected: BUNDLED_SHELL_PIN,
 		packageDir: shellPackageDir,
-		readText(path) {
-			try {
-				return readFileSync(path, "utf8");
-			} catch {
-				return undefined;
-			}
-		},
-		fileSize(path) {
-			try {
-				return statSync(path).size;
-			} catch {
-				return undefined;
-			}
-		},
+		readText: (path) => orUndefined(readFile(path, "utf8")),
+		fileSize: async (path) => (await orUndefined(stat(path)))?.size,
 		damagedFile,
 		canStart,
 	});
+}
+
+let running: Promise<BundledShellResult> | undefined;
+
+/**
+ * The one place every caller learns whether this host has a usable bundled shell. Commands that ask at the same
+ * time share one look, so the files of a new shell are read once.
+ */
+export function locateHostBundledShell(): Promise<BundledShellResult> {
+	running ??= locate().finally(() => {
+		running = undefined;
+	});
+	return running;
 }
 
 /**

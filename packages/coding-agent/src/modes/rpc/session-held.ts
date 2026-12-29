@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { readProcessStartMs } from "../../core/extensions/builtin/terminal/process-start-probe.ts";
 import { foreignSessionHolders } from "../../core/foreign-session-holders.ts";
-import { processStartTimeMs, windowsProcessStartsCommand } from "../../utils/process-identity.ts";
+import { processStartTimeMs, windowsPowerShell, windowsProcessStartsCommand } from "../../utils/process-identity.ts";
 import { holderGenerationEnded } from "./host-stalled-evidence.ts";
 import type { RpcInboundRecord } from "./rpc-types.ts";
 import { RPC_ERROR_SESSION_HELD } from "./rpc-types.ts";
@@ -75,7 +75,7 @@ export async function readProcessStarts(
 	run: SnapshotRunner = runSnapshot,
 ): Promise<ReadonlyMap<number, number> | undefined> {
 	const windows = process.platform === "win32";
-	const command = windows ? "powershell.exe" : "ps";
+	const command = windows ? await windowsPowerShell() : "ps";
 	const args = windows
 		? ["-NoProfile", "-NonInteractive", "-Command", windowsProcessStartsCommand()]
 		: ["-axo", "pid=,lstart="];

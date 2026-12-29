@@ -163,13 +163,12 @@ describe("permission config transforms", () => {
 			// then
 			expect(result).toEqual([
 				{ permission: "read", pattern: "*", action: "allow" },
-				{ permission: "write", pattern: "*", action: "deny" },
+				{ permission: "edit", pattern: "*", action: "deny", writtenPermission: "write" },
 			]);
 		});
 
 		it("converts nested config to multiple rules", () => {
 			// given
-			const home = os.homedir();
 			const config: PermissionConfig = {
 				read: {
 					"*.md": "allow",
@@ -188,8 +187,7 @@ describe("permission config transforms", () => {
 			expect(result).toEqual([
 				{ permission: "read", pattern: "*.md", action: "allow" },
 				{ permission: "read", pattern: "*.txt", action: "ask" },
-				{ permission: "write", pattern: `${home}/projects/*`, action: "allow" },
-				{ permission: "write", pattern: "/etc/*", action: "deny" },
+				{ permission: "edit", pattern: "/etc/*", action: "deny", writtenPermission: "write" },
 			]);
 		});
 
@@ -198,7 +196,7 @@ describe("permission config transforms", () => {
 			const home = os.homedir();
 			const config: PermissionConfig = {
 				write: {
-					"~/projects/*": "allow",
+					"~/projects/*": "deny",
 				},
 			};
 
@@ -206,7 +204,9 @@ describe("permission config transforms", () => {
 			const result = fromConfig(config);
 
 			// then
-			expect(result).toEqual([{ permission: "write", pattern: `${home}/projects/*`, action: "allow" }]);
+			expect(result).toEqual([
+				{ permission: "edit", pattern: `${home}/projects/*`, action: "deny", writtenPermission: "write" },
+			]);
 		});
 
 		it("expands paths with $HOME/ in nested config", () => {
@@ -241,7 +241,7 @@ describe("permission config transforms", () => {
 			// then
 			expect(result).toEqual([
 				{ permission: "read", pattern: "*", action: "allow" },
-				{ permission: "write", pattern: `${home}/projects/*`, action: "ask" },
+				{ permission: "edit", pattern: `${home}/projects/*`, action: "ask", writtenPermission: "write" },
 			]);
 		});
 

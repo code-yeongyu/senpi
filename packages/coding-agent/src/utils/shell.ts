@@ -117,7 +117,10 @@ function findExecutableOnPath(executable: string): string | null {
  *    the bundled shell last, =bundled allows no other
  * 3. On Unix: the bundled shell, /bin/bash, then bash on PATH, then fallback to sh
  */
-export function getShellConfig(customShellPath?: string, options: { caller?: ShellCaller } = {}): ShellConfig {
+export async function getShellConfig(
+	customShellPath?: string,
+	options: { caller?: ShellCaller } = {},
+): Promise<ShellConfig> {
 	// 1. Check user-specified shell path
 	if (customShellPath && customShellPath !== SYSTEM_SHELL) {
 		if (existsSync(customShellPath)) return getShellConfigForPath(customShellPath);
@@ -142,7 +145,7 @@ export function getShellConfig(customShellPath?: string, options: { caller?: She
 	}
 
 	// Unix: the bundled shell as omp does (senpi#10005), /bin/bash, then bash on PATH, then fallback to sh
-	const own = asksForSystemShell(customShellPath, process.env) ? undefined : locateHostBundledShell();
+	const own = asksForSystemShell(customShellPath, process.env) ? undefined : await locateHostBundledShell();
 	if (own?.kind === "found") return { ...getBundledShellConfig(own.bash), kind: "bash" };
 	if (existsSync("/bin/bash")) {
 		return getBashShellConfig("/bin/bash");

@@ -59,7 +59,7 @@ let onPath: string | undefined;
 let started: string[];
 
 beforeEach(() => {
-	vi.spyOn(bundledShell, "locateHostBundledShell").mockImplementation(() => bundledShellIn(bundled));
+	vi.spyOn(bundledShell, "locateHostBundledShell").mockImplementation(async () => bundledShellIn(bundled));
 	vi.stubEnv("ProgramFiles", "C:\\Program Files");
 	vi.stubEnv("ProgramFiles(x86)", undefined);
 	const exists = fs.existsSync;
@@ -107,9 +107,9 @@ function become(facts: MachineFacts): void {
 	started = [];
 }
 
-function toolAnswer(facts: MachineFacts): string | undefined {
+async function toolAnswer(facts: MachineFacts): Promise<string | undefined> {
 	try {
-		return NAMES.get(getShellConfig(facts.custom === "unset" ? undefined : SETTINGS).shell);
+		return NAMES.get((await getShellConfig(facts.custom === "unset" ? undefined : SETTINGS)).shell);
 	} catch {
 		return "error";
 	}
@@ -121,7 +121,7 @@ async function configAnswer(): Promise<string | undefined> {
 	return started.length === 0 && value === undefined ? "error" : started.join();
 }
 
-it("answers shellPath system as the model answers the installed mode, whatever the variable says (senpi#10005)", () => {
+it("answers shellPath system as the model answers the installed mode, whatever the variable says (senpi#10005)", async () => {
 	const machines = modelAnswers("tool").filter(
 		({ facts }) => facts.platform === "win32" && facts.mode === "installed" && facts.custom === "unset",
 	);
@@ -132,7 +132,7 @@ it("answers shellPath system as the model answers the installed mode, whatever t
 			vi.mocked(mayHaveWslDistribution).mockReturnValue(facts.pathBash !== "wsl-empty");
 			let answer: string | undefined;
 			try {
-				answer = NAMES.get(getShellConfig("system").shell);
+				answer = NAMES.get((await getShellConfig("system")).shell);
 			} catch {
 				answer = "error";
 			}
@@ -143,7 +143,7 @@ it("answers shellPath system as the model answers the installed mode, whatever t
 	expect(wrong).toEqual([]);
 });
 
-it.each<[ModelCaller, (facts: MachineFacts) => string | undefined | Promise<string | undefined>]>([
+it.each<[ModelCaller, (facts: MachineFacts) => Promise<string | undefined>]>([
 	["tool", toolAnswer],
 	["config", configAnswer],
 ])("caller %s answers as the model for all 1296 machines", async (caller, answerOn) => {
@@ -181,10 +181,10 @@ it.each<ModelCaller>(["tool", "config"])(
 				return { pid: 1, status: 0, stdout, stderr: "", signal: null, output: [null, stdout, ""] } as never;
 			});
 			mayHaveDistribution.mockReset().mockReturnValue(facts.pathBash !== "wsl-empty");
-			let shell: ReturnType<typeof getShellConfig> | undefined;
+			let shell: Awaited<ReturnType<typeof getShellConfig>> | undefined;
 			let error: string | undefined;
 			try {
-				shell = getShellConfig(undefined, caller === "config" ? { caller: "config" } : undefined);
+				shell = await getShellConfig(undefined, caller === "config" ? { caller: "config" } : undefined);
 			} catch (caught) {
 				error = caught instanceof Error ? caught.message : String(caught);
 			}
@@ -215,7 +215,7 @@ it.each<ModelCaller>(["tool", "config"])(
 );
 
 // Finding 4: a WSL launcher known to have no distribution counts as no shell, so the recovery message is shown.
-it("a known-empty WSL launcher hides no recovery message behind a corrupt bundle", () => {
+it("a known-empty WSL launcher hides no recovery message behind a corrupt bundle", async () => {
 	become({
 		platform: "win32",
 		custom: "unset",
@@ -226,7 +226,7 @@ it("a known-empty WSL launcher hides no recovery message behind a corrupt bundle
 		mode: "auto",
 	});
 	vi.mocked(mayHaveWslDistribution).mockReturnValue(false);
-	expect(() => getShellConfig()).toThrow(bundledShellBlockedHint(join(BUNDLED_DIR, "bash.exe")));
+	await expect(getShellConfig()).rejects.toThrow(bundledShellBlockedHint(join(BUNDLED_DIR, "bash.exe")));
 });
 
 it.each<ModelCaller>(["tool", "config"])(
@@ -249,7 +249,7 @@ it.each<ModelCaller>(["tool", "config"])(
 			mayHaveDistribution.mockReset().mockReturnValue(true);
 			let shell: { shell: string; failureHint?: string } | undefined;
 			try {
-				shell = getShellConfig(undefined, caller === "config" ? { caller: "config" } : undefined);
+				shell = await getShellConfig(undefined, caller === "config" ? { caller: "config" } : undefined);
 			} catch {
 				shell = undefined;
 			}
@@ -270,7 +270,7 @@ it.each<ModelCaller>(["tool", "config"])(
 );
 
 // Finding 9: `where` can list a real bash after the WSL launcher, and that one must be used.
-it("takes the first PATH bash that is not the WSL launcher", () => {
+it("takes the first PATH bash that is not the WSL launcher", async () => {
 	become({
 		platform: "win32",
 		custom: "unset",
@@ -286,10 +286,10 @@ it("takes the first PATH bash that is not the WSL launcher", () => {
 		const stdout = `${WSL}\r\n${ON_PATH.real}\r\n`;
 		return { pid: 1, status: 0, stdout, stderr: "", signal: null, output: [null, stdout, ""] } as never;
 	});
-	expect(getShellConfig().shell).toBe(ON_PATH.real);
+	expect((await getShellConfig()).shell).toBe(ON_PATH.real);
 });
 
-it("takes a real bash after the System32 launcher and the Store alias (finding 9)", () => {
+it("takes a real bash after the System32 launcher and the Store alias (finding 9)", async () => {
 	become({
 		platform: "win32",
 		custom: "unset",
@@ -306,14 +306,14 @@ it("takes a real bash after the System32 launcher and the Store alias (finding 9
 		const stdout = `${WSL}\r\n${WINDOWS_APPS}\r\n${ON_PATH.real}\r\n`;
 		return { pid: 1, status: 0, stdout, stderr: "", signal: null, output: [null, stdout, ""] } as never;
 	});
-	expect(getShellConfig()).toMatchObject({
+	expect(await getShellConfig()).toMatchObject({
 		shell: ON_PATH.real,
 		commandTransport: { env: "SENPI_SHELL_COMMAND" },
 		kind: "bash",
 	});
 });
 
-it("keeps the first launcher when PATH lists only the two WSL launchers (finding 9)", () => {
+it("keeps the first launcher when PATH lists only the two WSL launchers (finding 9)", async () => {
 	become({
 		platform: "win32",
 		custom: "unset",
@@ -330,7 +330,7 @@ it("keeps the first launcher when PATH lists only the two WSL launchers (finding
 		const stdout = `${WSL}\r\n${WINDOWS_APPS}\r\n`;
 		return { pid: 1, status: 0, stdout, stderr: "", signal: null, output: [null, stdout, ""] } as never;
 	});
-	expect(getShellConfig()).toEqual({
+	expect(await getShellConfig()).toEqual({
 		shell: WSL,
 		args: ["-s"],
 		commandTransport: "stdin",
@@ -339,7 +339,7 @@ it("keeps the first launcher when PATH lists only the two WSL launchers (finding
 	});
 });
 
-it("sends commands to the Store WSL alias over stdin", () => {
+it("sends commands to the Store WSL alias over stdin", async () => {
 	become({
 		platform: "win32",
 		custom: "unset",
@@ -350,7 +350,7 @@ it("sends commands to the Store WSL alias over stdin", () => {
 		mode: "auto",
 	});
 	present.add(WINDOWS_APPS);
-	expect(getShellConfig(WINDOWS_APPS)).toEqual({
+	expect(await getShellConfig(WINDOWS_APPS)).toEqual({
 		shell: WINDOWS_APPS,
 		args: ["-s"],
 		commandTransport: "stdin",
