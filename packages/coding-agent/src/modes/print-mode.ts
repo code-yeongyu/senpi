@@ -24,6 +24,7 @@ import { flushRawStdout, waitForRawStdoutBackpressure, writeRawStdout } from "..
 import { describeFallbackExhaustion } from "../core/retry-fallback/exhaustion.ts";
 import { usageLimitCause, usageLimitScope } from "../core/retry-fallback/usage-limit.ts";
 import { waitingUntilText } from "../core/retry-wait.ts";
+import { createSessionLogger } from "../core/session-log.ts";
 import { formatUsageLimitResetMarker, usageLimitResetsAt } from "../core/usage-limit-reset-marker.ts";
 import { killTrackedDetachedChildren } from "../utils/shell.ts";
 import { toJsonEvent } from "./json-event.ts";
@@ -250,7 +251,11 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 		return exitCode;
 	} catch (error: unknown) {
 		const raw = error instanceof Error ? error.message : String(error);
-		console.error(describeTransportFailureForUser(raw) ?? providerErrorDetail(raw));
+		const display = describeTransportFailureForUser(raw) ?? providerErrorDetail(raw);
+		if (display !== raw) {
+			createSessionLogger(session.agentDir, { mirrorToStderr: false }).warn("print_error", { error: raw });
+		}
+		console.error(display);
 		return 1;
 	} finally {
 		for (const cleanup of signalCleanupHandlers) {
