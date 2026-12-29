@@ -22,22 +22,25 @@ describe.skipIf(process.platform === "win32")("senpi schedule run --watch when n
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	/** A job that another process creates while the runner is already waiting is only found by the poll. */
+	/** The first pass delivers one job. The second job is created after that pass, so only the poll can find it. */
 	async function runUntilFired(watch: () => fs.FSWatcher): Promise<ScheduleRunEvent[]> {
 		vi.spyOn(fs, "watch").mockImplementation(watch);
 		syncBuiltinESMExports();
 		const events: ScheduleRunEvent[] = [];
 		const stop = new AbortController();
+		const createDueJob = () =>
+			createScheduledJob(
+				dir,
+				{ sessionId: "s", sessionFile: null, cwd: dir, prompt: "p", dueAt: 1, everyMs: null },
+				1,
+			);
+		await createDueJob();
+		let fired = 0;
 		const emit = (event: ScheduleRunEvent) => {
 			events.push(event);
-			if (event.event === "watching") {
-				void createScheduledJob(
-					dir,
-					{ sessionId: "s", sessionFile: null, cwd: dir, prompt: "p", dueAt: 1, everyMs: null },
-					1,
-				);
-			}
-			if (event.event === "fired") stop.abort();
+			if (event.event !== "fired") return;
+			if (++fired === 1) void createDueJob();
+			else stop.abort();
 		};
 		const options = { watch: true, exec: "cat > /dev/null", pollSeconds: 1, timeoutSeconds: 20, concurrency: 1 };
 		await runPasses(dir, options, emit, stop.signal);
