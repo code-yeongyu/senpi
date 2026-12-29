@@ -2075,6 +2075,8 @@ export class AgentSession {
 	// Retry state
 	private _retryAbortController: AbortController | undefined = undefined;
 	private _retryAttempt = 0;
+	private _poolFailoverRetryBudget: number | undefined = undefined;
+	private _poolFailoverRetriesUsed = 0;
 	/** Attempt time spent on the current same-model retry sequence and the rung (model and thinking level) it ran on (senpi#9420). */
 	private _sameModelAttemptTimeMs = 0;
 	private _sameModelAttemptSelector: string | undefined = undefined;
@@ -4707,8 +4709,9 @@ export class AgentSession {
 			!lastAssistant ||
 			this._isLocalFailure(lastAssistant) ||
 			lastAssistant.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX) ||
-			(this._forcedToolChoiceRecovery.decide(lastAssistant, this.model, this._manualSwitchAwaitingRequest) !==
-				"recover" &&
+			(!this._canPoolFailoverRetry(lastAssistant) &&
+				this._forcedToolChoiceRecovery.decide(lastAssistant, this.model, this._manualSwitchAwaitingRequest) !==
+					"recover" &&
 				!this._isRetryableError(lastAssistant) &&
 				!this._isHardErrorFallbackEligible(lastAssistant) &&
 				!isCursorZeroTokenResourceExhausted(lastAssistant) &&
@@ -4982,6 +4985,9 @@ export class AgentSession {
 		// providers without a profile.
 		const turnMaxRetries = this._resolveRetryProfile().turn.maxRetries;
 
+		if (this._canPoolFailoverRetry(lastAssistant)) {
+			return true;
+		}
 		if (
 			this._forcedToolChoiceRecovery.decide(lastAssistant, this.model, this._manualSwitchAwaitingRequest) === "recover"
 		) {
@@ -5101,6 +5107,8 @@ export class AgentSession {
 			this._fallbackTurnFailures = [];
 			this._modelPoolRetried.clear();
 			this._forcedToolChoiceRecovery.reset();
+			this._poolFailoverRetryBudget = undefined;
+			this._poolFailoverRetriesUsed = 0;
 			const messageText = userMessageText(event.message.content);
 			// Image-only input has no text to match: find it by the message the queue handed to the agent (#3592).
 			const imageOnlyQueued = messageText
@@ -5198,6 +5206,8 @@ export class AgentSession {
 					assistantMsg.stopReason !== "aborted" &&
 					!isClassifierRefusal(assistantMsg);
 				if (succeeded) {
+					this._poolFailoverRetryBudget = undefined;
+					this._poolFailoverRetriesUsed = 0;
 					this._retryFallback.noteServed(baseSelector(this._retryFallback.askedModel(assistantMsg)));
 					this._forcedToolChoiceRecovery.recordSuccess(this._modelForMessage(assistantMsg) ?? this.model);
 				}
@@ -5259,10 +5269,14 @@ export class AgentSession {
 			// The one gate for every model-side classifier below (senpi#3890): a failure the session's own bookkeeping
 			// raised (senpi#3866) carries an OS error whose text can read like any provider's wording.
 			const localFailure = this._isLocalFailure(msg);
+			const poolFailoverRetry =
+				!userAbortSuppressedQueuedContinuation &&
+				this.settingsManager.getRetrySettings().enabled &&
+				this._canPoolFailoverRetry(msg);
 			endedInProviderError = msg.stopReason === "error" && !localFailure;
 			if (msg.stopReason !== "error") this._queuedDrainBackoffAttempt = 0;
 			if (msg.stopReason !== "error" && msg.stopReason !== "aborted") this._clearBlockedByHistory();
-			if (endedInProviderError) {
+			if (endedInProviderError && !poolFailoverRetry) {
 				const resetAt = limitResetAt(msg, this._fallbackWallNow());
 				if (resetAt !== undefined) this._runLimitResets.push(resetAt);
 				this._runLimitFailure ||=
@@ -5277,6 +5291,7 @@ export class AgentSession {
 			// whether or not the chain has a candidate left.
 			if (
 				endedInProviderError &&
+				!poolFailoverRetry &&
 				(isHealthExhaustionFailure(msg.errorMessage) || usageLimitScope(msg) === "account") &&
 				this.model
 			) {
@@ -5332,7 +5347,8 @@ export class AgentSession {
 			const retryCanAdmitProvider =
 				!userAbortSuppressedQueuedContinuation &&
 				this.settingsManager.getRetrySettings().enabled &&
-				(forcedToolChoiceRecover ||
+				(poolFailoverRetry ||
+					forcedToolChoiceRecover ||
 					retryableError ||
 					hardErrorFallbackEligible ||
 					cursorZeroTokenRe ||
@@ -5354,7 +5370,14 @@ export class AgentSession {
 			const retryOwnedDeferredQueue = DEFERRED_RETRY_QUEUE_OWNERS.has(this);
 			DEFERRED_RETRY_QUEUE_OWNERS.delete(this);
 			if (!retryContinuationBlocked && !userAbortSuppressedQueuedContinuation) {
-				if (cursorZeroTokenRe) {
+				if (poolFailoverRetry) {
+					if (this._poolFailoverRetryBudget === undefined) {
+						this._poolFailoverRetryBudget = msg.credentialPoolRemainingSlots;
+					}
+					this._poolFailoverRetriesUsed += 1;
+					this._retireFailedRetryAssistant(msg);
+					retryOutcome = await this._handleRetryableError(msg, { sameModelImmediate: true });
+				} else if (cursorZeroTokenRe) {
 					retryOutcome = await this._handleRetryableError(msg, { sameModelRemint: true });
 				} else if (cursorQuotaRe || forcedToolChoiceRecover) {
 					// Mid-turn Cursor errors may retain unpaired tool calls; forced tool_choice stream
@@ -11014,6 +11037,8 @@ export class AgentSession {
 			this._fallbackTurnFailures = [];
 			this._modelPoolRetried.clear();
 			this._forcedToolChoiceRecovery.reset();
+			this._poolFailoverRetryBudget = undefined;
+			this._poolFailoverRetriesUsed = 0;
 			// The account hold, or a gateway upstream hold on this model's vendor (senpi#4577).
 			const errorMessage = this._retryFallback.spentError(model);
 			// Routing around a remembered failure did not observe another provider failure.
@@ -11038,6 +11063,8 @@ export class AgentSession {
 			this._fallbackTurnFailures = [];
 			this._modelPoolRetried.clear();
 			this._forcedToolChoiceRecovery.reset();
+			this._poolFailoverRetryBudget = undefined;
+			this._poolFailoverRetriesUsed = 0;
 			if (!(await this._retryFallback.tryFallback("transient", { errorMessage: heldFamily.errorMessage }, false))) {
 				throw new AccountUsageLimitError(this.model.provider, heldFamily.errorMessage, undefined, [
 					heldFamily.family,
@@ -12066,6 +12093,8 @@ export class AgentSession {
 			this._fallbackTurnFailures = [];
 			this._modelPoolRetried.clear();
 			this._forcedToolChoiceRecovery.reset();
+			this._poolFailoverRetryBudget = undefined;
+			this._poolFailoverRetriesUsed = 0;
 			const errorMessage = this._retryFallback.accountError(model.provider);
 			// Routing around a remembered failure did not observe another provider failure.
 			if (!(await this._retryFallback.tryFallback("transient", { errorMessage }, false))) {
@@ -15938,6 +15967,18 @@ export class AgentSession {
 	 * Check if an error is retryable (overloaded, rate limit, server errors).
 	 * Context overflow errors are NOT retryable (handled by compaction instead).
 	 */
+	private _canPoolFailoverRetry(message: AssistantMessage): boolean {
+		if (message.stopReason !== "error" || this._isLocalFailure(message)) return false;
+		if (isProviderReplaySuppressed(message)) return false;
+		if (message.content.some((block) => block.type === "toolCall")) return false;
+		const remaining = message.credentialPoolRemainingSlots;
+		if (remaining === undefined || remaining <= 0) return false;
+		if (this._poolFailoverRetryBudget !== undefined && this._poolFailoverRetriesUsed >= this._poolFailoverRetryBudget) {
+			return false;
+		}
+		return true;
+	}
+
 	private _isRetryableError(message: AssistantMessage): boolean {
 		return isTurnRetryableFailure(message, (this._modelForMessage(message) ?? this.model)?.contextWindow ?? 0);
 	}
