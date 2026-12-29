@@ -99,6 +99,9 @@ const faults = {
 	"mcp-reconnect-combined": [["attempts === 5", "attempts === 6", "breakerBound", "automatic"]],
 	"mcp-catalog-combined": [['promoted ? "active" : "stub"', '"stub"', "promotionSurvivesRefresh", "finishList"]],
 	"rpc-retirement": [["if (!marked)", "if (true)", "oneMarker", "lockedRecord"]],
+	"rpc-open-lock": [
+		['const design: Design = "fixed"', 'const design: Design = "shipped"', "loadedSessionIsReachable", "laterOpenTimesOut"],
+	],
 	"rpc-identity-queue": [["failed || conflict", "failed", "oneLiveFile", "resolvePath"]],
 	"rpc-stdout-deltas": [
 		["writtenUsage = frozenUsage", "writtenUsage = liveUsage", "snapshotAtEnqueue", "flush"],

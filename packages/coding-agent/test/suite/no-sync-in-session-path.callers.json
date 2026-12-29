@@ -112,7 +112,15 @@
 		"src/core/agent-session-runtime.ts announcedSwitch <- src/core/agent-session-runtime.ts switchSession": "senpi#9725: /new, /resume and /import announce, run and close a switch through this one method. It takes over the emitBeforeSwitch call each of them made, once per switch a person or client starts, never per turn.",
 		"src/core/agent-session-runtime.ts emitBeforeSwitch <- src/core/agent-session-runtime.ts announcedSwitch": "senpi#9725: /new, /resume and /import announce, run and close a switch through this one method. It takes over the emitBeforeSwitch call each of them made, once per switch a person or client starts, never per turn.",
 		"src/core/agent-session-runtime.ts close <- src/core/agent-session-runtime.ts announcedSwitch": "senpi#9725: an announced switch that leaves the session open is closed with one session_switch_failed event, the same emit its announcement already makes. It runs once per refused or failed switch, never per turn.",
-		"src/core/extensions/runner.ts emit <- src/core/agent-session-runtime.ts close": "senpi#9725: an announced switch that leaves the session open is closed with one session_switch_failed event, the same emit its announcement already makes. It runs once per refused or failed switch, never per turn."
+		"src/core/extensions/runner.ts emit <- src/core/agent-session-runtime.ts close": "senpi#9725: an announced switch that leaves the session open is closed with one session_switch_failed event, the same emit its announcement already makes. It runs once per refused or failed switch, never per turn.",
+		"src/core/session-retirement.ts admitRetirement <- src/modes/rpc/session-router-open-turn.ts takeOpenTurn": "Moved, not new (senpi#10023): this call was in open() of session-router-open.ts and runs once per open as before.",
+		"src/modes/rpc/session-registry.ts close <- src/modes/rpc/session-router-open-rollback.ts rollBackOpen": "Moved, not new (senpi#10023): this call was in open() of session-router-open.ts and runs once per open as before.",
+		"src/modes/rpc/session-router-attachments.ts releaseOwnedSession <- src/modes/rpc/session-router-open-rollback.ts rollBackOpen": "Moved, not new (senpi#10023): this call was in open() of session-router-open.ts and runs once per open as before.",
+		"src/modes/rpc/session-router-open-binding.ts installOpenBinding <- src/modes/rpc/session-router-open-binding.ts bindOpenedSession": "Moved, not new (senpi#10023): this call was in open() of session-router-open.ts and runs once per open as before.",
+		"src/modes/rpc/session-router-open-rollback.ts rollBackOpen <- src/modes/rpc/session-router-open.ts open": "Moved, not new (senpi#10023): this call was in open() of session-router-open.ts and runs once per open as before.",
+		"src/modes/rpc/session-router-open-turn.ts takeOpenTurn <- src/modes/rpc/session-router-open.ts open": "Moved, not new (senpi#10023): this call was in open() of session-router-open.ts and runs once per open as before.",
+		"src/modes/rpc/session-router-open-binding.ts bindOpenedSession <- src/modes/rpc/session-router-open.ts bind": "Moved, not new (senpi#10023): this call was in open() of session-router-open.ts and runs once per open as before.",
+		"src/modes/rpc/session-router-open.ts bind <- src/modes/rpc/session-router-open.ts open": "senpi#10023: a session gets its one binding here, before its turn ends in process and after it is ready in a worker. An open builds it once, as before; the other call finds it."
 	},
 	"edges": {
 		"src/core/session-manager.ts dispose <- src/core/agent-session-runtime.ts importFromJsonl": 1,
@@ -1774,7 +1782,6 @@
 		"src/core/session-resident-store.ts materializeString <- src/core/session-resident-store.ts materialize": 1,
 		"src/core/session-resident-store.ts materializeString <- src/core/session-resident-store.ts materializeInPlace": 1,
 		"src/core/session-resident-store.ts spillResident <- src/core/session-manager.ts _trimMirrorAfterCompaction": 1,
-		"src/core/session-retirement.ts admitRetirement <- src/modes/rpc/session-router-open.ts open": 1,
 		"src/core/session-settled.ts setSessionSettled <- src/modes/rpc/connection-handler.ts handleCommand": 1,
 		"src/core/session-write-fence.ts assertOwned <- src/core/session-manager.ts _adoptHeaderAsync": 1,
 		"src/core/session-write-fence.ts assertOwned <- src/core/session-manager.ts _persist": 1,
@@ -2289,7 +2296,6 @@
 		"src/modes/rpc/session-registry.ts attachSession <- src/modes/rpc/predecessor-routes.ts adopt": 1,
 		"src/modes/rpc/session-registry.ts attachSession <- src/modes/rpc/session-attachment-commands.ts attach": 1,
 		"src/modes/rpc/session-registry.ts claimPark <- src/modes/rpc/session-router-park.ts claimReady": 1,
-		"src/modes/rpc/session-registry.ts close <- src/modes/rpc/session-router-open.ts open": 1,
 		"src/modes/rpc/session-registry.ts closeMarked <- src/modes/rpc/session-router-close.ts finalizeClose": 1,
 		"src/modes/rpc/session-registry.ts list <- src/modes/rpc/compact-socket-commands.ts compactAdmissionGate": 1,
 		"src/modes/rpc/session-registry.ts list <- src/modes/rpc/host-conditional-drain.ts closeIdleDrainAdmission": 1,
@@ -2338,7 +2344,7 @@
 		"src/modes/rpc/session-router-attachments.ts releaseDisconnectAttachment <- src/modes/rpc/session-attachment-commands.ts releaseAttachment": 1,
 		"src/modes/rpc/session-router-attachments.ts releaseDisconnectAttachment <- src/modes/rpc/session-router-attachments.ts releaseConnectionHolds": 1,
 		"src/modes/rpc/session-router-attachments.ts releaseOwnedSession <- src/modes/rpc/session-router-attachments.ts releaseDisconnectAttachment": 3,
-		"src/modes/rpc/session-router-attachments.ts releaseOwnedSession <- src/modes/rpc/session-router-open.ts open": 3,
+		"src/modes/rpc/session-router-attachments.ts releaseOwnedSession <- src/modes/rpc/session-router-open.ts open": 2,
 		"src/modes/rpc/session-router-attachments.ts releaseOwnedSession <- src/modes/rpc/session-router-park.ts claimReady": 1,
 		"src/modes/rpc/session-router-close.ts close <- src/modes/rpc/session-router-open-binding.ts installOpenBinding": 1,
 		"src/modes/rpc/session-router-close.ts close <- src/modes/rpc/session-router-routing.ts dispatch": 1,
@@ -2386,7 +2392,6 @@
 		"src/modes/rpc/session-router-occupancy.ts sweepIdleSessions <- src/modes/rpc/session-command-router.ts sweepIdleSessions": 1,
 		"src/modes/rpc/session-router-occupancy.ts sweepIdleSessions <- src/modes/rpc/session-router-context.ts constructor": 1,
 		"src/modes/rpc/session-router-occupancy.ts sweepIdleSessionsWith <- src/modes/rpc/session-router-occupancy.ts sweepIdleSessions": 1,
-		"src/modes/rpc/session-router-open-binding.ts installOpenBinding <- src/modes/rpc/session-router-open.ts open": 1,
 		"src/modes/rpc/session-router-open-binding.ts settled <- src/modes/rpc/session-router-open-binding.ts installOpenBinding": 1,
 		"src/modes/rpc/session-router-open-fork.ts forkForOpen <- src/modes/rpc/session-router-open.ts open": 1,
 		"src/modes/rpc/session-router-open-fork.ts forkSource <- src/modes/rpc/session-router-open-fork.ts forkForOpen": 1,
@@ -2513,6 +2518,14 @@
 		"src/core/agent-session.ts _runtimeMessages <- src/core/agent-session.ts _withBodiesInMemory": 1,
 		"src/core/agent-session.ts _withBodiesInMemory <- src/core/agent-session.ts _persistedContextInMemory": 1,
 		"src/core/agent-session.ts _withBodiesInMemory <- src/core/agent-session.ts _persistedProjectionToEstimate": 1,
-		"src/core/session-resident-store.ts materialize <- src/core/agent-session.ts _withBodiesInMemory": 1
+		"src/core/session-resident-store.ts materialize <- src/core/agent-session.ts _withBodiesInMemory": 1,
+		"src/core/session-retirement.ts admitRetirement <- src/modes/rpc/session-router-open-turn.ts takeOpenTurn": 1,
+		"src/modes/rpc/session-registry.ts close <- src/modes/rpc/session-router-open-rollback.ts rollBackOpen": 1,
+		"src/modes/rpc/session-router-attachments.ts releaseOwnedSession <- src/modes/rpc/session-router-open-rollback.ts rollBackOpen": 1,
+		"src/modes/rpc/session-router-open-binding.ts installOpenBinding <- src/modes/rpc/session-router-open-binding.ts bindOpenedSession": 1,
+		"src/modes/rpc/session-router-open-rollback.ts rollBackOpen <- src/modes/rpc/session-router-open.ts open": 1,
+		"src/modes/rpc/session-router-open-turn.ts takeOpenTurn <- src/modes/rpc/session-router-open.ts open": 1,
+		"src/modes/rpc/session-router-open-binding.ts bindOpenedSession <- src/modes/rpc/session-router-open.ts bind": 1,
+		"src/modes/rpc/session-router-open.ts bind <- src/modes/rpc/session-router-open.ts open": 2
 	}
 }

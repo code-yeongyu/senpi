@@ -25,5 +25,7 @@ export function reopenParked(
 		contextOverlay: entry.contextOverlay,
 		unattached: true,
 		...(continued ? { continued: true } : {}),
+		// The restore opens its parks one after the other and comes back to this one: a slow load must not hold up the rest.
+		...(wake ? {} : { turnWaitMs: host.registry.closeGraceMs }),
 	});
 }
