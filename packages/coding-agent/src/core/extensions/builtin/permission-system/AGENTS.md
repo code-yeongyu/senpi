@@ -46,7 +46,7 @@ Presets other than `full-access` start with `*=ask` so they mask lower-precedenc
 
 - Approvals live in `<agentDir>/permissions/approved/<project-hash>.jsonl`, outside the workspace, one JSON rule per line. They are appended when the user answers, and at shutdown if that write failed.
 - Loading accepts only `allow` lines with a concrete permission and the user-answer source marker, and never follows a symlink at the store path. The agent's own tools are always denied access to the store.
-- The legacy `<projectDir>/.senpi/permissions-approved.jsonl` is imported once and never read again.
+- The legacy `<projectDir>/.senpi/permissions-approved.jsonl` is imported once, and only when the person trusts the project. A store that took it in carries a `.migrated` marker and counts only while the person trusts the project; until then an "Always" answer counts for its session.
 
 ## EVAL CELLS (senpi#3210)
 

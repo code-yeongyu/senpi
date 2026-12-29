@@ -1,5 +1,61 @@
 # changes
 
+## 2026-12-29 - Process look-ups start PowerShell by its full path (senpi#9446)
+
+### What changed
+
+- `packages/coding-agent/src/utils/process-identity.ts`: `windowsPowerShell` names PowerShell below the Windows folder. `readProcessIdentity` uses it, and so do `orphan-reaper.ts`, `process-start-probe.ts` and `session-held.ts`.
+
+### Why
+
+- PATH can lack the PowerShell folder. The look-up then failed, and senpi could not tell whose process a pid was.
+
+### Why an extension could not handle it
+
+- The host and the terminal make these look-ups themselves.
+
+### Expected merge conflict zones
+
+- LOW: the Windows branch of `readProcessIdentity`.
+
+## 2026-12-28 - Tool images within limits are kept without decoding (senpi#9958)
+
+### What changed
+
+- `packages/coding-agent/src/utils/tool-result-images.ts`: `normalizeToolResultImages` keeps an image block as it is, without decoding it, when its type is `image/png`, `image/jpeg`, `image/gif` or `image/webp` exactly, its data is canonical base64, and, with resizing on, its first 24 bytes are a PNG header whose size is within the limits. Any other block is processed as before.
+- `packages/coding-agent/src/utils/image-resize-core.ts`: `resizeLimits` gives the limits a resize uses, for both callers.
+
+### Why
+
+- An image within the limits came back unchanged only after it was decoded from base64, copied to a fresh worker, decoded to pixels and encoded again: 31 ms and megabytes of transient memory per screenshot, and twice for an image of the `read` tool.
+
+### Why an extension could not handle it
+
+- The normalization runs inside the session's tool-result path.
+
+### Expected merge conflict zones
+
+- LOW: one condition in the loop of `normalizeToolResultImages` and helpers above it; one line in `resizeImageInProcess`.
+
+## 2026-12-28 - The shell config names the variable for Git Bash (senpi#9822)
+
+### What changed
+
+- `packages/coding-agent/src/utils/shell.ts`: `commandTransport` may name a variable. An extension that starts the shell of `getShellConfig` itself has to put the command into that variable; appended to `args`, the call fails with a message on Git Bash. `sh.exe` follows the same rule as `bash.exe`.
+- `packages/coding-agent/src/utils/windows-bash-shell.ts`: the bundled shell keeps taking the command as an argument.
+
+### Why
+
+- Git Bash parses its command line again: it cut a command over about 8 KB, exited with 0, and turned `\\` into `\`.
+
+### Why an extension could not handle it
+
+- The engine starts the shell; an extension sees the command only before that.
+
+### Expected merge conflict zones
+
+- LOW: `getShellConfigForPath`.
+
 ## 2026-12-27 - The exact start can be read without blocking (senpi#9680)
 
 ### What changed

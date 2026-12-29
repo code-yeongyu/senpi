@@ -154,6 +154,9 @@ export function createEvalTool(options: CreateEvalToolOptions) {
 		},
 		...(options.renderers?.renderCall === undefined ? {} : { renderCall: options.renderers.renderCall }),
 		...(options.renderers?.renderResult === undefined ? {} : { renderResult: options.renderers.renderResult }),
+		...(options.renderers?.renderResultWithoutImageData === undefined
+			? {}
+			: { renderResultWithoutImageData: options.renderers.renderResultWithoutImageData }),
 		execute,
 	} satisfies ToolDefinition<EvalInputSchema, EvalResultDetails>;
 }

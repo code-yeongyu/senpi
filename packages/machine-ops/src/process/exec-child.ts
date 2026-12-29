@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import type { createPipeFallbackSession, PipeFallbackSession } from "@earendil-works/pi-pty";
 import { loadPty } from "./pty.lazy.ts";
 import { waitForChildProcess } from "./wait-child.ts";
 
@@ -27,14 +28,25 @@ export interface ExecChildExit {
 	readonly signal: NodeJS.Signals | null;
 }
 
+export type JobSession = Pick<
+	PipeFallbackSession,
+	"pid" | "windowsJobOwnership" | "onData" | "onExit" | "kill" | "write" | "closeInput" | "whenStarted" | "waitExit"
+>;
+type OpenSession = (options: Parameters<typeof createPipeFallbackSession>[0]) => Promise<JobSession>;
+
+const openJobSession: OpenSession = async (options) => (await loadPty()).createPipeFallbackSession(options);
+
 /**
  * Runs one command until it ended and its output paused.
  *
  * On Windows it runs in a Job Object. Git Bash starts programs whose parent exits at once, so a search by parent misses
  * them, and a timeout or an abort left them running (senpi#9952). The job holds them all.
  */
-export function runExecChild(request: ExecChildRequest): Promise<ExecChildExit> {
-	return process.platform === "win32" ? runInWindowsJob(request) : runInProcessGroup(request);
+export function runExecChild(
+	request: ExecChildRequest,
+	openSession: OpenSession = openJobSession,
+): Promise<ExecChildExit> {
+	return process.platform === "win32" ? runInWindowsJob(request, openSession) : runInProcessGroup(request);
 }
 
 function whenKilled(killed: AbortSignal, action: () => void): void {
@@ -79,9 +91,8 @@ function wholeEnvironment(env: ExecChildRequest["env"]): Record<string, string |
 	return { ...Object.fromEntries(absent.map((name) => [name, undefined])), ...env };
 }
 
-async function runInWindowsJob(request: ExecChildRequest): Promise<ExecChildExit> {
-	const { createPipeFallbackSession } = await loadPty();
-	const session = createPipeFallbackSession({
+async function runInWindowsJob(request: ExecChildRequest, openSession: OpenSession): Promise<ExecChildExit> {
+	const session = await openSession({
 		command: request.command,
 		args: request.args,
 		cwd: request.cwd,

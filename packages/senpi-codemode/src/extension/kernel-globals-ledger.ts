@@ -103,7 +103,7 @@ function serialize(globals: LostGlobals): string {
 	});
 }
 
-async function writeLedger(path: string, text: string): Promise<void> {
+export async function writeLedger(path: string, text: string): Promise<void> {
 	await mkdir(dirname(path), { recursive: true });
 	const staging = `${path}.${process.pid}.tmp`;
 	await writeFile(staging, text);

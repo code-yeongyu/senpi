@@ -24,7 +24,8 @@ const lines = (...rows: string[]) => ({ render: () => rows, invalidate() {} });
 const panel = lines("PANEL");
 const kitty = { images: "kitty", trueColor: true, hyperlinks: true } as const;
 const id = 92031;
-const placement = `\x1b_Ga=p,q=2,C=1,c=4,r=4,i=${id}\x1b\\`;
+// A fullscreen placement by id asks the terminal to answer when the image is gone (q=1).
+const placement = `\x1b_Ga=p,q=1,C=1,c=4,r=4,i=${id}\x1b\\`;
 
 afterEach(resetCapabilitiesCache);
 

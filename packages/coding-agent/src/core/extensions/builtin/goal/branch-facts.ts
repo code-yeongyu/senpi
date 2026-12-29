@@ -85,7 +85,8 @@ function isAt(session: ReadonlySessionManager, position: Position): boolean {
  */
 export async function readGoalBranchFacts(session: ReadonlySessionManager): Promise<GoalBranchFacts> {
 	// A minimal session manager (test fakes, older hosts) offers only getBranch().
-	if (typeof session.getLeafId !== "function") return factsOf(await session.getBranch());
+	if (typeof session.getLeafId !== "function")
+		return factsOf(await session.getBranch(undefined, { withoutImages: true }));
 	let before = remembered.get(session)?.known;
 	for (;;) {
 		const generation = generationOf(session);
@@ -96,7 +97,7 @@ export async function readGoalBranchFacts(session: ReadonlySessionManager): Prom
 			facts = factsOf(appended, before.facts);
 		} else {
 			position = positionOf(session);
-			facts = factsOf(await session.getBranch());
+			facts = factsOf(await session.getBranch(undefined, { withoutImages: true }));
 		}
 		if (generationOf(session) !== generation) {
 			before = remembered.get(session)?.known;

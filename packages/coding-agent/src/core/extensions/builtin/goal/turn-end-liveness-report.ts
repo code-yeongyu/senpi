@@ -107,7 +107,11 @@ export async function reportTurnEndLiveness(
 	const input = await collectTurnEndLivenessInput(ctx, event, state);
 	const verdict = evaluateTurnEndLiveness(input);
 	publishGoalContinuationEvent(pi, TURN_END_LIVENESS_EVENT, { sessionId: ctx.sessionManager.getSessionId(), verdict });
-	if (verdict.kind !== "stalled" || repeatsLastStall(await ctx.sessionManager.getBranch(), verdict)) return;
+	if (
+		verdict.kind !== "stalled" ||
+		repeatsLastStall(await ctx.sessionManager.getBranch(undefined, { withoutImages: true }), verdict)
+	)
+		return;
 	const logger = createSessionLogger(ctx.agentDir);
 	try {
 		pi.appendEntry(TURN_END_LIVENESS_ENTRY_TYPE, { verdict, openWork: input.openWork });

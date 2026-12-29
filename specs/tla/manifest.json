@@ -11,6 +11,18 @@
       "description": "Atomic PTY capacity reservations and failure-isolating teardown clean every session"
     },
     {
+      "id": "session-client-attach",
+      "spec": "specs/tla/session-client-attach.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/interactive/session-client.ts",
+        "packages/coding-agent/src/modes/interactive/attach-client.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-attach.ts",
+        "packages/coding-agent/src/modes/rpc/get-snapshot.ts",
+        "packages/coding-agent/src/modes/rpc/session-record-stream.ts"
+      ],
+      "description": "Local and socket clients follow one owner log across attach and reconnect, apply answers and prompts at most once, and close settled dialogs"
+    },
+    {
       "id": "session-order",
       "spec": "specs/tla/session-order.tla.ts",
       "watch": [
@@ -155,6 +167,18 @@
       "description": "Host-wide open positions, one live path per durable ID, alias attachment and rollback"
     },
     {
+      "id": "rpc-open-lock",
+      "spec": "specs/tla/rpc-open-lock.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/session-retirement.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-open-turn.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-open.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-open-binding.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-starting-binding.ts"
+      ],
+      "description": "An unfinished open never refuses a loaded session to another client, whether or not its own client is still there (#10023)"
+    },
+    {
       "id": "rpc-stdout-deltas",
       "spec": "specs/tla/rpc-stdout-deltas.tla.ts",
       "watch": [
@@ -257,6 +281,16 @@
         "native/shell/overlay/senpi-timeout/main.rs"
       ],
       "description": "The bundled shell's timeout puts the suspended command in its job before resuming it, so no descendant outlives the deadline"
+    },
+    {
+      "id": "windows-terminal-end",
+      "spec": "specs/tla/windows-terminal-end.tla.ts",
+      "watch": [
+        "crates/senpi-pty/src/session.rs",
+        "crates/senpi-pty/src/session_threads.rs",
+        "crates/senpi-pty/src/windows_job.rs"
+      ],
+      "description": "A native Windows terminal reports its exit, leaves no program after a stop and no console host, and keeps a program that let go of the console when the shell exits by itself"
     },
     {
       "id": "windows-stop-report",
