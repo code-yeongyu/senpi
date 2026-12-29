@@ -31,6 +31,8 @@ const exit = process.exit.bind(process);
 // The kernel stops itself with the original: the kill guard later wraps the cell-visible process.kill.
 const signalSelf = process.kill.bind(process);
 const fromString = (text) => Buffer.from(text, "utf8");
+// Elapsed time: a wait of 200 ms must not become the hour the wall clock was set back by.
+const elapsedMs = performance.now.bind(performance);
 
 // The host refuses a frame over 10 MiB; text is split well below it (a char can escape to 6 bytes of JSON).
 const TEXT_CHUNK_CHARS = 1 << 20;
@@ -450,8 +452,8 @@ function reportCrash(error) {
 	const cause = { name: error instanceof Error ? error.name : "Error", message: message.slice(0, 4096) };
 	// Wait (briefly) for a frame another thread is writing, so the channel ends on a frame boundary and the host reads
 	// the crash, not a cut line. Holding the lock past this point keeps any new frame from starting.
-	const deadline = Date.now() + 200;
-	while (Atomics.compareExchange(frameLock, 0, 0, 1) !== 0 && Date.now() < deadline) Atomics.wait(frameLock, 0, 1, 5);
+	const deadline = elapsedMs() + 200;
+	while (Atomics.compareExchange(frameLock, 0, 0, 1) !== 0 && elapsedMs() < deadline) Atomics.wait(frameLock, 0, 1, 5);
 	try {
 		writeBytes(2, fromString(`\nsenpi-kernel-crash ${frameToken} ${stringify(cause)}\n`));
 	} finally {

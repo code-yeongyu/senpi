@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import fsPromises, { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -17,6 +18,17 @@ vi.mock("node:child_process", async (importOriginal) => {
 	return { ...actual, execFile };
 });
 
+/** The platform's own probe fails: ps does not start, or on Linux, which starts none, /proc cannot be read. */
+function failProbe(failure: NodeJS.ErrnoException): void {
+	probe.failure = failure;
+	if (process.platform !== "linux") return;
+	const real = fsPromises.readFile;
+	vi.spyOn(fsPromises, "readFile").mockImplementation((...args) =>
+		/^\/proc\/\d+\/stat$/u.test(String(args[0])) ? Promise.reject(failure) : real(...args),
+	);
+	syncBuiltinESMExports();
+}
+
 let base = "";
 beforeEach(async () => {
 	// Each probe failure needs a fresh module-owned self/boot cache, not another test's cached verdict.
@@ -25,6 +37,8 @@ beforeEach(async () => {
 });
 afterEach(async () => {
 	probe.failure = undefined;
+	vi.restoreAllMocks();
+	syncBuiltinESMExports();
 	await rm(base, { recursive: true, force: true });
 });
 
@@ -32,13 +46,13 @@ afterEach(async () => {
 const posixIt = it.skipIf(process.platform === "win32");
 for (const code of ["EPERM", "EAGAIN", "ENOENT"]) {
 	posixIt(`resolves the current owner as UNKNOWN when ps cannot spawn: ${code}`, async () => {
-		probe.failure = Object.assign(new Error(`spawn ps ${code}`), { code, syscall: "spawn ps" });
+		failProbe(Object.assign(new Error(`spawn ps ${code}`), { code, syscall: "spawn ps" }));
 		const { currentRootOwner } = await import("../../../src/modes/rpc/compact-root-owner.ts");
 		await expect(currentRootOwner()).resolves.toBeNull();
 	});
 
 	posixIt(`creates its own new spool and keeps spilling when ps cannot spawn: ${code}`, async () => {
-		probe.failure = Object.assign(new Error(`spawn ps ${code}`), { code, syscall: "spawn ps" });
+		failProbe(Object.assign(new Error(`spawn ps ${code}`), { code, syscall: "spawn ps" }));
 		const { createSpoolDir, removeSpoolDir } = await import("../../../src/modes/rpc/compact-spool-dir.ts");
 		const { CompactContentStore } = await import("../../../src/modes/rpc/compact-content-store.ts");
 		const { RecoveryStorageHealth } = await import("../../../src/modes/rpc/compact-storage-health.ts");
@@ -82,7 +96,7 @@ for (const code of ["EPERM", "EAGAIN", "ENOENT"]) {
 				);
 				await writeFile(join(dir, "content"), "foreign bytes");
 			}
-			probe.failure = Object.assign(new Error(`spawn ps ${code}`), { code, syscall: "spawn ps" });
+			failProbe(Object.assign(new Error(`spawn ps ${code}`), { code, syscall: "spawn ps" }));
 			const { sweepRecoveryRoots } = await import("../../../src/modes/rpc/compact-recovery-cleanup.ts");
 			const { createSpoolDir, removeSpoolDir } = await import("../../../src/modes/rpc/compact-spool-dir.ts");
 			const result = await sweepRecoveryRoots(base);
@@ -103,15 +117,13 @@ for (const code of ["EPERM", "EAGAIN", "ENOENT"]) {
 	);
 }
 
-posixIt("does not swallow a non-spawn probe exception", async () => {
+// A failed read of /proc has no such case: it is always an unknown process.
+it.runIf(process.platform === "darwin")("does not swallow a non-spawn probe exception", async () => {
 	const failure = new TypeError("invalid probe configuration");
 	probe.failure = failure;
 	const { currentRootOwner, rootOwnerState } = await import("../../../src/modes/rpc/compact-root-owner.ts");
 	await expect(currentRootOwner()).rejects.toBe(failure);
-	const bootNonce =
-		process.platform === "darwin"
-			? (await promisify(execFile)("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"])).stdout.trim()
-			: (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim();
+	const bootNonce = (await promisify(execFile)("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"])).stdout.trim();
 	await expect(
 		rootOwnerState({ bootNonce, pid: process.pid, startTime: "Wed Jan 01 00:00:00 2020 UTC" }),
 	).rejects.toBe(failure);

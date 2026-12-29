@@ -15,7 +15,7 @@ export interface IdleTimeoutOptions {
 	readonly timeoutMs: number;
 	/** Defaults to {@link DEFAULT_MAX_PAUSE_GRACE_MS}; floored at `timeoutMs` so a pause never shortens the budget. */
 	readonly maxPauseGraceMs?: number;
-	/** Optional absolute deadline that neither idle resets nor bridge pauses may extend. */
+	/** Optional absolute deadline (wall clock) that neither idle resets nor bridge pauses may extend. */
 	readonly deadlineMs?: number;
 	readonly onTimeout: (event: IdleTimeoutEvent) => void;
 }
@@ -41,13 +41,14 @@ export class IdleTimeout implements TimeoutPauseHandle {
 
 	constructor(options: IdleTimeoutOptions) {
 		this.#cellId = options.cellId;
-		this.#absoluteDeadlineMs = options.deadlineMs ?? Number.POSITIVE_INFINITY;
+		// Counted from here on, so setting the wall clock moves neither limit.
+		this.#absoluteDeadlineMs = performance.now() + ((options.deadlineMs ?? Number.POSITIVE_INFINITY) - Date.now());
 		this.timeoutMs = Math.max(1, Math.floor(options.timeoutMs));
 		this.maxPauseGraceMs = Math.max(
 			this.timeoutMs,
 			Math.floor(options.maxPauseGraceMs ?? DEFAULT_MAX_PAUSE_GRACE_MS),
 		);
-		this.#deadlineMs = Date.now() + this.timeoutMs;
+		this.#deadlineMs = performance.now() + this.timeoutMs;
 		this.#onTimeout = options.onTimeout;
 		this.#arm(this.timeoutMs);
 	}
@@ -60,7 +61,7 @@ export class IdleTimeout implements TimeoutPauseHandle {
 		if (this.#settled) return;
 		this.#pauseDepth++;
 		if (this.#pauseDepth !== 1) return;
-		this.#pausedDeadlineMs = Date.now() + this.maxPauseGraceMs;
+		this.#pausedDeadlineMs = performance.now() + this.maxPauseGraceMs;
 		this.#arm(this.maxPauseGraceMs);
 	}
 
@@ -69,7 +70,7 @@ export class IdleTimeout implements TimeoutPauseHandle {
 		this.#pauseDepth--;
 		if (this.#pauseDepth > 0) return;
 		this.#pausedDeadlineMs = undefined;
-		this.#deadlineMs = Date.now() + this.timeoutMs;
+		this.#deadlineMs = performance.now() + this.timeoutMs;
 		this.#arm(this.timeoutMs);
 	}
 
@@ -84,7 +85,7 @@ export class IdleTimeout implements TimeoutPauseHandle {
 		this.#clearTimer();
 		const timer = setTimeout(
 			() => this.#expire(),
-			Math.max(0, Math.min(delayMs, this.#absoluteDeadlineMs - Date.now())),
+			Math.max(0, Math.min(delayMs, this.#absoluteDeadlineMs - performance.now())),
 		);
 		timer.unref?.();
 		this.#timer = timer;
@@ -101,7 +102,7 @@ export class IdleTimeout implements TimeoutPauseHandle {
 		const pausedDeadlineMs = this.#pausedDeadlineMs;
 		if (this.#pauseDepth > 0 && pausedDeadlineMs === undefined) return;
 		const deadlineMs = Math.min(pausedDeadlineMs ?? this.#deadlineMs, this.#absoluteDeadlineMs);
-		const remainingMs = deadlineMs - Date.now();
+		const remainingMs = deadlineMs - performance.now();
 		if (remainingMs > 0) {
 			this.#arm(remainingMs);
 			return;

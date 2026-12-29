@@ -1,6 +1,7 @@
 /** Real supervisor/host, with only the supervisor clock and OS-watch failure controlled by the test. */
 import childProcess from "node:child_process";
 import fs from "node:fs";
+import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import { mock } from "node:test";
@@ -42,6 +43,14 @@ if (mode === "owner") {
 			process.send?.({ type: "probe", now });
 		}
 		return execFile(...args);
+	});
+	// Linux starts no ps for a probe: it reads the owner's /proc entry.
+	const readFile = fsPromises.readFile;
+	mock.method(fsPromises, "readFile", (...args: Parameters<typeof fsPromises.readFile>) => {
+		if (args[0] === `/proc/${ownerPid}/stat` && new Error().stack?.includes("readLinuxIdentity")) {
+			process.send?.({ type: "probe", now });
+		}
+		return readFile(...args);
 	});
 	const spawn = childProcess.spawn;
 	mock.method(childProcess, "spawn", (...args: Parameters<typeof childProcess.spawn>) => {

@@ -34,8 +34,10 @@ afterEach(async () => {
 it.each(["exists", "EPERM", "ESRCH"] as const)(
 	"requires ESRCH when ps reports absent but kill answers %s",
 	async (kill) => {
-		const owner = await currentRootOwner();
-		if (!owner) throw new Error("fixture needs a provable POSIX owner");
+		const self = await currentRootOwner();
+		if (!self) throw new Error("fixture needs a provable POSIX owner");
+		// Above every pid_max: Linux asks /proc instead of ps, and /proc has no such process either.
+		const owner = { ...self, pid: 4_194_305 };
 		base = await mkdtemp(join(tmpdir(), "s14-death-"));
 		const dir = join(base, "senpi-current-owner");
 		await mkdir(dir, { mode: 0o700 });

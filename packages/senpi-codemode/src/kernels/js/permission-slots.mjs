@@ -2,6 +2,8 @@ const COUNT = 4;
 const REGION = 16 * 1024;
 const STRIDE = 12 + REGION * 2;
 const FREE = 0, REQUESTED = 1, WRITING = 2, ANSWERED = 3, ABANDONED = 4, INTERRUPTED = 5;
+// Elapsed time, taken before a cell can replace it; setting the wall clock must not end or stretch the wait.
+const elapsedMs = performance.now.bind(performance);
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -69,13 +71,13 @@ export function createPermissionRequester(buffer, hooks) {
 				try {
 					hooks.wake(index, generation);
 					const wait = hooks.wait ?? Atomics.wait;
-					const deadline = Date.now() + (hooks.deadlineMs ?? 2000);
+					const deadline = elapsedMs() + (hooks.deadlineMs ?? 2000);
 					// The host claims the slot before it answers, and that claim does not notify, so a park can
 					// end on the claim rather than on the answer. Keep waiting while the slot is still ours or
 					// held by the host; only the deadline or a foreign state ends the wait.
 					let current = Atomics.load(control, 0);
 					while (current === requested || current === ((generation << 3) | WRITING)) {
-						const remaining = deadline - Date.now();
+						const remaining = deadline - elapsedMs();
 						if (remaining <= 0 || wait(control, 0, current, remaining) === "timed-out") break;
 						current = Atomics.load(control, 0);
 					}

@@ -8917,6 +8917,22 @@
 			"reason": "senpi#9581: a session reload waits for unfinished eval cells. Four contracts cover a detached cell that holds the reload, a cell that never ends and lets it through at its own deadline, a cell whose two writes each run once, and an ended cell whose result never settles. No prompt, schema, helper or import changes.",
 			"changes": []
 		},
+		"senpi#9945": {
+			"additions": [
+				"legacyContracts/test/elapsed-clock.test.ts/limits of a cell when the wall clock is set a run budget ends after its own time, the clock set back",
+				"legacyContracts/test/elapsed-clock.test.ts/limits of a cell when the wall clock is set a run budget ends after its own time, the clock set forward",
+				"legacyContracts/test/elapsed-clock.test.ts/limits of a cell when the wall clock is set the idle limit and the hard limit keep their time, the clock set back",
+				"legacyContracts/test/elapsed-clock.test.ts/limits of a cell when the wall clock is set the idle limit and the hard limit keep their time, the clock set forward",
+				"legacyContracts/test/elapsed-clock.test.ts/the grace period of a process that ignores SIGTERM ends in SIGKILL although the clock is set back an hour (host)",
+				"legacyContracts/test/elapsed-clock.test.ts/the grace period of a process that ignores SIGTERM ends in SIGKILL although the clock is set back an hour (worker)",
+				"legacyContracts/test/elapsed-clock.test.ts/the wait for a permission answer when the wall clock is set never waits longer than its own deadline",
+				"legacyContracts/test/eval-detach.test.ts/eval background capacity foreground window keeps the 60s window when the wall clock is set by -3600000 ms",
+				"legacyContracts/test/eval-detach.test.ts/eval background capacity foreground window keeps the 60s window when the wall clock is set by 3600000 ms",
+				"legacyContracts/test/wait-barrier.test.ts/wait() barrier over the handle registry times out after its own time when the wall clock is set by -3600000 ms",
+				"legacyContracts/test/wait-barrier.test.ts/wait() barrier over the handle registry times out after its own time when the wall clock is set by 3600000 ms"
+			],
+			"reason": "senpi#9945: cell limits and grace periods count elapsed time; contracts set the wall clock forward and back."
+		},
 		"senpi#9693": {
 			"additions": [
 				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime returns the outcome a binding settled while its call was being aborted (transport)",
@@ -8933,6 +8949,18 @@
 			],
 			"reason": "senpi#9713: a finished cell's output is declared by its source, so that one request does not carry it twice. One small module builds that declaration, and one contract covers a notice that joins several cells. No prompt, schema or helper changes.",
 			"changes": []
+		},
+		"senpi#9974": {
+			"additions": [
+				"legacyContracts/test/process-lookup-without-ps.test.ts/ending a cell's programs on a machine without ps ends the program and its child (host)",
+				"legacyContracts/test/process-lookup-without-ps.test.ts/ending a cell's programs on a machine without ps ends the program and its child (worker)",
+				"legacyContracts/test/process-lookup-without-ps.test.ts/ending a cell's programs on a machine without ps still ends the program itself where /proc cannot be listed (host)",
+				"legacyContracts/test/process-lookup-without-ps.test.ts/ending a cell's programs on a machine without ps still ends the program itself where /proc cannot be listed (worker)",
+				"legacyContracts/test/process-lookup-without-ps.test.ts/ending a cell's programs on a machine without ps ends a group whose leader has exited",
+				"legacyContracts/test/process-lookup-without-ps.test.ts/the cleanup's unchecked reads (worker) open nothing but /proc/<pid>/stat for a cell",
+				"legacyContracts/test/process-lookup-without-ps.test.ts/the cleanup's unchecked reads (inline) open nothing but /proc/<pid>/stat for a cell"
+			],
+			"reason": "senpi#9974: a cell's leftover programs are ended through /proc on a machine without ps."
 		},
 		"senpi#9700": {
 			"additions": [

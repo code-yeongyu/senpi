@@ -452,6 +452,25 @@ describe("eval background capacity foreground window", () => {
 		}
 	});
 
+	it.each([3_600_000, -3_600_000])("keeps the 60s window when the wall clock is set by %i ms", async (step) => {
+		const f = await fixture();
+		const cancel = vi.spyOn(CellExecution.prototype, "cancel");
+		const started = f.py.started("B");
+		const execution = f.run("B", "py").catch((error: unknown) => error);
+		await started;
+		try {
+			await vi.advanceTimersByTimeAsync(10_000);
+			vi.setSystemTime(Date.now() + step);
+			await vi.advanceTimersByTimeAsync(49_999);
+			expect(cancel).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(cancel.mock.calls[0]?.[0]).toMatchObject({ code: "eval_background_capacity_reached" });
+			await execution;
+		} finally {
+			await f.manager.dispose();
+		}
+	});
+
 	it.each(["running", "queued", "paused-before-idle", "paused-after-idle"] as const)(
 		"cancels only the at-cap %s cell at the submission-based 60s window with a typed capacity error",
 		async (mode) => {

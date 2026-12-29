@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { windowsSystemTool } from "@earendil-works/pi-agent-core/node";
+import { readLinuxChildren } from "../../../../utils/process-identity.ts";
 import { type McpErrorLogger, safeDelay } from "./wrap.ts";
 
 export interface ProcessTreeDeps {
@@ -36,15 +37,23 @@ const defaultDeps: ProcessTreeDeps = {
 	},
 };
 
-export async function collectProcessTree(rootPid: number, deps: ProcessTreeDeps = defaultDeps): Promise<number[]> {
+export async function collectProcessTree(
+	rootPid: number,
+	deps: ProcessTreeDeps = defaultDeps,
+	logger?: McpErrorLogger,
+): Promise<number[]> {
 	if (!isSignalablePid(rootPid)) return [];
+	// A minimal Linux image has no `pgrep`.
+	const table = deps.platform === "linux" ? await readLinuxChildren() : undefined;
+	if (deps.platform === "linux" && table === undefined)
+		logger?.error("cannot list /proc; ending only the MCP server processes already known", { rootPid });
 	const seen = new Set<number>();
 	const queue = [rootPid];
 	for (let index = 0; index < queue.length; index++) {
 		const pid = queue[index];
 		if (seen.has(pid)) continue;
 		seen.add(pid);
-		for (const childPid of await childPids(pid, deps)) {
+		for (const childPid of table?.get(pid) ?? (await childPids(pid, deps))) {
 			if (!seen.has(childPid)) queue.push(childPid);
 		}
 	}
@@ -72,7 +81,10 @@ export async function reapProcessTree(
 		await reapWindowsTree(rootPid, options, deps);
 		return;
 	}
-	const knownPids = new Set([...(options.knownPids ?? []), ...(await collectProcessTree(rootPid, deps))]);
+	const knownPids = new Set([
+		...(options.knownPids ?? []),
+		...(await collectProcessTree(rootPid, deps, options.logger)),
+	]);
 	if (!someProcessAlive(knownPids, deps)) return;
 
 	killPids(knownPids, "SIGTERM", deps);
@@ -121,7 +133,7 @@ export function delay(ms: number): Promise<void> {
 }
 
 async function childPids(parentPid: number, deps: ProcessTreeDeps): Promise<number[]> {
-	if (!["darwin", "linux"].includes(deps.platform)) return [];
+	if (deps.platform !== "darwin") return [];
 	try {
 		const { stdout } = await deps.execFile("pgrep", ["-P", String(parentPid), "."], {
 			timeout: PGREP_TIMEOUT_MS,
