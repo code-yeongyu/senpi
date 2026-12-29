@@ -67,6 +67,10 @@ const found = (bash: string) => ({
 	manifest: { target: "win32-x64" as const, files: {} as never },
 });
 
+/** WSL reads its command from stdin, Git Bash and MSYS2 from the environment (senpi#9822), every other shell from argv. */
+const transportOf = (answer: string | undefined) =>
+	answer === "wsl-bash" ? "stdin" : answer === "git-bash" || answer === "path-bash" ? "env" : undefined;
+
 it("answers as the shell-resolve model for all 864 machines (senpi#9395)", async () => {
 	const git = "C:\\Program Files\\Git\\bin\\bash.exe";
 	const launcher = "C:\\Windows\\System32\\bash.exe";
@@ -111,14 +115,14 @@ it("answers as the shell-resolve model for all 864 machines (senpi#9395)", async
 		);
 		const answer = result.ok ? names.get(result.value.shell) : "error";
 		const asked = mayHaveDistribution.mock.calls.length;
-		// The WSL launcher takes its command on stdin; every other shell takes it as an argument.
-		const transport = result.ok ? result.value.commandTransport : undefined;
+		const chosen = result.ok ? result.value.commandTransport : undefined;
+		const transport = typeof chosen === "object" ? "env" : chosen;
 		const line = result.ok ? "" : (/^ {2}1\. .*$/m.exec(result.error.message)?.[0] ?? "");
 		const first = options.find(([, text]) => line.includes(text))?.[0] ?? "none";
 		if (
 			answer !== expected ||
 			first !== firstOption ||
-			transport !== (answer === "wsl-bash" ? "stdin" : undefined) ||
+			transport !== transportOf(answer) ||
 			asked > (mayAskWsl(facts, "harness") ? 1 : 0)
 		)
 			wrong.push({ ...facts, expected, answer, transport, firstOption, first, asked });
@@ -155,7 +159,8 @@ it("answers as the shell-resolve model for several where matches, including the 
 		);
 		const answer = result.ok ? names.get(result.value.shell) : "error";
 		const asked = mayHaveDistribution.mock.calls.length;
-		const transport = result.ok ? result.value.commandTransport : undefined;
+		const chosen = result.ok ? result.value.commandTransport : undefined;
+		const transport = typeof chosen === "object" ? "env" : chosen;
 		const line = result.ok ? "" : (/^ {2}1\. .*$/m.exec(result.error.message)?.[0] ?? "");
 		const first = line.includes("optional dependencies")
 			? "reinstall"
@@ -165,7 +170,7 @@ it("answers as the shell-resolve model for several where matches, including the 
 		if (
 			answer !== expected ||
 			first !== firstOption ||
-			transport !== (answer === "wsl-bash" ? "stdin" : undefined) ||
+			transport !== transportOf(answer) ||
 			asked > (mayAskWsl(facts, "harness") ? 1 : 0)
 		)
 			wrong.push({ ...facts, expected, answer, transport, firstOption, first, asked });

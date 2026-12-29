@@ -52,7 +52,11 @@ afterEach(() => {
 it("Git Bash under ProgramFiles wins", () => {
 	create(first);
 	create(second);
-	expect(getShellConfig()).toEqual({ shell: first, args: ["-c"], kind: "bash" });
+	expect(getShellConfig()).toMatchObject({
+		shell: first,
+		commandTransport: { env: "SENPI_SHELL_COMMAND" },
+		kind: "bash",
+	});
 });
 it("ProgramFiles(x86) is second", () => {
 	create(second);

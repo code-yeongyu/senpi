@@ -17,10 +17,13 @@ export function gitBashCandidates(env: NodeJS.ProcessEnv): string[] {
 	return paths;
 }
 
+/** How a command reaches its shell: as the last argument (default), on stdin, or in the named environment variable. */
+export type CommandTransport = "argv" | "stdin" | { readonly env: string };
+
 export interface BashShellConfig {
 	shell: string;
 	args: string[];
-	commandTransport?: "argv" | "stdin";
+	commandTransport?: CommandTransport;
 	/** The way out named when this shell is the WSL launcher and it fails, beside a usable bundled shell. */
 	failureHint?: string;
 }
@@ -74,8 +77,43 @@ export function chooseBashMatch(matches: readonly string[]): string | null {
 	return launcher;
 }
 
+const COMMAND_ENV = "SENPI_SHELL_COMMAND";
+// The variable is gone before the command runs, so no program sees it. The `unset` shares the first line of the command,
+// which keeps line numbers as they are under `bash -c`. A caller that forgets the variable gets an error.
+const RUN_COMMAND_FROM_ENV = `eval "unset SENPI_SHELL_COMMAND; \${SENPI_SHELL_COMMAND?senpi: the command was not passed in SENPI_SHELL_COMMAND}"`;
+
+/**
+ * Whether `shell` is a bash or sh built on Cygwin (Git Bash, MSYS2). Its runtime parses the command line again: a quoted
+ * argument is cut near 8 KB without an error, and \\ becomes \ (senpi#9822). A bash below WindowsApps may start WSL,
+ * which does not get the Windows environment.
+ */
+function isCygwinShell(shell: string): boolean {
+	const path = shell.replace(/\//g, "\\").toLowerCase();
+	return (
+		process.platform === "win32" && /(?:^|\\)(?:bash|sh)(?:\.exe)?$/.test(path) && !path.includes("\\windowsapps\\")
+	);
+}
+
 export function getBashShellConfig(shell: string): BashShellConfig {
-	return isWslLauncherPath(shell) ? { shell, args: ["-s"], commandTransport: "stdin" } : { shell, args: ["-c"] };
+	if (isWslLauncherPath(shell)) return { shell, args: ["-s"], commandTransport: "stdin" };
+	if (isCygwinShell(shell))
+		return { shell, args: ["-c", RUN_COMMAND_FROM_ENV], commandTransport: { env: COMMAND_ENV } };
+	return { shell, args: ["-c"] };
+}
+
+/** The bundled shell reads its command line as any Windows program does. */
+export function getBundledShellConfig(shell: string): BashShellConfig {
+	return { shell, args: ["-c"] };
+}
+
+/** What to start `config`'s shell with so that it runs `command`: the arguments, and what else carries the command. */
+export function shellInvocation(
+	{ args, commandTransport = "argv" }: Pick<BashShellConfig, "args" | "commandTransport">,
+	command: string,
+): { args: string[]; env?: Record<string, string>; stdin?: string } {
+	if (commandTransport === "argv") return { args: [...args, command] };
+	if (commandTransport === "stdin") return { args: [...args], stdin: command };
+	return { args: [...args], env: { [commandTransport.env]: command } };
 }
 
 type Host = "win32-x64" | "win32-arm64";
