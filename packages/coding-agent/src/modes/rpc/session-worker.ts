@@ -139,6 +139,7 @@ class WorkerEventWriter extends SessionEventWriter {
 			const replacement =
 				"type" in record &&
 				(record.type === "session_replaced" ||
+					record.type === "session_info_changed" ||
 					record.type === "session_archived_changed" ||
 					record.type === "session_settled_changed" ||
 					record.type === "question_resolved" ||
