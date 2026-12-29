@@ -45,7 +45,7 @@ function workerAtTheLimit(source: string) {
 	return worker;
 }
 
-describe("config reload when the system has no file watch left", () => {
+describe.skipIf(process.platform === "win32")("config reload when the system has no file watch left", () => {
 	let root: string;
 
 	beforeEach(() => {
@@ -112,6 +112,32 @@ describe("config reload when the system has no file watch left", () => {
 		expect(refused.timers.size).toBe(1);
 		await engine.close();
 		expect(refused.timers.size).toBe(0);
+	});
+
+	it("reports an edit of the file a linked config file points to beside it", async () => {
+		fs.writeFileSync(join(root, "models.real.json"), "first");
+		fs.symlinkSync("models.real.json", join(root, "models.json"));
+		const reported = Promise.withResolvers<readonly string[]>();
+		const engine = new ConfigReloadWatchEngine({
+			targets: [{ id: "json", kind: "dir", path: root, allowList: ["models.json"], followConfigFileLinks: true }],
+			subscribe: createFsWatchEventSource(
+				() => fs.writeFileSync(join(root, "models.real.json"), "the second content"),
+				{ platform: "linux" },
+			),
+			debounceMs: 20,
+			onRealChange: ({ changedPaths }) => reported.resolve(changedPaths),
+		});
+		expect(await reported.promise).toEqual([join(root, "models.json")]);
+		await engine.close();
+	});
+
+	it("leaves the check to a subscriber that did not ask for it", async () => {
+		const refusedWatch = Promise.withResolvers<unknown>();
+		const subscribe = createFsWatchEventSource((error) => refusedWatch.resolve(error), { platform: "linux" });
+		const unsubscribe = subscribe(root, () => {}, { recursive: false });
+		expect(await refusedWatch.promise).toMatchObject({ code: "ENOSPC" });
+		expect(refused.timers.size).toBe(0);
+		await unsubscribe();
 	});
 
 	it("tells the person once in a session, whichever instance of the extension finds out", async () => {

@@ -94,6 +94,11 @@ export class ConfigFileLinkTracker {
 			.map(([linkPath]) => linkPath);
 	}
 
+	/** Whether `directory` is watched because a followed link points into it. */
+	watches(directory: string): boolean {
+		return this.#subscriptions.has(directory);
+	}
+
 	/** Forgets the subscription of a directory that was moved away, so the next reconcile watches what is there now. */
 	drop(directory: string, release: (directory: string, unsubscribe: () => void) => void): void {
 		const unsubscribe = this.#subscriptions.get(directory);

@@ -27,7 +27,7 @@ type RecursiveWatchMessage =
 	| { readonly kind: "error"; readonly id: number; readonly message: string; readonly code?: string };
 
 const RECURSIVE_WATCH_WORKER_SOURCE = `
-const { lstatSync, readdirSync, watch } = require("node:fs");
+const { lstatSync, readdirSync, statSync, watch } = require("node:fs");
 const { parentPort } = require("node:worker_threads");
 
 if (!parentPort) throw new Error("Recursive watch worker requires a parent port");
@@ -74,13 +74,14 @@ const flush = (id) => {
 	outbox.pending.clear();
 	parentPort.postMessage({ kind: "events", id, events });
 };
-// A directory the OS will not watch is compared by stat instead, at the pace of the macOS entry checks.
+// A directory the OS will not watch is compared by stat instead, at the pace of the macOS entry checks. As there, a
+// named entry is followed when it is a link.
 const POLL_INTERVAL_MS = 1000;
 const polls = new Map();
 let pollTimer;
-const statOf = (path) => {
+const statOf = (path, read = lstatSync) => {
 	try {
-		return lstatSync(path);
+		return read(path);
 	} catch {
 		return undefined;
 	}
@@ -102,7 +103,9 @@ const look = ({ path, entries }) => {
 	}
 	for (const name of names) {
 		const stats = statOf(path + "/" + name);
-		if (stats) seen.set(name, signature(stats));
+		if (!stats) continue;
+		const target = entries && stats.isSymbolicLink() ? statOf(path + "/" + name, statSync) : undefined;
+		seen.set(name, target ? signature(stats) + ">" + signature(target) : signature(stats));
 	}
 	return seen;
 };
@@ -126,7 +129,9 @@ const fallBack = (message, error) => {
 		code: error?.code,
 	});
 	const limited = error?.code === "ENOSPC" || error?.code === "EMFILE";
-	if (!limited && !(message.catchUp && error?.code === "ENOENT")) return;
+	if (!message.statFallback || (!limited && !(message.catchUp && error?.code === "ENOENT"))) return;
+	watchers.get(message.id)?.close();
+	watchers.delete(message.id);
 	polls.set(message.id, { message, seen: look(message) });
 	pollTimer ??= setInterval(pollAll, POLL_INTERVAL_MS);
 	deliver(message.id, "change", null);
@@ -163,10 +168,7 @@ parentPort.on("message", (message) => {
 			return;
 		}
 		watcher.on("error", (error) => {
-			if (isCancelled(message) || polls.has(message.id)) return;
-			watcher.close();
-			watchers.delete(message.id);
-			fallBack(message, error);
+			if (!isCancelled(message) && !polls.has(message.id)) fallBack(message, error);
 		});
 		watchers.set(message.id, watcher);
 		if (message.catchUp) deliver(message.id, "change", null);
@@ -192,6 +194,7 @@ type RecursiveWatchSubscription = {
 	readonly listener: WatchEventListener;
 	readonly recursive: boolean;
 	readonly entries: readonly string[] | undefined;
+	readonly statFallback: boolean;
 	readonly active: Int32Array;
 	readonly onError: (error: unknown, path: string) => void;
 };
@@ -329,6 +332,7 @@ export function createFsWatchEventSource(
 					recursive: subscription.recursive,
 					entries: subscription.entries,
 					catchUp: true,
+					statFallback: subscription.statFallback,
 					active: subscription.active,
 				});
 			}
@@ -340,6 +344,7 @@ export function createFsWatchEventSource(
 	return (path, listener, watchOptions) => {
 		const entries = watchOptions?.entries;
 		const catchUp = watchOptions?.catchUp ?? false;
+		const statFallback = watchOptions?.statFallback ?? false;
 		if ((options.platform ?? process.platform) === "darwin" && entries) {
 			return pollEntries(path, entries, listener);
 		}
@@ -348,8 +353,17 @@ export function createFsWatchEventSource(
 			const recursive = watchOptions?.recursive ?? false;
 			const active = new Int32Array(new SharedArrayBuffer(4));
 			Atomics.store(active, 0, 1);
-			ensureRecursiveWorker().postMessage({ kind: "watch", id, path, recursive, entries, catchUp, active });
-			recursiveSubscriptions.set(id, { path, listener, recursive, entries, active, onError });
+			ensureRecursiveWorker().postMessage({
+				kind: "watch",
+				id,
+				path,
+				recursive,
+				entries,
+				catchUp,
+				statFallback,
+				active,
+			});
+			recursiveSubscriptions.set(id, { path, listener, recursive, entries, statFallback, active, onError });
 			let closing: Promise<void> | undefined;
 			return () => {
 				if (!recursiveSubscriptions.delete(id)) return closing;

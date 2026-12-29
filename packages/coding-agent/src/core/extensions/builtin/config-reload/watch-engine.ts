@@ -29,9 +29,11 @@ export type WatchEventSource = (
 		readonly entries?: readonly string[];
 		/**
 		 * Raise one name-less event once the watch is in place, so a change made since the caller read the directory is
-		 * found. A directory that is gone is waited for instead of refused.
+		 * found. With `statFallback`, a directory that is gone is waited for instead of refused.
 		 */
 		readonly catchUp?: boolean;
+		/** Compare the directory by stat when the system has no watch left for it (ENOSPC, EMFILE). */
+		readonly statFallback?: boolean;
 	},
 ) => () => void;
 
@@ -192,6 +194,7 @@ export class ConfigReloadWatchEngine {
 					recursive: false,
 					entries: directory === state.target.path ? state.target.allowList : undefined,
 					catchUp,
+					statFallback: true,
 				},
 			);
 			this.#unsubscribes.push(unsubscribe);
@@ -281,12 +284,13 @@ export class ConfigReloadWatchEngine {
 		// inotify names the watched directory itself when that directory is removed or moved away.
 		const directoryMoved = eventType === "rename" && filename === basename(watchedDirectory);
 		const directoryItself = filename === null || directoryMoved;
+		const linkTracker = this.#linkTrackers.get(state.target);
+		// A folder behind a linked config file may lie below the target without being in its scope.
+		const behindLink = linkTracker?.watches(watchedDirectory) ?? false;
 		if (directoryMoved) {
-			this.#linkTrackers
-				.get(state.target)
-				?.drop(watchedDirectory, (directory, unsubscribe) => this.#release(directory, unsubscribe));
+			linkTracker?.drop(watchedDirectory, (directory, unsubscribe) => this.#release(directory, unsubscribe));
 		}
-		if (directoryItself && fromRoot === undefined) {
+		if (directoryItself && (fromRoot === undefined || behindLink)) {
 			this.#pending.set(state, null);
 		} else if (this.#pending.get(state) !== null) {
 			const affected = this.#pending.get(state) ?? new Set<string>();
@@ -305,7 +309,6 @@ export class ConfigReloadWatchEngine {
 				affected.add(relPath);
 				this.#pending.set(state, affected);
 			}
-			const linkTracker = this.#linkTrackers.get(state.target);
 			for (const linkPath of linkTracker?.linksTo(state.links, watchedDirectory, filename ?? "") ?? []) {
 				affected.add(relative(state.target.path, linkPath));
 				this.#pending.set(state, affected);

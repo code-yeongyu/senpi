@@ -9,8 +9,9 @@ import {
 } from "../../src/core/extensions/builtin/config-reload/watch-engine.ts";
 
 // An installer replaces a skill or extension folder as a whole. An inotify watch stays on the old folder, so on Linux
-// every later edit went unseen. These cases use the production event source on real directories.
-describe("config reload after a watched directory is replaced", () => {
+// every later edit went unseen. These cases use the production event source on real directories. They are about inotify:
+// a macOS watch follows the path, and Windows does not let a watched folder be renamed.
+describe.runIf(process.platform === "linux")("config reload after a watched directory is replaced", () => {
 	let root: string;
 	let target: string;
 	let changed: Set<string>;
@@ -108,8 +109,11 @@ describe("config reload after a watched directory is replaced", () => {
 		await expectEditSeen(settings);
 	});
 
-	it("sees edits behind a config file link after the folder it points into was swapped", async () => {
-		const dotfiles = join(root, "dotfiles");
+	it.each([
+		["outside the target", "dotfiles"],
+		["inside the target", join("skills", "profiles")],
+	])("sees edits behind a config file link after its folder %s was swapped", async (_where, folder) => {
+		const dotfiles = join(root, folder);
 		mkdirSync(dotfiles);
 		writeFileSync(join(dotfiles, "settings.json"), "first");
 		const link = join(target, "settings.json");
