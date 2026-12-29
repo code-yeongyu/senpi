@@ -1,5 +1,26 @@
 # senpi-codemode fork changes
 
+## 2026-12-29 - A background cell its process left running is named at the next opening (senpi#10052)
+
+### What changed
+
+- `src/extension/detached-cell-ledger.ts` (new): the detached cells whose end is still owed to the session, in `<session>-artifacts/kernels/detached-cells.json`. A cell enters it when it detaches and leaves it when its notice went out, or when it ended with none to give (a full stop).
+- `src/tool/run-eval-cell.ts`: the "detached" result is returned once that file is written.
+- `src/index.ts`: at `session_start`, cells an earlier process left in the file get one message: the result is unknown, part of the work may be done, a program they started may still be running.
+- `src/extension/eval-notifier.ts`: `notifyLost` sends it. It wakes the session as a completion does; a print or JSON run reads it with its own prompt.
+
+### Why
+
+- A process that is killed can't say what became of its cells. After a normal end the session was told; after a crash nobody was, and the person who asked got no answer.
+
+### Why an extension could not handle it
+
+- This is the bundled codemode extension.
+
+### Expected merge conflict zones
+
+- LOW: `startSession` in `src/index.ts`; `detach` and `#settle` in `src/tool/detached-cell-manager.ts`.
+
 ## 2026-12-29 - The kernel's path rules take either separator on Windows
 
 ### What changed

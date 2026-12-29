@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.29-5] - 2026-12-29
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- When senpi is killed or crashes while an eval cell runs in the background, the session is told so when it is opened again: the cell's result is unknown, so check before repeating anything that writes or sends ([#10052](https://github.com/code-yeongyu/senpi/issues/10052))
 
 ### Removed
 
