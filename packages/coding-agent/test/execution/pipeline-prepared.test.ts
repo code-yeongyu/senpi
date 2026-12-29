@@ -5,11 +5,12 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHarness, type Harness } from "../suite/harness.ts";
 
 const harnesses: Harness[] = [];
 afterEach(() => {
+	vi.restoreAllMocks();
 	for (const harness of harnesses.splice(0)) harness.cleanup();
 });
 
@@ -21,8 +22,8 @@ const echo: AgentTool = {
 	execute: async (_id, params) => ({ content: [{ type: "text", text: JSON.stringify(params) }], details: {} }),
 };
 
-async function turn(ids: readonly string[]) {
-	const harness = await createHarness({ tools: [echo] });
+async function turn(ids: readonly string[], tool = echo) {
+	const harness = await createHarness({ tools: [tool] });
 	harnesses.push(harness);
 	const receipts: string[] = [];
 	harness.agent.onExecutionPipeline = (witness) => {
@@ -44,7 +45,8 @@ async function turn(ids: readonly string[]) {
 	const results = harness.session.messages.flatMap((message) =>
 		message.role === "toolResult" ? [message.content] : [],
 	);
-	return { receipts, results, error };
+	const last = harness.session.messages.at(-1);
+	return { receipts, results, error, last: last?.role === "assistant" ? last.content : undefined };
 }
 
 describe("a session's prepared pipeline", () => {
@@ -63,5 +65,23 @@ describe("a session's prepared pipeline", () => {
 		const { receipts } = await turn(["call-0", "call-1"]);
 
 		expect(receipts).toEqual(["prepared:call-0", "prepared:call-1"]);
+	});
+
+	it("keeps the result of a tool during which the system clock was set back, and goes on", async () => {
+		// Before the turn: the executor takes hold of `Date.now` when the batch starts.
+		const real = Date.now;
+		let offset = 0;
+		vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+		const { results, error, last } = await turn(["call-0"], {
+			...echo,
+			execute: async (id, params) => {
+				offset = -3_600_000;
+				return echo.execute(id, params);
+			},
+		});
+
+		expect(error).toBeUndefined();
+		expect(results).toEqual([[{ type: "text", text: JSON.stringify({ n: 0 }) }]]);
+		expect(last).toMatchObject([{ type: "text", text: "done" }]);
 	});
 });
