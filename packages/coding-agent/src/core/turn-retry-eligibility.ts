@@ -5,18 +5,19 @@ import {
 	isProviderTimeoutError,
 	isRetryableAssistantError,
 } from "@earendil-works/pi-ai/compat";
+import { TURN_RETRY_SUPPRESSION_PREFIX, unsafeTransportReplay } from "@earendil-works/pi-ai/utils/retry";
 import { fallbackClassificationText } from "./retry-fallback/classification-text.ts";
 import { isModelConfigFailure } from "./retry-fallback/model-config-error.ts";
 
 /** Providers mark post-delta failures with this prefix so a turn retry never replays visible text or tool calls. */
-export const TURN_RETRY_SUPPRESSION_PREFIX = "senpi:no-turn-retry:";
+export { TURN_RETRY_SUPPRESSION_PREFIX };
 
 /**
  * Failures the turn retry never takes, whatever their text says: a suppressed replay, a local (journal or file)
  * failure, a route that does not serve the model, and a context overflow, which compaction handles.
  */
 export function isExcludedFromTurnRetry(message: AssistantMessage, contextWindow: number): boolean {
-	if (message.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX)) return true;
+	if (unsafeTransportReplay(message)) return true;
 	if (message.failureSource === "local") return true;
 	if (isModelConfigFailure(message)) return true;
 	return isContextOverflow(message, contextWindow);

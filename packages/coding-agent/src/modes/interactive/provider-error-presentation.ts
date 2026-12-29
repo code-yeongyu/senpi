@@ -1,6 +1,12 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { isRetryableErrorMessage } from "@earendil-works/pi-ai";
+import {
+	describeTransportFailureForUser,
+	isRetryableErrorMessage,
+	providerErrorDetail,
+	providerTransportReason,
+	TURN_RETRY_SUPPRESSION_PREFIX,
+} from "@earendil-works/pi-ai";
 import { OAUTH_REFRESH_UNAVAILABLE_DIAGNOSTIC } from "@earendil-works/pi-ai/utils/retry";
 import { type Component, type Container, Text } from "@earendil-works/pi-tui";
 import { z } from "zod";
@@ -15,17 +21,17 @@ const envelope = z.object({
 	type: z.literal("error").optional(),
 	error: z.object({ type: z.string(), message: z.string() }),
 });
-const networkFailure =
-	/network error|service unavailable|connection (?:error|lost|reset)|fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket hang up|overloaded/i;
-const otherFailure = /auth|api.?key|permission|quota|credit|billing|rate.?limit|too many requests|429/i;
+function networkFailure(text: string): boolean {
+	return providerTransportReason(text) !== undefined || /service unavailable|overloaded/i.test(text);
+}
 
 /** Presentation classification only. Retry eligibility remains owned by AgentSession. */
 export function isNetworkProviderError(raw: string | undefined, envelopeOnly = false): boolean {
-	if (!raw || otherFailure.test(raw)) return false;
-	if (!envelopeOnly) return networkFailure.test(raw);
+	if (!raw || raw.startsWith(TURN_RETRY_SUPPRESSION_PREFIX) || !isRetryableErrorMessage(raw)) return false;
+	if (!envelopeOnly) return networkFailure(raw);
 	try {
 		const parsed = envelope.safeParse(JSON.parse(raw));
-		return parsed.success && networkFailure.test(parsed.data.error.message);
+		return parsed.success && networkFailure(parsed.data.error.message);
 	} catch (error) {
 		if (error instanceof SyntaxError) return false;
 		throw error;
@@ -41,9 +47,7 @@ export function isNetworkProviderError(raw: string | undefined, envelopeOnly = f
  * the retry engine never disagree about what is transient.
  */
 export function isRetryableProviderError(raw: string | undefined): boolean {
-	if (!raw) return false;
-	if (isNetworkProviderError(raw)) return true;
-	return isRetryableErrorMessage(raw);
+	return !!raw && isRetryableErrorMessage(raw);
 }
 
 /** The session facts row ownership reads: the model whose window decides a context overflow. */
@@ -59,7 +63,7 @@ export function isRetryableProviderMessage(message: AssistantMessage, session: R
 	if (message.stopReason !== "error" && message.stopReason !== "aborted") return false;
 	const contextWindow = session?.model?.contextWindow ?? 0;
 	if (isExcludedFromTurnRetry(message, contextWindow)) return false;
-	if (isNetworkProviderError(message.errorMessage)) return true;
+	if (isNetworkProviderError(message.errorMessage)) return isTurnRetryableFailure(message, contextWindow);
 	// The engine's structural marker for a transient OAuth refresh failure (senpi#2893); its text says "OAuth",
 	// which the wording classifier reads as a hard auth failure (senpi#2897).
 	const oauthRefreshUnavailable = message.diagnostics?.some(
@@ -87,10 +91,12 @@ export function episodeOwnsFailure(
 class ProviderFailureNotice implements Component {
 	private readonly details = new Set<string>();
 	private expanded = false;
-	private summary: string | undefined = "The model provider may be having trouble.";
+	private summary: string | undefined;
 
 	add(raw: string): void {
-		this.details.add(raw);
+		// Runtime diagnostics live in the debug log, not under the expansion key.
+		if (providerTransportReason(raw) && (!raw.startsWith("{") || providerErrorDetail(raw) !== raw)) return;
+		this.details.add(providerErrorDetail(raw));
 	}
 
 	setExpanded(expanded: boolean): void {
@@ -104,13 +110,8 @@ class ProviderFailureNotice implements Component {
 	render(width: number): string[] {
 		const lines: string[] = [];
 		if (this.summary) {
-			lines.push(
-				...new Text(
-					theme.fg("warning", `${this.summary} (${keyText("app.tools.expand")} for details)`),
-					1,
-					0,
-				).render(width),
-			);
+			const hint = this.details.size > 0 ? ` (${keyText("app.tools.expand")} for details)` : "";
+			lines.push(...new Text(theme.fg("warning", `${this.summary}${hint}`), 1, 0).render(width));
 		}
 		if (this.expanded) {
 			for (const raw of this.details) {
@@ -129,6 +130,7 @@ export class ProviderErrorPresentation {
 	private notice: ProviderFailureNotice | undefined;
 	private pending = false;
 	private lastReason: string | undefined;
+	private lastTransport: string | undefined;
 
 	constructor(chat: Container) {
 		this.chat = chat;
@@ -139,10 +141,12 @@ export class ProviderErrorPresentation {
 		this.retryAwaitingFinish = true;
 		if (!this.notice) {
 			this.notice = new ProviderFailureNotice();
+			this.notice.setSummary(describeTransportFailureForUser(raw) ?? "The provider could not complete the request.");
 			this.notice.setExpanded(expanded);
 			this.chat.addChild(this.notice);
 		}
 		this.notice.add(raw);
+		this.lastTransport = providerTransportReason(raw) ? raw : undefined;
 		this.lastReason = providerErrorReason(raw) ?? this.lastReason;
 	}
 
@@ -157,6 +161,7 @@ export class ProviderErrorPresentation {
 		this.pending = false;
 		this.retryAwaitingFinish = false;
 		this.lastReason = undefined;
+		this.lastTransport = undefined;
 		// Keep diagnostics reachable through the existing expansion affordance.
 		this.notice?.setSummary(undefined);
 	}
@@ -188,15 +193,21 @@ export class ProviderErrorPresentation {
 	private retryAwaitingFinish = false;
 
 	finish(raw?: string, attempts?: number): void {
-		if (raw) this.record(raw);
+		// AgentSession can send an already worded finalError. Keep the last
+		// attempt's cause, not a second copy of the sentence in the details.
+		if (raw && (!this.lastTransport || providerTransportReason(raw))) this.record(raw);
 		if (!this.pending) return;
 		this.pending = false;
 		this.retryAwaitingFinish = false;
-		const count = attempts === undefined ? "" : ` after ${attempts} retries`;
+		const count = attempts ? ` after ${attempts} ${attempts === 1 ? "retry" : "retries"}` : "";
 		const reason = this.lastReason === undefined ? "" : ` (${this.lastReason})`;
+		const transport = this.lastTransport && describeTransportFailureForUser(this.lastTransport, { attempts });
 		this.notice?.setSummary(
-			`The model provider could not complete the request${count}${reason}. Try again or choose another model with /model.`,
+			transport
+				? `${transport} If it happens again, choose another model with /model.`
+				: `The model provider could not complete the request${count}${reason}. Try again or choose another model with /model.`,
 		);
+		this.lastTransport = undefined;
 	}
 
 	newTurn(): void {

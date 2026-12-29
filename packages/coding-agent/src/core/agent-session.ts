@@ -3826,7 +3826,7 @@ export class AgentSession {
 		}
 		if (event.type === "message_end" && event.message.role === "assistant") {
 			const message = event.message as AssistantMessage;
-			if (message.stopReason !== "error") return;
+			if (message.stopReason !== "error" && !isProviderTimeoutError(message)) return;
 			const kind = isProviderStreamStallError(message)
 				? "stall"
 				: isProviderTimeoutError(message)

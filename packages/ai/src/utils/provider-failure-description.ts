@@ -3,6 +3,8 @@ import {
 	formatStallDuration,
 	isAnthropicThirdPartyBillingMessage,
 	type ProviderStallDescriptionOptions,
+	providerTransportReason,
+	TURN_RETRY_SUPPRESSION_PREFIX,
 } from "./retry.ts";
 
 const CLAUDE_EXTRA_USAGE_URL = "https://claude.ai/settings/usage";
@@ -41,10 +43,57 @@ function describeAnthropicThirdPartyBilling(provider: string | undefined): strin
  * message those predicates inspect and must never reach anything a person
  * reads; byte-identical across every lane that stamps or checks it.
  */
-export const TURN_RETRY_SUPPRESSION_PREFIX = "senpi:no-turn-retry:";
+export { TURN_RETRY_SUPPRESSION_PREFIX };
 
 export function stripTurnRetrySuppressionPrefix(message: string): string {
 	return message.replaceAll(TURN_RETRY_SUPPRESSION_PREFIX, "");
+}
+
+/** Display only. Keep the original message on the attempt for diagnostics and retry decisions. */
+export function providerErrorDetail(raw: string): string {
+	return stripTurnRetrySuppressionPrefix(raw)
+		.replace(
+			/\s*For more information,\s*pass\s*[`"']?verbose:\s*true[`"']?\s*in the second argument to fetch\(\)\.?/gi,
+			"",
+		)
+		.replace(/\s*\/\s*Connection error\.?\s*$/i, "");
+}
+
+/** Short transport wording shared by the transcript, retry notice, print mode and compaction. */
+export function describeTransportFailureForUser(
+	raw: string,
+	options: { model?: string; attempts?: number; suppressed?: boolean } = {},
+): string | undefined {
+	const reason = providerTransportReason(raw);
+	if (!reason) return undefined;
+	const provider = options.model ? `the provider for ${options.model}` : "the provider";
+	let symptom: string;
+	switch (reason) {
+		case "connection dropped":
+			symptom = `The connection to ${provider} dropped before the reply finished`;
+			break;
+		case "connection refused":
+			symptom = `${provider.replace(/^the /, "The ")} refused the connection`;
+			break;
+		case "connection timed out":
+			symptom = `The request to ${provider} timed out`;
+			break;
+		case "address not found":
+			symptom = `Could not find the network address of ${provider}`;
+			break;
+		case "reply ended early":
+			symptom = "The reply ended before it was complete";
+			break;
+		case "network error":
+			symptom = `Could not connect to ${provider}`;
+			break;
+	}
+	if (options.suppressed || raw.startsWith(TURN_RETRY_SUPPRESSION_PREFIX)) {
+		return `${symptom}. Check what ran before you try again.`;
+	}
+	const n = options.attempts ?? 0;
+	const count = n > 0 ? ` ${n} ${n === 1 ? "retry" : "retries"} failed.` : "";
+	return `${symptom}.${count} Check your connection and try again.`;
 }
 
 const WEBSOCKET_CLOSED_PATTERN = /^WebSocket closed\b/i;
@@ -81,7 +130,7 @@ function transportSymptom(errorMessage: string, subject: string): string | undef
 /**
  * Plain-language replacement for a provider failure's own `Error.message`,
  * with the internal replay marker removed. Covers the stream-stall watchdogs
- * (delegated to {@link describeProviderStallForUser}) and WebSocket transport
+ * (delegated to {@link describeProviderStallForUser}) and transport
  * interruptions; returns undefined for failures that have no wording here so
  * the caller can fall back to the (marker-stripped) raw text.
  */
@@ -89,12 +138,14 @@ export function describeProviderFailureForUser(
 	errorMessage: string | undefined,
 	options: ProviderStallDescriptionOptions & {
 		usageLimit?: "account" | "model";
+		/** A failed turn that included a tool call may already have changed something. */
+		suppressed?: boolean;
 		/** The account limit's reset as the caller knows it, used when the provider text names none. */
 		resetsAt?: string;
 	} = {},
 ): string | undefined {
 	if (!errorMessage) return undefined;
-	const message = stripTurnRetrySuppressionPrefix(errorMessage).trim();
+	const message = providerErrorDetail(errorMessage).trim();
 	if (!message) return undefined;
 	if (isAnthropicThirdPartyBillingMessage(message)) {
 		return describeAnthropicThirdPartyBilling(options.model?.split("/")[0]);
@@ -134,7 +185,12 @@ export function describeProviderFailureForUser(
 
 	const subject = options.model ? `the provider for ${options.model}` : "the provider";
 	const symptom = transportSymptom(message, subject);
-	if (symptom === undefined) return undefined;
+	if (symptom === undefined) {
+		const transport = describeTransportFailureForUser(errorMessage, options);
+		if (transport) return transport;
+		// Even a refusal that quotes a failed fetch must not repeat the runtime's advice.
+		return message !== stripTurnRetrySuppressionPrefix(errorMessage).trim() ? message : undefined;
+	}
 
 	const sentences = [symptom];
 	const attempts = options.attempts ?? 0;

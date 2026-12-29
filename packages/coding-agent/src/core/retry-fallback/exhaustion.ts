@@ -1,3 +1,4 @@
+import { describeTransportFailureForUser, providerErrorDetail } from "@earendil-works/pi-ai";
 import type { FallbackReason } from "./controller-types.ts";
 
 /** One chain rung that failed during a turn's fallback walk: the model it ran on and its provider error. */
@@ -23,8 +24,9 @@ export function describeFallbackExhaustion(event: {
 	failures?: readonly FallbackRungFailure[];
 }): string {
 	const failures = event.failures ?? [];
-	if (failures.length === 0) return event.lastError;
+	const display = (raw: string) => describeTransportFailureForUser(raw) ?? providerErrorDetail(raw);
+	if (failures.length === 0) return display(event.lastError);
 	return failures
-		.map((failure, index) => `${index === 0 ? "" : "then "}${failure.model}: ${failure.error}`)
+		.map((failure, index) => `${index === 0 ? "" : "then "}${failure.model}: ${display(failure.error)}`)
 		.join("\n");
 }

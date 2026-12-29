@@ -13,8 +13,10 @@ import {
 	type AuthEvent,
 	type AuthPrompt,
 	contentText,
+	describeTransportFailureForUser,
 	legacyProviderIdRejection,
 	modelsAreEqual,
+	providerErrorDetail,
 } from "@earendil-works/pi-ai";
 import type { AssistantMessage, ImageContent, Message, Model, Usage } from "@earendil-works/pi-ai/compat";
 import type { PromptMedia } from "../../core/tools/media-file.ts";
@@ -91,6 +93,7 @@ import { formatNoModelsAvailableMessage } from "../../core/auth-guidance.ts";
 import { isApiKeyLoginProvider, loginRowStatus } from "../../core/auth-providers.ts";
 import { describeCredentialReplacement } from "../../core/auth-storage.ts";
 import { markModeCrashHandler } from "../../core/bootstrap-crash-listeners.ts";
+import { compactionFailureForDisplay } from "../../core/compaction-failure-text.ts";
 import { envValue } from "../../core/brand.ts";
 import {
 	CACHE_TTL_MS,
@@ -5950,6 +5953,9 @@ export class InteractiveMode {
 					);
 					if (isRetryableProviderMessage(renderedMessage, this.session)) {
 						this.getProviderErrors().record(renderedMessage.errorMessage ?? "", this.toolOutputExpanded);
+					} else if (renderedMessage.stopReason === "error") {
+						// A refusal after a dropped attempt owns its own row, not the previous retry's notice.
+						this.providerErrors?.clear();
 					} else if (renderedMessage.stopReason === "stop" || renderedMessage.stopReason === "toolUse") {
 						this.providerErrors?.clear();
 						this.clearStatusIndicator("retry");
@@ -6277,9 +6283,11 @@ export class InteractiveMode {
 					if (isRetryableProviderError(errorMessage) && this.providerErrors?.awaitingRetryFinish === true) {
 						this.getProviderErrors().finish(errorMessage);
 					} else if (event.reason === "manual") {
-						this.showError(errorMessage);
+						this.showError(compactionFailureForDisplay(errorMessage));
 					} else {
-						this.chatContainer.addChild(new Text(theme.fg("error", errorMessage), 1, 0));
+						this.chatContainer.addChild(
+							new Text(theme.fg("error", compactionFailureForDisplay(errorMessage)), 1, 0),
+						);
 					}
 				} else if (event.accepted === false) {
 					// Exhaustive fallback per plan Section 1: compaction_end must never fall
@@ -8249,10 +8257,11 @@ export class InteractiveMode {
 			this.ui.requestRender();
 			return;
 		}
+		const display = describeTransportFailureForUser(errorMessage) ?? providerErrorDetail(errorMessage);
 		this.chatContainer.addChild(new Spacer(1));
 		this.chatContainer.addChild(
 			new ThemedText(
-				() => theme.fg("error", `Error: ${sanitizeTuiErrorMessage(interactiveErrorText(errorMessage))}`),
+				() => theme.fg("error", `Error: ${sanitizeTuiErrorMessage(interactiveErrorText(display))}`),
 				1,
 				0,
 			),
