@@ -1,12 +1,11 @@
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withRootLock } from "../../src/environments/install-lock.ts";
-
-const mocks = vi.hoisted(() => ({ watch: vi.fn() }));
-vi.mock("node:fs", async (importOriginal) => ({ ...(await importOriginal<object>()), watch: mocks.watch }));
 
 const limitError = () => Object.assign(new Error("ENOSPC: no file watch left"), { code: "ENOSPC" });
 
@@ -17,10 +16,14 @@ describe("Given an environment root another session is installing into", () => {
 		base = await mkdtemp(join(tmpdir(), "senpi-install-lock-no-watch-"));
 	});
 
-	afterEach(() => rm(base, { recursive: true, force: true }));
+	afterEach(async () => {
+		vi.restoreAllMocks();
+		syncBuiltinESMExports();
+		await rm(base, { recursive: true, force: true });
+	});
 
-	/** Runs a second install that reaches its wait while the first one holds the lock. */
-	async function waitBehindHolder(): Promise<string> {
+	/** Runs a second install that reaches its wait, where `watch` answers, while the first one holds the lock. */
+	async function waitBehindHolder(watch: () => fs.FSWatcher): Promise<string> {
 		const waiting = Promise.withResolvers<void>();
 		const holding = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
@@ -29,11 +32,11 @@ describe("Given an environment root another session is installing into", () => {
 			return release.promise;
 		});
 		await holding.promise;
-		const original = mocks.watch.getMockImplementation();
-		mocks.watch.mockImplementation((...args: unknown[]) => {
+		vi.spyOn(fs, "watch").mockImplementation(() => {
 			waiting.resolve();
-			return original?.(...args);
+			return watch();
 		});
+		syncBuiltinESMExports();
 		const second = withRootLock(base, async () => "installed");
 		await Promise.race([waiting.promise, second]);
 		release.resolve();
@@ -42,18 +45,18 @@ describe("Given an environment root another session is installing into", () => {
 	}
 
 	it("When the system refuses the file watch, then the wait still ends", async () => {
-		mocks.watch.mockImplementation(() => {
+		const refuse = () => {
 			throw limitError();
-		});
-		await expect(waitBehindHolder()).resolves.toBe("installed");
+		};
+		await expect(waitBehindHolder(refuse)).resolves.toBe("installed");
 	});
 
 	it("When the file watch fails later, then the wait still ends", async () => {
-		mocks.watch.mockImplementation(() => {
+		const failLater = () => {
 			const watcher = Object.assign(new EventEmitter(), { close: () => {} });
 			queueMicrotask(() => watcher.emit("error", limitError()));
-			return watcher;
-		});
-		await expect(waitBehindHolder()).resolves.toBe("installed");
+			return watcher as unknown as fs.FSWatcher;
+		};
+		await expect(waitBehindHolder(failLater)).resolves.toBe("installed");
 	});
 });

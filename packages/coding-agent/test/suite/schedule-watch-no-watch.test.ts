@@ -1,13 +1,11 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import fs, { mkdtempSync, rmSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runPasses, type ScheduleRunEvent } from "../../src/cli/schedule-watch.ts";
 import { createScheduledJob } from "../../src/core/extensions/builtin/schedule/store.ts";
-
-const mocks = vi.hoisted(() => ({ watch: vi.fn() }));
-vi.mock("node:fs", async (importOriginal) => ({ ...(await importOriginal<object>()), watch: mocks.watch }));
 
 const limitError = () => Object.assign(new Error("EMFILE: too many open files, watch"), { code: "EMFILE" });
 
@@ -18,10 +16,16 @@ describe.skipIf(process.platform === "win32")("senpi schedule run --watch when n
 		dir = mkdtempSync(join(tmpdir(), "schedule-no-watch-"));
 	});
 
-	afterEach(() => rmSync(dir, { recursive: true, force: true }));
+	afterEach(() => {
+		vi.restoreAllMocks();
+		syncBuiltinESMExports();
+		rmSync(dir, { recursive: true, force: true });
+	});
 
 	/** A job that another process creates while the runner is already waiting is only found by the poll. */
-	async function runUntilFired(): Promise<ScheduleRunEvent[]> {
+	async function runUntilFired(watch: () => fs.FSWatcher): Promise<ScheduleRunEvent[]> {
+		vi.spyOn(fs, "watch").mockImplementation(watch);
+		syncBuiltinESMExports();
 		const events: ScheduleRunEvent[] = [];
 		const stop = new AbortController();
 		const emit = (event: ScheduleRunEvent) => {
@@ -41,10 +45,9 @@ describe.skipIf(process.platform === "win32")("senpi schedule run --watch when n
 	}
 
 	it("starts, says so once and delivers at the next poll when the watch is refused", async () => {
-		mocks.watch.mockImplementation(() => {
+		const events = await runUntilFired(() => {
 			throw limitError();
 		});
-		const events = await runUntilFired();
 		expect(events.filter((event) => event.event === "watch_error")).toEqual([
 			{ event: "watch_error", error: "EMFILE: too many open files, watch" },
 		]);
@@ -52,12 +55,11 @@ describe.skipIf(process.platform === "win32")("senpi schedule run --watch when n
 	});
 
 	it("goes on when the watch fails later", async () => {
-		mocks.watch.mockImplementation(() => {
+		const events = await runUntilFired(() => {
 			const watcher = Object.assign(new EventEmitter(), { close: () => {} });
 			queueMicrotask(() => watcher.emit("error", limitError()));
-			return watcher;
+			return watcher as unknown as fs.FSWatcher;
 		});
-		const events = await runUntilFired();
 		expect(events.filter((event) => event.event === "watch_error")).toHaveLength(1);
 		expect(events.at(-1)?.event).toBe("stopped");
 	});
