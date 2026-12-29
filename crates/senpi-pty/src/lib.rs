@@ -2,6 +2,7 @@ mod session;
 mod session_input;
 mod session_threads;
 mod signals;
+mod terminal_io;
 
 pub use session::{PtyError, PtyExit, PtyResult, PtySession, PtySessionOptions};
 
@@ -176,6 +177,8 @@ pub fn senpi_pty_abi_sentinel() -> String {
     NATIVE_PTY_ABI_VERSION.to_string()
 }
 
+#[cfg(all(test, unix))]
+mod held_terminal_tests;
 #[cfg(test)]
 mod session_input_pty_tests;
 #[cfg(test)]
