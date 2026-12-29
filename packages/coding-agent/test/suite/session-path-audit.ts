@@ -157,6 +157,22 @@ export function targetsOf(declaration: ts.Declaration): FunctionLike[] {
 	return [];
 }
 
+function valuesIn(checker: ts.TypeChecker, argument: ts.Expression): ts.Expression[] {
+	const names: ts.Identifier[] = [];
+	if (ts.isIdentifier(argument)) names.push(argument);
+	else if (ts.isObjectLiteralExpression(argument))
+		for (const property of argument.properties) {
+			if (ts.isShorthandPropertyAssignment(property)) names.push(property.name);
+			else if (ts.isPropertyAssignment(property) && ts.isIdentifier(property.initializer)) names.push(property.initializer);
+		}
+	return names.flatMap((name) => {
+		const symbol = ts.isShorthandPropertyAssignment(name.parent) ? checker.getShorthandAssignmentValueSymbol(name.parent) : checker.getSymbolAtLocation(name);
+		const made = symbol?.valueDeclaration;
+		if (made && ts.isVariableDeclaration(made) && made.initializer && ts.isCallExpression(made.initializer)) return [name, made.initializer.expression];
+		return [name];
+	});
+}
+
 export function reachableNodes(program: ts.Program, checker: ts.TypeChecker, roots: ReadonlySet<string>): Set<ts.Node> {
 	const sources = new Set(
 		program
@@ -178,7 +194,8 @@ export function reachableNodes(program: ts.Program, checker: ts.TypeChecker, roo
 		const defaults = isFunctionLike(current)
 			? current.parameters.flatMap(({ initializer }) => initializer ?? [])
 			: [];
-		for (const callee of [...callsIn(current).map(({ expression }) => expression), ...defaults]) {
+		const passed = callsIn(current).flatMap((call) => (call.arguments ?? []).flatMap((a) => valuesIn(checker, a)));
+		for (const callee of [...passed, ...callsIn(current).map(({ expression }) => expression), ...defaults]) {
 			for (const declaration of declarationsOf(checker, callee)) {
 				if (!sources.has(resolve(declaration.getSourceFile().fileName))) continue;
 				for (const target of targetsOf(declaration)) {
