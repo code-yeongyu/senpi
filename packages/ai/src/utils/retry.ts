@@ -204,7 +204,7 @@ export const TURN_RETRY_SUPPRESSION_PREFIX = "senpi:no-turn-retry:";
 // The SDK can append "Connection error." to another error. A refusal in the
 // same envelope is still the provider's answer, not a dropped connection.
 const REQUEST_REFUSAL =
-	/\b(?:unauthorized|forbidden|authentication|permission denied|bad request|invalid[ _-]request|invalid[ _-]api[ _-]key|quota|billing|credits?|context length|prompt is too long)\b|authentication_error|invalid_request_error|websocket closed 100[89]\b/i;
+	/\b(?:unauthorized|forbidden|auth|authentication|permission denied|bad request|invalid[ _-]request|invalid[ _-]api[ _-]key|quota|billing|credits?|context length|prompt is too long)\b|authentication_error|invalid_request_error|websocket closed 100[89]\b|"(?:status|status_code|code)"\s*:\s*"?(?:40[0-4]|413|422)\b/i;
 
 function isRequestRefusal(text: string, status?: number): boolean {
 	const code = status ?? Number(MISTRAL_HTTP_STATUS_PREFIX.exec(text)?.[1] ?? HTTP_STATUS_IN_MESSAGE.exec(text)?.[1]);
@@ -216,15 +216,19 @@ function isRequestRefusal(text: string, status?: number): boolean {
  * over a generic SDK wrapper. Keep this in the retry entry's small import graph.
  */
 export function providerTransportReason(raw: string | undefined) {
-	if (!raw || /^Tool\b/i.test(raw)) return undefined;
+	if (!raw) return undefined;
 	const text = stripProviderRequestIds(raw);
 	if (isRequestRefusal(text) || isQuotaExhaustionMessage(text) || /rate.?limit|too many requests|\b429\b/i.test(text))
 		return undefined;
+	return transportSymptom(text);
+}
+
+function transportSymptom(text: string) {
 	if (/getaddrinfo|ENOTFOUND|EAI_AGAIN|DNS (?:lookup|resolution) failed/i.test(text)) return "address not found";
 	if (/ECONNREFUSED|connection.?refused|FailedToOpenSocket|unable to connect\.? Is the computer/i.test(text))
 		return "connection refused";
 	if (
-		/ETIMEDOUT|APIConnectionTimeoutError|UND_ERR_(?:CONNECT|HEADERS|BODY)_TIMEOUT|ERR_SOCKET_CONNECTION_TIMEOUT|(?:request|connect(?:ion)?|socket|network|stream|provider|websocket liveness) (?:timed? out|timeout)|^timeout\b/i.test(
+		/ETIMEDOUT|APIConnectionTimeoutError|UND_ERR_(?:CONNECT|HEADERS|BODY)_TIMEOUT|ERR_SOCKET_CONNECTION_TIMEOUT|(?:request|connect(?:ion)?|socket|network|stream|provider|websocket liveness) (?:timed? out|timeout)|^timeout(?:\b|error)/i.test(
 			text,
 		)
 	)
@@ -236,7 +240,7 @@ export function providerTransportReason(raw: string | undefined) {
 	)
 		return "reply ended early";
 	if (
-		/ECONNRESET|ECONNABORTED|EPIPE|broken pipe|UND_ERR_(?:SOCKET|CLOSED)|connection.?(?:closed|lost|reset)|other side closed|socket hang up|socket connection was closed|reset before headers|websocket.?closed|socket disconnected|^terminated$/i.test(
+		/ECONNRESET|ECONNABORTED|\bEPIPE\b|broken pipe|UND_ERR_(?:SOCKET|CLOSED)|connection.?(?:closed|lost|reset)|other side closed|socket hang up|socket connection was closed|reset before headers|websocket.?closed|socket disconnected|^terminated$/i.test(
 			text,
 		)
 	)
@@ -256,7 +260,8 @@ export function unsafeTransportReplay(message: AssistantMessage): boolean {
 		message.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX) === true ||
 		(message.content.some((part) => part.type === "toolCall") &&
 			(message.providerDiagnostic?.category === "network" ||
-				providerTransportReason(message.errorMessage) !== undefined))
+				isProviderTimeoutError(message) ||
+				transportSymptom(message.errorMessage ?? "") !== undefined))
 	);
 }
 
@@ -818,7 +823,7 @@ export function classifyErrorMessage(
 	if (status === 408 || status === "408" || (status === undefined && without408Reason !== text)) {
 		return "retryable";
 	}
-	if (providerTransportReason(without408Reason)) {
+	if (transportSymptom(without408Reason)) {
 		return isRequestRefusal(text, httpStatus) ? "non-retryable" : "retryable";
 	}
 	if (RETRYABLE_PROVIDER_ERROR_PATTERN.test(without408Reason)) return "retryable";

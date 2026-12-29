@@ -59,6 +59,11 @@ export function providerErrorDetail(raw: string): string {
 		.replace(/\s*\/\s*Connection error\.?\s*$/i, "");
 }
 
+/** For human-readable copies, never the session record or the retry input. */
+export function transportErrorText(raw: string): string {
+	return describeTransportFailureForUser(raw) ?? providerErrorDetail(raw);
+}
+
 /** Short transport wording shared by the transcript, retry notice, print mode and compaction. */
 export function describeTransportFailureForUser(
 	raw: string,
@@ -96,7 +101,7 @@ export function describeTransportFailureForUser(
 	return `${symptom}.${count} Check your connection and try again.`;
 }
 
-const WEBSOCKET_CLOSED_PATTERN = /^WebSocket closed\b/i;
+const WEBSOCKET_CLOSED_PATTERN = /^WebSocket closed\b(?! 100[89]\b)/i;
 const WEBSOCKET_ERROR_PATTERN = /^WebSocket error$/i;
 const WEBSOCKET_CONNECT_TIMEOUT_PATTERN = /^WebSocket connect timeout after (\d+)ms/i;
 

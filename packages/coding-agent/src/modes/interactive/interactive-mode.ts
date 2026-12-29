@@ -13,10 +13,10 @@ import {
 	type AuthEvent,
 	type AuthPrompt,
 	contentText,
-	describeTransportFailureForUser,
 	legacyProviderIdRejection,
 	modelsAreEqual,
 	providerErrorDetail,
+	transportErrorText,
 } from "@earendil-works/pi-ai";
 import type { AssistantMessage, ImageContent, Message, Model, Usage } from "@earendil-works/pi-ai/compat";
 import type { PromptMedia } from "../../core/tools/media-file.ts";
@@ -8257,7 +8257,10 @@ export class InteractiveMode {
 			this.ui.requestRender();
 			return;
 		}
-		const display = describeTransportFailureForUser(errorMessage) ?? providerErrorDetail(errorMessage);
+		// showError also receives tool and local command failures. They are not model requests.
+		const display = /^(?:Tool\b|Bash command failed:)/i.test(errorMessage)
+			? providerErrorDetail(errorMessage)
+			: transportErrorText(errorMessage);
 		this.chatContainer.addChild(new Spacer(1));
 		this.chatContainer.addChild(
 			new ThemedText(

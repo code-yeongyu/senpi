@@ -2,9 +2,9 @@ import {
 	describeProviderFailureForUser,
 	describeTransportFailureForUser,
 	isRetryableErrorMessage,
-	providerErrorDetail,
 	providerTransportReason,
 	stripTurnRetrySuppressionPrefix,
+	transportErrorText,
 } from "@earendil-works/pi-ai";
 import { usageLimitScope } from "./retry-fallback/usage-limit.ts";
 
@@ -51,11 +51,12 @@ function providerText(cause: string, model: string | undefined): string | undefi
 /** Events retain the cause for the retry policy and the log; the terminal shows only the next step. */
 export function compactionFailureForDisplay(error: string): string {
 	const lead = Object.values(LEAD).find((value) => error.startsWith(`${value}: `));
-	const cause = error.slice(error.lastIndexOf(" Cause: ") + " Cause: ".length);
-	if (lead && error.includes(" Cause: ") && providerTransportReason(cause)) {
-		return `${lead}: ${describeTransportFailureForUser(cause)}`;
+	const split = error.lastIndexOf(" Cause: ");
+	if (lead && split !== -1) {
+		const transport = describeTransportFailureForUser(error.slice(split + " Cause: ".length));
+		if (transport) return `${lead}: ${transport}`;
 	}
-	return describeTransportFailureForUser(error) ?? providerErrorDetail(error);
+	return transportErrorText(error);
 }
 
 /** Which step a failure names: a transient provider error during overflow recovery is worth resending (senpi#4329). */

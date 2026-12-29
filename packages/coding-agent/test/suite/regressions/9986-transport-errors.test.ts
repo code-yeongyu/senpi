@@ -1,6 +1,13 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { formatCompactionFailure } from "../../../src/core/compaction-failure-text.ts";
+import { classifyCredentialFailure } from "../../../src/core/credential-pool/classify.ts";
+import { rotationErrorFromEvent } from "../../../src/core/credential-pool/rotation-events.ts";
+import { exportFromFile } from "../../../src/core/export-html/index.ts";
+import { nextRetryWait } from "../../../src/core/retry-wait.ts";
 import { createHarness, type Harness } from "../harness.ts";
 import { assistantFailure, createPresentationHarness } from "../provider-error-presentation-harness.ts";
 
@@ -76,6 +83,47 @@ describe("transport errors in the working area (#9986)", () => {
 		await h.event({ type: "message_end", message });
 		expect(h.render(200)).toContain("401 Unauthorized");
 		expect(h.render(200)).not.toContain("verbose");
+	});
+
+	it("uses a short reason in the published wait without changing the event", () => {
+		const event = {
+			type: "auto_retry_start" as const,
+			attempt: 1,
+			maxAttempts: 2,
+			delayMs: 3000,
+			errorMessage: reset,
+		};
+		expect(nextRetryWait(undefined, event, 0)?.error).toBe("connection dropped");
+		expect(event.errorMessage).toBe(reset);
+	});
+
+	it("keeps diagnostics in the session but out of the exported conversation and tree", async () => {
+		const root = mkdtempSync(join(tmpdir(), "transport-export-"));
+		try {
+			const input = join(root, "error.jsonl");
+			const timestamp = new Date().toISOString();
+			const header = { type: "session", version: 3, id: "transport", timestamp, cwd: root };
+			const entry = { type: "message", id: "failure", parentId: null, timestamp, message: assistantFailure(reset) };
+			const stored = `${JSON.stringify(header)}\n${JSON.stringify(entry)}\n`;
+			writeFileSync(input, stored);
+			const html = readFileSync(await exportFromFile(input, join(root, "error.html")), "utf8");
+			const encoded = /<script id="session-data" type="application\/json">([^<]+)<\/script>/.exec(html)?.[1];
+			if (!encoded) throw new Error("missing session data");
+			const session = Buffer.from(encoded, "base64").toString("utf8");
+			expect(session).toContain("dropped");
+			expect(session).not.toMatch(leaked);
+			expect(readFileSync(input, "utf8")).toBe(stored);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("does not rotate credentials when the terminal error alone carries a tool call", () => {
+		const error = assistantFailure(reset);
+		error.content = [{ type: "toolCall", id: "write", name: "write", arguments: {} }];
+		const cause = rotationErrorFromEvent({ type: "error", reason: "error", error });
+		expect(classifyCredentialFailure(cause).kind).toBe("fail_request");
+		expect(error.errorMessage).toBe(reset);
 	});
 
 	it.each([true, false])("honors a replay barrier before retry or fallback (suppressed: %s)", async (suppressed) => {
