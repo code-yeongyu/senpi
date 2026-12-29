@@ -199,6 +199,20 @@ function writeRuntimeManifest(metafiles, extensionModules) {
 	writeFileSync(join(bundleDir, "runtime-manifest.json"), `${JSON.stringify(manifest)}\n`);
 }
 
+/** Named on the command line when the installed CLI starts on Bun (`start-folder.ts`); it sets nothing. */
+const RUNTIME_CONFIG = "runtime-config.toml";
+
+/**
+ * The installed CLI starts in this folder, so it holds only what the build emits: programs, their assets, the manifest
+ * and the folders beside them.
+ */
+export function assertBundleFolder(bundleDir) {
+	const other = readdirSync(bundleDir, { withFileTypes: true }).filter(
+		(entry) => !/^[A-Za-z0-9][\w-]*(?:\.(?:js|mjs|md|wasm))?$/.test(entry.name) && entry.name !== "runtime-manifest.json" && entry.name !== RUNTIME_CONFIG,
+	);
+	if (other.length > 0) throw new Error(`Unexpected files in the bundle folder: ${other.map((entry) => entry.name).join(", ")}`);
+}
+
 export function findContainingOutput(metafile, inputSuffix) {
 	const normalizedSuffix = inputSuffix.replaceAll("\\", "/");
 	for (const [outputPath, output] of Object.entries(metafile.outputs)) {
@@ -292,6 +306,8 @@ async function buildBundle() {
 	assertRedactionRegistryCopies(bundleDir);
 	// senpi#6497: no emitted file may carry a zod core older than 4.6.6 beyond the pinned Claude agent SDK copies.
 	assertBundleZodCores(bundleDir);
+	writeFileSync(join(bundleDir, RUNTIME_CONFIG), "");
+	assertBundleFolder(bundleDir);
 	chmodSync(join(bundleDir, "cli.js"), 0o755);
 	chmodSync(join(bundleDir, "rpc-entry.js"), 0o755);
 	writeRuntimeManifest(metafiles, await readExtensionModules());

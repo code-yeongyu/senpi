@@ -1,3 +1,25 @@
+## 2026-12-29 - senpi starts its own programs on Bun with an explicit runtime config file
+
+### What changed
+
+- `packages/coding-agent/src/start-folder.ts` (new), `valid-cwd.ts`, `cli.ts`, `bun-runtime.ts`, `tool-child-main.ts`, `private-fd-token-handoff.ts`, `utils/runtime-exec-argv.ts`, `engine/launch-process.ts`, `cli/schedule-delivery.ts`, `beta/omo-local-update-worker.ts`: a program of senpi's that runs on Bun starts in its own folder, with the runtime config file it ships, and moves to the working folder with its first import.
+- `packages/coding-agent/src/config.ts`, `package-manager-cli.ts`, `self-update-bootstrap.ts`, `bun-global-launcher.ts`: the self-update steps run in the home folder, and the launcher starts senpi the same way.
+- `packages/coding-agent/src/modes/rpc/host-ensure-start.ts`, `host-successor.ts`, `host-lifecycle-launch.ts`, `tool-child/launch.ts`, `tool-child/shim-launch.ts`, `tool-child/gated-child-process.ts`, `tool-child/gated-bun.ts`: hosts and tool children start that way, too.
+- `packages/coding-agent/src/core/extensions/bun-extension-importer.ts`, `bun-extension-registry.ts`: a data file an extension imports is loaded by its own path.
+- `packages/coding-agent/src/core/kill-guard/shim-script.ts`: the check starts in its entry's folder.
+
+### Why
+
+- The runtime settings of senpi's own programs are senpi's, on every kind of installation.
+
+### Why an extension could not handle it
+
+- These programs start before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: the spawn options in the files above.
+
 ## 2026-12-25 - `SessionSwitchFailedEvent` is exported (senpi#9890)
 
 ### What changed

@@ -5,6 +5,7 @@ import { MachineOpError } from "../errors.ts";
 import { LOOKUP_PROGRAM } from "./automount-realpath.ts";
 import { depthWithin, segmentsOf } from "./automount-trigger.ts";
 import { readMountTable } from "./mount-table.ts";
+import { RUNTIME_CHILD_ENV, runtimeChildFolder } from "./runtime-child.ts";
 
 /** What a lookup tells about a file: the part of `fs.Stats` that crosses the pipe. */
 export interface FileFacts {
@@ -104,8 +105,9 @@ class HelperProcess {
 
 	constructor() {
 		const child = spawn(process.execPath, ["-e", LOOKUP_PROGRAM], {
+			cwd: runtimeChildFolder(),
 			stdio: ["pipe", "pipe", "ignore"],
-			env: { BUN_BE_BUN: "1", ELECTRON_RUN_AS_NODE: "1" },
+			env: RUNTIME_CHILD_ENV,
 			windowsHide: true,
 		});
 		this.child = child;

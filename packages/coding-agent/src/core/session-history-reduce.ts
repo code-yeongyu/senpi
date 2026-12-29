@@ -206,6 +206,18 @@ interface Reduction {
 	readonly state: unknown;
 }
 
+interface InFlightFold {
+	readonly generation: number;
+	readonly controller: AbortController;
+	waiters: number;
+	readonly promise: Promise<void>;
+}
+
+/** A fold whose last waiter aborted still runs until its read notices; a new caller starts its own (senpi#9978). */
+function joinable(flight: InFlightFold, generation: number): boolean {
+	return flight.generation === generation && !flight.controller.signal.aborted;
+}
+
 export class HistoryReductions {
 	private readonly source: HistorySource;
 	private reductions = new WeakMap<object, Reduction>();
@@ -214,9 +226,50 @@ export class HistoryReductions {
 		{ generation: number; count: number; entries: readonly SessionEntry[] }
 	>();
 	private readonly branches = new WeakMap<object, Reduction & { tip: string }>();
+	private readonly inFlight = new WeakMap<object, InFlightFold>();
+	private readonly inFlightBranches = new WeakMap<object, Map<string, InFlightFold>>();
 
 	constructor(source: HistorySource) {
 		this.source = source;
+	}
+
+	private awaitInFlight(flight: InFlightFold, signal?: AbortSignal): Promise<void> {
+		signal?.throwIfAborted();
+		flight.waiters++;
+		return new Promise<void>((resolve, reject) => {
+			let settled = false;
+			const release = (): void => {
+				if (settled) return;
+				settled = true;
+				flight.waiters--;
+				signal?.removeEventListener("abort", onAbort);
+			};
+			const onAbort = (): void => {
+				if (settled) return;
+				release();
+				if (flight.waiters === 0) flight.controller.abort(signal?.reason);
+				reject(signal?.reason);
+			};
+			if (signal !== undefined) {
+				if (signal.aborted) {
+					onAbort();
+					return;
+				}
+				signal.addEventListener("abort", onAbort, { once: true });
+			}
+			flight.promise.then(
+				() => {
+					if (settled) return;
+					release();
+					resolve();
+				},
+				(error) => {
+					if (settled) return;
+					release();
+					reject(error);
+				},
+			);
+		});
 	}
 
 	seedWindow<S>(
@@ -234,50 +287,120 @@ export class HistoryReductions {
 
 	/** Only a verbatim chain of new entries can extend a branch the load folded. */
 	async reduceBranch<S>(reducer: HistoryReducer<S>, tip: string, signal?: AbortSignal): Promise<S> {
-		signal?.throwIfAborted();
-		const previous = this.branches.get(reducer);
-		const generation = this.source.generation();
-		const count = this.source.count();
-		if (previous?.generation === generation && previous.count <= count) {
-			if (previous.tip === tip && previous.count === count) return previous.state as S;
-			const tail = this.source.appendedSince(previous.count);
-			if (
-				tail?.at(-1)?.id === tip &&
-				tail.every((entry, i) => entry.parentId === (i === 0 ? previous.tip : tail[i - 1]?.id))
-			) {
-				let state = previous.state as S;
-				for (const entry of tail) state = reducer.add(state, entry);
-				this.seedBranch(reducer, generation, count, tip, state);
-				return state;
+		for (;;) {
+			signal?.throwIfAborted();
+			const previous = this.branches.get(reducer);
+			const generation = this.source.generation();
+			const count = this.source.count();
+			if (previous?.generation === generation && previous.count <= count) {
+				// The session is append-only within a generation, so the root-to-`tip` path cannot change on later appends.
+				if (previous.tip === tip) return previous.state as S;
+				const tail = this.source.appendedSince(previous.count);
+				if (
+					tail?.at(-1)?.id === tip &&
+					tail.every((entry, i) => entry.parentId === (i === 0 ? previous.tip : tail[i - 1]?.id))
+				) {
+					let state = previous.state as S;
+					for (const entry of tail) state = reducer.add(state, entry);
+					this.seedBranch(reducer, generation, count, tip, state);
+					return state;
+				}
 			}
+			const existing = this.inFlightBranches.get(reducer)?.get(tip);
+			if (existing !== undefined && joinable(existing, generation)) {
+				await this.awaitInFlight(existing, signal);
+				continue;
+			}
+			const controller = new AbortController();
+			let result!: S;
+			let byTip = this.inFlightBranches.get(reducer);
+			if (byTip === undefined) {
+				byTip = new Map();
+				this.inFlightBranches.set(reducer, byTip);
+			}
+			const flight: InFlightFold = {
+				generation,
+				controller,
+				waiters: 0,
+				promise: (async () => {
+					let state = reducer.initial();
+					let matched = false;
+					for await (const entry of this.source.readAll(
+						count,
+						controller.signal,
+						{ branch: tip },
+						reducer.withoutImages,
+					)) {
+						matched = true;
+						state = reducer.add(state, entry);
+					}
+					result = state;
+					if (matched && generation === this.source.generation()) {
+						this.seedBranch(reducer, generation, count, tip, state);
+					}
+				})().finally(() => {
+					const map = this.inFlightBranches.get(reducer);
+					if (map?.get(tip) === flight) {
+						map.delete(tip);
+						if (map.size === 0) this.inFlightBranches.delete(reducer);
+					}
+				}),
+			};
+			flight.promise.catch(() => undefined);
+			byTip.set(tip, flight);
+			await this.awaitInFlight(flight, signal);
+			return result;
 		}
-		let state = reducer.initial();
-		for await (const entry of this.source.readAll(count, signal, { branch: tip }, reducer.withoutImages))
-			state = reducer.add(state, entry);
-		return state;
 	}
 
 	async reduce<S>(reducer: HistoryReducer<S>, signal?: AbortSignal): Promise<S> {
-		const generation = this.source.generation();
-		const count = this.source.count();
-		const previous = this.reductions.get(reducer);
-		if (previous !== undefined && previous.generation === generation && previous.count <= count) {
-			// The state was produced by this reducer, so it has type S.
-			const state = previous.state as S;
-			if (previous.count === count) return state;
-			const appended = this.source.appendedSince(previous.count);
-			if (appended !== undefined) return this.store(reducer, generation, count, this.fold(reducer, state, appended));
+		for (;;) {
+			signal?.throwIfAborted();
+			const generation = this.source.generation();
+			const count = this.source.count();
+			const previous = this.reductions.get(reducer);
+			if (previous !== undefined && previous.generation === generation && previous.count <= count) {
+				// The state was produced by this reducer, so it has type S.
+				const state = previous.state as S;
+				if (previous.count === count) return state;
+				const appended = this.source.appendedSince(previous.count);
+				if (appended !== undefined)
+					return this.store(reducer, generation, count, this.fold(reducer, state, appended));
+			}
+			const existing = this.inFlight.get(reducer);
+			if (existing !== undefined && joinable(existing, generation)) {
+				await this.awaitInFlight(existing, signal);
+				continue;
+			}
+			const window = this.windows.get(reducer);
+			const tail =
+				window?.generation === generation && window.count <= count
+					? this.source.appendedSince(window.count)
+					: undefined;
+			const scope = window && tail ? { entries: [...window.entries, ...tail] } : undefined;
+			const controller = new AbortController();
+			let result!: S;
+			const flight: InFlightFold = {
+				generation,
+				controller,
+				waiters: 0,
+				promise: (async () => {
+					const state = await this.foldAll(
+						reducer,
+						this.source.readAll(count, controller.signal, scope, reducer.withoutImages),
+					);
+					result = state;
+					// A history replaced while the fold read keeps no memo: the next call folds the new one.
+					if (generation === this.source.generation()) this.store(reducer, generation, count, state);
+				})().finally(() => {
+					if (this.inFlight.get(reducer) === flight) this.inFlight.delete(reducer);
+				}),
+			};
+			flight.promise.catch(() => undefined);
+			this.inFlight.set(reducer, flight);
+			await this.awaitInFlight(flight, signal);
+			return result;
 		}
-		const window = this.windows.get(reducer);
-		const tail =
-			window?.generation === generation && window.count <= count
-				? this.source.appendedSince(window.count)
-				: undefined;
-		const scope = window && tail ? { entries: [...window.entries, ...tail] } : undefined;
-		const state = await this.foldAll(reducer, this.source.readAll(count, signal, scope, reducer.withoutImages));
-		// A history replaced while the fold read keeps no memo: the next call folds the new one.
-		if (generation !== this.source.generation()) return state;
-		return this.store(reducer, generation, count, state);
 	}
 
 	/**
@@ -288,21 +411,49 @@ export class HistoryReductions {
 		reducers: { readonly [K in keyof T]: HistoryReducer<T[K]> },
 		signal?: AbortSignal,
 	): Promise<void> {
-		const cold = reducers.filter((reducer) => this.peek(reducer) === undefined);
-		if (cold.length === 0) return;
-		const generation = this.source.generation();
-		const count = this.source.count();
-		const states = cold.map((reducer) => reducer.initial());
-		try {
-			for await (const entry of this.source.readAll(count, signal)) {
-				for (const [index, reducer] of cold.entries()) states[index] = reducer.add(states[index], entry);
+		for (;;) {
+			signal?.throwIfAborted();
+			const cold = reducers.filter((reducer) => this.peek(reducer) === undefined);
+			if (cold.length === 0) return;
+			const generation = this.source.generation();
+			const waiting = new Set<InFlightFold>();
+			for (const reducer of cold) {
+				const existing = this.inFlight.get(reducer);
+				if (existing !== undefined && joinable(existing, generation)) waiting.add(existing);
 			}
-		} catch (error) {
-			for (const reducer of cold) this.reductions.delete(reducer);
-			throw error;
+			if (waiting.size > 0) {
+				await Promise.all([...waiting].map((flight) => this.awaitInFlight(flight, signal)));
+				continue;
+			}
+			const count = this.source.count();
+			const controller = new AbortController();
+			const flight: InFlightFold = {
+				generation,
+				controller,
+				waiters: 0,
+				promise: (async () => {
+					const states = cold.map((reducer) => reducer.initial());
+					try {
+						for await (const entry of this.source.readAll(count, controller.signal)) {
+							for (const [index, reducer] of cold.entries()) states[index] = reducer.add(states[index], entry);
+						}
+					} catch (error) {
+						for (const reducer of cold) this.reductions.delete(reducer);
+						throw error;
+					}
+					if (generation !== this.source.generation()) return;
+					for (const [index, reducer] of cold.entries()) this.store(reducer, generation, count, states[index]);
+				})().finally(() => {
+					for (const reducer of cold) {
+						if (this.inFlight.get(reducer) === flight) this.inFlight.delete(reducer);
+					}
+				}),
+			};
+			flight.promise.catch(() => undefined);
+			for (const reducer of cold) this.inFlight.set(reducer, flight);
+			await this.awaitInFlight(flight, signal);
+			return;
 		}
-		if (generation !== this.source.generation()) return;
-		for (const [index, reducer] of cold.entries()) this.store(reducer, generation, count, states[index]);
 	}
 
 	/**

@@ -8,8 +8,10 @@
 
 import {
 	describeProviderFailureForUser,
+	describeTransportFailureForUser,
 	type ImageContent,
-	stripTurnRetrySuppressionPrefix,
+	providerErrorDetail,
+	providerTransportReason,
 } from "@earendil-works/pi-ai";
 import type { AgentSessionRuntime } from "../core/agent-session-runtime.ts";
 import type { PromptMedia } from "../core/tools/media-file.ts";
@@ -164,7 +166,7 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 				const waiting = waitingUntilText(event.delayMs);
 				if (waiting !== undefined) {
 					console.error(
-						`${waiting}, then retrying (${event.attempt}/${event.maxAttempts}): ${event.errorMessage}`,
+						`${waiting}, then retrying (${event.attempt}/${event.maxAttempts}): ${providerTransportReason(event.errorMessage) ?? providerErrorDetail(event.errorMessage)}`,
 					);
 				}
 			}
@@ -222,15 +224,15 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 					// on the message; stderr gets the plain-language version instead.
 					const described =
 						assistantMsg.errorCause?.type === "usage_limit" && assistantMsg.errorCause.scope === "account"
-							? assistantMsg.errorMessage
+							? assistantMsg.errorMessage && providerErrorDetail(assistantMsg.errorMessage)
 							: describeProviderFailureForUser(assistantMsg.errorMessage, {
 									model: `${assistantMsg.provider}/${assistantMsg.model}`,
 									usageLimit: usageLimitScope(assistantMsg),
+									suppressed: assistantMsg.content.some((part) => part.type === "toolCall"),
 								});
 					console.error(
 						described ??
-							(stripTurnRetrySuppressionPrefix(assistantMsg.errorMessage ?? "") ||
-								`Request ${assistantMsg.stopReason}`),
+							(providerErrorDetail(assistantMsg.errorMessage ?? "") || `Request ${assistantMsg.stopReason}`),
 					);
 				} else {
 					for (const content of assistantMsg.content) {
@@ -247,7 +249,8 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 
 		return exitCode;
 	} catch (error: unknown) {
-		console.error(error instanceof Error ? error.message : String(error));
+		const raw = error instanceof Error ? error.message : String(error);
+		console.error(describeTransportFailureForUser(raw) ?? providerErrorDetail(raw));
 		return 1;
 	} finally {
 		for (const cleanup of signalCleanupHandlers) {

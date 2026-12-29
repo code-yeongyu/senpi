@@ -12,6 +12,56 @@
 
 ### Removed
 
+## [2026.12.29-2] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.29] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.28-5] - 2026-12-28
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.28-4] - 2026-12-28
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Allow Loader presentation animation over cached message content without changing the message-content or decorative-frame cadence ([#6537](https://github.com/code-yeongyu/senpi/pull/6537) by [@LarmaxHarkerX](https://github.com/LarmaxHarkerX)).
+
+### Removed
+
 ## [2026.12.28-3] - 2026-12-28
 
 ### Breaking Changes

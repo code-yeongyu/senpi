@@ -15,6 +15,8 @@ import {
 	contentText,
 	legacyProviderIdRejection,
 	modelsAreEqual,
+	providerErrorDetail,
+	transportErrorText,
 } from "@earendil-works/pi-ai";
 import type { AssistantMessage, ImageContent, Message, Model, Usage } from "@earendil-works/pi-ai/compat";
 import type { PromptMedia } from "../../core/tools/media-file.ts";
@@ -69,7 +71,6 @@ import {
 	APP_NAME,
 	APP_TITLE,
 	BRAND,
-	CONFIG_DIR_NAME,
 	DISPLAY_VERSION,
 	expandTildePath,
 	getAgentDir,
@@ -91,6 +92,7 @@ import { formatNoModelsAvailableMessage } from "../../core/auth-guidance.ts";
 import { isApiKeyLoginProvider, loginRowStatus } from "../../core/auth-providers.ts";
 import { describeCredentialReplacement } from "../../core/auth-storage.ts";
 import { markModeCrashHandler } from "../../core/bootstrap-crash-listeners.ts";
+import { compactionFailureForDisplay } from "../../core/compaction-failure-text.ts";
 import { envValue } from "../../core/brand.ts";
 import {
 	CACHE_TTL_MS,
@@ -200,6 +202,7 @@ import { formatThinkingClampWarning } from "../../core/thinking-levels.ts";
 import { formatTimings, resetTimings, time } from "../../core/timings.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
+import { isFullAccessChosen, untrustedProjectNotice } from "../../core/project-trust.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
 import { buildDeadlineStoppedStatus } from "../../core/turn-deadline.ts";
 import { UnknownCommandError } from "../../core/unknown-command.ts";
@@ -5950,6 +5953,11 @@ export class InteractiveMode {
 					);
 					if (isRetryableProviderMessage(renderedMessage, this.session)) {
 						this.getProviderErrors().record(renderedMessage.errorMessage ?? "", this.toolOutputExpanded);
+					} else if (renderedMessage.stopReason === "error") {
+						// A refusal after a dropped attempt owns its own row, not the previous retry's notice.
+						this.providerErrors?.clear(
+							renderedMessage.content.at(-1)?.type === "toolCall" ? undefined : renderedMessage.errorMessage,
+						);
 					} else if (renderedMessage.stopReason === "stop" || renderedMessage.stopReason === "toolUse") {
 						this.providerErrors?.clear();
 						this.clearStatusIndicator("retry");
@@ -6277,9 +6285,11 @@ export class InteractiveMode {
 					if (isRetryableProviderError(errorMessage) && this.providerErrors?.awaitingRetryFinish === true) {
 						this.getProviderErrors().finish(errorMessage);
 					} else if (event.reason === "manual") {
-						this.showError(errorMessage);
+						this.showError(compactionFailureForDisplay(errorMessage));
 					} else {
-						this.chatContainer.addChild(new Text(theme.fg("error", errorMessage), 1, 0));
+						this.chatContainer.addChild(
+							new Text(theme.fg("error", compactionFailureForDisplay(errorMessage)), 1, 0),
+						);
 					}
 				} else if (event.accepted === false) {
 					// Exhaustive fallback per plan Section 1: compaction_end must never fall
@@ -6487,7 +6497,11 @@ export class InteractiveMode {
 				}
 				this.clearStatusIndicator("retry");
 				// Show error only on final failure (success shows normal response)
-				if (event.success || event.finalError === "Retry cancelled") {
+				if (
+					event.success ||
+					event.finalError === "Retry cancelled" ||
+					this.providerErrors?.alreadyShown(event.finalError)
+				) {
 					this.providerErrors?.clear();
 				} else if (this.providerErrors?.hasActiveRetry === true || isRetryableProviderError(event.finalError)) {
 					this.getProviderErrors().finish(event.finalError, event.attempt);
@@ -7574,27 +7588,16 @@ export class InteractiveMode {
 	}
 
 	private renderProjectTrustWarningIfNeeded(): void {
-		if (
-			this.settingsManager.isProjectTrusted() ||
-			!hasTrustRequiringProjectResources(this.sessionManager.getCwd(), this.runtimeHost.services.agentDir)
-		) {
-			return;
-		}
+		if (this.settingsManager.isProjectTrusted()) return;
+		const cwd = this.sessionManager.getCwd();
+		const { agentDir } = this.runtimeHost.services;
+		if (!hasTrustRequiringProjectResources(cwd, agentDir)) return;
+		const notice = untrustedProjectNotice(cwd, agentDir);
 
 		if (this.chatContainer.children.length > 0) {
 			this.chatContainer.addChild(new Spacer(1));
 		}
-		this.chatContainer.addChild(
-			new ThemedText(
-				() =>
-					theme.fg(
-						"warning",
-						`This project is not trusted. Project ${CONFIG_DIR_NAME} resources and packages are ignored, except skills that are only text. Use /trust to save a trust decision, then restart pi.`,
-					),
-				1,
-				0,
-			),
-		);
+		this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", notice), 1, 0));
 	}
 
 	async getUserInput(): Promise<InteractiveUserInput> {
@@ -8249,10 +8252,14 @@ export class InteractiveMode {
 			this.ui.requestRender();
 			return;
 		}
+		// showError also receives tool and local command failures. They are not model requests.
+		const display = /^(?:Tool\b|Bash command failed:)/i.test(errorMessage)
+			? providerErrorDetail(errorMessage)
+			: transportErrorText(errorMessage);
 		this.chatContainer.addChild(new Spacer(1));
 		this.chatContainer.addChild(
 			new ThemedText(
-				() => theme.fg("error", `Error: ${sanitizeTuiErrorMessage(interactiveErrorText(errorMessage))}`),
+				() => theme.fg("error", `Error: ${sanitizeTuiErrorMessage(interactiveErrorText(display))}`),
 				1,
 				0,
 			),
@@ -9388,7 +9395,15 @@ export class InteractiveMode {
 		if (!trustNeededDecision || this.settingsManager.isProjectTrusted()) return;
 		const trustStore = new ProjectTrustStore(this.runtimeHost.services.agentDir);
 		if (trustStore.get(this.sessionManager.getCwd()) !== null) return;
-		this.showTrustSelector();
+		// Full access asks nothing (#2465); the line that names what did not load stands in for the question.
+		if (
+			isFullAccessChosen(
+				this.session.extensionRunner.getFlagValues().get("permission-preset"),
+				this.settingsManager.getRawPermissionPreset("global"),
+			)
+		)
+			this.renderProjectTrustWarningIfNeeded();
+		else this.showTrustSelector();
 	}
 
 	private showTrustSelector(): void {

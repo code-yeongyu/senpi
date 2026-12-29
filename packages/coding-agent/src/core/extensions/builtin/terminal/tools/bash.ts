@@ -341,6 +341,7 @@ async function runForeground(
 		ctx,
 		{
 			command: input.command,
+			foreground: true,
 			cols,
 			rows,
 			timeoutMs,

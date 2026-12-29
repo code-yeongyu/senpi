@@ -16,7 +16,7 @@ function providerSettingsWarnings(settingsManager: SettingsManager): string[] {
 
 export function collectSettingsDiagnostics(settingsManager: SettingsManager): AgentSessionRuntimeDiagnostic[] {
 	return [
-		...settingsManager.drainErrors().map(({ scope, path, error }) => ({
+		...settingsManager.drainLoadErrors().map(({ scope, path, error }) => ({
 			type: "warning" as const,
 			message: path
 				? `Invalid settings file ${path}: ${error.message}`
@@ -35,7 +35,7 @@ export function collectSettingsDiagnosticsWithContext(
 	context: string,
 ): AgentSessionRuntimeDiagnostic[] {
 	return [
-		...settingsManager.drainErrors().map(({ scope, error }) => ({
+		...settingsManager.drainLoadErrors().map(({ scope, error }) => ({
 			type: "warning" as const,
 			message: `(${context}, ${scope} settings) ${error.message}`,
 		})),

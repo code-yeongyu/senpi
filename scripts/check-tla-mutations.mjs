@@ -99,6 +99,9 @@ const faults = {
 	"mcp-reconnect-combined": [["attempts === 5", "attempts === 6", "breakerBound", "automatic"]],
 	"mcp-catalog-combined": [['promoted ? "active" : "stub"', '"stub"', "promotionSurvivesRefresh", "finishList"]],
 	"rpc-retirement": [["if (!marked)", "if (true)", "oneMarker", "lockedRecord"]],
+	"rpc-open-lock": [
+		['const design: Design = "fixed"', 'const design: Design = "shipped"', "loadedSessionIsReachable", "laterOpenTimesOut"],
+	],
 	"rpc-identity-queue": [["failed || conflict", "failed", "oneLiveFile", "resolvePath"]],
 	"rpc-stdout-deltas": [
 		["writtenUsage = frozenUsage", "writtenUsage = liveUsage", "snapshotAtEnqueue", "flush"],
@@ -136,6 +139,7 @@ const faults = {
 	"tui-lifecycle": [["raw = savedRaw", "raw = false", "shellRestored", "emergency"]],
 	"tui-frame": [["col = boundary < frameWidth ? boundary + 1 : frameWidth", "col = boundary + 1", "cupInBounds", "positionCursor"]],
 	"tui-history": [["if (transcript) nativeReplays++", "nativeReplays++", "historyOnce", "exit"]],
+	"tui-footer-scroll": [["if (viewportTop - prevViewportTop !== lineCountDelta) plan = false", "if (false) plan = false", "noContentBelowFooter", "queueBatch"]],
 	"file-mutation-queue": [
 		['if (previous[id] === "b" && !released.b) return', "", "fifo", "turn"],
 		["relay[id] = true", "free(id)", "fifo", "abort"],
@@ -190,6 +194,14 @@ const faults = {
 		['if (!timer || buffer === "waiting") return', "if (!timer) return", "reserveHeld", "tick"],
 		["timer = paced < total", "timer = shown < total", "timerTracksBacklog", "append"],
 		['if (boundary === "end") syncTrailingText()', 'if (boundary === "end") return', "completeAtBoundary", "flush"],
+	],
+	"session-client-attach": [
+		["const SubscribeFirst = true", "const SubscribeFirst = false", "Converged", "recvB"],
+		["const FilterByMarker = true", "const FilterByMarker = false", "Contiguous", "recvB"],
+		["const AtomicClaim = true", "const AtomicClaim = false", "AnsweredOnce", "hostApplyB"],
+		["const ResyncOnReconnect = true", "const ResyncOnReconnect = false", "Converged", "connectB"],
+		["const DedupPrompt = true", "const DedupPrompt = false", "PromptOnce", "hostPromptB"],
+		["const BroadcastSettle = true", "const BroadcastSettle = false", "NoGhostDialog", "recvB"],
 	],
 	"session-order": [
 		['if (phase !== "first-ready" || crashed) return;\n\tflushPending();', 'if (phase !== "first-ready" || crashed) return;\n\t// skipped flush', "providerOrderMatchesReplay", "consumeSecondTicket"],
@@ -520,6 +532,33 @@ faults["cut-run-continuation"] = [
 		"reopen",
 	],
 	['if (phase === "down" || !drainHold) return', 'if (phase === "down") return', "acknowledgedDrainContinues", "reopen"],
+];
+
+faults["host-ensure-registration"] = [
+	[
+		'  if (expectsReport && !reported && (supervisor === "starting" || supervisor === "running")) {\n    supervisor = "aborting"\n  }',
+		'',
+		"noUnregisteredOrphan",
+		"ensureKilled",
+	],
+	['  stop = registered ? "proved" : "refused"', '  stop = "proved"', "stopOnlyWhenProved", "requestStop"],
+	['  stop = "refused"\n}', '  stop = "refused"\n  signaledReused = true\n}', "neverSignalReused", "refuseReusedStop"],
+	[
+		'  if (supervisor !== "aborting") return\n  host = "ended"\n  supervisor = "ended"',
+		'  if (supervisor !== "aborting") return\n  supervisor = "ended"',
+		"noHostAfterSupervisorEnded",
+		"supervisorAborts",
+	],
+	['  reported = false\n  expectsReport = true\n  stop = "none"\n}', '  expectsReport = true\n  stop = "none"\n}', "normalEnsureLeavesHost", "ensureEnds"],
+];
+
+faults["host-handover-parked-reopen"] = [
+	[
+		'if (ownFamily()) return\n  park = "dropped"',
+		'if (holder === "family") return\n  park = "dropped"',
+		"familyIsNeverStandalone",
+		"successorProbes",
+	],
 ];
 
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));

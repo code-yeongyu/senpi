@@ -8967,6 +8967,24 @@
 			],
 			"reason": "senpi#9700: the written-files scanner copies the user's index into its scratch directory and refreshes it there; five new extension and first-kernel imports and eighteen contracts cover the private index.",
 			"changes": []
+		},
+		"senpi#9980": {
+			"additions": [
+				"legacyContracts/test/js-process-kernel-start-folder.test.ts/starts beside the kernel's own program",
+				"legacyContracts/test/js-process-kernel-start-folder.test.ts/runs its cells in the session's folder under bun",
+				"legacyContracts/test/js-process-kernel-start-folder.test.ts/runs its cells in the session's folder under node"
+			],
+			"reason": "senpi#9980: a JavaScript kernel in a process of its own starts beside its program and runs its cells in the session's folder.",
+			"changes": []
+		},
+		"omo#10894 trust": {
+			"additions": [
+				"legacyContracts/test/kernel-path-env.test.ts/sessionShellPath (omo#10894) keeps the session's agent-dir setting for a trust nobody decided",
+				"legacyContracts/test/kernel-path-env.test.ts/sessionShellPath (omo#10894) on Windows names the bash tool's shell to the kernel, with a saved trust",
+				"legacyContracts/test/kernel-path-env.test.ts/sessionShellPath (omo#10894) on Windows names the bash tool's shell to the kernel, with a trust nobody decided"
+			],
+			"reason": "A kernel uses the project's shell under the same condition as the bash tool: the person trusts the project. Three contracts cover a trust nobody decided and, on Windows, that both name the same shell.",
+			"changes": []
 		}
 	}
 }

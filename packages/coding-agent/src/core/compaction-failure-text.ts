@@ -1,7 +1,10 @@
 import {
 	describeProviderFailureForUser,
+	describeTransportFailureForUser,
 	isRetryableErrorMessage,
+	providerTransportReason,
 	stripTurnRetrySuppressionPrefix,
+	transportErrorText,
 } from "@earendil-works/pi-ai";
 import { usageLimitScope } from "./retry-fallback/usage-limit.ts";
 
@@ -38,7 +41,22 @@ const NOTHING_TO_COMPACT = /^(?:Nothing to compact|Already compacted)\b/;
 const SELF_EXPLAINED = /^Compaction (?:rejected|cancelled)\b/;
 
 function providerText(cause: string, model: string | undefined): string | undefined {
+	// Compaction has its own recovery step (compact again or resend). Keep the
+	// specialized WebSocket and watchdog descriptions that already own theirs.
+	if (providerTransportReason(cause) && !/^(?:WebSocket |Provider (?:stream|transport) |Idle timeout )/i.test(cause))
+		return undefined;
 	return describeProviderFailureForUser(cause, { model, usageLimit: usageLimitScope(cause) });
+}
+
+/** Events retain the cause for the retry policy and the log; the terminal shows only the next step. */
+export function compactionFailureForDisplay(error: string): string {
+	const lead = Object.values(LEAD).find((value) => error.startsWith(`${value}: `));
+	const split = error.lastIndexOf(" Cause: ");
+	if (lead && split !== -1) {
+		const transport = describeTransportFailureForUser(error.slice(split + " Cause: ".length));
+		if (transport) return `${lead}: ${transport}`;
+	}
+	return transportErrorText(error);
 }
 
 /** Which step a failure names: a transient provider error during overflow recovery is worth resending (senpi#4329). */

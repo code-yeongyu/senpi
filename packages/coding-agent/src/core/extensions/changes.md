@@ -1,3 +1,21 @@
+## 2026-12-28 - Extensions see whether the goal backstop is set (senpi#3877)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` and `runner.ts`: `getPromptCacheGoalBackstopMaxSeconds` may answer `undefined`, which means that the user set no period.
+
+### Why
+
+- The goal extension owns its default and has to tell it from a period the user set.
+
+### Why an extension could not handle it
+
+- The context an extension receives is built here.
+
+### Expected merge conflict zones
+
+- LOW: one signature in each of two interfaces and one default.
+
 ## 2026-12-25 - `session_switch_failed` (senpi#9890)
 
 ### What changed

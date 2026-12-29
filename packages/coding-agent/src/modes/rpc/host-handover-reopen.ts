@@ -18,6 +18,7 @@ import {
 import { endedTaskStatus, servedWhenHostEnded } from "./host-handover-parked-work.ts";
 import { type ParkClassification, parkClassifier } from "./host-handover-resume-fact.ts";
 import { type ResidentWriter, residentWriterProbe } from "./host-handover-resident-writer.ts";
+import { daemonHolderPids } from "./host-reservations.ts";
 import { hostChildAlive } from "./host-stalled-evidence.ts";
 import { heldByStandaloneProcess } from "./session-held.ts";
 import { RpcSessionRegistryError } from "./session-registry.ts";
@@ -167,7 +168,7 @@ export async function reopenHandoverParkedSessions(
 				verdicts.set(key, verdict);
 				return verdict;
 			};
-			await reopenOne(daemonDir, open, entry, { attempts: reopenAttempts, heldPolls, tally, classify }, holder);
+			await reopenOne(paths, open, entry, { attempts: reopenAttempts, heldPolls, tally, classify }, holder);
 		}
 		const remaining = (await inheritedParks(daemonDir, holder, writerAlive)).filter(servedWhenHostEnded).length;
 		await report(remaining);
@@ -245,12 +246,13 @@ async function inheritedParks(
 }
 
 async function reopenOne(
-	daemonDir: string,
+	paths: HostDaemonPaths,
 	open: ParkedSessionOpener,
 	entry: HandoverParkedEntry,
 	{ attempts, heldPolls, tally, classify }: ReopenState,
 	holder?: ReopenHolder,
 ): Promise<void> {
+	const daemonDir = paths.dir;
 	const taskStatus = endedTaskStatus(entry);
 	if (taskStatus !== undefined) {
 		await clearHandoverParkedSession(daemonDir, entry.sessionPath);
@@ -272,7 +274,11 @@ async function reopenOne(
 	if (current === undefined || !isSamePark(current, entry)) return;
 	// A live standalone process (a TUI) runs this session: it is that process's, not this host's to restore, and a park
 	// kept for it would be offered to every later start again (oh-my-openagent#16533).
-	if (await heldByStandaloneProcess(entry.sessionPath, entry.durableSessionId)) {
+	if (
+		await heldByStandaloneProcess(entry.sessionPath, entry.durableSessionId, (observedStarts) =>
+			daemonHolderPids(paths, observedStarts),
+		)
+	) {
 		await clearHandoverParkedSession(daemonDir, entry.sessionPath);
 		process.stderr.write(
 			`senpi rpc successor dropped parked session ${entry.sessionPath}: a live standalone process holds it\n`,

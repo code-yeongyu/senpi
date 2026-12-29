@@ -12,6 +12,74 @@
 
 ### Removed
 
+## [2026.12.29-2] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Reading a long session from another session or a client costs what is read, not the size of the session file. Reads of large compacted sessions no longer pile up and use gigabytes of memory ([#9978](https://github.com/code-yeongyu/senpi/issues/9978)).
+
+### Removed
+
+## [2026.12.29] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- senpi names its runtime config file explicitly when it starts its own programs on Bun, and its helper processes work in the runtime's own folder. ([#9980](https://github.com/code-yeongyu/senpi/pull/9980))
+
+### Fixed
+
+- `models.json` now requires a boolean for `compat.supportsGzipRequestBody`. The models guide explains how to compress large requests through a compatible Anthropic proxy ([#9892](https://github.com/code-yeongyu/senpi/pull/9892)).
+
+### Removed
+
+## [2026.12.28-5] - 2026-12-28
+
+### Breaking Changes
+
+### Added
+
+- RPC `steer` and `follow_up` accept `expandPromptTemplates` and `unknownCommandAsText`, as `prompt` does (capability `steer_as_text`), so a message passed on from someone else is never run as a command ([#9926](https://github.com/code-yeongyu/senpi/pull/9926))
+
+### Changed
+
+### Fixed
+
+- A blocked or paused goal says so once, also while todos are open ([#9922](https://github.com/code-yeongyu/senpi/pull/9922))
+- A background host no longer keeps running when the process that starts it is killed before the host is registered ([#9925](https://github.com/code-yeongyu/senpi/pull/9925))
+
+### Removed
+
+## [2026.12.28-4] - 2026-12-28
+
+### Breaking Changes
+
+### Added
+
+- `websearch.json` accepts `searchapi` as a `web_search` provider: it needs an `apiKey` and sends GET requests to SearchApi's Google endpoint, reading a second page when more than ten results are asked for (capped at 20) ([#8750](https://github.com/code-yeongyu/senpi/pull/8750))
+
+### Changed
+
+- A goal that only waits for monitors or background commands looks again after 270 seconds, 1, 2 and 4 hours, then every 4 hours, instead of every 270 seconds, and adds one short line each time ([#9919](https://github.com/code-yeongyu/senpi/pull/9919))
+
+### Fixed
+
+- Keep working, hook and Exploring animations moving in long restored sessions while retaining slower status-content updates and cached history rendering ([#6537](https://github.com/code-yeongyu/senpi/pull/6537) by [@LarmaxHarkerX](https://github.com/LarmaxHarkerX)).
+- A lazy MCP server whose saved tool list is empty connects again at the next session start instead of staying without tools for up to a week ([#7992](https://github.com/code-yeongyu/senpi/pull/7992) by [@Burakceliks](https://github.com/Burakceliks))
+- A usage poll the Anthropic usage route refuses for the `CLAUDE_CODE_OAUTH_TOKEN` env slot now reads "limits unavailable for this token" instead of "auth stale - run /login", which `/login` cannot fix ([#9054](https://github.com/code-yeongyu/senpi/pull/9054))
+- The tools of an extension's local MCP server are in the first request also when the session starts in a new folder, so the second request no longer rewrites the cached prompt ([#9915](https://github.com/code-yeongyu/senpi/pull/9915))
+
+### Removed
+
 ## [2026.12.28-3] - 2026-12-28
 
 ### Breaking Changes

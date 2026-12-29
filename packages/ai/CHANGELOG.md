@@ -12,6 +12,58 @@
 
 ### Removed
 
+## [2026.12.29-2] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.29] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.28-5] - 2026-12-28
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.28-4] - 2026-12-28
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- First-party Anthropic Messages requests automatically use the 1-hour prompt-cache TTL when cache retention is unconfigured and the turn can outlive 5 minutes (high/xhigh/max reasoning effort, thinking budget `>= 16384`, or explicit `maxTokens >= 16384`), while keeping the 5-minute default for short turns and honoring explicit `cacheRetention` / `PI_CACHE_RETENTION` overrides ([#8280](https://github.com/code-yeongyu/senpi/pull/8280), [#3280](https://github.com/code-yeongyu/senpi/issues/3280))
+
+### Fixed
+
+- Retry Devin's exact transient catch-all `invalid_argument` instead of terminating the turn, while preserving fail-fast behavior for concrete validation failures ([#9660](https://github.com/code-yeongyu/senpi/pull/9660)).
+
+### Removed
+
 ## [2026.12.28-3] - 2026-12-28
 
 ### Breaking Changes

@@ -9,23 +9,28 @@ it("reads only tail plus one and matches the full walk across navigation and app
 	const session = { sessionManager: manager, releaseFullHistoryView() {} } as unknown as AgentSession;
 	const entries = manager.entries.bind(manager);
 	const reference = {
-		sessionManager: { entries: () => entries(), getLeafId: () => manager.getLeafId() },
+		sessionManager: {
+			walkHistory: async () => ({ kind: "unavailable" }),
+			entries: () => entries(),
+			getLeafId: () => manager.getLeafId(),
+		},
 		releaseFullHistoryView() {},
 	} as unknown as AgentSession;
 	let pulled = 0;
-	const spy = vi.spyOn(manager, "entries").mockImplementation(async function* (options) {
-		for await (const entry of entries(options)) {
+	const walkHistory = manager.walkHistory.bind(manager);
+	const spy = vi.spyOn(manager, "walkHistory").mockImplementation((walk, take) =>
+		walkHistory(walk, (entry) => {
 			pulled++;
-			yield entry;
-		}
-	});
+			return take(entry);
+		}),
+	);
 	async function compare(options: Partial<Parameters<typeof answerGetEntries>[1]>) {
 		const command = { type: "get_entries" as const, tail: 8, ...options };
 		pulled = 0;
 		expect(JSON.stringify(await answerGetEntries(session, command))).toBe(
 			JSON.stringify(await answerGetEntries(reference, command)),
 		);
-		if (!options.since && !options.before) expect(pulled).toBeLessThanOrEqual(9);
+		expect(pulled).toBeLessThanOrEqual(9);
 	}
 	await compare({});
 	await compare({ maxBytes: 512 });

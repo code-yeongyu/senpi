@@ -3724,11 +3724,20 @@ Retirement does not add a file-only session to the resident list.
 
 The store is `<agentDir>/retired-sessions/<durable-id>.json`, keyed by the transcript header.
 When an open overlaps another open of the same durable ID on this host, including a restart
-restore, it waits up to the host's close grace period for its turn. It then acquires the store lock
+restore, it waits up to 45 seconds for its turn (the restore itself up to the host's close grace period, and it
+tries again later). It then acquires the store lock
 and checks the marker for itself. Opens of different IDs proceed independently.
+An open's turn ends when the session is loaded, not when the open is answered. A later open then attaches
+to the loaded session (`attached: true`), even while the first one still waits for its extensions to
+start. Until they have started, the session answers `get_state`, `get_messages`, `get_entries`, `abort` and
+`extension_ui_response`; every other session command waits for them, and so does an `abort` sent after one that
+waits. If a client disconnects while its open still loads the session, the load goes on and the next open
+attaches once it is done. The turn of a session in a worker ends once its extensions have started.
+If the wait for a turn runs out, the answer is `session_path_in_use` with
+`errorData.reason: "open_in_progress"` and `errorData.retry_after_ms`: the store is healthy, so retry.
 Opening and retiring the same session share a lock. After a host exits, a successor can reclaim
 its lock as soon as it confirms the owner is gone. A live or unverifiable owner keeps the lock.
-If contention outlasts the bounded wait, the host returns `retirement_store_unavailable` with
+If another process holds the lock past the bounded wait, the host returns `retirement_store_unavailable` with
 `errorData.action: "check_retirement_store_and_retry"`. Recovery leaves any retirement marker intact.
 
 An absent directory means no retirements. A malformed or unreadable marker refuses that identity
@@ -5821,6 +5830,17 @@ On an idle session a plain `steer` only queues; it waits for the next turn. Pass
 
 `steer` and `follow_up` accept `expectedTurnId` with the same check as a `prompt` steer (see [Steering a specific turn](#prompt)): an input that names a turn which is not running when it enters the queue is refused `turn_conflict` and queued nowhere.
 
+**A message that is only text**: `steer` and `follow_up` take the same two fields as `prompt`, with and without
+`whenIdle: "start"` (capability `steer_as_text`; a host without it ignores them, so check first when the text comes from
+someone else). `expandPromptTemplates: false` sends the message as it is: no command, skill or template is looked up, and
+an unknown command is not refused either, for all three commands. With `unknownCommandAsText: true` templates and known
+commands still work; only a name that no command handles is sent as text. The queue refuses a registered command, as
+before, unless `expandPromptTemplates` is `false`.
+
+```json
+{"type": "steer", "message": "/goal pause", "whenIdle": "start", "expandPromptTemplates": false}
+```
+
 **Thread chains**: `prompt`, `steer` and `follow_up` accept `chainCount`, a positive integer, when the input is a thread call from another session: the hop count of its chain (1 for the first call, one more per hop; a chain may come back to a session it already visited). It is checked against the user's `threads.chainCountLimit` setting before anything of the input is recorded. A `chainCount` that is not a positive integer is refused with `errorCode: "invalid_chain_count"` and `errorData: { chainCount }`. With no limit set every valid count is admitted; past the limit the input is refused with `errorCode: "chain_count_limit"` and `errorData: { count, limit }`. An admitted count is reported on the session's `input` event as `chainCount`, so a thread call that session sends next carries one more. The limit holds while a run hold keeps automatic input as a notice: an over-limit call is refused, never held. A terminal's session-control endpoint cannot carry a hop count through its text-only admission and refuses `chainCount` with `unsupported_field`.
 
 ```json
@@ -7619,7 +7639,8 @@ A project's remembered "Always allow" rules, for a client that shows them to the
 
 `data` is `{"rules":[{"permission":"bash","pattern":"git *"}]}`: each rule once, in the order the answers were given. A
 store that cannot be read, or that is a link, is refused with `remembered_permissions_unavailable`. It is never answered
-with an empty list, so "none" always means none.
+with an empty list, so "none" always means none. Answers an older version kept in the project's own folder are listed once
+the person has trusted the project.
 
 #### remove_remembered_permission
 
@@ -7794,8 +7815,8 @@ the terminal: the device's `trust.json` and the project's own settings file.
   only a decision saved for the folder itself.)
 - `requiresTrust`: whether the folder has anything trust gates; a folder without such files counts as trusted.
 - `saved`: the nearest decision saved at or above the folder, or `null`.
-- `locked`: the engine was launched with `--approve` or `--no-approve`; that flag outranks every saved decision,
-  so `set_project_trust` is refused.
+- `locked`: the engine was launched with `--no-approve`, or with `--approve` in this folder; that flag outranks every
+  saved decision, so `set_project_trust` is refused.
 - `choices`: exactly the choices the terminal's `/trust` command offers. `set_project_trust` also takes
   `no_inherit`, which is never listed here.
 
@@ -7814,11 +7835,10 @@ does), `do_not_trust`, or `no_inherit`. The response carries the same `data` as 
 
 `no_inherit` is for clients, not people, and `get_project_trust` never lists it: it saves an explicit `null` for the
 folder in `trust.json`, an entry that holds no decision. The folder then inherits no decision from a folder above it or,
-for a linked git worktree, from its main checkout, so it is decided as if nothing were saved: a Full access session
-trusts it, and a session that may ask asks; an answer the host process gave the folder before the entry was
-saved does not apply either. `saved` reads `null` afterwards. It never adds trust to the session it is
-sent in: a trust that came only from Full access stays, any other trust goes, unless a `project_trust` handler decides
-the folder is trusted (that handler is not overruled, so it never refuses `no_inherit`). An engine older than this
+for a linked git worktree, from its main checkout, so it is decided as if nothing were saved: a session that may ask
+asks, and any other, a Full access session among them, opens it untrusted; an answer the host process gave the folder
+before the entry was saved does not apply either. `saved` reads `null` afterwards. It never adds trust to the session it is
+sent in: the session's trust goes, unless a `project_trust` handler decides the folder is trusted (that handler is not overruled, so it never refuses `no_inherit`). An engine older than this
 answers `invalid_argument`, and reads such an entry as no entry at all, so the folder inherits there as before.
 A later `trust`, `trust_parent` or `do_not_trust` replaces the entry.
 Errors: `invalid_argument` for an unknown choice or an `expectedCwd` that is not a string, `project_cwd_mismatch` when `expectedCwd` names another folder than the session's (nothing is saved or applied), `project_trust_locked` when the launch named the trust, and

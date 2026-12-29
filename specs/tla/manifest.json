@@ -11,6 +11,18 @@
       "description": "Atomic PTY capacity reservations and failure-isolating teardown clean every session"
     },
     {
+      "id": "session-client-attach",
+      "spec": "specs/tla/session-client-attach.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/interactive/session-client.ts",
+        "packages/coding-agent/src/modes/interactive/attach-client.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-attach.ts",
+        "packages/coding-agent/src/modes/rpc/get-snapshot.ts",
+        "packages/coding-agent/src/modes/rpc/session-record-stream.ts"
+      ],
+      "description": "Local and socket clients follow one owner log across attach and reconnect, apply answers and prompts at most once, and close settled dialogs"
+    },
+    {
       "id": "session-order",
       "spec": "specs/tla/session-order.tla.ts",
       "watch": [
@@ -153,6 +165,18 @@
         "packages/coding-agent/src/modes/rpc/worker-session-open.ts"
       ],
       "description": "Host-wide open positions, one live path per durable ID, alias attachment and rollback"
+    },
+    {
+      "id": "rpc-open-lock",
+      "spec": "specs/tla/rpc-open-lock.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/session-retirement.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-open-turn.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-open.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-open-binding.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-starting-binding.ts"
+      ],
+      "description": "An unfinished open never refuses a loaded session to another client, whether or not its own client is still there (#10023)"
     },
     {
       "id": "rpc-stdout-deltas",
@@ -319,6 +343,16 @@
         "packages/tui/src/tui-main-screen.ts"
       ],
       "description": "Coalesce resizes, erase removed rows and publish synchronized frames with in-bounds cursor requests"
+    },
+    {
+      "id": "tui-footer-scroll",
+      "spec": "specs/tla/tui-footer-scroll.tla.ts",
+      "watch": [
+        "packages/tui/src/viewport-insert-scroll.ts",
+        "packages/tui/src/tui.ts",
+        "packages/tui/src/viewport-shift.ts"
+      ],
+      "description": "A growth frame scrolls into history only when the viewport top advances by the same amount, so the live area never lands in scrollback below its own footer (senpi#9985)"
     },
     {
       "id": "tui-history",
@@ -648,6 +682,29 @@
         "packages/coding-agent/src/core/extensions/builtin/goal/wait-channels.ts"
       ],
       "description": "A goal that waits on watched channels is re-checked early once and then rarely, one that waits on an unwatched channel at today's period, a restart costs no turn, a channel that cannot deliver any more is told, and no unfinished goal is left without a wake"
+    },
+    {
+      "id": "host-ensure-registration",
+      "spec": "specs/tla/host-ensure-registration.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/rpc/host-ensure-start.ts",
+        "packages/coding-agent/src/modes/rpc/host-lifecycle-startup.ts",
+        "packages/coding-agent/src/modes/rpc/host-startup-intent.ts",
+        "packages/coding-agent/src/modes/rpc/host-startup-run.ts",
+        "packages/coding-agent/src/modes/rpc/host-startup-wire.ts"
+      ],
+      "description": "An ensure reports registration over the existing startup pipe; EOF before it stops the host, while old handoffs and old ensures keep the host alive (senpi#9820)"
+    },
+    {
+      "id": "host-handover-parked-reopen",
+      "spec": "specs/tla/host-handover-parked-reopen.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/rpc/host-handover-reopen.ts",
+        "packages/coding-agent/src/modes/rpc/host-reservations.ts",
+        "packages/coding-agent/src/modes/rpc/session-held.ts",
+        "packages/coding-agent/src/core/session-holder-records.ts"
+      ],
+      "description": "A successor keeps a handover-parked session for a family holder (also without host_instance), still drops it for a standalone terminal, and does not count a reused pid as family"
     }
   ]
 }

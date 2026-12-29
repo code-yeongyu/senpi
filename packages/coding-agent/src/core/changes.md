@@ -1,3 +1,102 @@
+## 2026-12-29 - A read of a session costs what it asks for, not the session file (senpi#9978)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-older-entries.ts` (new): reads the entries a compaction trimmed from the mirror line by line, backward from the mirror's window or forward from the start, and finds one entry's line by its id. It never holds the file.
+- `packages/coding-agent/src/core/session-manager.ts`: `walkHistory()` hands over one range of the history (`since`, `before`) from the end the caller names, and stops when the caller has enough. What the mirror holds is found by its structure; the rest comes from `session-older-entries.ts`. The search for an entry's line runs once: callers share it, one runs at a time, and the result is remembered. `entries({ tail })` behind the mirror's window goes the same way. A file with an entry id that occurs twice, or below the current version, is still read whole.
+- `packages/coding-agent/src/core/session-manager.ts`: readers that need the whole history share one load of the file. Entries appended meanwhile are added from the mirror, and the loaded index is kept for the next reader. A load that restores bodies isn't joined for an entry appended after it began.
+- `packages/coding-agent/src/core/session-history-reduce.ts`: callers of the same fold share its read; a caller that aborts ends only its own wait, and a read that is ending because its last caller left isn't joined. A branch fold is remembered.
+- `packages/coding-agent/src/core/delivery-ids.ts`: `writtenDeliveryIds` is folded while the session file loads.
+- `packages/coding-agent/src/core/session-summary-cache.ts`: callers that ask for the summary of one file at the same time share its read.
+- `packages/coding-agent/src/core/agent-session.ts`: `getSessionStats` reads the entries once.
+
+### Why
+
+- Other sessions read a session with `get_entries`. In a compacted session each such read loaded the whole file, and every page further back walked it from the start. On a file of 200 MB and more the asker had given up before the answer came and asked again, so the reads piled up until they held tens of gigabytes.
+
+### Why an extension could not handle it
+
+- The session file, its index and the mirror belong to the session manager.
+
+### Expected merge conflict zones
+
+- MEDIUM: `packages/coding-agent/src/core/session-manager.ts` (`entries`, `_historySnapshot`, `_openReader`).
+- LOW: `packages/coding-agent/src/core/session-history-reduce.ts`, `packages/coding-agent/src/core/session-summary-cache.ts`.
+
+## 2026-12-29 - Update checks run in the folder a package belongs to
+
+### What changed
+
+- `packages/coding-agent/src/core/package-manager.ts`: `npm view` runs in the home folder for a person's own packages and in the working folder for the packages listed there.
+
+### Why
+
+- npm takes its settings from the folder it runs in.
+
+### Why an extension could not handle it
+
+- The package manager installs the extensions.
+
+### Expected merge conflict zones
+
+- LOW: `getLatestNpmVersion()`.
+
+## 2026-12-28 - Validate the Anthropic request compression switch (senpi#9891)
+
+### What changed
+
+- `packages/coding-agent/src/core/model-config-schema.ts` checks the optional `supportsGzipRequestBody` boolean across the compatibility union for providers, models and overrides.
+- `packages/coding-agent/src/core/egress/classify.ts` classifies the boolean as public configuration at all three scopes.
+
+### Why
+
+- A quoted false value used to enable gzip. Each permissive union member could accept the field unchecked.
+
+### Why an extension could not handle it
+
+- Core parses the model configuration before provider extensions run.
+
+### Expected merge conflict zones
+
+- LOW: the compatibility fields in `packages/coding-agent/src/core/egress/classify.ts`.
+- LOW: the compatibility union in `packages/coding-agent/src/core/model-config-schema.ts`.
+
+## 2026-12-28 - Queued input can be taken as text (senpi#9594)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `steer()` and `followUp()` accept `expandPromptTemplates: false`, which skips the command check, skills and templates.
+
+### Why
+
+- A message passed on from someone else has to reach the model unchanged on a busy session, too.
+
+### Why an extension could not handle it
+
+- The session owns its input queue.
+
+### Expected merge conflict zones
+
+- LOW: `_admitQueuedInput()`.
+
+## 2026-12-28 - An unset goal backstop is reported as unset (senpi#3877)
+
+### What changed
+
+- `packages/coding-agent/src/core/settings-manager.ts`: `getPromptCacheGoalBackstopMaxSeconds()` answers `undefined` when the period is not set, instead of the default of 270.
+
+### Why
+
+- The goal may leave more time between its looks only when the user set no period. With the default filled in, a period of exactly 270 s that a user set looked the same as none.
+
+### Why an extension could not handle it
+
+- The settings manager owns the resolved setting.
+
+### Expected merge conflict zones
+
+- LOW: one getter.
+
 ## 2026-12-23 - Reset fallback attempts when an idle wake starts on the primary (senpi#9519)
 
 ### What changed

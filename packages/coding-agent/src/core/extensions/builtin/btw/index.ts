@@ -1,3 +1,4 @@
+import { transportErrorText } from "@earendil-works/pi-ai/utils/provider-failure-description";
 import { isKeyRelease, matchesKey } from "@earendil-works/pi-tui";
 import { convertToLlm, filterContextExcludedMessages } from "../../../messages.ts";
 import { buildSessionContext } from "../../../session-manager.ts";
@@ -155,7 +156,7 @@ export default function btwExtension(pi: ExtensionAPI) {
 			} catch (error) {
 				if (active !== entry) return;
 				entry.settled = true;
-				const message = error instanceof Error ? error.message : String(error);
+				const message = transportErrorText(error instanceof Error ? error.message : String(error));
 				if (controller.signal.aborted) {
 					entry.panel?.markAborted();
 					return;

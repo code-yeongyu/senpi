@@ -111,6 +111,8 @@ describe("#3534 get_entries in bounded pages", () => {
 		// given an idle session and a page walk that stops after its first page
 		const { harness, handler, ask } = await connectedSession(4);
 		const release = vi.spyOn(harness.session, "releaseFullHistoryView");
+		// Only a history that has to be read whole has a view to hold (senpi#9978).
+		vi.spyOn(harness.sessionManager, "walkHistory").mockResolvedValue({ kind: "unavailable" });
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		try {
 			const first = await ask({ type: "get_entries", limit: 2 });
