@@ -3005,6 +3005,8 @@ In a skills folder, only what decides the skills counts: each `SKILL.md`, a Mark
 
 On macOS, a watch target that names its entries (the JSON files, a missing `.senpi` directory, or a `config-watch:register` target with literal filters) is checked by a `stat` of those paths once per second instead of a directory watch, so a change to them is noticed up to a second later. macOS serves a directory watch every change in the whole tree below it, which made each session pay for every write in the project.
 
+On Linux, a folder is compared by `stat` once per second in two cases: when the system has no file watch left for it, and while a watched folder is missing. The first case shows one notice per session. It lasts until the next reload, so raise `fs.inotify.max_user_watches` and `fs.inotify.max_user_instances` and run `/reload`.
+
 > **Cost on a multi-session host:** the watcher runs per session. Each session's `config-reload` instance lazily spawns one
 > `node:worker_threads` Worker for recursive filesystem watching, so a host serving N sessions carries about N extra
 > OS threads and ~5 MB per session ([senpi#1794](https://github.com/code-yeongyu/senpi/issues/1794)). It is the
