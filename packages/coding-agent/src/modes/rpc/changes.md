@@ -1,3 +1,44 @@
+## 2026-12-28 - steer and follow_up can say that a message is only text (senpi#9594)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/rpc-session-command-types.ts`, `method-classes-schema-session.ts`, `client-input-handler.ts`, `rpc-client.ts`: `steer` and `follow_up` take `expandPromptTemplates` and `unknownCommandAsText`, with and without `whenIdle: "start"`.
+- `packages/coding-agent/src/modes/rpc/host-capabilities.ts`, `connection-handler.ts`, `rpc-types.ts`: new capability `steer_as_text`.
+- `packages/coding-agent/src/modes/rpc/method-classes.ts`: a turn-starting `steer` or `follow_up` is classed exactly as `prompt`, so one sent as text is `drive`.
+- `packages/coding-agent/src/modes/rpc/client-admission-record.ts`: the fields are part of the input's fingerprint when they change something.
+
+### Why
+
+- A client that passes on a message from someone else could not say that it is only text: with `whenIdle: "start"` a leading slash ran a command or was refused.
+
+### Why an extension could not handle it
+
+- The RPC commands and the session's input path are core.
+
+### Expected merge conflict zones
+
+- LOW: the `steer`/`follow_up` case in `client-input-handler.ts`, `idleStartClass()`.
+
+## 2026-12-28 - End a host whose launcher died before registering it (senpi#9820)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-ensure-start.ts`, `host-startup-run.ts` and `host-startup-wire.ts`: after `writeHostRegistration` the launcher writes one line on the startup pipe; the hand-off says that it will.
+- `packages/coding-agent/src/modes/rpc/host-lifecycle-startup.ts` and `host-lifecycle.ts`: `watchRegistration` ends the supervisor and its host when the pipe closes before that line, and clears the launcher's startup intent. It shares the pipe reader with the publication grant.
+- `packages/coding-agent/src/modes/rpc/host-startup-intent.ts`: the name of the intent file moved to `host-startup-wire.ts`.
+
+### Why
+
+- A launcher killed between the spawn and the registration left a host that `host stop` refused to end; it stayed until its idle exit.
+
+### Why an extension could not handle it
+
+- The host starts before any extension runs.
+
+### Expected merge conflict zones
+
+- LOW: `readGrantLine` in `host-lifecycle-startup.ts`.
+
 ## 2026-12-28 - `host stop` works where the system refuses the signal (senpi#8595)
 
 ### What changed

@@ -10,6 +10,7 @@
 import type * as ChildProcessModule from "node:child_process";
 import type { ChildProcess, IOType, SpawnOptions, SpawnSyncOptions, StdioOptions } from "node:child_process";
 import { Socket } from "node:net";
+import { startInOwnFolder } from "../../../start-folder.ts";
 import { TOOL_CHILD_ROLE_ENV } from "./channel.ts";
 import { controlFd, enoentError, goShimScript, shimTarget, withControlPipe } from "./go-shim.ts";
 import {
@@ -20,7 +21,14 @@ import {
 } from "./launch-env-names.ts";
 import { withPromisified } from "./promisified-exec.ts";
 import type { LaunchApi } from "./protocol.ts";
-import { breakawayCommandLine, jobExecSync, jobSpawnSync, parseReentry, type ShimConfig } from "./shim-launch.ts";
+import {
+	breakawayCommandLine,
+	folderPath,
+	jobExecSync,
+	jobSpawnSync,
+	parseReentry,
+	type ShimConfig,
+} from "./shim-launch.ts";
 import type { WorkerLaunchClient } from "./worker-launch.ts";
 
 type ChildProcessApi = typeof ChildProcessModule;
@@ -141,15 +149,19 @@ function breakawaySpawn(
 	const stdio = Array.isArray(options.stdio)
 		? options.stdio
 		: [options.stdio ?? "ignore", options.stdio ?? "ignore", options.stdio ?? "ignore"];
-	const shim = real.spawn(reentry.command, [...reentry.args], {
-		...options,
-		shell: false,
-		detached: false,
+	const start = startInOwnFolder(reentry.command, reentry.args, {
+		...(options.cwd === undefined ? {} : { cwd: folderPath(options.cwd) }),
 		env: {
 			...withoutInternalEnv(options.env ?? process.env),
 			[TOOL_CHILD_ROLE_ENV]: "launch-shim",
 			[LAUNCH_SHIM_COMMAND_LINE_ENV]: breakawayCommandLine(command, args, options.shell, options.env ?? process.env),
 		},
+	});
+	const shim = real.spawn(reentry.command, start.args, {
+		...options,
+		shell: false,
+		detached: false,
+		...start.options,
 		stdio: [stdio[0] ?? "ignore", stdio[1] ?? "ignore", stdio[2] ?? "ignore", "pipe"],
 		windowsHide: true,
 	});

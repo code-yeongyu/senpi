@@ -5,6 +5,8 @@ import { loadInTurn } from "./bun-extension-load-turns.ts";
 import { publishRuntimeMetadata } from "./extension-runtime-module.ts";
 
 export type ModuleSource = { readonly contents: string; readonly loader: "js" };
+/** What `import()` gave for a file Bun loads itself, handed on as this module's exports. */
+type NativeSource = { readonly exports: Readonly<Record<string, unknown>>; readonly loader: "object" };
 export type Resolution = { readonly path: string; readonly namespace: string };
 export type CommonJsModule = { exports: unknown };
 export type CommonJsBody = (this: unknown, exports: unknown, module: CommonJsModule) => void;
@@ -26,7 +28,7 @@ declare const Bun: {
 			): void;
 			onLoad(
 				options: { readonly filter: RegExp; readonly namespace: string },
-				load: (args: { readonly path: string }) => ModuleSource | Promise<ModuleSource>,
+				load: (args: { readonly path: string }) => ModuleSource | Promise<ModuleSource | NativeSource>,
 			): void;
 		}) => void;
 	}): void;
@@ -60,10 +62,29 @@ function resolveRuntimeModulePath(): string | undefined {
 // literal "/" (Windows separators arrive as %5C), so the FIRST slash is always the generation
 // separator — but only when one exists. A bare id with no slash used to slice to nonsense and
 // surface as `Cannot find package '<generation>'` (omo#8427).
-function splitModuleId(id: string): { readonly generation: string; readonly filename: string } | undefined {
+// A file Bun loads itself has `<type>:` before the encoded half, which never contains a literal ":" either.
+function splitModuleId(
+	id: string,
+): { readonly generation: string; readonly filename: string; readonly native?: string } | undefined {
 	const slash = id.indexOf("/");
 	if (slash <= 0 || slash === id.length - 1) return undefined;
-	return { generation: id.slice(0, slash), filename: decodeURIComponent(id.slice(slash + 1)) };
+	const encoded = id.slice(slash + 1);
+	const colon = encoded.indexOf(":");
+	return {
+		generation: id.slice(0, slash),
+		filename: decodeURIComponent(encoded.slice(colon + 1)),
+		...(colon < 0 ? {} : { native: encoded.slice(0, colon) }),
+	};
+}
+
+/** The id of a file Bun loads itself; `type` is its import attribute, or empty. */
+export function nativeModuleId(generation: string, filename: string, type: string): string {
+	return `${extensionNamespace}:${generation}/${type}:${encodeURIComponent(filename)}`;
+}
+
+async function loadNative(filename: string, type: string): Promise<NativeSource> {
+	const namespace = await importModule(filename, type === "" ? undefined : { with: { type } });
+	return { exports: { ...(namespace as Readonly<Record<string, unknown>>) }, loader: "object" };
 }
 const graphs = new Map<string, WeakRef<ExtensionGraph>>();
 const collected = new FinalizationRegistry<string>((generation) => graphs.delete(generation));
@@ -168,6 +189,7 @@ function installRegistry(virtualModules: Readonly<Record<string, Readonly<Record
 				builder.onLoad({ filter: /.*/, namespace: extensionNamespace }, ({ path }) => {
 					const parsed = splitModuleId(path);
 					if (parsed === undefined) throw new ExtensionModuleIdError(path);
+					if (parsed.native !== undefined) return loadNative(parsed.filename, parsed.native);
 					return loadInTurn(() => graphFor(parsed.generation).load(parsed.filename));
 				});
 				installed = true;

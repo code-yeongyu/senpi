@@ -39,7 +39,7 @@ type SpawnSite = {
 const WINDOWS_HIDE_SPAWNS: readonly SpawnSite[] = [
 	{
 		file: "packages/coding-agent/src/beta/omo-local-update-worker.ts",
-		anchor: "spawn(process.execPath, workerCommandArgs(request.force), {",
+		anchor: "spawn(process.execPath, start.args, {",
 		windowLines: 8,
 	},
 	{
@@ -59,7 +59,7 @@ const WINDOWS_HIDE_SPAWNS: readonly SpawnSite[] = [
 	},
 	{
 		file: "packages/coding-agent/src/self-update-bootstrap.ts",
-		anchor: 'spawn(step.command, step.args, { stdio: "inherit"',
+		anchor: 'spawn(step.command, step.args, { cwd: homedir(), stdio: "inherit"',
 		windowLines: 1,
 	},
 	{

@@ -12,7 +12,9 @@ import type * as ChildProcessModule from "node:child_process";
 import type { SpawnOptions, SpawnSyncOptions, SpawnSyncReturns } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { startInOwnFolder } from "../../../start-folder.ts";
 import { TOOL_CHILD_ROLE_ENV } from "./channel.ts";
 import {
 	LAUNCH_SHIM_COMMAND_LINE_ENV,
@@ -75,9 +77,15 @@ export function breakawayCommandLine(
 	return windowsCommandLine([program, "-c", line]);
 }
 
+/** A `cwd` option as the path another process can be told. */
+export function folderPath(cwd: string | URL): string {
+	return resolve(typeof cwd === "string" ? cwd : fileURLToPath(cwd));
+}
+
 export interface JobShimLaunch {
 	readonly command: string;
 	readonly args: readonly string[];
+	readonly cwd?: string;
 	readonly env: NodeJS.ProcessEnv;
 	/** The shim's report; undefined when it ended before writing one (a caller's timeout). */
 	report(): JobShimReport | undefined;
@@ -85,15 +93,19 @@ export interface JobShimLaunch {
 }
 
 /** The shim process for one synchronous launch: run `command`/`args` with `env`, then read `report()` and `dispose()`. */
-export function prepareJobShim(config: ShimConfig, commandLine: string, env: NodeJS.ProcessEnv): JobShimLaunch {
+export function prepareJobShim(
+	config: ShimConfig,
+	commandLine: string,
+	env: NodeJS.ProcessEnv,
+	cwd: string = process.cwd(),
+): JobShimLaunch {
 	if (config.jobName === undefined)
 		throw new ShimLaunchError("tool_child_job_assign_failed", `${TOOL_CHILD_JOB_ENV} is missing`);
 	const reentry = parseReentry(config.reentry);
 	const dir = mkdtempSync(join(tmpdir(), "senpi-shim-"));
 	const reportPath = join(dir, "report.json");
-	return {
-		command: reentry.command,
-		args: reentry.args,
+	const start = startInOwnFolder(reentry.command, reentry.args, {
+		cwd,
 		env: {
 			...withoutInternalEnv(env),
 			[TOOL_CHILD_ROLE_ENV]: "launch-shim",
@@ -101,6 +113,11 @@ export function prepareJobShim(config: ShimConfig, commandLine: string, env: Nod
 			[TOOL_CHILD_JOB_ENV]: config.jobName,
 			[LAUNCH_SHIM_REPORT_ENV]: reportPath,
 		},
+	});
+	return {
+		command: reentry.command,
+		args: start.args,
+		...start.options,
 		report: () => (existsSync(reportPath) ? parseJobShimReport(readFileSync(reportPath, "utf8")) : undefined),
 		dispose: () => rmSync(dir, { recursive: true, force: true }),
 	};
@@ -141,11 +158,13 @@ export function jobSpawnSync(
 	options: SpawnSyncOptions,
 ): SyncResult {
 	const env = options.env ?? process.env;
-	const launch = prepareJobShim(config, breakawayCommandLine(command, args, options.shell, env), env);
+	const folder = options.cwd === undefined ? undefined : folderPath(options.cwd);
+	const launch = prepareJobShim(config, breakawayCommandLine(command, args, options.shell, env), env, folder);
 	try {
 		const result = real.spawnSync(launch.command, [...launch.args], {
 			...options,
 			shell: false,
+			cwd: launch.cwd,
 			env: launch.env,
 			windowsHide: true,
 		});

@@ -12,6 +12,23 @@
 
 ### Removed
 
+## [2026.12.28-5] - 2026-12-28
+
+### Breaking Changes
+
+### Added
+
+- RPC `steer` and `follow_up` accept `expandPromptTemplates` and `unknownCommandAsText`, as `prompt` does (capability `steer_as_text`), so a message passed on from someone else is never run as a command ([#9926](https://github.com/code-yeongyu/senpi/pull/9926))
+
+### Changed
+
+### Fixed
+
+- A blocked or paused goal says so once, also while todos are open ([#9922](https://github.com/code-yeongyu/senpi/pull/9922))
+- A background host no longer keeps running when the process that starts it is killed before the host is registered ([#9925](https://github.com/code-yeongyu/senpi/pull/9925))
+
+### Removed
+
 ## [2026.12.28-4] - 2026-12-28
 
 ### Breaking Changes

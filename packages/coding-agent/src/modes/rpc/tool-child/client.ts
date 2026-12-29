@@ -23,6 +23,7 @@ import { type HostCallHandler, type HostCallRefs, ServerHostCalls } from "./host
 import { policyFor } from "./job-policy.ts";
 import { JobSupervisor, type SupervisorTimers } from "./job-supervisor.ts";
 import { spawnToolChild, type ToolChildCommand, toolChildCommand } from "./launch.ts";
+import { findOwnFolder } from "../../../start-folder.ts";
 import { recordGenerationChild, sweepStaleGenerations } from "./orphan-sweep.ts";
 import { PayloadRefReader, PayloadRefWriter } from "./payload-ref.ts";
 import { unpackPayload } from "./payload-wire.ts";
@@ -190,6 +191,8 @@ export class ToolChildClient {
 		// Windows: the job is named before the child starts, so its launch shim can open it (senpi#4230).
 		const jobName =
 			(this.#options.containmentHost?.platform ?? process.platform) === "win32" ? newWindowsJobName() : undefined;
+		const command = this.#options.command ?? (await toolChildCommand());
+		const folder = await findOwnFolder(command.command, command.args);
 		const child = spawnToolChild({
 			generation,
 			channelEnv: listener.env,
@@ -198,8 +201,9 @@ export class ToolChildClient {
 			env: agentChildEnvironmentOf(
 				typeof this.#options.env === "function" ? this.#options.env() : (this.#options.env ?? process.env),
 			),
-			command: this.#options.command ?? (await toolChildCommand()),
+			command,
 			cwd: this.#options.cwd,
+			folder,
 			refsRoot: this.#refsRoot,
 			ledgerPath: generationLedgerPath(this.#options.dir, generation),
 			...(jobName === undefined ? {} : { jobName }),

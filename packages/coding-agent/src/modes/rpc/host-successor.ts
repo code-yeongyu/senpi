@@ -19,6 +19,7 @@
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import { spawnWithPrivateFds } from "../../private-fd-spawn.ts";
+import { startInOwnFolder } from "../../start-folder.ts";
 import { randomUUID } from "node:crypto";
 import { open } from "node:fs/promises";
 import { recordExactStart } from "../../utils/process-start-identity.ts";
@@ -156,11 +157,12 @@ export async function startSuccessor(context: {
 		};
 		// The successor gets its own unit too, not the unit of whoever asked for the handoff (senpi#7099), unless that one is
 		// outside the user manager and the user does not linger.
-		const placed = await placeHostLaunch(launch, instanceId, env);
+		const start = startInOwnFolder(launch.command, launch.args, { env });
+		const placed = await placeHostLaunch({ command: launch.command, args: start.args }, instanceId, env);
 		const spawned = spawnWithPrivateFds(spawn, placed.command, [...placed.args], {
 			detached: true,
 			windowsHide: true,
-			env,
+			...start.options,
 			stdio,
 		});
 		const presenter = successorPresenter(options.presenterBootstrap, spawned, host, attempt.coordinated);

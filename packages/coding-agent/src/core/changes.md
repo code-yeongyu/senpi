@@ -1,3 +1,21 @@
+## 2026-12-28 - Queued input can be taken as text (senpi#9594)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `steer()` and `followUp()` accept `expandPromptTemplates: false`, which skips the command check, skills and templates.
+
+### Why
+
+- A message passed on from someone else has to reach the model unchanged on a busy session, too.
+
+### Why an extension could not handle it
+
+- The session owns its input queue.
+
+### Expected merge conflict zones
+
+- LOW: `_admitQueuedInput()`.
+
 ## 2026-12-28 - An unset goal backstop is reported as unset (senpi#3877)
 
 ### What changed
