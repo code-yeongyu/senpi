@@ -23,7 +23,7 @@ if (!port) {
 	throw new Error("image resize worker requires parentPort");
 }
 
-port.once("message", (message: unknown) => {
+port.on("message", (message: unknown) => {
 	void (async () => {
 		try {
 			if (!isResizeImageWorkerRequest(message)) {

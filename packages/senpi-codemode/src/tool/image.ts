@@ -1,5 +1,5 @@
 import { writeFile } from "node:fs/promises";
-import type { ExtensionContext } from "@code-yeongyu/senpi";
+import { type ExtensionContext, withImageResizeWorker } from "@code-yeongyu/senpi";
 import type { KernelToHostMessage } from "../bridge/protocol.ts";
 import type { TruncationMeta } from "../output/output-meta.ts";
 import {
@@ -14,7 +14,12 @@ import {
 } from "../output/streaming-output.ts";
 import { sanitizeDisplayJson } from "./display-json-bounds.ts";
 import { MAX_DISPLAY_TEXT_BYTES } from "./display-json-size.ts";
-import { type EvalImageContent, type EvalImageResizer, resizeEvalImage } from "./image-resize.ts";
+import {
+	type EvalImageContent,
+	type EvalImageResizer,
+	type EvalImageResizeResult,
+	resizeEvalImage,
+} from "./image-resize.ts";
 
 export { type EvalImageContent, type EvalImageResizeResult, type EvalImageResizer } from "./image-resize.ts";
 export { marshalToolResult, toolResultIsError } from "./tool-result-marshal.ts";
@@ -197,9 +202,19 @@ export class EvalOutputCollector {
 	async #processImages(): Promise<void> {
 		if (this.#imagesProcessed) return;
 		this.#imagesProcessed = true;
-		const resize = this.#options.imageResizer ?? resizeEvalImage;
+		if (this.#displayImages.length === 0) return;
+		const { imageResizer, model } = this.#options;
+		if (imageResizer !== undefined) {
+			await this.#collectImages((source) => imageResizer(source, model));
+			return;
+		}
+		// One worker serves every display image of the cell and is torn down before finish() returns.
+		await withImageResizeWorker((worker) => this.#collectImages((source) => resizeEvalImage(source, model, worker)));
+	}
+
+	async #collectImages(resize: (source: EvalImageContent) => Promise<EvalImageResizeResult>): Promise<void> {
 		for (const source of this.#displayImages) {
-			const resized = await resize(source, this.#options.model);
+			const resized = await resize(source);
 			if (resized.droppedReason !== undefined) {
 				this.#sink.push(`[display: image dropped - ${resized.droppedReason}]\n`);
 				this.#displayError ??= resized.droppedReason;

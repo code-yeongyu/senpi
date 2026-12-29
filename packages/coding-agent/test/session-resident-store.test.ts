@@ -264,6 +264,38 @@ describe("ResidentStringStore", () => {
 		}
 	});
 
+	it("hydrates escaped text and sends envelope-shaped damage to JSONL recovery", () => {
+		const dir = tempDir("resident-store-envelope-");
+		const blobs = join(dir, "blobs");
+		try {
+			const store = new ResidentStringStore({ maxBytes: KB, blobsDir: () => blobs });
+			const escaped = 'say "hi" \\ then\nnext\u0001'.repeat(3 * KB);
+			expect(store.materialize(store.externalize(escaped))).toBe(escaped);
+
+			const text = "d".repeat(40 * KB);
+			const token = store.externalize(text);
+			const id = token.slice(RESIDENT_STRING_PREFIX.length);
+			const blobFile = join(blobs, `${id}.blob`);
+			const head = '{"v":1,"text":"';
+			const damaged = ['{"v":1,"text":"}', `${head}${text}`, `${head}${text}\u0001"}`, `${head}${text}"${text}"}`];
+			for (const content of damaged) {
+				writeFileSync(blobFile, content, "utf8");
+				const recovered: string[] = [];
+
+				const hydrated = store.materialize(token, (missing) => {
+					recovered.push(missing);
+					return missing === id ? text : undefined;
+				});
+
+				expect(hydrated).toBe(text);
+				expect(recovered).toEqual([id]);
+				expect(existsSync(blobFile)).toBe(false);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("re-externalizing a spilled string makes it resident again with the same token", () => {
 		const dir = tempDir("resident-store-respill-");
 		const blobs = join(dir, "blobs");
