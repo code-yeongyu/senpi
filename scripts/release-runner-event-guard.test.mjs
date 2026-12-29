@@ -134,11 +134,12 @@ describe("release runner and event guard", () => {
 		assert.equal(job["runs-on"], "${{ matrix.os }}");
 		const runs = (github, build = "success") =>
 			evaluateExpression(job.if.trim().slice(3, -2), { github, needs: { plan: { result: "success" }, build: { result: build } } });
-		for (const build of ["success", "skipped"]) {
+		// A failed macOS or Windows row says nothing about the Linux files.
+		for (const build of ["success", "skipped", "failure"]) {
 			assert.equal(runs(RUNNER_CONTEXTS["fork pull request"], build), true, build);
 			assert.equal(runs({ ...RUNNER_CONTEXTS.push, ref: "refs/heads/main" }, build), true, build);
 		}
-		assert.equal(runs(RUNNER_CONTEXTS["fork pull request"], "failure"), false);
+		assert.equal(runs(RUNNER_CONTEXTS["fork pull request"], "cancelled"), false);
 		assert.equal(runs({ ...RUNNER_CONTEXTS.push, ref: "refs/tags/v1" }), false, "Build Binaries");
 		assert.equal(runs(RUNNER_CONTEXTS.workflow_dispatch), false, "Release");
 	});

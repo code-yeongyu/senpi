@@ -546,12 +546,13 @@ jobs:
 
   # The Linux rows are cross-built for glibc 2.17, so `build` never runs them, and the Linux jobs of ci.yml have no
   # addon and test the pipe fallback. This job runs the files a Linux user gets, reused or just built, on a machine of
-  # each architecture. A release does not wait for it: main has already run it for the same inputs.
+  # each architecture. It is a signal, not a gate: neither `save` nor a release waits for it. A failed macOS or Windows
+  # row does not stop it; a Linux file that was not built fails its download.
   linux-native:
     name: Linux native tests (${{ matrix.os }})
     needs: [plan, build]
     if: >-
-      ${{ always() && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') &&
+      ${{ always() && needs.plan.result == 'success' && needs.build.result != 'cancelled' &&
           (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     strategy:
       fail-fast: false
@@ -618,20 +619,51 @@ jobs:
           mkdir -p "packages/pty/native/prebuilds/${HOST}" "packages/coding-agent/native/prebuilds/${HOST}"
           cp "${prebuilds}/senpi_pty.${HOST}.node" "packages/pty/native/prebuilds/${HOST}/"
           cp "${prebuilds}/senpi_grep.${HOST}.node" "packages/coding-agent/native/prebuilds/${HOST}/"
-          # A session that falls back to pipes would pass the suites below without testing the addon.
+          # A program that outlives the shell holds the terminal: the session settles all the same (senpi#9970).
           node --input-type=module -e '
             const { createTerminalSession } = await import(process.cwd() + "/packages/pty/src/index.ts");
-            const session = createTerminalSession({ command: "true" });
-            await session.waitExit();
-            console.log("backend " + session.backend);
-            if (session.backend !== "native") process.exit(1);
+            const session = createTerminalSession({ command: "sh", args: ["-c", "trap \"\" HUP; sleep 30 & exit 7"] });
+            const late = setTimeout(() => { console.error("the session did not settle"); process.exit(1); }, 10_000);
+            const exit = await session.waitExit();
+            clearTimeout(late);
+            console.log("backend " + session.backend + ", exit code " + exit.exitCode);
+            if (session.backend !== "native" || exit.exitCode !== 7) process.exit(1);
           '
 
       - name: PTY package tests
-        run: npm run test --workspace @earendil-works/pi-pty
+        run: |
+          node ../../scripts/run-tests.mjs vitest run --reporter=default --reporter=json --outputFile.json="${RUNNER_TEMP}/pty.json"
+          # These two suites skip themselves when no prebuild loads: a skip here would hide that nothing was tested.
+          node --input-type=module -e '
+            const { readFileSync } = await import("node:fs");
+            const { testResults } = JSON.parse(readFileSync(process.env.RUNNER_TEMP + "/pty.json", "utf8"));
+            for (const name of ["native-lifecycle.test.ts", "native-wait-threadpool.test.ts"]) {
+              const cases = testResults.find((file) => file.name.endsWith("/" + name))?.assertionResults ?? [];
+              const passed = cases.filter((test) => test.status === "passed").length;
+              console.log(name + ": " + passed + " of " + cases.length + " passed");
+              if (cases.length === 0 || passed !== cases.length) process.exitCode = 1;
+            }
+          '
+        working-directory: packages/pty
 
-      - name: Terminal extension tests
-        run: node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/regressions/9454-kill-bash-programs-may-remain.test.ts test/suite/regressions/issue-7863-abort-stop-kill-descendant-tree.test.ts
+      # Terminal suites that start native sessions; most others force the pipe fallback.
+      - name: Terminal tests on the native backend
+        run: >-
+          node ../../scripts/run-tests.mjs vitest run
+          test/terminal-bash-tool-output.test.ts
+          test/suite/session-stop-all.test.ts
+          test/suite/terminal-bash-session-env.test.ts
+          test/suite/terminal-durable-file.test.ts
+          test/suite/terminal-monitor-state-event.test.ts
+          test/suite/terminal-tool-child.test.ts
+          test/suite/regressions/6972-tool-spawn-attestation.test.ts
+          test/suite/regressions/issue-7863-abort-stop-kill-descendant-tree.test.ts
+        working-directory: packages/coding-agent
+
+      - name: Grep contract on the native engine
+        env:
+          SENPI_GREP_ENGINE: native
+        run: node ../../scripts/run-tests.mjs vitest run test/grep/engine-contract.native.test.ts
         working-directory: packages/coding-agent
 
   # Saves each freshly built target under the key plan computed, after checking its record against

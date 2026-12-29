@@ -90,8 +90,11 @@ fn output_printed_before_the_exit_is_complete_when_the_reader_is_behind() {
         )),
         move |chunk| {
             seen.lock().unwrap().extend_from_slice(chunk);
-            // Returns at once after the first chunk: by then the sender is gone.
-            let _ = reader_may_go_on.recv();
+            // The first chunk waits until the shell is gone. Each later one takes longer than the whole grace, so the
+            // rest is read after it.
+            if reader_may_go_on.recv().is_err() {
+                std::thread::sleep(Duration::from_millis(300));
+            }
         },
     )
     .unwrap();
