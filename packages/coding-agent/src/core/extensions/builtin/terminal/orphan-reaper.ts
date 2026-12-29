@@ -1,6 +1,10 @@
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { processStartTimeMs, windowsProcessCommandLineCommand } from "../../../../utils/process-identity.ts";
+import {
+	processStartTimeMs,
+	windowsPowerShell,
+	windowsProcessCommandLineCommand,
+} from "../../../../utils/process-identity.ts";
 import { type ChildProcessIdentity, type OwnBootReader, sameBootAsOwn } from "./process-identity.ts";
 import { readProcessStartMs } from "./process-start-probe.ts";
 
@@ -89,7 +93,7 @@ export async function readDarwinEvidence(
 async function readWindowsEvidence(pid: number): Promise<ProcessEvidence | undefined> {
 	const script = windowsProcessCommandLineCommand(pid);
 	const text = (
-		await execText("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], {
+		await execText(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-Command", script], {
 			...process.env,
 			LC_ALL: "C",
 		})

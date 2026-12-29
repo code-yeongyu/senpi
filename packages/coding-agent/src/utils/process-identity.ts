@@ -1,5 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 
 const WINDOWS_FILETIME_EPOCH = 116444736000000000n;
 export const PROCESS_START_TOLERANCE_MS = 3_000;
@@ -179,6 +180,18 @@ const CREATED = "[Management.ManagementDateTimeConverter]::ToDateTime";
  * Prints the start of `pid` as a FILETIME, or the absent marker. WMI answers where Windows refuses .NET the process.
  * Cut to WMI's microseconds, so both answers and the records of an older build are the same text.
  */
+/**
+ * PowerShell by its full path, because PATH may lack its directory (senpi#9446); its bare name when that file does not
+ * exist. The engine's `windowsSystemTool` is out of reach here: the host supervisor loads this file and stays small.
+ */
+export function windowsPowerShell(): string {
+	for (const root of [process.env.SystemRoot, process.env.SYSTEMROOT, process.env.windir]) {
+		const file = root ? join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : undefined;
+		if (file !== undefined && existsSync(file)) return file;
+	}
+	return "powershell.exe";
+}
+
 export function windowsProcessStartCommand(pid: number): string {
 	return `$ErrorActionPreference = 'Stop'; try { $process = [Diagnostics.Process]::GetProcessById(${pid}) } catch [ArgumentException] { ${PRINT}('${WINDOWS_PROCESS_ABSENT}'); exit 0 }; try { $start = $process.StartTime } catch { $start = ${CREATED}(([wmi]'Win32_Process.Handle=${pid}').CreationDate) }; $ticks = $start.ToFileTimeUtc(); ${PRINT}(($ticks - $ticks % 10).ToString([Globalization.CultureInfo]::InvariantCulture))`;
 }
@@ -216,7 +229,7 @@ export async function readProcessIdentity(
 	const command =
 		platform === "win32"
 			? {
-					executable: "powershell.exe",
+					executable: windowsPowerShell(),
 					args: ["-NoProfile", "-NonInteractive", "-Command", windowsProcessStartCommand(pid)],
 				}
 			: // State and start time from ONE snapshot: an exited, unreaped process (state Z) keeps its start

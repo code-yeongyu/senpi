@@ -4,6 +4,7 @@ import {
 	processStartTimeMs,
 	WINDOWS_PROCESS_ABSENT,
 	windowsProcessStartCommand,
+	windowsPowerShell,
 } from "../../../../utils/process-identity.ts";
 
 const LINUX_CLOCK_TICKS_PER_SECOND = 100;
@@ -55,7 +56,7 @@ export async function darwinProcessStartMs(pid: number, exec: ExecText = execTex
 
 async function windowsProcessStartMs(pid: number): Promise<number | undefined> {
 	const script = windowsProcessStartCommand(pid);
-	const text = (await execText("powershell", ["-NoProfile", "-NonInteractive", "-Command", script])).trim();
+	const text = (await execText(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-Command", script])).trim();
 	if (text === WINDOWS_PROCESS_ABSENT) return undefined;
 	return processStartTimeMs(text);
 }
