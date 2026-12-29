@@ -148,11 +148,14 @@ export class JsWorkerRuntime {
 
 	#trackChild(child, spawnOptions) {
 		if (child === null || typeof child !== "object" || typeof child.kill !== "function") return;
+		const pid = Number.isInteger(child.pid) && child.pid > 0 ? child.pid : null;
 		// `detached: true` is the cell saying it wants the process to outlive it.
 		const groupInjected = (globalThis[INJECTED_GROUP] ?? 0) > 0;
-		if (isPlainObject(spawnOptions) && spawnOptions.detached === true && !groupInjected) return;
+		if (isPlainObject(spawnOptions) && spawnOptions.detached === true && !groupInjected) {
+			if (pid !== null) this.#onChildEvent?.({ pid, state: "detached" });
+			return;
+		}
 		this.#children.add(child);
-		const pid = Number.isInteger(child.pid) && child.pid > 0 ? child.pid : null;
 		// Bun.spawn children get their group from worker-cwd.js without the injection marker, so every tracked child is
 		// recorded; a child that is not a group leader names no group, and signalling it later finds nothing.
 		const ownGroupLeader = !(isPlainObject(spawnOptions) && spawnOptions.detached === false);

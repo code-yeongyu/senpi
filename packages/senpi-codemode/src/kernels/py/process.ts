@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { type Readable, Writable } from "node:stream";
+import { preferAsOomVictim } from "../shared/oom-score.ts";
 
 export interface KernelChild {
 	readonly stdin: Writable;
@@ -59,6 +60,7 @@ export function defaultSpawn(options: KernelSpawnOptions): KernelChild {
 		windowsHide: true,
 	});
 	globalThis.__senpiCodemodeGateObserveResource?.("processes", child, "close");
+	preferAsOomVictim(child.pid);
 	const control = child.stdio[PY_CONTROL_FD];
 	if (!(control instanceof Writable) || child.stdout === null || child.stderr === null)
 		throw new Error("Python kernel pipes were not created");

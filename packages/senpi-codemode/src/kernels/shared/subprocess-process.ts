@@ -1,6 +1,7 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import { createInterface, type Interface as ReadlineInterface } from "node:readline";
 import { killWindowsTree } from "../js/windows-tree-kill-host.ts";
+import { preferAsOomVictim } from "./oom-score.ts";
 
 export interface SubprocessLike {
 	readonly pid?: number;
@@ -208,5 +209,6 @@ export function spawnSubprocess(spawn: SubprocessSpawn | undefined, request: Sub
 		windowsHide: true,
 	});
 	globalThis.__senpiCodemodeGateObserveResource?.("processes", child, "close");
+	preferAsOomVictim(child.pid);
 	return child;
 }
