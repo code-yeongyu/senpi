@@ -369,6 +369,13 @@ faults["shell-install"] = [
 	['  if (shell !== "ended") return\n', "", "retryNeedsNoShell", "retry"],
 ];
 
+faults["windows-plain-command"] = [
+	["  if (!started()) return\n  input = attempt", "  input = attempt", "inputReachesTheCommandThatRuns", "decide"],
+	['  if (program === "running") program = "ended"\n', "", "stoppedLeavesNoProgram", "report"],
+	["  if (killSent) return\n", "", "nothingStartsAfterAStop", "decide"],
+	['  if (command !== "running") return\n  command = "ended"', '  if (command !== "running") return\n  command = "ended"\n  program = "ended"', "backgroundStays", "commandExits"],
+];
+
 faults["shell-timeout"] = [
 	['  if (step !== "assigned") return', '  if (step !== "spawned") return\n  shellInJob = false', "noDescendantOutlivesDeadline", "deadlinePasses"],
 	['    shell = "dead"\n    result = "internalFailure"', '    result = "internalFailure"', "failedStartRanNothing", "assign"],
