@@ -37,10 +37,16 @@ const defaultDeps: ProcessTreeDeps = {
 	},
 };
 
-export async function collectProcessTree(rootPid: number, deps: ProcessTreeDeps = defaultDeps): Promise<number[]> {
+export async function collectProcessTree(
+	rootPid: number,
+	deps: ProcessTreeDeps = defaultDeps,
+	logger?: McpErrorLogger,
+): Promise<number[]> {
 	if (!isSignalablePid(rootPid)) return [];
 	// A minimal Linux image has no `pgrep`.
 	const table = deps.platform === "linux" ? await readLinuxChildren() : undefined;
+	if (deps.platform === "linux" && table === undefined)
+		logger?.error("cannot list /proc; ending only the MCP server processes already known", { rootPid });
 	const seen = new Set<number>();
 	const queue = [rootPid];
 	for (let index = 0; index < queue.length; index++) {
@@ -75,7 +81,10 @@ export async function reapProcessTree(
 		await reapWindowsTree(rootPid, options, deps);
 		return;
 	}
-	const knownPids = new Set([...(options.knownPids ?? []), ...(await collectProcessTree(rootPid, deps))]);
+	const knownPids = new Set([
+		...(options.knownPids ?? []),
+		...(await collectProcessTree(rootPid, deps, options.logger)),
+	]);
 	if (!someProcessAlive(knownPids, deps)) return;
 
 	killPids(knownPids, "SIGTERM", deps);

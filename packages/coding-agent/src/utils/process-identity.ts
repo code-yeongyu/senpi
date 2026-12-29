@@ -378,9 +378,10 @@ function parseLinuxStat(stat: string): LinuxProcess {
 /** Quick enough, and a machine with thousands of processes does not run this one out of descriptors. */
 const LINUX_READS_AT_ONCE = 32;
 
-/** The children of every process that has any, from one reading of `/proc`; none where `/proc` cannot be listed. */
-export async function readLinuxChildren(): Promise<ReadonlyMap<number, readonly number[]>> {
-	const entries = await readdir("/proc").catch((): string[] => []);
+/** The children of every process that has any, from one reading of `/proc`; `undefined` where it cannot be listed. */
+export async function readLinuxChildren(): Promise<ReadonlyMap<number, readonly number[]> | undefined> {
+	const entries = await readdir("/proc").catch(() => undefined);
+	if (entries === undefined) return undefined;
 	const pids = entries.filter((entry) => /^\d+$/u.test(entry)).map(Number);
 	const children = new Map<number, number[]>();
 	for (let next = 0; next < pids.length; next += LINUX_READS_AT_ONCE) {

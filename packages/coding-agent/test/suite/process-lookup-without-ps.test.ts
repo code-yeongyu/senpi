@@ -1,5 +1,7 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { collectProcessTree, reapProcessTree } from "../../src/core/extensions/builtin/mcp/process-tree.ts";
 import { defaultGroupProbes, sweepGroups } from "../../src/modes/rpc/tool-child/group-ownership.ts";
@@ -16,6 +18,8 @@ describe.runIf(process.platform === "linux")("process lookups on a machine witho
 	const started: ChildProcess[] = [];
 	afterEach(() => {
 		vi.unstubAllEnvs();
+		vi.restoreAllMocks();
+		syncBuiltinESMExports();
 		for (const { pid } of started.splice(0)) {
 			try {
 				process.kill(-(pid ?? 0), "SIGKILL");
@@ -44,6 +48,19 @@ describe.runIf(process.platform === "linux")("process lookups on a machine witho
 		await reapProcessTree(launcher, { termWaitMs: 5_000, killWaitMs: 5_000 });
 
 		expect(processIsRunning(server)).toBe(false);
+	});
+
+	it("still ends the server it knows where /proc cannot be listed, and says so", async () => {
+		const { launcher } = await launcherAndServer();
+		const readdir = vi.spyOn(fsPromises, "readdir").mockRejectedValue(new Error("no /proc"));
+		syncBuiltinESMExports();
+		const logger = { error: vi.fn() };
+
+		await reapProcessTree(launcher, { termWaitMs: 5_000, killWaitMs: 5_000, logger });
+
+		expect(readdir).toHaveBeenCalledWith("/proc");
+		expect(processIsRunning(launcher)).toBe(false);
+		expect(logger.error).toHaveBeenCalledTimes(1);
 	});
 
 	it("sweeps a tool child's group, and never its own", async () => {

@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import fsPromises, { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -17,6 +18,8 @@ describe.runIf(process.platform === "linux")("ending a cell's programs on a mach
 	const started: ChildProcess[] = [];
 	afterEach(() => {
 		vi.unstubAllEnvs();
+		vi.restoreAllMocks();
+		syncBuiltinESMExports();
 		for (const { pid } of started.splice(0)) {
 			try {
 				process.kill(-(pid ?? 0), "SIGKILL");
@@ -51,6 +54,20 @@ describe.runIf(process.platform === "linux")("ending a cell's programs on a mach
 		await retire([root], { graceMs: 5_000, ownerPid: process.pid });
 
 		expect([await isRunning(root), await isRunning(child)]).toEqual([false, false]);
+	});
+
+	it.each(["host", "worker"])("still ends the program itself where /proc cannot be listed (%s)", async (where) => {
+		const { root } = await programWithChild();
+		const readdir = vi.spyOn(fsPromises, "readdir").mockRejectedValue(new Error("no /proc"));
+		syncBuiltinESMExports();
+		// The worker keeps the reads it was loaded with, so it is loaded once more.
+		const retire: typeof terminateProcessTrees =
+			where === "host" ? terminateProcessTrees : (await import(`${inWorker}?without-proc`)).terminateProcessTrees;
+
+		await retire([root], { graceMs: 5_000 });
+
+		expect(readdir).toHaveBeenCalledWith("/proc");
+		expect(await isRunning(root)).toBe(false);
 	});
 
 	it("ends a group whose leader has exited", async () => {

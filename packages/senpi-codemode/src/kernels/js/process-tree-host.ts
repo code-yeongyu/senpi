@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
 import { killWindowsTree, listWindowsRows } from "./windows-tree-kill-host.ts";
 
 // Host-side twin of worker-runtime's `process-tree.js`. The worker file must stay plain
@@ -19,6 +19,8 @@ export interface TerminateProcessTreesOptions {
 const PS_MAX_BUFFER = 16 * 1024 * 1024;
 const EXIT_POLL_MS = 25;
 const ZOMBIE_CHECK_INTERVAL_MS = 250;
+// Quick enough, and a machine with thousands of processes does not run this one out of descriptors.
+const PROC_READS_AT_ONCE = 32;
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 	return typeof value === "object" && value !== null;
@@ -60,9 +62,9 @@ interface ProcessRow {
 }
 
 // Linux answers from /proc: a minimal image has no `ps`, and a missing one would read as "no children".
-function readLinuxRow(pid: number): ProcessRow | undefined {
+async function readLinuxRow(pid: number): Promise<ProcessRow | undefined> {
 	try {
-		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+		const stat = await readFile(`/proc/${pid}/stat`, "utf8");
 		// The command name may hold spaces and parentheses: the fields start after its last ")".
 		const [state = "", ppid] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
 		return { pid, ppid: Number(ppid), state };
@@ -71,20 +73,23 @@ function readLinuxRow(pid: number): ProcessRow | undefined {
 	}
 }
 
-function listLinuxPids(): number[] {
-	try {
-		return readdirSync("/proc")
-			.filter((entry) => /^\d+$/u.test(entry))
-			.map(Number);
-	} catch {
-		return []; // No /proc in this sandbox: the roots themselves can still be ended.
-	}
+// Without a listing (a sandbox has no /proc) the roots themselves can still be ended.
+async function listLinuxPids(): Promise<number[]> {
+	const entries = await readdir("/proc").catch((): string[] => []);
+	return entries.filter((entry) => /^\d+$/u.test(entry)).map(Number);
 }
 
 /** The whole process table, or the rows of `pids` that still exist. */
 async function readProcessRows(pids?: readonly number[]): Promise<ProcessRow[]> {
 	if (process.platform === "linux") {
-		return (pids ?? listLinuxPids()).flatMap((pid) => readLinuxRow(pid) ?? []);
+		// This twin runs in the engine, whose sessions share one thread: nothing here may block.
+		const listed = pids ?? (await listLinuxPids());
+		const rows: ProcessRow[] = [];
+		for (let next = 0; next < listed.length; next += PROC_READS_AT_ONCE) {
+			const batch = await Promise.all(listed.slice(next, next + PROC_READS_AT_ONCE).map(readLinuxRow));
+			rows.push(...batch.filter((row) => row !== undefined));
+		}
+		return rows;
 	}
 	const stdout = await ps(
 		pids === undefined ? ["-axo", "pid=,ppid=,stat="] : ["-o", "pid=,ppid=,stat=", "-p", pids.join(",")],

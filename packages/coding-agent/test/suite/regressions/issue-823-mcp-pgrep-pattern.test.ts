@@ -60,10 +60,11 @@ printf '%s\\n' 1
 				await chmod(fakePgrepPath, 0o755);
 				process.env.PATH = `${fakeBinDir}${delimiter}${originalPath ?? ""}`;
 
-				await reapProcessTree(999_999, { termWaitMs: 0, killWaitMs: 0 });
+				await reapProcessTree(999_999, { knownPids: [1], termWaitMs: 0, killWaitMs: 0 });
 
-				const signaledPids = killSpy.mock.calls.map((call) => call[0]);
-				expect(signaledPids).not.toContain(1);
+				// Signal 0 only asks whether a process is there.
+				const signaledPids = killSpy.mock.calls.filter((call) => call[1] !== 0).map((call) => call[0]);
+				expect(new Set(signaledPids)).toEqual(new Set([999_999]));
 			} finally {
 				if (originalPath === undefined) delete process.env.PATH;
 				else process.env.PATH = originalPath;

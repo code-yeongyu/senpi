@@ -6650,6 +6650,8 @@
       "test/process-group-retire.test.ts/cell process-group retirement (senpi#3020) Given a recorded leader that exited and a live process now holding its pid when groups are retired then that group is left alone": "passed",
       "test/process-lookup-without-ps.test.ts/ending a cell's programs on a machine without ps ends the program and its child (host)": "passed",
       "test/process-lookup-without-ps.test.ts/ending a cell's programs on a machine without ps ends the program and its child (worker)": "passed",
+      "test/process-lookup-without-ps.test.ts/ending a cell's programs on a machine without ps still ends the program itself where /proc cannot be listed (host)": "passed",
+      "test/process-lookup-without-ps.test.ts/ending a cell's programs on a machine without ps still ends the program itself where /proc cannot be listed (worker)": "passed",
       "test/process-lookup-without-ps.test.ts/ending a cell's programs on a machine without ps ends a group whose leader has exited": "passed",
       "test/process-lookup-without-ps.test.ts/the cleanup's unchecked reads (worker) open nothing but /proc/<pid>/stat for a cell": "passed",
       "test/process-lookup-without-ps.test.ts/the cleanup's unchecked reads (inline) open nothing but /proc/<pid>/stat for a cell": "passed",
