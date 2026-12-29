@@ -176,5 +176,7 @@ export interface ChildProcessIdentity {
 	readonly processGroupId?: number;
 	readonly startedAtMs: number;
 	readonly bootAtMs: number;
+	/** The start as the kernel stamps it (`utils/process-start-identity.ts`); absent in records of older builds. */
+	readonly exactStart?: string;
 	readonly argv: readonly string[];
 }

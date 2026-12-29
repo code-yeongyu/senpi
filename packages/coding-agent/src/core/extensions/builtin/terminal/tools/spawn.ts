@@ -20,6 +20,8 @@ export interface SpawnRequest {
 	readonly envOverrides?: Readonly<Record<string, string>>;
 	/** The session the command runs for; its pid is attested to that session (senpi#6972). */
 	readonly sessionId?: string;
+	/** Awaited once the process exists and, where the command can be gated, before it runs. */
+	readonly beforeRun?: (runtime: CreatedTerminalSession["runtime"]) => Promise<void>;
 }
 
 /**
@@ -33,10 +35,10 @@ const PTY_GO_SHIM = 'IFS= read -r _go || exit 127; exec "$0" "$@"';
  * terminal session that runs `command` through it. For stdin-transport shells (legacy WSL
  * bash `-s`) the command is written to the PTY after start; otherwise it rides in argv.
  *
- * A command attested to a session, or launched behind the tool child's barrier, starts gated: the PTY runs the go-line
- * shim, the session-spawn record is written and the barrier admits the launch, and only then is the go-line written
- * (senpi#7120: a command that proves its session the moment it starts must find its record). The go-line is a random
- * token, so its echo, which a native PTY emits ahead of anything the command prints, is recognised
+ * A command attested to a session, launched behind the tool child's barrier, or given `beforeRun` starts gated: the PTY
+ * runs the go-line shim, the session-spawn record is written, the barrier admits the launch, `beforeRun` settles, and
+ * only then is the go-line written (senpi#7120: a command that proves its session the moment it starts must find its
+ * record). The go-line is a random token, so its echo, which a native PTY emits ahead of anything the command prints, is recognised
  * and dropped from the output (`goLine`).
  */
 export async function spawnCommandSession(
@@ -55,7 +57,9 @@ export async function spawnCommandSession(
 	// A session-spawn record can be written only where `readKernelProcessIdentity` reads a pid, so only there does the
 	// command wait for one.
 	const attesting = process.platform === "linux" || process.platform === "darwin";
-	const gated = ctx.launchBarrier !== undefined || (request.sessionId !== undefined && attesting);
+	const gated =
+		ctx.launchBarrier !== undefined ||
+		((request.sessionId !== undefined || request.beforeRun !== undefined) && attesting);
 	const goLine = gated ? `~senpi-go-${randomBytes(8).toString("hex")}` : undefined;
 	let created: CreatedTerminalSession;
 	try {
@@ -111,8 +115,9 @@ export async function spawnCommandSession(
 			const refusal = error instanceof Error ? error.message : String(error);
 			throw new Error(`${refusal}: ${warning}`, { cause: error });
 		}
-		session.write(`${goLine}\n`);
 	}
+	await request.beforeRun?.(created.runtime);
+	if (goLine !== undefined) session.write(`${goLine}\n`);
 	if (useStdin) {
 		session.write(`${command}\n`);
 	}

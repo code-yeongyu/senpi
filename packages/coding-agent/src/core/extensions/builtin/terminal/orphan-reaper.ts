@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { processStartTimeMs, windowsProcessCommandLineCommand } from "../../../../utils/process-identity.ts";
+import { exactStartOf } from "../../../../utils/process-start-identity.ts";
 import { type ChildProcessIdentity, type OwnBootReader, sameBootAsOwn } from "./process-identity.ts";
 import { readProcessStartMs } from "./process-start-probe.ts";
 
@@ -19,6 +20,7 @@ export interface OwnerProbes {
 	readonly isProcessAlive?: (pid: number) => boolean;
 	readonly readProcessEvidence?: (pid: number) => Promise<ProcessEvidence | undefined>;
 	readonly bootAtMs?: OwnBootReader;
+	readonly exactStartOf?: (pid: number) => Promise<string | undefined>;
 }
 
 export interface KillTreeOptions {
@@ -112,11 +114,19 @@ function argvMatches(observed: string | undefined, argv: readonly string[]): boo
 	return observed.trim() === argv.join(" ") || (command.length > 0 && observed.includes(command));
 }
 
+function sameWallClockStart(observedMs: number | undefined, recordedMs: number): boolean {
+	return observedMs !== undefined && Math.abs(observedMs - recordedMs) <= OWNER_START_TOLERANCE_MS;
+}
+
 /**
  * A pid alone is never trusted: after a crash or reboot the OS recycles it, so killing on a bare
- * pid match can take down an unrelated process. Ownership needs the pid alive on the same boot,
- * the same start instant, and a per-platform content marker (env on Linux, argv elsewhere). A
- * background session carries no monitor id in its environment, so it is matched by argv everywhere.
+ * pid match can take down an unrelated process. Ownership needs the pid alive, the same start, and
+ * a per-platform content marker (env on Linux, argv elsewhere). A background session carries no
+ * monitor id in its environment, so it is matched by argv everywhere.
+ *
+ * The kernel's own start stamp decides the start alone where the record has one and it can be read:
+ * it names the boot too, and setting the clock does not move it. The recorded boot and start instants
+ * do move with the clock, so they only stand in for a missing stamp.
  */
 export async function confirmOwner(
 	runtime: ChildProcessIdentity,
@@ -125,11 +135,16 @@ export async function confirmOwner(
 ): Promise<OwnerVerdict> {
 	const platform = probes.platform ?? process.platform;
 	try {
-		if (!(await sameBootAsOwn(runtime.bootAtMs, probes.bootAtMs))) return "dead";
 		if (!(probes.isProcessAlive ?? isProcessAlive)(runtime.pid)) return "dead";
+		const exactStart =
+			runtime.exactStart === undefined ? undefined : await (probes.exactStartOf ?? exactStartOf)(runtime.pid);
+		if (exactStart !== undefined && exactStart !== runtime.exactStart) return "dead";
+		if (exactStart === undefined && !(await sameBootAsOwn(runtime.bootAtMs, probes.bootAtMs))) return "dead";
 		const evidence = await (probes.readProcessEvidence ?? defaultEvidenceReader(platform))(runtime.pid);
-		if (evidence?.startedAtMs === undefined || !Number.isFinite(evidence.startedAtMs)) return "unverifiable";
-		if (Math.abs(evidence.startedAtMs - runtime.startedAtMs) > OWNER_START_TOLERANCE_MS) return "unverifiable";
+		if (evidence === undefined) return "unverifiable";
+		if (exactStart === undefined && !sameWallClockStart(evidence.startedAtMs, runtime.startedAtMs)) {
+			return "unverifiable";
+		}
 		const marked =
 			platform === "linux" && monitorId !== undefined
 				? (evidence.environ ?? "").split("\0").includes(`SENPI_MONITOR_ID=${monitorId}`)

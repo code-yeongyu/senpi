@@ -165,7 +165,7 @@ export async function startPersistence({ pi, state, toolCtx, sessionKey }: Start
 			let digest: RestoreDigest;
 			try {
 				digest = await restoreTerminalState({
-					manifest: writer.store,
+					manifest: { read: () => writer.readForRestore() },
 					handlers: restoreHandlers(writer, toolCtx, bundle, restoreSessionTestHooks.graceMs),
 					sessionFile: sessionManager.getSessionFile?.(),
 					processStartedAtMs: ownProcessStartedAtMs(),
@@ -177,6 +177,7 @@ export async function startPersistence({ pi, state, toolCtx, sessionKey }: Start
 				ctx?.ui?.notify?.(`Terminal restore failed: ${errorText(error)}`, "warning");
 				digest = { ...emptyDigest(), storeError: true };
 			}
+			writer.endRestore();
 			// A watch that did not come back never runs again: its baseline dir goes with it.
 			await Promise.all(
 				digest.results

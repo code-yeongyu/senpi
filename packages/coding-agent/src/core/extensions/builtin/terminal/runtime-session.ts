@@ -73,6 +73,8 @@ export class TerminalRuntimeSession {
 
 	/** The boot instant this process recorded for its children, resolved by the async creator (the read is async). */
 	readonly bootAtMs: number;
+	/** The child's start as its kernel stamps it, set by the async creator; undefined where it cannot be read. */
+	exactStart: string | undefined;
 
 	constructor(command: string, options: TerminalRuntimeOptions, bootAtMs: number) {
 		this.bootAtMs = bootAtMs;
@@ -156,6 +158,7 @@ export class TerminalRuntimeSession {
 			...(processGroupId === undefined ? {} : { processGroupId }),
 			startedAtMs: this.startedAtMs,
 			bootAtMs: this.bootAtMs,
+			...(this.exactStart === undefined ? {} : { exactStart: this.exactStart }),
 			argv: this.argv,
 		};
 	}

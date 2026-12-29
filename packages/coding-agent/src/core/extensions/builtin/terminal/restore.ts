@@ -86,7 +86,7 @@ export interface RestoreDigest {
 }
 
 export interface RestoreTerminalStateOptions {
-	readonly manifest: SidecarStore<TerminalManifest>;
+	readonly manifest: Pick<SidecarStore<TerminalManifest>, "read">;
 	readonly handlers?: Partial<RestoreHandlers>;
 	readonly now?: () => number;
 	/** The session transcript; its last entry written before this process started bounds the downtime. */

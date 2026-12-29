@@ -107,6 +107,7 @@ function runtimeIdentity(raw: Raw, field: string): ChildProcessIdentity {
 		...(groupId !== undefined ? { processGroupId: groupId } : {}),
 		startedAtMs: num(value, "startedAtMs"),
 		bootAtMs: num(value, "bootAtMs"),
+		...(value.exactStart === undefined ? {} : { exactStart: str(value, "exactStart") }),
 		argv,
 	};
 }
