@@ -47,7 +47,7 @@ async function findBashOnPath(pathExists: typeof defaultPathExists, runCommand: 
 }
 
 /** Finds the bundled Windows shell. The package that depends on the shell packages supplies it with their pin. */
-export type BundledShellLocator = () => BundledShellResult;
+export type BundledShellLocator = () => BundledShellResult | Promise<BundledShellResult>;
 
 const noBundledShell: BundledShellLocator = () => ({ kind: "missing", searched: [] });
 
@@ -77,14 +77,14 @@ export async function getShellConfig(
 		return err(new ExecutionError("shell_unavailable", `Custom shell path not found: ${customShellPath}`));
 	}
 	if (process.platform === "win32") {
-		const explicit = explicitWindowsShell(process.env, locateBundled);
+		const explicit = await explicitWindowsShell(process.env, locateBundled);
 		if (explicit) {
 			return "bash" in explicit
 				? ok(getBundledShellConfig(explicit.bash))
 				: err(new ExecutionError("shell_unavailable", explicit.failure));
 		}
 		// omp's order: its own shell runs, and a bash of this machine is the way out when that shell cannot (senpi#10005).
-		const first = readWindowsShellMode(process.env) === "auto" ? locateBundled() : undefined;
+		const first = readWindowsShellMode(process.env) === "auto" ? await locateBundled() : undefined;
 		if (first?.kind === "found") return ok(getBundledShellConfig(first.bash));
 		const candidates = gitBashCandidates(process.env);
 		for (const candidate of candidates) {
@@ -96,7 +96,7 @@ export async function getShellConfig(
 		const installed = bashOnPath ? getBashShellConfig(bashOnPath) : undefined;
 		// Only the WSL launcher reads its command from stdin. It is installed without a distribution too (senpi#9497).
 		if (installed && installed.commandTransport !== "stdin") return ok(installed);
-		const bundled = first ?? locateBundled();
+		const bundled = first ?? (await locateBundled());
 		// A WSL launcher known to have no distribution counts as no shell, so a corrupt bundle reaches its recovery message.
 		if (installed && mayHaveWslDistribution()) {
 			return ok(bundled.kind === "found" ? { ...installed, failureHint: wslLauncherFailureHint() } : installed);

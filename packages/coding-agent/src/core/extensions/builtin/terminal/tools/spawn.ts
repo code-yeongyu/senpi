@@ -45,8 +45,8 @@ export async function spawnCommandSession(
 	ctx: TerminalToolContext,
 	request: SpawnRequest,
 ): Promise<CreatedTerminalSession> {
-	const shell = getShellConfig(ctx.shellPath);
-	const command = commandForShell(
+	const shell = await getShellConfig(ctx.shellPath);
+	const command = await commandForShell(
 		request.command,
 		() => process.platform,
 		() => shell,

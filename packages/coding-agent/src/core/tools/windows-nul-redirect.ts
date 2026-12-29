@@ -81,13 +81,13 @@ export function mapWindowsNulRedirects(command: string): string {
  * the shell runs on, and the shell is resolved only for a command that may need the mapping. A rewrite is
  * logged at debug level, so the command shown and the one run can be told apart.
  */
-export function commandForShell(
+export async function commandForShell(
 	command: string,
 	targetOs: () => string,
-	shell: () => Pick<ShellConfig, "kind">,
-): string {
+	shell: () => Pick<ShellConfig, "kind"> | Promise<Pick<ShellConfig, "kind">>,
+): Promise<string> {
 	if (!/nul/i.test(command) || targetOs() !== "win32") return command;
-	const { kind } = shell();
+	const { kind } = await shell();
 	if (kind !== "bash" && kind !== "sh") return command;
 	const executed = mapWindowsNulRedirects(command);
 	if (executed !== command) {

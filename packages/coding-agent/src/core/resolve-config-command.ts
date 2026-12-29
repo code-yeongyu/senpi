@@ -93,7 +93,7 @@ function runCommandProcess(
  */
 async function executeWithConfiguredShell(command: string, env?: Record<string, string>): Promise<CommandOutcome> {
 	try {
-		const config = getShellConfig(undefined, { caller: "config" });
+		const config = await getShellConfig(undefined, { caller: "config" });
 		const { args, env: commandEnv, stdin } = shellInvocation(config, command);
 		return await runCommandProcess(config.shell, args, {
 			shell: false,

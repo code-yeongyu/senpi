@@ -25,7 +25,11 @@ beforeEach(() => {
 	setPlatform("win32");
 	const config = getBashShellConfig(gitBash ?? "C:\\Program Files\\Git\\bin\\bash.exe");
 	restorePlatform();
-	vi.spyOn(shellModule, "getShellConfig").mockReturnValue({ ...config, shell: gitBash ?? "/bin/bash", kind: "bash" });
+	vi.spyOn(shellModule, "getShellConfig").mockResolvedValue({
+		...config,
+		shell: gitBash ?? "/bin/bash",
+		kind: "bash",
+	});
 });
 afterEach(() => {
 	restorePlatform();

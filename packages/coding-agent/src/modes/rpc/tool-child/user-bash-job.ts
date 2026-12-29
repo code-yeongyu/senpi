@@ -78,8 +78,8 @@ async function runUserBash(args: UserBashJobArgs, job: ToolChildJobContext): Pro
 			`Working directory does not exist: ${args.cwd}\nCannot execute bash commands.`,
 		);
 	});
-	const shell = getShellConfig(args.shellPath);
-	const command = commandForShell(
+	const shell = await getShellConfig(args.shellPath);
+	const command = await commandForShell(
 		args.command,
 		() => process.platform,
 		() => shell,
