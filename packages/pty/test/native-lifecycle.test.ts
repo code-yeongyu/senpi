@@ -1,15 +1,16 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { readdirSync } from "node:fs";
 import process from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import { describe, expect, it } from "vitest";
 import { loadNativePty } from "../src/native-loader.ts";
 
-const hasDarwinArm64Prebuild =
-	process.platform === "darwin" && process.arch === "arm64" && loadNativePty().native !== null;
+const hasPosixPrebuild = process.platform !== "win32" && loadNativePty().native !== null;
 const fixture = (name: string): URL => new URL(`./fixtures/${name}`, import.meta.url);
 
 function threadCount(): number {
+	if (process.platform === "linux") return readdirSync("/proc/self/task").length;
 	const output = execFileSync("ps", ["-M", "-p", String(process.pid)], { encoding: "utf8" });
 	return output.trim().split("\n").length - 1;
 }
@@ -25,7 +26,7 @@ async function waitForThreadCountAtMost(expected: number): Promise<number> {
 	return observed;
 }
 
-describe.skipIf(!hasDarwinArm64Prebuild)("native callback lifecycle", () => {
+describe.skipIf(!hasPosixPrebuild)("native callback lifecycle", () => {
 	it("uses an exact supplied environment while inheriting when env is omitted", () => {
 		const result = spawnSync(process.execPath, [fixture("native-environment.mjs").pathname], {
 			encoding: "utf8",

@@ -102,6 +102,7 @@ describe("pull request runners across every workflow (senpi#6834)", () => {
 				if (job.uses) continue;
 				const runsOn = String(job["runs-on"]);
 				const native = file === "native-prebuilds.yml";
+				if (native && LINUX_MATRIX(job)) continue;
 				if (native) {
 					// A pull request stays on GitHub-hosted Ubuntu (senpi#9084).
 					const github = { ...RUNNER_CONTEXTS["fork pull request"], workflow: PLATFORM_WORKFLOWS[file] };

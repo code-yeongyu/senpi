@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
 import process from "node:process";
 import { describe, expect, it } from "vitest";
+import { loadNativePty } from "../src/native-loader.ts";
 
-const isDarwinArm64 = process.platform === "darwin" && process.arch === "arm64";
+const hasPosixPrebuild = process.platform !== "win32" && loadNativePty().native !== null;
 const fixture = (name: string): URL => new URL(`./fixtures/${name}`, import.meta.url);
 
 function failureDetail(result: ReturnType<typeof spawnSync>): string {
@@ -10,7 +11,7 @@ function failureDetail(result: ReturnType<typeof spawnSync>): string {
 	return `${String(result.stderr)}${String(result.stdout)}`.trim();
 }
 
-describe.skipIf(!isDarwinArm64)("native wait lifecycle", () => {
+describe.skipIf(!hasPosixPrebuild)("native wait lifecycle", () => {
 	it("does not starve the libuv threadpool while PTY waits are pending", () => {
 		const result = spawnSync(process.execPath, [fixture("native-wait-threadpool-starvation.mjs").pathname], {
 			encoding: "utf8",

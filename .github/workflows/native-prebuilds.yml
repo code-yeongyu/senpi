@@ -544,6 +544,128 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The Linux rows are cross-built for glibc 2.17, so `build` never runs them, and the Linux jobs of ci.yml have no
+  # addon and test the pipe fallback. This job runs the files a Linux user gets, reused or just built, on a machine of
+  # each architecture. It is a signal, not a gate: neither `save` nor a release waits for it. A failed macOS or Windows
+  # row does not stop it; a Linux file that was not built fails its download.
+  linux-native:
+    name: Linux native tests (${{ matrix.os }})
+    needs: [plan, build]
+    if: >-
+      ${{ always() && needs.plan.result == 'success' && needs.build.result != 'cancelled' &&
+          (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.5.0"
+
+      - name: Setup Rust
+        run: |
+          set -euo pipefail
+
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "${toolchain:?rust-toolchain.toml names no channel}" --profile minimal
+          rustup default "$toolchain"
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Rust lifecycle tests
+        run: cargo test -p senpi-pty -p senpi-grep --locked
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build workspace package entries
+        run: npm run build
+
+      - name: Name this machine's prebuild
+        run: echo "HOST=linux-$(node -p process.arch)" >> "${GITHUB_ENV}"
+
+      - name: Download native prebuild
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-prebuild-${{ env.HOST }}
+          path: ${{ runner.temp }}/native-prebuild
+
+      - name: Load the prebuilds
+        run: |
+          set -euo pipefail
+
+          prebuilds="${RUNNER_TEMP}/native-prebuild/native/prebuilds/${HOST}"
+          node scripts/probe-native-pty-lifecycle.mjs "${prebuilds}/senpi_pty.${HOST}.node"
+          node scripts/probe-native-grep.mjs "${prebuilds}/senpi_grep.${HOST}.node"
+          mkdir -p "packages/pty/native/prebuilds/${HOST}" "packages/coding-agent/native/prebuilds/${HOST}"
+          cp "${prebuilds}/senpi_pty.${HOST}.node" "packages/pty/native/prebuilds/${HOST}/"
+          cp "${prebuilds}/senpi_grep.${HOST}.node" "packages/coding-agent/native/prebuilds/${HOST}/"
+          # A program that outlives the shell holds the terminal: the session settles all the same (senpi#9970).
+          node --input-type=module -e '
+            const { createTerminalSession } = await import(process.cwd() + "/packages/pty/src/index.ts");
+            const session = createTerminalSession({ command: "sh", args: ["-c", "trap \"\" HUP; sleep 30 & exit 7"] });
+            const late = setTimeout(() => { console.error("the session did not settle"); process.exit(1); }, 10_000);
+            const exit = await session.waitExit();
+            clearTimeout(late);
+            console.log("backend " + session.backend + ", exit code " + exit.exitCode);
+            if (session.backend !== "native" || exit.exitCode !== 7) process.exit(1);
+          '
+
+      - name: PTY package tests
+        run: |
+          node ../../scripts/run-tests.mjs vitest run --reporter=default --reporter=json --outputFile.json="${RUNNER_TEMP}/pty.json"
+          # These two suites skip themselves when no prebuild loads: a skip here would hide that nothing was tested.
+          node --input-type=module -e '
+            const { readFileSync } = await import("node:fs");
+            const { testResults } = JSON.parse(readFileSync(process.env.RUNNER_TEMP + "/pty.json", "utf8"));
+            for (const name of ["native-lifecycle.test.ts", "native-wait-threadpool.test.ts"]) {
+              const cases = testResults.find((file) => file.name.endsWith("/" + name))?.assertionResults ?? [];
+              const passed = cases.filter((test) => test.status === "passed").length;
+              console.log(name + ": " + passed + " of " + cases.length + " passed");
+              if (cases.length === 0 || passed !== cases.length) process.exitCode = 1;
+            }
+          '
+        working-directory: packages/pty
+
+      # Terminal suites that start native sessions; most others force the pipe fallback.
+      - name: Terminal tests on the native backend
+        run: >-
+          node ../../scripts/run-tests.mjs vitest run
+          test/terminal-bash-tool-output.test.ts
+          test/suite/session-stop-all.test.ts
+          test/suite/terminal-bash-session-env.test.ts
+          test/suite/terminal-durable-file.test.ts
+          test/suite/terminal-monitor-state-event.test.ts
+          test/suite/terminal-tool-child.test.ts
+          test/suite/regressions/6972-tool-spawn-attestation.test.ts
+          test/suite/regressions/issue-7863-abort-stop-kill-descendant-tree.test.ts
+        working-directory: packages/coding-agent
+
+      - name: Grep contract on the native engine
+        env:
+          SENPI_GREP_ENGINE: native
+        run: node ../../scripts/run-tests.mjs vitest run test/grep/engine-contract.native.test.ts
+        working-directory: packages/coding-agent
+
   # Saves each freshly built target under the key plan computed, after checking its record against
   # that key and plan's rustc; a build that resolved another rustc is left unsaved.
   save:
