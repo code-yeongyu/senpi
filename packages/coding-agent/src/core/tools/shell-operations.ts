@@ -100,6 +100,9 @@ export function createShellOperations(shellName: string, machine: ToolMachine, h
 				throw new Error(`Working directory does not exist: ${cwd}\nCannot execute ${shellName} commands.`);
 			}
 
+			// Finding a new shell takes seconds; a command stopped meanwhile must not start.
+			if (signal?.aborted) throw new Error("aborted");
+
 			let streamCallbackError: unknown;
 			let hasStreamCallbackError = false;
 			// A failing output callback stops the command the same way an abort does.
