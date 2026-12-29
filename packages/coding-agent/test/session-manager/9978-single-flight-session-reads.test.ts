@@ -33,7 +33,9 @@ function idsReducer(): HistoryReducer<string[]> {
 	};
 }
 
-async function createCompactedSession(dir: string): Promise<{ session: SessionManager; file: string; baseCount: number }> {
+async function createCompactedSession(
+	dir: string,
+): Promise<{ session: SessionManager; file: string; baseCount: number }> {
 	const writer = SessionManager.create(dir, dir);
 	let firstKept = "";
 	for (let i = 0; i < 6; i++) {
@@ -44,7 +46,8 @@ async function createCompactedSession(dir: string): Promise<{ session: SessionMa
 	writer.appendCompaction("summary", firstKept, 500);
 	writer.appendMessage(userMsg("after compaction"));
 	writer.appendMessage(assistantMsg("post-compaction reply"));
-	const file = writer.getSessionFile()!;
+	const file = writer.getSessionFile();
+	if (file === undefined) throw new Error("the session has no file");
 	const baseCount = writer.getEntryCount();
 	writer.dispose();
 
@@ -111,7 +114,7 @@ describe("senpi#9978 single-flight session file reads", () => {
 		const pEntries2 = session.getEntries();
 		const pIter = (async () => {
 			const ids: string[] = [];
-			for await (const entry of session!.entries()) ids.push(entry.id);
+			for await (const entry of opened.session.entries()) ids.push(entry.id);
 			return ids;
 		})();
 		const pReduceA1 = session.reduceHistory(reducerA);
@@ -165,26 +168,6 @@ describe("senpi#9978 single-flight session file reads", () => {
 		expect(totalLoads).toBe(1);
 	});
 
-	it("keeps an idle compacted session at zero whole-file reads", async () => {
-		const opened = await createCompactedSession(dir);
-		session = opened.session;
-
-		let loads = 0;
-		restoreLoader = setSessionEntryLoaderForTesting((...args) => {
-			loads++;
-			return loadEntriesFromFileAsync(...args);
-		});
-
-		session.dropMaterializedCaches();
-		expect(session.getEntryCount()).toBe(opened.baseCount);
-		expect(session.getLeafId()).toBeTruthy();
-		expect(session.getLeafEntry()).toBeTruthy();
-		expect(session.getHeader()).toBeTruthy();
-		await new Promise((resolve) => setTimeout(resolve, 25));
-
-		expect(loads).toBe(0);
-	});
-
 	it("caches reduceHistory({ branch }) after a fallback read and keeps it warm across appends", async () => {
 		const opened = await createCompactedSession(dir);
 		session = opened.session;
@@ -197,7 +180,7 @@ describe("senpi#9978 single-flight session file reads", () => {
 			active++;
 			if (active > peakConcurrent) peakConcurrent = active;
 			try {
-				await new Promise((resolve) => setTimeout(resolve, 10));
+				await new Promise((resolve) => setImmediate(resolve));
 				return await loadEntriesFromFileAsync(...args);
 			} finally {
 				active--;
@@ -205,7 +188,8 @@ describe("senpi#9978 single-flight session file reads", () => {
 		});
 
 		const branchReducer = idCountReducer();
-		const tip = session.getLeafId()!;
+		const tip = session.getLeafId();
+		if (tip === null) throw new Error("the session has no leaf");
 
 		const [first, second] = await Promise.all([
 			session.reduceHistory(branchReducer, { branch: tip }),

@@ -45,7 +45,10 @@ const cache = new SessionSummaryLru({
 });
 
 /** Single-flight whole-file summary reads per resolved file path so overlapping callers never pile up (senpi#9978). */
-const inFlight = new Map<string, { readonly stamp: FileStamp; readonly promise: Promise<CachedSessionSummary | null> }>();
+const inFlight = new Map<
+	string,
+	{ readonly stamp: FileStamp; readonly promise: Promise<CachedSessionSummary | null> }
+>();
 
 let streamedSummaries = 0;
 

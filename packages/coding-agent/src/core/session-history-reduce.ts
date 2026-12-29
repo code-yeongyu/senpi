@@ -207,6 +207,11 @@ interface InFlightFold {
 	readonly promise: Promise<void>;
 }
 
+/** A fold whose last waiter aborted still runs until its read notices; a new caller starts its own (senpi#9978). */
+function joinable(flight: InFlightFold, generation: number): boolean {
+	return flight.generation === generation && !flight.controller.signal.aborted;
+}
+
 export class HistoryReductions {
 	private readonly source: HistorySource;
 	private reductions = new WeakMap<object, Reduction>();
@@ -296,7 +301,7 @@ export class HistoryReductions {
 				}
 			}
 			const existing = this.inFlightBranches.get(reducer)?.get(tip);
-			if (existing !== undefined && existing.generation === generation) {
+			if (existing !== undefined && joinable(existing, generation)) {
 				await this.awaitInFlight(existing, signal);
 				continue;
 			}
@@ -348,10 +353,11 @@ export class HistoryReductions {
 				const state = previous.state as S;
 				if (previous.count === count) return state;
 				const appended = this.source.appendedSince(previous.count);
-				if (appended !== undefined) return this.store(reducer, generation, count, this.fold(reducer, state, appended));
+				if (appended !== undefined)
+					return this.store(reducer, generation, count, this.fold(reducer, state, appended));
 			}
 			const existing = this.inFlight.get(reducer);
-			if (existing !== undefined && existing.generation === generation) {
+			if (existing !== undefined && joinable(existing, generation)) {
 				await this.awaitInFlight(existing, signal);
 				continue;
 			}
@@ -399,7 +405,7 @@ export class HistoryReductions {
 			const waiting = new Set<InFlightFold>();
 			for (const reducer of cold) {
 				const existing = this.inFlight.get(reducer);
-				if (existing !== undefined && existing.generation === generation) waiting.add(existing);
+				if (existing !== undefined && joinable(existing, generation)) waiting.add(existing);
 			}
 			if (waiting.size > 0) {
 				await Promise.all([...waiting].map((flight) => this.awaitInFlight(flight, signal)));

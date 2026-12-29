@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { readFile, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { messageEdited } from "./message-facts.ts";
 import type { SessionEntryPager } from "./session-entry-file.ts";
@@ -271,6 +271,33 @@ export class ResidentStringStore {
 	}
 
 	/**
+	 * `materialize` without a synchronous read: strings that aren't in memory are read from their blobs first. A string can
+	 * leave memory while a blob is read, so it looks again until every string is at hand or known to be lost.
+	 */
+	async materializeAsync<T>(value: T, onMissing: (id: string) => string | undefined): Promise<T> {
+		if (typeof value === "object" && value !== null && this.tokenFree.has(value)) return value;
+		const read = new Map<string, string | undefined>();
+		const absent = (): string[] => {
+			const ids: string[] = [];
+			walkStrings(value, "copy", (text) => {
+				const id = text.startsWith(RESIDENT_STRING_PREFIX) ? text.slice(RESIDENT_STRING_PREFIX.length) : undefined;
+				if (id !== undefined && !id.startsWith(PAGE_ID_MARK) && !this.strings.has(id) && !read.has(id))
+					ids.push(id);
+				return text;
+			});
+			return ids;
+		};
+		for (let ids = absent(); ids.length > 0; ids = absent()) {
+			for (const id of ids) read.set(id, await this._readBlobAsync(id));
+		}
+		return transformJson(value, (text) => {
+			if (!text.startsWith(RESIDENT_STRING_PREFIX)) return text;
+			const id = text.slice(RESIDENT_STRING_PREFIX.length);
+			return this._residentString(id) ?? read.get(id) ?? onMissing(id) ?? text;
+		});
+	}
+
+	/**
 	 * Whether `externalize` returned this value without any resident token: it is then the store's
 	 * JSON-normalized copy and `materialize` returns it as is.
 	 */
@@ -416,13 +443,8 @@ export class ResidentStringStore {
 			if (onMissing) return onMissing(id) ?? text;
 			throw new Error(PAGED_BODY_READ_ERROR);
 		}
-		const resident = this.strings.get(id);
-		if (resident !== undefined) {
-			// Map insertion order is the eviction order; a read refreshes recency.
-			this.strings.delete(id);
-			this.strings.set(id, resident);
-			return resident;
-		}
+		const resident = this._residentString(id);
+		if (resident !== undefined) return resident;
 		// Hydration is transient on purpose: the string must not re-enter the
 		// resident cache, or one bulk read would refill the entire budget. The
 		// caller's JSONL recovery remains the authority for a missing blob.
@@ -431,6 +453,16 @@ export class ResidentStringStore {
 			return hydrated;
 		}
 		return onMissing?.(id) ?? text;
+	}
+
+	private _residentString(id: string): string | undefined {
+		const resident = this.strings.get(id);
+		if (resident !== undefined) {
+			// Map insertion order is the eviction order; a read refreshes recency.
+			this.strings.delete(id);
+			this.strings.set(id, resident);
+		}
+		return resident;
 	}
 
 	private _enforceBudget(): void {
@@ -492,6 +524,19 @@ export class ResidentStringStore {
 			await rm(temp, { force: true }).catch(() => undefined);
 			return false;
 		}
+	}
+
+	/** `_readBlob` without blocking. */
+	private async _readBlobAsync(id: string): Promise<string | undefined> {
+		const dir = this.blobsDir?.();
+		if (!dir) return undefined;
+		const file = join(dir, `${id}.blob`);
+		try {
+			const parsed = JSON.parse(await readFile(file, "utf8")) as { text?: unknown };
+			if (typeof parsed.text === "string") return parsed.text;
+		} catch {}
+		await rm(file, { force: true }).catch(() => undefined);
+		return undefined;
 	}
 
 	private _readBlob(id: string): string | undefined {

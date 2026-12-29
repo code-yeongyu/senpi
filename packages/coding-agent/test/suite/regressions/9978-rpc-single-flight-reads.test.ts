@@ -36,7 +36,8 @@ async function openCompactedSession(dir: string): Promise<{
 		writer.appendMessage(userMsg("recent prompt 2")),
 		writer.appendMessage(assistantMsg("recent reply 2")),
 	];
-	const file = writer.getSessionFile()!;
+	const file = writer.getSessionFile();
+	if (file === undefined) throw new Error("the session has no file");
 	const baseCount = writer.getEntryCount();
 	writer.dispose();
 
@@ -222,14 +223,14 @@ describe("senpi#9978 RPC commands avoid whole-file scans on compacted sessions",
 		).toEqual([secondSuffix, thirdSuffix]);
 		expect(loads).toBe(0);
 
-		// A trimmed bound still falls back to disk and returns the exact entries after it.
+		// A trimmed bound is read from its own place in the file.
 		const fromTrimmed = await answerGetEntries(session, {
 			type: "get_entries",
 			since: opened.trimmedId,
 			limit: 2,
 		});
 		expect(fromTrimmed.success && fromTrimmed.command === "get_entries" && fromTrimmed.data.entries).toHaveLength(2);
-		expect(loads).toBe(1);
+		expect(loads).toBe(0);
 	});
 
 	it("serves getSnapshot tail directly from the verbatim suffix with zero whole-file reads", async () => {

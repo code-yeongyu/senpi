@@ -69,6 +69,7 @@ import {
 } from "./session-entry-file.ts";
 import { removeSessionArtifacts } from "./session-artifacts.ts";
 import { SessionBodyReader } from "./session-body-reader.ts";
+import { type LineRange, type OlderEntry, OlderSessionEntries } from "./session-older-entries.ts";
 import { findSessionBrief, type SessionBrief } from "./session-brief.ts";
 import { EntryIdSet } from "./session-entry-id-set.ts";
 import { isSkeleton, overlaySkeleton, skeletonLine } from "./session-entry-skeleton.ts";
@@ -507,6 +508,22 @@ export interface ReadOptions {
 	/** Aborts the read: it rejects with the signal's reason and releases its file handle. */
 	readonly signal?: AbortSignal;
 }
+
+/** Lines of trimmed entries a session remembers: the ends of the pages its askers last read. */
+const REMEMBERED_OLDER_LINES = 256;
+
+/** One range of the history and the end it is walked from: the entries after `since` and before `before`. */
+export interface HistoryWalk extends ReadOptions {
+	readonly from: "newest" | "oldest";
+	readonly since?: string;
+	readonly before?: string;
+}
+
+/** `unavailable`: this history can only be read whole (`entries()`), or the file was replaced during the walk. */
+export type HistoryWalkResult =
+	| { readonly kind: "walked" }
+	| { readonly kind: "missing"; readonly id: string }
+	| { readonly kind: "unavailable" };
 
 /** Options of `SessionManager.entries()`. */
 export interface EntriesOptions extends ReadOptions {
@@ -1443,9 +1460,14 @@ export class SessionManager {
 	private inFlightBodyLoad: {
 		readonly sessionFile: string;
 		readonly generation: number;
+		/** The history's length when the load began to read; undefined while it waits for its turn. */
+		count: number | undefined;
 		readonly promise: Promise<readonly FileEntry[]>;
 	} | null = null;
 	private wholeFileReadTail: Promise<void> = Promise.resolve();
+	/** What `walkHistory` learnt about the trimmed part of the file: lines by entry id, and whether an id repeats. */
+	private olderLines = { generation: -1, byId: new Map<string, Promise<LineRange | undefined>>() };
+	private repeatedIds = { generation: -1, count: -1, found: false };
 	private cacheDropGeneration = 0;
 	// Monotonic counter bumped by every mutator; the token-bearing entry list is keyed on it.
 	private mutationCount = 0;
@@ -3674,8 +3696,141 @@ export class SessionManager {
 			// A trimmed mirror may need to reload the index. Slice before materializing bodies.
 			const history = this._historySnapshot(branch, this.fullEntryCount);
 			snapshot = tail === undefined ? history : async (reader) => (await history(reader)).slice(-tail);
+			if (tail !== undefined && branch === undefined) {
+				const whole = snapshot;
+				snapshot = async (reader) => {
+					const newest: SessionEntry[] = [];
+					const { kind } = await this.walkHistory({ from: "newest", signal }, (entry) => newest.push(entry) < tail);
+					return kind === "walked" ? newest.reverse() : whole(reader);
+				};
+			}
 		}
 		return this._streamEntries(snapshot, signal);
+	}
+
+	/**
+	 * Hands `take` the entries of one range of the history as of the call, with their bodies, one at a time from the
+	 * end `walk` names, until the range ends or `take` returns false (senpi#9978). What the mirror holds is found by its
+	 * structure; what a compaction trimmed is read from the file line by line. So a page costs the page, not the session.
+	 */
+	async walkHistory(walk: HistoryWalk, take: (entry: SessionEntry) => boolean): Promise<HistoryWalkResult> {
+		const { from, since, before, signal } = walk;
+		for (const id of [before, since]) {
+			if (id !== undefined && !this.idsInUse.has(id)) return { kind: "missing", id };
+		}
+		const whole = this._heldHistory();
+		if (whole === undefined && !this._readsOlderByLine()) return { kind: "unavailable" };
+		const generation = this.historyGeneration;
+		const window =
+			whole ?? this._tokenEntries().slice(this.verbatimFromCount - this.fullEntryCount);
+		// A trim links the window's first entry to what the mirror kept before it, so that entry is read from its line.
+		const windowStart = whole === undefined ? window[0] : undefined;
+		const held = windowStart === undefined ? window : window.slice(1);
+		const olderFile = windowStart === undefined ? undefined : this.sessionFile;
+		const sinceAt = since === undefined ? -1 : held.findIndex((entry) => entry.id === since);
+		const beforeAt = before === undefined ? held.length : held.findIndex((entry) => entry.id === before);
+		const heldRange = beforeAt === -1 ? [] : held.slice(sinceAt + 1, beforeAt);
+		if (from === "newest") heldRange.reverse();
+		const reader = this._openReader(signal);
+		let older: OlderSessionEntries | undefined;
+		try {
+			for (const part of from === "newest" ? (["held", "older"] as const) : (["older", "held"] as const)) {
+				if (part === "held") {
+					for (const entry of heldRange) {
+						const [materialized] = await reader.materialize([entry]);
+						if (materialized !== undefined && !take(materialized)) return { kind: "walked" };
+					}
+					continue;
+				}
+				if (olderFile === undefined || windowStart === undefined || sinceAt !== -1) continue;
+				const windowLine = await reader.guard(this._olderLine(olderFile, windowStart.id));
+				if (windowLine === undefined) return { kind: "unavailable" };
+				const sinceLine =
+					since === undefined ? undefined : await reader.guard(this._olderLine(olderFile, since, windowLine.end));
+				const beforeLine =
+					before !== undefined && beforeAt === -1
+						? await reader.guard(this._olderLine(olderFile, before, windowLine.end))
+						: { offset: windowLine.end };
+				if (before !== undefined && beforeLine === undefined) return { kind: "missing", id: before };
+				if (since !== undefined && sinceLine === undefined) return { kind: "missing", id: since };
+				const start = sinceLine?.end ?? 0;
+				const end = beforeLine?.offset ?? windowLine.end;
+				older = await reader.guard(OlderSessionEntries.open(olderFile));
+				let edge: OlderEntry | undefined;
+				for await (const line of from === "newest" ? older.before(end, start) : older.between(start, end)) {
+					reader.guardSync();
+					const entry = this.callKeys.strip(line.entry) as SessionEntry;
+					this._bindMessagePositions([entry]);
+					if (!take(entry)) break;
+					edge = line;
+				}
+				// A client that walks pages names the last entry it got in its next request.
+				if (edge !== undefined) this._noteOlderLine(generation, edge.entry.id, Promise.resolve(edge));
+				if (this.historyGeneration !== generation) return { kind: "unavailable" };
+			}
+			return { kind: "walked" };
+		} finally {
+			this._closeReader(reader);
+			await older?.close();
+		}
+	}
+
+	/** Whether the entries a compaction trimmed can be read by line: the file holds them as the history does, each id once. */
+	private _readsOlderByLine(): boolean {
+		// A file below the current version is migrated in memory: its lines are not its entries.
+		if (!this.sessionFile || !this.flushed || this.pages?.paging === false) return false;
+		if (this.fullEntryCount === this.verbatimFromCount) return false;
+		const { generation, count } = this.repeatedIds;
+		if (generation !== this.historyGeneration || count !== this.verbatimFromCount) {
+			const mirror = this._tokenEntries();
+			this.repeatedIds = {
+				generation: this.historyGeneration,
+				count: this.verbatimFromCount,
+				// Duplicated ids (#1247) are named by their first line, which only a walk from the start can tell.
+				found:
+					this.trimmedIds.hasRepeats() ||
+					this.entryOrdersById.size !== mirror.length ||
+					mirror.some((entry) => this.trimmedIds.has(entry.id)),
+			};
+		}
+		return !this.repeatedIds.found;
+	}
+
+	/**
+	 * The line of the entry `id` before the offset `end` (default: the end of the file). Looked for once: callers share a
+	 * search, one runs at a time, and what was found is remembered, so an asker that comes again finds it done.
+	 */
+	private _olderLine(sessionFile: string, id: string, end?: number): Promise<LineRange | undefined> {
+		const generation = this.historyGeneration;
+		const known = this.olderLines.generation === generation ? this.olderLines.byId.get(id) : undefined;
+		if (known !== undefined) return known;
+		const { signal } = this.disposal;
+		const found = this._runExclusiveWholeFileRead(async () => {
+			const older = await OlderSessionEntries.open(sessionFile);
+			try {
+				return await older.find(id, end ?? (await older.size()), signal);
+			} finally {
+				await older.close();
+			}
+		});
+		this._noteOlderLine(generation, id, found);
+		return found;
+	}
+
+	private _noteOlderLine(generation: number, id: string, line: Promise<LineRange | undefined>): void {
+		if (this.olderLines.generation !== generation) this.olderLines = { generation, byId: new Map() };
+		const { byId } = this.olderLines;
+		byId.delete(id);
+		byId.set(id, line);
+		const [oldest] = byId.keys();
+		if (byId.size > REMEMBERED_OLDER_LINES && oldest !== undefined) byId.delete(oldest);
+		// Only a line that was found is remembered: a failed search, or one for an entry the file doesn't hold yet, is made again.
+		const forget = (): void => {
+			if (byId.get(id) === line) byId.delete(id);
+		};
+		line.then((found) => {
+			if (found === undefined) forget();
+		}, forget);
 	}
 
 	/**
@@ -3697,24 +3852,6 @@ export class SessionManager {
 	/** Returns the maintained non-header entry count without loading or materializing history. */
 	getEntryCount(): number {
 		return this.fullEntryCount;
-	}
-
-	/**
-	 * When `id` lies in the mirror's retained verbatim tail (`[verbatimFromCount, fullEntryCount)`), returns how many
-	 * entries from the end of history include `id` (inclusive, >= 1) so `entries({ tail })` can serve suffixes without
-	 * reading the whole session file. Returns `undefined` when `id` is trimmed or absent.
-	 */
-	verbatimSuffixCountFrom(id: string): number | undefined {
-		const verbatimCount = this.fullEntryCount - this.verbatimFromCount;
-		if (verbatimCount <= 0) return undefined;
-		let seen = 0;
-		for (let index = this.fileEntries.length - 1; index >= 0 && seen < verbatimCount; index--) {
-			const entry = this.fileEntries[index]!;
-			if (entry.type === "session") break;
-			seen++;
-			if (entry.id === id) return seen;
-		}
-		return undefined;
 	}
 
 	/** The resident tail keeps its timestamp even when paged or trimmed. Moving the leaf never reorders it. */
@@ -3842,19 +3979,24 @@ export class SessionManager {
 	): Promise<readonly FileEntry[]> {
 		signal?.throwIfAborted();
 		let flight = this.inFlightBodyLoad;
-		if (flight === null || flight.sessionFile !== sessionFile || flight.generation !== generation) {
+		// A load that began before an append may have passed the end of the file: it can't answer for that entry.
+		const current = flight?.count === undefined || flight.count === this.fullEntryCount;
+		if (flight === null || flight.sessionFile !== sessionFile || flight.generation !== generation || !current) {
 			const created: {
 				readonly sessionFile: string;
 				readonly generation: number;
+				count: number | undefined;
 				promise: Promise<readonly FileEntry[]>;
 			} = {
 				sessionFile,
 				generation,
+				count: undefined,
 				promise: Promise.resolve([]),
 			};
-			created.promise = this._runExclusiveWholeFileRead(() =>
-				sessionEntryLoader(sessionFile, new EventLoopSlicer()),
-			).finally(() => {
+			created.promise = this._runExclusiveWholeFileRead(() => {
+				created.count = this.fullEntryCount;
+				return sessionEntryLoader(sessionFile, new EventLoopSlicer());
+			}).finally(() => {
 				if (this.inFlightBodyLoad === created) this.inFlightBodyLoad = null;
 			});
 			created.promise.catch(() => undefined);
