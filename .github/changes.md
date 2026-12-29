@@ -1,3 +1,21 @@
+## 2026-12-28 - The Git Bash command tests run on Windows (senpi#9822)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the step "Terminal extension + shell resolution tests" also runs `9822-git-bash-whole-command.test.ts`, on Windows and, as the two steps carry the same command, on macOS.
+
+### Why
+
+- Only a real Git Bash shows whether a long command arrives whole.
+
+### Why an extension could not handle it
+
+- CI configuration only.
+
+### Expected merge conflict zones
+
+- LOW: the `run` line of that step.
+
 ## 2026-12-28 - CI and Issue Analysis jobs name their token permissions (senpi#9924)
 
 ### What changed

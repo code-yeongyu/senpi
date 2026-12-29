@@ -1,3 +1,21 @@
+## 2026-12-29 - Explain connection failures in side questions (senpi#9991)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/btw/index.ts` uses the shared transport message for the panel and notification.
+
+### Why
+
+Side questions bypass the main transcript.
+
+### Why an extension could not handle it
+
+The built-in extension owns both outputs. It now formats the message there.
+
+### Expected merge conflict zones
+
+The side question error handler.
+
 ## 2026-10-17 - Keep native web-search replay out of tool-free side queries
 
 ### What changed

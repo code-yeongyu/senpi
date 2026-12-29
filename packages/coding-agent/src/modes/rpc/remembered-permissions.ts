@@ -15,12 +15,7 @@ import {
 	parseApprovedRules,
 } from "../../core/extensions/builtin/permission-system/storage.ts";
 import { type HeldFileLock, lockWithLossHandling } from "../../core/file-lock.ts";
-import {
-	isLaunchApprovedFolder,
-	isLaunchTrustRefused,
-	isPersonTrustedFolder,
-	learnProjectFolder,
-} from "../../core/session-project-trust.ts";
+import { learnProjectFolder, personTrustsFolder } from "../../core/session-project-trust.ts";
 import { ProjectTrustStore, readSavedProjectTrust } from "../../core/trust-manager.ts";
 import type { Rule } from "../../core/extensions/builtin/permission-system/types.ts";
 import { readStored, replaceAtomically, serializeWrite } from "./project-file-store.ts";
@@ -57,15 +52,11 @@ async function exists(path: string): Promise<boolean> {
 	);
 }
 
-/** Whether the person trusted the project; `--no-approve` and a trust store that cannot be read say no. */
+/** Whether the person trusted the project, by what is saved now; a trust store that cannot be read saves nothing. */
 async function trustedByPerson(agentDir: string, projectDir: string): Promise<boolean> {
-	if (isLaunchTrustRefused()) return false;
 	const key = await learnProjectFolder(projectDir);
-	if (isLaunchApprovedFolder(projectDir) || isPersonTrustedFolder(projectDir, agentDir)) return true;
-	return readSavedProjectTrust(new ProjectTrustStore(agentDir), key).then(
-		(saved) => saved === true,
-		() => false,
-	);
+	const saved = await readSavedProjectTrust(new ProjectTrustStore(agentDir), key).catch(() => undefined);
+	return personTrustsFolder(projectDir, agentDir, saved);
 }
 
 /**

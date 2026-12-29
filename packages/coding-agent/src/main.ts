@@ -990,7 +990,7 @@ export function createCliRuntimeFactory(
 			launchTrust !== false &&
 			(savedProjectTrust === true || (remembered?.sessionOnly === true && cachedProjectTrust === true))
 		) {
-			markPersonTrustedFolder(cwd, agentDir);
+			markPersonTrustedFolder(cwd, agentDir, savedState === "no_inherit");
 		} else {
 			clearPersonTrustedFolder(cwd, agentDir);
 		}
@@ -1025,7 +1025,7 @@ export function createCliRuntimeFactory(
 			projectTrusted,
 			projectTrustVacuous: trustIsVacuous,
 			projectTrustLocked: launchTrust !== undefined,
-			projectTrustBasis: savedProjectTrust,
+			projectTrustBasis: savedState,
 		});
 		// The opener's per-session fallback policy is an in-memory override: never saved, never shared.
 		if (launchProfile?.retryFallback) applyRetryFallbackProfile(runtimeSettingsManager, launchProfile.retryFallback);
@@ -1046,9 +1046,9 @@ export function createCliRuntimeFactory(
 								agentDir,
 								trustStore,
 								trustOverride: launchTrust,
-								onPersonSessionTrust: () => {
-									sessionOnly = true;
-									markPersonTrustedFolder(cwd, agentDir);
+								onPersonSessionTrust: (answer) => {
+									sessionOnly = answer.sessionOnly;
+									markPersonTrustedFolder(cwd, agentDir, answer.overNoInherit);
 								},
 								defaultProjectTrust: startupSettingsManager.getDefaultProjectTrust(),
 								extensionsResult,
@@ -1080,7 +1080,8 @@ export function createCliRuntimeFactory(
 									cwd,
 									agentDir,
 									trustStore,
-									onPersonSessionTrust: () => markPersonTrustedFolder(cwd, agentDir),
+									onPersonSessionTrust: ({ overNoInherit }) =>
+										markPersonTrustedFolder(cwd, agentDir, overNoInherit),
 									defaultProjectTrust: startupSettingsManager.getDefaultProjectTrust(),
 									extensionsResult,
 									projectTrustContext:

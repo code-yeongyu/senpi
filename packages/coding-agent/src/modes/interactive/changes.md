@@ -1,3 +1,95 @@
+## 2026-12-29 - "Do not trust" chosen with `/trust` holds from then on
+
+### What changed
+
+- `interactive-mode.ts`: after the choice is saved, the yes the process remembers for the folder ends, as `set_project_trust` does it, and the status line says that the choice holds from now on.
+
+### Why
+
+- A decision about a project holds for every reader of its settings, from the moment it is saved.
+
+### Why an extension could not handle it
+
+- `/trust` is a built-in command of the terminal screen.
+
+### Expected merge conflict zones
+
+- LOW: `showTrustSelector`.
+
+## 2026-12-29 - The terminal names what an untrusted project holds back
+
+### What changed
+
+- `interactive-mode.ts`: the line about an untrusted project names what did not load; a full-access session shows that line instead of the trust question.
+
+### Why
+
+- A person sees what is off and how to turn it on.
+
+### Why an extension could not handle it
+
+- Trust is decided before a project's extensions load.
+
+### Expected merge conflict zones
+
+- LOW: `renderProjectTrustWarningIfNeeded` and the check after a reload.
+
+## 2026-12-29 - Keep local errors and summary failures distinct (senpi#10011)
+
+### What changed
+
+`packages/coding-agent/src/modes/interactive/interactive-mode.ts` preserves local operation names and closes the retry banner when compaction supplies the notice.
+
+### Why
+
+A socket error during a session move looked like a provider refusal. The retry banner could also replace compaction instructions.
+
+### Why an extension could not handle it
+
+Interactive mode owns the banner and the final error row.
+
+### Expected merge conflict zones
+
+The compaction event and `showError`.
+
+## 2026-12-28 - Theme and appearance repaints use the scrollback-safe TUI path (senpi#9960)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/theme/theme-controller.ts`: color reports and committed theme changes request `ui.requestThemeRepaint()`. The first color report remains a differential render; a fixed theme answered with the same complete colors writes nothing, while partial answers and timeouts still repaint once.
+
+### Why
+
+- Under fixed and auto themes, every report forced a full render into multiplexer scrollback (senpi#9960).
+
+### Why an extension could not handle it
+
+- The theme controller owns the terminal color query, DEC 2031 subscription and committed theme changes.
+
+### Expected merge conflict zones
+
+- LOW: `applyTerminalColors`, `redrawAll`, and the theme setters in `theme-controller.ts`.
+
+## 2026-12-29 - Use one countdown and one final notice for a failed request (senpi#9991)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/provider-error-presentation.ts`, `packages/coding-agent/src/modes/interactive/provider-error-reason.ts` and `packages/coding-agent/src/modes/interactive/components/status-indicator.ts` show the cause beside the retry count.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/provider-error-description.ts` and `packages/coding-agent/src/modes/interactive/components/assistant-render-descriptors.ts` give each failure one owner.
+- `packages/coding-agent/src/modes/interactive/aborted-error-label.ts` and `packages/coding-agent/src/modes/interactive/components/tree-selector.ts` use the same wording for unrun tools, history and copied text.
+
+### Why
+
+Transient rows could expose the runtime's fetch advice or take the place of a later request refusal.
+
+### Why an extension could not handle it
+
+Only the interactive renderer owns message replay, the working indicator and the final transcript row.
+
+### Expected merge conflict zones
+
+Retry and compaction events in `packages/coding-agent/src/modes/interactive/interactive-mode.ts` and error text in `packages/coding-agent/src/modes/interactive/components/tree-selector.ts`.
+
 ## 2026-11-12 - Long-session animation has a separate presentation cadence (senpi#6537)
 
 ### What changed

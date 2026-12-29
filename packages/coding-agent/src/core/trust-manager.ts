@@ -6,7 +6,7 @@ import { lockStoreSync } from "./file-lock.ts";
 import { writeAtomic } from "./session-sidecar-store.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
-import { linkedWorktreeMainCheckoutDir } from "./linked-worktree-checkout.ts";
+import { learnMainCheckoutKey } from "./linked-worktree-checkout.ts";
 import { fsErrorCode } from "./tools/fs-error-code.ts";
 import { projectTrustKey, recordTrustStoreWrites } from "./trust-store-write-log.ts";
 import { holdTrustStoreLockInRealm, inTrustStoreWriteTurn } from "./trust-store-writers.ts";
@@ -47,8 +47,13 @@ type TrustFile = Record<string, boolean | null | undefined>;
  * worktree, the main checkout decides for it. Readers older than that skip a `null` and keep walking: they inherit as
  * before, and never fail on it.
  */
-function findNearestTrustEntry(data: Readonly<TrustFile>, cwd: string): ProjectTrustNearestEntry | null {
-	return nearestTrustEntryAt(data, projectTrustKey(cwd));
+function findNearestTrustEntry(
+	data: Readonly<TrustFile>,
+	cwd: string,
+	mainCheckoutOf?: (key: string) => string | undefined,
+): ProjectTrustNearestEntry | null {
+	const key = projectTrustKey(cwd);
+	return nearestTrustEntryAt(data, key) ?? inherited(data, mainCheckoutOf?.(key));
 }
 
 /** `findNearestTrustEntry` from a folder already keyed as the store keys it (`projectTrustKey`). */
@@ -66,6 +71,11 @@ function nearestTrustEntryAt(data: Readonly<TrustFile>, key: string): ProjectTru
 		}
 		currentDir = parentDir;
 	}
+}
+
+/** What a linked worktree without an entry of its own takes from its main checkout. */
+function inherited(data: Readonly<TrustFile>, mainKey: string | undefined): ProjectTrustNearestEntry | null {
+	return mainKey === undefined ? null : nearestTrustEntryAt(data, mainKey);
 }
 
 export function getProjectTrustParentPath(cwd: string): string | undefined {
@@ -258,8 +268,8 @@ export class ProjectTrustStore {
 	}
 
 	/**
-	 * The nearest entry at or above `key` (a `projectTrustKey`) with the revision it was read at, read without blocking
-	 * and without the store lock. A read is kept
+	 * The entry that decides for `key` (a `projectTrustKey`): the nearest one at or above it, else, in a linked worktree,
+	 * its main checkout's. With the revision it was read at, read without blocking and without the store lock. A read is kept
 	 * only when the revision did not move across it and the file parses, so a write in progress (by any process) is read
 	 * again, never half done. Rejects when the store stays unreadable. `entry` is `null` when nothing is saved.
 	 */
@@ -274,9 +284,11 @@ export class ProjectTrustStore {
 			let failure: unknown = new Error(`Trust store ${this.trustPath} kept changing while it was read`);
 			if (revision === before) {
 				try {
+					if (text === undefined) return { revision, entry: null };
+					const data = decodeTrustFile(this.trustPath, text);
 					return {
 						revision,
-						entry: text === undefined ? null : nearestTrustEntryAt(decodeTrustFile(this.trustPath, text), key),
+						entry: nearestTrustEntryAt(data, key) ?? inherited(data, await learnMainCheckoutKey(key)),
 					};
 				} catch (error) {
 					failure = error;
@@ -297,9 +309,12 @@ export class ProjectTrustStore {
 		return entry === null || entry.decision === null ? null : { path: entry.path, decision: entry.decision };
 	}
 
-	getNearestEntry(cwd: string): ProjectTrustNearestEntry | null {
+	/** The nearest entry at or above `cwd`, else, given `mainCheckoutOf`, the one of the main checkout it names. */
+	getNearestEntry(cwd: string, mainCheckoutOf?: (key: string) => string | undefined): ProjectTrustNearestEntry | null {
 		const text = readTrustFile(this.trustPath);
-		return text === undefined ? null : findNearestTrustEntry(decodeTrustFile(this.trustPath, text), cwd);
+		return text === undefined
+			? null
+			: findNearestTrustEntry(decodeTrustFile(this.trustPath, text), cwd, mainCheckoutOf);
 	}
 
 	async set(cwd: string, decision: ProjectTrustDecision): Promise<void> {
@@ -337,6 +352,10 @@ export class ProjectTrustStore {
  */
 export type SavedProjectTrust = boolean | "no_inherit" | null;
 
+export function savedTrustOf(entry: ProjectTrustNearestEntry | null): SavedProjectTrust {
+	return entry === null ? null : (entry.decision ?? "no_inherit");
+}
+
 /**
  * What is saved for `cwd`: the store's own entry (the folder or the nearest folder above it), and only
  * when it has none and `cwd` is inside a linked git worktree, the main checkout's entry for the
@@ -345,21 +364,14 @@ export type SavedProjectTrust = boolean | "no_inherit" | null;
  */
 export async function getSavedProjectTrustState(store: ProjectTrustStore, cwd: string): Promise<SavedProjectTrust> {
 	const own = store.getNearestEntry(cwd);
-	if (own !== null) return own.decision ?? "no_inherit";
-	const mainCheckoutDir = await linkedWorktreeMainCheckoutDir(cwd);
-	if (mainCheckoutDir === undefined) return null;
-	const main = store.getNearestEntry(mainCheckoutDir);
-	return main === null ? null : (main.decision ?? "no_inherit");
+	if (own !== null) return savedTrustOf(own);
+	const mainKey = await learnMainCheckoutKey(cwd);
+	return mainKey === undefined ? null : savedTrustOf(store.getNearestEntry(mainKey));
 }
 
-/** `getSavedProjectTrust` for a folder already keyed (`projectTrustKey`), read without blocking. */
-export async function readSavedProjectTrust(store: ProjectTrustStore, key: string): Promise<ProjectTrustDecision> {
-	const own = (await store.readNearestEntry(key)).entry;
-	if (own !== null) return own.decision;
-	const mainCheckoutDir = await linkedWorktreeMainCheckoutDir(key);
-	if (mainCheckoutDir === undefined) return null;
-	const mainKey = await realpath(mainCheckoutDir).catch(() => mainCheckoutDir);
-	return (await store.readNearestEntry(mainKey)).entry?.decision ?? null;
+/** `getSavedProjectTrustState` for a folder already keyed (`projectTrustKey`), read without blocking. */
+export async function readSavedProjectTrust(store: ProjectTrustStore, key: string): Promise<SavedProjectTrust> {
+	return savedTrustOf((await store.readNearestEntry(key)).entry);
 }
 
 /** The saved decision for `cwd` (`getSavedProjectTrustState`), with both undecided values as `null`. */
