@@ -10204,6 +10204,10 @@
       "class": "per-copy-safe",
       "reason": "registry populated and read through this copy's module API; a split only hides one copy's entries from the other, holds no A1-A3 asset"
     },
+    "packages/coding-agent/src/modes/rpc/host-gc-pass-registry.ts#sweepsRunning": {
+      "class": "per-copy-safe",
+      "reason": "registry populated and read through this copy's module API; a split only hides one copy's entries from the other, holds no A1-A3 asset"
+    },
     "packages/coding-agent/src/modes/rpc/host-gc.ts#NOT_A_CANDIDATE": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"

@@ -4,6 +4,10 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+	registerTuiEndpoint,
+	unregisterTuiEndpointSync,
+} from "../../../src/modes/interactive/session-control-registry.ts";
 import { acquireHostEnsureLock, hostEnsureLockTarget } from "../../../src/modes/rpc/host-ensure-lock.ts";
 import { acquireOwnershipSafeLock } from "../../../src/modes/rpc/ownership-safe-lock.ts";
 
@@ -127,6 +131,15 @@ describe.skipIf(process.platform === "win32")("the ensure lock of one socket", (
 			}),
 		);
 		expect(most).toBe(1);
+		expect(readdirSync(socketDir)).toEqual([]);
+	});
+
+	it("goes with the socket of a terminal that ends without disposing its endpoint", async () => {
+		const entry = await registerTuiEndpoint({ agentDir: join(root, "agent"), socket, instanceId: "terminal" });
+		writeFileSync(socket, "");
+		await takeOnce("a");
+		expect(readdirSync(socketDir)).toEqual(["host.sock", "host.sock.ensure.lock"]);
+		unregisterTuiEndpointSync(entry);
 		expect(readdirSync(socketDir)).toEqual([]);
 	});
 

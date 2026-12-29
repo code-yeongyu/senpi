@@ -20,7 +20,7 @@ import type {
 } from "../../core/extensions/types.ts";
 import { thisProcessStartTime } from "../rpc/host-daemon-registration.ts";
 import { gcHostEndpoints } from "../rpc/host-gc.ts";
-import { trackOpportunisticHostGc } from "../rpc/host-gc-pass-registry.ts";
+import { trackHostGcSweep } from "../rpc/host-gc-pass-registry.ts";
 import { createSocketSecret, socketSecretPath } from "../rpc/socket-transport.ts";
 import { ControlAttachments } from "./session-control-attach.ts";
 import { runControlCommand } from "./session-control-commands.ts";
@@ -167,7 +167,7 @@ async function openEndpoint(
 			() => undefined,
 			(error: unknown) => surface.notice(`control endpoint gc of dead terminals failed: ${errorText(error)}`),
 		);
-		trackOpportunisticHostGc(agentDir, sweep);
+		trackHostGcSweep(agentDir, sweep);
 	});
 	return endpoint;
 }

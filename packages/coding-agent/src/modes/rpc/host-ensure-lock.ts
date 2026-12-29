@@ -106,6 +106,11 @@ export async function acquireHostEnsureLock(
 	}
 }
 
+/** The lock file beside a POSIX path `socket`; an exit that cannot take the lock removes it with the socket. */
+export function socketSideLockPath(socket: string): string {
+	return `${canonicalEndpointPath(socket)}.ensure.lock`;
+}
+
 /**
  * The lock beside the socket; `undefined` where there can be none: a named pipe, an abstract socket, a file system
  * without hard links, and a directory this process cannot write to, where it cannot replace the socket either.
@@ -121,7 +126,7 @@ async function acquireSocketSideLock(
 ): Promise<(() => Promise<void>) | undefined> {
 	if (process.platform === "win32" || socket.startsWith("\0")) return undefined;
 	const socketPath = canonicalEndpointPath(socket);
-	const lockPath = `${socketPath}.ensure.lock`;
+	const lockPath = socketSideLockPath(socket);
 	if (createDirectory) await mkdir(dirname(lockPath), { recursive: true, mode: 0o700 });
 	if (!(await isWritable(dirname(lockPath)))) return undefined;
 	for (;;) {
@@ -186,8 +191,8 @@ async function publishLockFile(lockPath: string): Promise<boolean> {
 }
 
 /**
- * The file at `lockPath`, `undefined` when it is gone. Its birth time is part of its identity, because a file system may
- * give a later file the inode number of a removed one. In a shared directory anyone can plant the name first.
+ * The file at `lockPath`, `undefined` when it is gone. Its times are part of its identity, because a file system may give
+ * a later file the inode number of a removed one. In a shared directory anyone can plant the name first.
  */
 async function lockFileStat(
 	lockPath: string,
@@ -199,7 +204,7 @@ async function lockFileStat(
 	if (!stats) return undefined;
 	const uid = process.getuid?.();
 	if (!stats.isFile() || (Number(stats.uid) !== uid && uid !== 0)) throw new HostLockFileUnsafeError(lockPath);
-	return { identity: `${stats.dev}:${stats.ino}:${stats.birthtimeNs}`, size: stats.size };
+	return { identity: `${stats.dev}:${stats.ino}:${stats.birthtimeNs}:${stats.ctimeNs}`, size: stats.size };
 }
 
 const isWritable = (directory: string): Promise<boolean> =>

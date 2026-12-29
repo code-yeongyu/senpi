@@ -22,7 +22,7 @@ import { createDaemonDirectories, createHostDaemonPaths, type HostDaemonPaths } 
 import { isNodeErrorCode } from "../rpc/host-ensure-stop.ts";
 import { thisProcessStartTime, writeHostRegistration } from "../rpc/host-daemon-registration.ts";
 import { recordExactStart } from "../../utils/process-start-identity.ts";
-import { acquireHostEnsureLock } from "../rpc/host-ensure-lock.ts";
+import { acquireHostEnsureLock, socketSideLockPath } from "../rpc/host-ensure-lock.ts";
 import { type TuiEndpointSession, writeTuiSessionRecord } from "../rpc/host-tui-session-record.ts";
 import { MAX_SOCKET_PATH_BYTES } from "../rpc/socket-ownership.ts";
 import { socketSecretPath } from "../rpc/socket-transport.ts";
@@ -148,5 +148,6 @@ export async function unregisterTuiEndpoint(entry: TuiRegistryEntry): Promise<vo
 export function unregisterTuiEndpointSync(entry: TuiRegistryEntry): void {
 	rmSync(entry.socket, { force: true });
 	rmSync(socketSecretPath(entry.socket), { force: true });
+	rmSync(socketSideLockPath(entry.socket), { force: true });
 	rmSync(entry.paths.dir, { recursive: true, force: true });
 }
