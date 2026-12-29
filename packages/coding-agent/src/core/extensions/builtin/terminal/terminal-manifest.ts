@@ -8,6 +8,7 @@ import { unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { createSidecarStore, type SidecarStore } from "../../../session-sidecar-store.ts";
 import type { MonitorSnapshotEntry } from "./monitor-registry.ts";
+import type { ChildProcessIdentity } from "./process-identity.ts";
 import { DURABLE_MONITOR_EXPIRY_MS } from "./shared.ts";
 import {
 	type ManifestBackgroundSession,
@@ -56,6 +57,8 @@ export class TerminalManifestWriter {
 	readonly #now: () => number;
 	readonly #entries = new Map<string, ManifestMonitor>();
 	readonly #backgrounds = new Map<string, ManifestBackgroundSession>();
+	/** What a restore in progress read and has not decided yet; every write until then keeps it. */
+	#undecided: TerminalManifest | null = null;
 	readonly #pending = new Map<string, TerminalManifestCheckpoint>();
 	readonly #pendingRpc = new Map<string, TerminalManifestRpcCheckpoint>();
 	#timer: ReturnType<typeof setTimeout> | undefined;
@@ -101,6 +104,33 @@ export class TerminalManifestWriter {
 	 */
 	adoptRestored(entry: ManifestMonitor): void {
 		this.#entries.set(entry.monitorId, { ...entry, suspended: false });
+		if (this.#undecided === null) return;
+		const monitors = this.#undecided.monitors.filter(({ monitorId }) => monitorId !== entry.monitorId);
+		this.#undecided = { ...this.#undecided, monitors };
+	}
+
+	/** Read the manifest for a restore. Until {@link endRestore}, a write also keeps what is not re-adopted yet. */
+	async readForRestore(): Promise<TerminalManifest | null> {
+		this.#undecided = await this.store.read();
+		return this.#undecided;
+	}
+
+	/**
+	 * Save a re-spawned watch's process while its restore is still undecided. A second crash in the grace window then
+	 * finds that process, not the one the first crash left, and stops it instead of starting one more copy.
+	 */
+	recordRespawn(monitorId: string, runtime: ChildProcessIdentity): Promise<void> {
+		if (this.#undecided === null) return Promise.resolve();
+		const monitors = this.#undecided.monitors.map((entry) =>
+			entry.monitorId === monitorId ? { ...entry, runtime } : entry,
+		);
+		this.#undecided = { ...this.#undecided, monitors };
+		return this.#persist();
+	}
+
+	/** Every entry is decided: from here on only what was re-adopted is written. */
+	endRestore(): void {
+		this.#undecided = null;
 	}
 
 	/**
@@ -325,17 +355,23 @@ export class TerminalManifestWriter {
 	}
 
 	#persist(): Promise<void> {
-		const run = this.#tail.then(() =>
-			this.#entries.size === 0 && this.#backgrounds.size === 0
-				? this.#removeFile()
-				: this.store.write({
-						version: TERMINAL_MANIFEST_VERSION,
-						sessionId: this.#sessionId,
-						monitors: [...this.#entries.values()],
-						backgroundSessions: [...this.#backgrounds.values()],
-						updatedAt: this.#now(),
-					}),
-		);
+		const run = this.#tail.then(() => {
+			const undecided = this.#undecided;
+			const monitors = [...(undecided?.monitors ?? []), ...this.#entries.values()];
+			const backgroundSessions = [
+				...(undecided?.backgroundSessions ?? []).filter((entry) => !this.#backgrounds.has(entry.id)),
+				...this.#backgrounds.values(),
+			];
+			if (monitors.length === 0 && backgroundSessions.length === 0) return this.#removeFile();
+			return this.store.write({
+				version: TERMINAL_MANIFEST_VERSION,
+				sessionId: this.#sessionId,
+				monitors,
+				backgroundSessions,
+				// The downtime a restore reports is counted from here, so an unfinished restore does not shorten it.
+				updatedAt: undecided?.updatedAt ?? this.#now(),
+			});
+		});
 		this.#tail = run.then(
 			() => undefined,
 			(error) => {

@@ -50,7 +50,8 @@ PTY-backed persistent sessions: `bash`, `bash_output`, `bash_input`, `bash_resiz
 - A corrupt or foreign manifest restores nothing and reports a store error.
 - A restart sends exactly one `senpi-terminal:restore-digest` message per generation, held until a model is bound. Never notify per monitor.
 - A lease is an identity, not a heartbeat: pid, boot instant, process start instant and a per-generation token. A pid alone never proves a live holder, and no timer keeps a lease alive.
-- Never kill an unconfirmed pid. `orphan-reaper.ts` kills only when boot, start instant and a content marker all match; anything unverifiable is reported and left running, and Windows never kills.
+- Never kill an unconfirmed pid. `orphan-reaper.ts` kills only when the start and a content marker both match. The start is the kernel's own stamp (`exactStart`), which a clock change does not move; the boot and start instants stand in only where a record or the platform has no stamp. Anything unverifiable is reported and left running, and Windows never kills.
+- A restored command runs only after its new process is in the manifest (`beforeRun`, `recordRespawn`), so a crash inside the grace window still finds it. Until the restore is decided every write also keeps the entries it has not decided.
 - A restored command counts as restored only after `RESTORE_GRACE_MS`. An earlier non-zero exit is `lost` with its exit code, and a zero exit is `completed`.
 - A persisted pause is passed to the new registration as `deliveryPaused`, so a paused watch comes back paused.
 - The manifest is written on lifecycle transitions and debounced checkpoints, never per output line, and never holds a runtime handle.

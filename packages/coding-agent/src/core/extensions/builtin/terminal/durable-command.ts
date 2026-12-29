@@ -1,8 +1,8 @@
 /**
  * The `restartable-command` restore handler. It stops a verified crash-orphaned watcher first,
  * re-spawns the saved command once in the saved cwd with the restore environment (stable id,
- * state dir, restored flag, downtime bound), and only calls the watch restored if it is still
- * running when the grace window closes: an immediate non-zero exit is lost with its exit code and
+ * state dir, restored flag, downtime bound), lets it run once its new process is saved, and only
+ * calls the watch restored if it is still running when the grace window closes: an immediate non-zero exit is lost with its exit code and
  * first output line, an immediate zero exit is a completed one-shot gate. A persistent watch has
  * no deadline; an ephemeral one gets exactly the time it had left. Nothing the pre-restart PTY
  * produced is replayed.
@@ -41,6 +41,8 @@ export interface RestartableCommandDeps {
 	readonly directoryExists?: (path: string) => Promise<boolean>;
 	readonly onRestored?: (monitorId: string, runtimeId: string) => void;
 	readonly graceMs?: number;
+	/** Saves the re-spawned process before its command runs, so a crash from then on still finds it. */
+	readonly recordRespawn?: (monitorId: string, runtime: ChildProcessIdentity) => Promise<void>;
 	readonly reapOrphan?: (runtime: ChildProcessIdentity, monitorId: string) => Promise<ReapResult>;
 	/** Whether the kill guard is on (user settings); a restored command is judged again unless it is off (senpi#5349). */
 	readonly killGuardOn?: () => boolean;
@@ -132,6 +134,7 @@ export function createRestartableCommandHandler(deps: RestartableCommandDeps): R
 	const reapOrphan = deps.reapOrphan ?? reapBeforeRespawn;
 	const graceMs = deps.graceMs ?? RESTORE_GRACE_MS;
 	const judge = deps.judge ?? judgeRestored;
+	const { recordRespawn } = deps;
 	return async (monitor: ManifestMonitor, context: RestoreContext): Promise<RestoreHandlerResult> => {
 		const ephemeralTimeLeft = monitor.persistent ? undefined : context.remainingMs;
 		if (monitor.runtimeKind !== "command" || (!monitor.persistent && ephemeralTimeLeft === undefined)) {
@@ -158,6 +161,14 @@ export function createRestartableCommandHandler(deps: RestartableCommandDeps): R
 				rows: dimension(deps.ctx.defaultRows, DEFAULT_ROWS),
 				cwd,
 				envOverrides: await restoreEnvironment(deps, monitor, context),
+				...(recordRespawn === undefined
+					? {}
+					: {
+							beforeRun: async (runtime) => {
+								const identity = runtime.identity();
+								if (identity !== undefined) await recordRespawn(monitor.monitorId, identity);
+							},
+						}),
 				...(ephemeralTimeLeft !== undefined ? { timeoutMs: ephemeralTimeLeft } : {}),
 			});
 		} catch (error) {

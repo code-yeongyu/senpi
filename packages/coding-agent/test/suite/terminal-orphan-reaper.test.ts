@@ -114,6 +114,47 @@ describe("orphan reaper", () => {
 		expect(p.kill).not.toHaveBeenCalled();
 	});
 
+	describe("(g) the kernel's own start stamp", () => {
+		const environ = `SENPI_MONITOR_ID=${MONITOR_ID}\0`;
+		const stamped: ChildProcessIdentity = { ...RUNTIME, exactStart: "linux:boot:77" };
+
+		it.each([5_000, 300_000])("still names the watcher after the clock was set by %i ms", async (step) => {
+			const p = {
+				...probes("linux", { startedAtMs: RUNTIME.startedAtMs + step, environ }),
+				bootAtMs: async () => RUNTIME.bootAtMs + step,
+				exactStartOf: async () => "linux:boot:77",
+			};
+			await expect(reapBeforeRespawn(stamped, MONITOR_ID, p)).resolves.toEqual({ action: "killed" });
+		});
+
+		it("never kills a reused pid, even one with the same wall-clock start and marker", async () => {
+			const p = {
+				...probes("linux", { startedAtMs: RUNTIME.startedAtMs, environ }),
+				exactStartOf: async () => "linux:boot:78",
+			};
+			await expect(reapBeforeRespawn(stamped, MONITOR_ID, p)).resolves.toEqual({ action: "none" });
+			expect(p.kill).not.toHaveBeenCalled();
+		});
+
+		it("does not replace the marker", async () => {
+			const p = {
+				...probes("linux", { startedAtMs: RUNTIME.startedAtMs, environ: "PATH=/bin\0" }),
+				exactStartOf: async () => "linux:boot:77",
+			};
+			await expect(reapBeforeRespawn(stamped, MONITOR_ID, p)).resolves.toEqual(UNVERIFIABLE);
+			expect(p.kill).not.toHaveBeenCalled();
+		});
+
+		it("leaves the decision to the recorded instants where it cannot be read", async () => {
+			const p = {
+				...probes("linux", { startedAtMs: RUNTIME.startedAtMs + 10_000, environ }),
+				exactStartOf: async () => undefined,
+			};
+			await expect(reapBeforeRespawn(stamped, MONITOR_ID, p)).resolves.toEqual(UNVERIFIABLE);
+			expect(p.kill).not.toHaveBeenCalled();
+		});
+	});
+
 	it("(f) win32: a confirmed owner is reported but never killed", async () => {
 		const p = probes("win32", { startedAtMs: RUNTIME.startedAtMs, argv: RUNTIME.argv.join(" ") });
 		await expect(confirmOwner(RUNTIME, MONITOR_ID, p)).resolves.toBe("confirmed");

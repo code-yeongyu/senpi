@@ -1,4 +1,5 @@
 import type { SessionRegistry, SessionRegistryCapacityError, TerminalSession } from "@earendil-works/pi-pty";
+import { exactStartOf } from "../../../../utils/process-start-identity.ts";
 import { processBootAtMs } from "./process-identity.ts";
 import { loadedPty, loadPty } from "./pty.lazy.ts";
 import type { TerminalRuntimeOptions, TerminalRuntimeSession } from "./runtime-session.ts";
@@ -104,6 +105,7 @@ export class TerminalManager {
 		}
 		const runtime = new TerminalRuntimeSession(command, runtimeOptions, bootAtMs);
 		await runtime.session.whenStarted();
+		if (runtime.session.pid !== undefined) runtime.exactStart = await exactStartOf(runtime.session.pid);
 		let entry: { id: string };
 		try {
 			entry = await registry.create({ command, session: runtime.session });

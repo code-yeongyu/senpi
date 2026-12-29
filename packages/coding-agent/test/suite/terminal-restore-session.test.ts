@@ -376,6 +376,34 @@ describe.runIf(process.platform !== "win32")("terminal restore session: lease, k
 		expect(detailsOf(digests(generation)[0]).monitors[0]).toMatchObject({ outcome: "restored" });
 	});
 
+	it("saves a restored watch's new process before its command runs, and keeps what is still undecided", async () => {
+		const watch = (id: string) =>
+			persistedWatch(id, `cp "${manifestPath()}" seen.${id}; echo $$ > pid.${id}; exec sleep 300`);
+		writeManifest([watch("mon_ONE"), watch("mon_TWO")]);
+		const saved = JSON.parse(readFileSync(manifestPath(), "utf8"));
+		const background = { id: "bash_9", command: "make", startedAtMs: 1 };
+		writeFileSync(manifestPath(), JSON.stringify({ ...saved, backgroundSessions: [background] }));
+
+		await start("startup");
+		await whenRestoreDecided(sessionId);
+
+		for (const id of ["mon_ONE", "mon_TWO"]) {
+			const seen = JSON.parse(readFileSync(join(cwd, `seen.${id}`), "utf8"));
+			const own = seen.monitors.find((entry: { monitorId: string }) => entry.monitorId === id);
+			expect(own.runtime?.pid).toBe(Number(readFileSync(join(cwd, `pid.${id}`), "utf8")));
+			expect(seen.monitors.map((entry: { monitorId: string }) => entry.monitorId).sort()).toEqual([
+				"mon_ONE",
+				"mon_TWO",
+			]);
+			expect(seen.backgroundSessions).toEqual([background]);
+			// A second crash still reports the downtime since the first one.
+			expect(seen.updatedAt).toBe(saved.updatedAt);
+		}
+		const decided = JSON.parse(readFileSync(manifestPath(), "utf8"));
+		expect(decided.backgroundSessions).toEqual([]);
+		expect(decided.monitors).toHaveLength(2);
+	});
+
 	it("(d) a watch whose script is gone is lost with its non-zero exit code; lost and expired state dirs are removed", async () => {
 		const expired = { ...persistedWatch("mon_EXPIREDWATCH001", "cat"), expiresAt: Date.now() - 1_000 };
 		writeManifest([persistedWatch("mon_MISSINGSCRIPT01", `sh ${join(tmp, "missing.sh")}`), expired]);

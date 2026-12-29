@@ -14,6 +14,7 @@ import {
 	unbindTerminalManifestWriter,
 } from "../../src/core/extensions/builtin/terminal/tools/monitor.ts";
 import type { ExtensionContext } from "../../src/core/extensions/types.ts";
+import { exactStartOf } from "../../src/utils/process-start-identity.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -78,6 +79,8 @@ describe("monitor create records the child's runtime identity", () => {
 			expect(runtime.startedAtMs).toBeLessThanOrEqual(Date.now());
 			// Both reads come from the kernel's boot record where it is readable, so they agree to the second.
 			expect(sameBoot(runtime.bootAtMs, await processBootAtMs())).toBe(true);
+			expect(runtime.exactStart).toBe(await exactStartOf(runtime.pid));
+			if (process.platform === "linux") expect(runtime.exactStart).toMatch(/^linux:/);
 			expect(runtime.argv.at(-1)).toBe("while true; do sleep 1; done");
 			expect(entry?.deadlineMs).toBeUndefined();
 		},

@@ -35,6 +35,7 @@ export function restoreHandlers(
 				ctx: toolCtx,
 				registry,
 				...(graceMs !== undefined ? { graceMs } : {}),
+				recordRespawn: (monitorId, runtime) => writer.recordRespawn(monitorId, runtime),
 				killGuardOn: () => {
 					const session = toolCtx.getSessionContext?.();
 					return session === undefined || readKillGuardSetting(session.cwd, session.agentDir) === "on";
