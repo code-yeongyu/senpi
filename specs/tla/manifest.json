@@ -11,6 +11,18 @@
       "description": "Atomic PTY capacity reservations and failure-isolating teardown clean every session"
     },
     {
+      "id": "session-client-attach",
+      "spec": "specs/tla/session-client-attach.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/interactive/session-client.ts",
+        "packages/coding-agent/src/modes/interactive/attach-client.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-attach.ts",
+        "packages/coding-agent/src/modes/rpc/get-snapshot.ts",
+        "packages/coding-agent/src/modes/rpc/session-record-stream.ts"
+      ],
+      "description": "Local and socket clients follow one owner log across attach and reconnect, apply answers and prompts at most once, and close settled dialogs"
+    },
+    {
       "id": "session-order",
       "spec": "specs/tla/session-order.tla.ts",
       "watch": [

@@ -191,6 +191,14 @@ const faults = {
 		["timer = paced < total", "timer = shown < total", "timerTracksBacklog", "append"],
 		['if (boundary === "end") syncTrailingText()', 'if (boundary === "end") return', "completeAtBoundary", "flush"],
 	],
+	"session-client-attach": [
+		["const SubscribeFirst = true", "const SubscribeFirst = false", "Converged", "recvB"],
+		["const FilterByMarker = true", "const FilterByMarker = false", "Contiguous", "recvB"],
+		["const AtomicClaim = true", "const AtomicClaim = false", "AnsweredOnce", "hostApplyB"],
+		["const ResyncOnReconnect = true", "const ResyncOnReconnect = false", "Converged", "connectB"],
+		["const DedupPrompt = true", "const DedupPrompt = false", "PromptOnce", "hostPromptB"],
+		["const BroadcastSettle = true", "const BroadcastSettle = false", "NoGhostDialog", "recvB"],
+	],
 	"session-order": [
 		['if (phase !== "first-ready" || crashed) return;\n\tflushPending();', 'if (phase !== "first-ready" || crashed) return;\n\t// skipped flush', "providerOrderMatchesReplay", "consumeSecondTicket"],
 		['if (persistedSet.includes(value)) return;', 'if (false) return;', "noDuplicateWrites", "settleAlreadyFlushedMessageEnd"],
