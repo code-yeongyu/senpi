@@ -250,6 +250,16 @@
       "description": "The bundled shell's timeout puts the suspended command in its job before resuming it, so no descendant outlives the deadline"
     },
     {
+      "id": "windows-terminal-end",
+      "spec": "specs/tla/windows-terminal-end.tla.ts",
+      "watch": [
+        "crates/senpi-pty/src/session.rs",
+        "crates/senpi-pty/src/session_threads.rs",
+        "crates/senpi-pty/src/windows_job.rs"
+      ],
+      "description": "A native Windows terminal reports its exit, leaves no program after a stop and no console host, and keeps a program that let go of the console when the shell exits by itself"
+    },
+    {
       "id": "windows-stop-report",
       "spec": "specs/tla/windows-stop-report.tla.ts",
       "checkDeadlock": true,
