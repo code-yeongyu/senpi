@@ -26,13 +26,23 @@ Trusting a project allows senpi to load project resources that require trust, in
 
 Declining trust skips protected resources. Context files such as `AGENTS.override.md`, `AGENTS.md`, and `CLAUDE.md` are loaded regardless of project trust unless context loading is disabled. Before trust is resolved, senpi only loads context files, user/global extensions, and CLI `-e` extensions. User/global and CLI extensions can handle the `project_trust` event; the first extension that returns a yes/no decision owns the decision.
 
-Non-interactive modes (`-p`, `--mode json`, and `--mode rpc`) do not show a trust prompt. Without an applicable saved trust decision, `defaultProjectTrust: "ask"` and `"never"` ignore such resources, while `"always"` trusts them. Use `--approve`/`-a` or `--no-approve`/`-na` to override project trust for one run.
+Non-interactive modes (`-p`, `--mode json`, and `--mode rpc`) do not show a trust prompt. Without an applicable saved trust decision, `defaultProjectTrust: "ask"` and `"never"` ignore such resources, while `"always"` loads them. Use `--approve`/`-a` to trust the project in the folder senpi starts in for one run; a session in any other folder follows its own decision. `--no-approve`/`-na` trusts no project in that run.
+
+With `"always"`, the extensions, hooks, MCP servers, packages, skills, prompts and themes of every project you open load without a question, and senpi says so in one line on stderr at each start. Three kinds of project settings still need your own decision for that project, which is a saved "trust", `--approve` for the run, or "Trust, this session only" in the dialog:
+
+- settings that name a program or a place for your sessions: `shellPath`, `shellCommandPrefix`, `npmCommand`, `externalEditor`, `sessionDir`, `cursorCliOauthProvider.enabled` and `cursorCliOauthProvider.executablePath`
+- `enabledBuiltinExtensions` and `disabledBuiltinExtensions`
+- `permission` rules and a `permissionPreset` that would loosen yours; the ones that make yours stricter always count
+
+senpi names what it ignored and how to change that.
 
 ## No Built-in Sandbox
 
 senpi does not include a built-in sandbox. Built-in tools can read files, write files, edit files, and run shell commands with the permissions of the senpi process. Extensions are TypeScript modules that run with the same permissions. Package installs, shell commands, language servers, test commands, and other developer tools behave as ordinary local processes.
 
 The built-in permission system is a tool-call confirmation policy. Its default preset is `full-access`, so ordinary tool calls do not prompt. You can choose stricter presets with `permissionPreset` or `--permission-preset`: `workspace`, `read-only`, or `ask`. Explicit `permission` rules and `--permission` CLI rules can allow, ask, or deny matching tool calls.
+
+A permission preset decides about tool calls, never about the project. `full-access` asks nothing, the project trust question included, and it trusts nothing: in a project you have not trusted, senpi starts none of its extensions, hooks, packages or MCP servers, and its settings don't count, except permission rules that make yours stricter; `AGENTS.md`, rules and skills that are only text still load. One line names what did not load. `/trust` saves your decision for the next start, and `--approve` trusts the project for one run.
 
 Permission presets are not an isolation boundary. The question about paths outside the project folder reads what a command names; it does not follow what a program or a script computes while it runs. They do not constrain the host process itself, user-installed extensions, package lifecycle behavior, already-started child processes, or credentials available to the process.
 
