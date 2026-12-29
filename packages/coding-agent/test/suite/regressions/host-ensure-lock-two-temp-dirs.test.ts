@@ -10,6 +10,7 @@ import {
 } from "../../../src/modes/interactive/session-control-registry.ts";
 import { acquireHostEnsureLock, hostEnsureLockTarget } from "../../../src/modes/rpc/host-ensure-lock.ts";
 import { acquireOwnershipSafeLock } from "../../../src/modes/rpc/ownership-safe-lock.ts";
+import { hostSpawnEnv } from "../../helpers/rpc-host-spawn-env.ts";
 
 // The ensure lock lived only in the temp directory. A service with its own /tmp and a shell see different ones, so both
 // got the lock of one socket and could start, hand off or remove the same host at once.
@@ -95,7 +96,7 @@ describe.skipIf(process.platform === "win32")("the ensure lock of one socket", (
 			const temp = join(root, `worker-${worker}`);
 			mkdirSync(temp);
 			const child = spawn(process.execPath, ["-e", source, socket, String(worker)], {
-				env: { ...process.env, TMPDIR: temp },
+				env: { ...hostSpawnEnv(), TMPDIR: temp },
 				stdio: ["ignore", "ignore", "pipe"],
 			});
 			let stderr = "";
