@@ -89,6 +89,18 @@ describe("kernelShellEnv (omo#10894)", () => {
 		expect(entry).toEqual(NO_BASH);
 	});
 
+	it("skips the Store's WSL alias on PATH", () => {
+		const alias = String.raw`C:\Users\Jane\AppData\Local\Microsoft\WindowsApps\bash.exe`;
+		const entry = kernelShellEnv({
+			platform: "win32",
+			env: windowsEnv({ Path: win32.dirname(alias), SENPI_WINDOWS_SHELL: "installed" }),
+			isFile: windowsDisk(alias),
+			withBundledBun: unchangedEnv,
+		});
+
+		expect(entry).toMatchObject({ [KERNEL_BASH_ENV]: "" });
+	});
+
 	it("never names a configured WSL launcher", () => {
 		const entry = kernelShellEnv({
 			platform: "win32",

@@ -153,9 +153,10 @@ function isBashLike(path: string): boolean {
 }
 
 // The WSL launcher is <SystemRoot>\System32\bash.exe (or Sysnative for a 32-bit process), whatever the Windows
-// directory is called; C:\Windows covers an environment without SystemRoot.
+// directory is called; C:\Windows covers an environment without SystemRoot. The Store puts a second one on PATH.
 function isWslLauncher(path: string, systemRoot: string | undefined): boolean {
 	const file = comparable(path);
+	if (file.endsWith(comparable(String.raw`\Microsoft\WindowsApps\bash.exe`))) return true;
 	return [systemRoot, String.raw`C:\Windows`].some(
 		(root) =>
 			root !== undefined &&
