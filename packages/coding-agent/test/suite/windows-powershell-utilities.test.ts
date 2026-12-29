@@ -26,6 +26,35 @@ const workerTreeKill = pathToFileURL(
 	join(import.meta.dirname, "../../../senpi-codemode/src/kernels/js", "windows-tree-kill.js"),
 ).href;
 
+const PROCESS_STARTS: [string, string, () => unknown, unknown][] = [
+	[
+		"session holder snapshot",
+		`70 ${FILETIME}\r\n71 ${FILETIME}\r`,
+		() => readProcessStarts(),
+		new Map([
+			[70, START_MS],
+			[71, START_MS],
+		]),
+	],
+	["process start time", FILETIME, () => readProcessStartMs(70), START_MS],
+	[
+		"process identity",
+		"134110000000000000",
+		() => readProcessIdentity(process.pid, "win32", 5_000),
+		{ kind: "present", identity: "134110000000000000" },
+	],
+	[
+		"terminal owner evidence",
+		`${FILETIME}|node watcher`,
+		() =>
+			confirmOwner({ pid: 70, startedAtMs: START_MS, bootAtMs: 1, argv: ["node", "watcher"] }, undefined, {
+				isProcessAlive: () => true,
+				bootAtMs: async () => 1,
+			}),
+		"confirmed",
+	],
+];
+
 const platform = Object.getOwnPropertyDescriptor(process, "platform");
 let bin: string;
 
@@ -61,32 +90,7 @@ describe.skipIf(process.platform === "win32")("PowerShell on Windows", () => {
 			},
 			[TREE_ROW],
 		],
-		[
-			"session holder snapshot",
-			`70 ${FILETIME}\r\n71 ${FILETIME}\r`,
-			() => readProcessStarts(),
-			new Map([
-				[70, START_MS],
-				[71, START_MS],
-			]),
-		],
-		["process start time", FILETIME, () => readProcessStartMs(70), START_MS],
-		[
-			"process identity",
-			"134110000000000000",
-			() => readProcessIdentity(process.pid, "win32", 5_000),
-			{ kind: "present", identity: "134110000000000000" },
-		],
-		[
-			"terminal owner evidence",
-			`${FILETIME}|node watcher`,
-			() =>
-				confirmOwner({ pid: 70, startedAtMs: START_MS, bootAtMs: 1, argv: ["node", "watcher"] }, undefined, {
-					isProcessAlive: () => true,
-					bootAtMs: async () => 1,
-				}),
-			"confirmed",
-		],
+		...PROCESS_STARTS,
 		[
 			"Chrome browser list",
 			`${process.pid} 1 100 0 bun.exe\t\n70 ${process.pid} 200 1 chrome.exe\t--remote-debugging-pipe`,
@@ -139,6 +143,17 @@ describe.skipIf(process.platform === "win32")("PowerShell on Windows", () => {
 			await expect(ask()).rejects.toThrow(reason);
 		});
 	});
+
+	it.each(PROCESS_STARTS)(
+		"the %s comes from the PowerShell below SystemRoot when PATH has none",
+		async (_name, stdout, ask, expected) => {
+			mkdirSync(join(bin, "windows/System32/WindowsPowerShell/v1.0"), { recursive: true });
+			writeFileSync(join(bin, "stdout"), `${stdout}\n`);
+			script("windows/System32/WindowsPowerShell/v1.0/powershell.exe", `cat '${join(bin, "stdout")}'`);
+			vi.stubEnv("SystemRoot", join(bin, "windows"));
+			expect(await ask()).toEqual(expected);
+		},
+	);
 
 	// senpi-codemode cannot import the engine's helper in its worker, so it holds a copy of the query.
 	it("asks PowerShell the same question for the engine and for an eval kernel", async () => {
