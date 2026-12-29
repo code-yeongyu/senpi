@@ -136,7 +136,7 @@ async function acquireSocketSideLock(
 		);
 		let held = false;
 		try {
-			held = (await lockFileStat(lockPath))?.ino === expected.ino;
+			held = (await lockFileStat(lockPath))?.identity === expected.identity;
 		} finally {
 			if (!held) await release();
 		}
@@ -185,16 +185,21 @@ async function publishLockFile(lockPath: string): Promise<boolean> {
 	}
 }
 
-/** The file at `lockPath`, `undefined` when it is gone. In a shared directory anyone can plant the name first. */
-async function lockFileStat(lockPath: string): Promise<{ readonly ino: number; readonly size: number } | undefined> {
-	const stats = await lstat(lockPath).catch((error: NodeJS.ErrnoException) => {
+/**
+ * The file at `lockPath`, `undefined` when it is gone. Its birth time is part of its identity, because a file system may
+ * give a later file the inode number of a removed one. In a shared directory anyone can plant the name first.
+ */
+async function lockFileStat(
+	lockPath: string,
+): Promise<{ readonly identity: string; readonly size: bigint } | undefined> {
+	const stats = await lstat(lockPath, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
 		if (error.code === "ENOENT") return undefined;
 		throw error;
 	});
 	if (!stats) return undefined;
 	const uid = process.getuid?.();
-	if (!stats.isFile() || (stats.uid !== uid && uid !== 0)) throw new HostLockFileUnsafeError(lockPath);
-	return stats;
+	if (!stats.isFile() || (Number(stats.uid) !== uid && uid !== 0)) throw new HostLockFileUnsafeError(lockPath);
+	return { identity: `${stats.dev}:${stats.ino}:${stats.birthtimeNs}`, size: stats.size };
 }
 
 const isWritable = (directory: string): Promise<boolean> =>

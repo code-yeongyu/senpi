@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -68,6 +70,38 @@ describe.skipIf(process.platform === "win32")("the ensure lock of one socket", (
 		rmSync(socket);
 		await release();
 		expect(readdirSync(socketDir)).toEqual([]);
+	});
+
+	it("changes hands between processes without two holders and without an error", async () => {
+		const source = `
+			import { mkdirSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+			import { acquireHostEnsureLock } from ${JSON.stringify(new URL("../../../src/modes/rpc/host-ensure-lock.ts", import.meta.url).href)};
+			const [socket, worker] = process.argv.slice(1);
+			for (let round = 0; round < 15; round++) {
+				const release = await acquireHostEnsureLock(socket, 20_000);
+				mkdirSync(socket + ".held"); // throws while another process is inside
+				if ((round + Number(worker)) % 3 === 0) writeFileSync(socket, "");
+				else rmSync(socket, { force: true });
+				rmdirSync(socket + ".held");
+				await release();
+			}
+			rmSync(socket, { force: true });
+		`;
+		const workers = [0, 1, 2, 3].map(async (worker) => {
+			const temp = join(root, `worker-${worker}`);
+			mkdirSync(temp);
+			const child = spawn(process.execPath, ["-e", source, socket, String(worker)], {
+				env: { ...process.env, TMPDIR: temp },
+				stdio: ["ignore", "ignore", "pipe"],
+			});
+			let stderr = "";
+			child.stderr.on("data", (chunk) => {
+				stderr += String(chunk);
+			});
+			const [code] = await once(child, "close");
+			return code === 0 ? "" : stderr;
+		});
+		expect(await Promise.all(workers)).toEqual(["", "", "", ""]);
 	});
 
 	it("excludes an older engine and is excluded by one", async () => {
