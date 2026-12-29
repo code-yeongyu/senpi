@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ToolDefinition } from "../src/core/extensions/types.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
-import * as imageConvert from "../src/utils/image-convert.ts";
+import { ImagePreviewRenderer } from "../src/utils/image-resize.ts";
 
 const INVALID_JPEG = Buffer.from("not-a-jpeg").toString("base64");
 const TERMINAL_CONTROL_PATTERN = /[\u0000-\u001f\u007f-\u009f]/u;
@@ -24,7 +24,7 @@ describe("eval renderer image security", () => {
 		// Given
 		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
 		const hostileMimeType = "image/png\x1b]52;c;SGVsbG8=\x07";
-		const convertToPngSpy = vi.spyOn(imageConvert, "convertToPng").mockResolvedValue(null);
+		vi.spyOn(ImagePreviewRenderer.prototype, "render").mockResolvedValue(null);
 		const toolDefinition: ToolDefinition = {
 			name: "image_hostile_fallback_qa",
 			label: "image_hostile_fallback_qa",
@@ -58,7 +58,6 @@ describe("eval renderer image security", () => {
 			?.trim();
 
 		// Then
-		expect(convertToPngSpy).toHaveBeenCalledWith(INVALID_JPEG, hostileMimeType);
 		expect(renderedLabel).toBe("[image: image/png]");
 		expect(renderedLabel).not.toMatch(TERMINAL_CONTROL_PATTERN);
 		expect(renderedLabel).not.toContain("\x1b");

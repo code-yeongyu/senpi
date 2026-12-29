@@ -51,6 +51,7 @@ function isExtensionAPI(value: ExtensionAPI | LegacyCaptureInput): value is Exte
  * while a run is active, when a materialized view of a long compacted session would be held until idle (senpi#3110).
  */
 const latestAgentName: HistoryReducer<string | null> = {
+	withoutImages: true,
 	initial: () => null,
 	add: (latest, entry) => {
 		if (entry.type !== "custom" || !isRecord(entry.data)) return latest;
@@ -155,6 +156,7 @@ async function captureLiveCheckpoint(pi: ExtensionAPI, ctx: ExtensionContext): P
 
 /** The session's latest valid checkpoint, folded without a full-history view: this runs every turn (senpi#2537). */
 const latestCheckpoint: HistoryReducer<AgentCheckpoint | null> = {
+	withoutImages: true,
 	initial: () => null,
 	add: (latest, entry) =>
 		entry.type === "custom" && entry.customType === CHECKPOINT_CUSTOM_TYPE

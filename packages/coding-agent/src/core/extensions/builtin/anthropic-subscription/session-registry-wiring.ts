@@ -104,7 +104,7 @@ export function registerSessionRegistry(
 		if (!sessionFile) return;
 		// A restart carries the ledger, not the process maps: the newest binding record
 		// says whether a cause is still pending (invalidation) or was retired (marker).
-		const branch = await ctx.sessionManager.getBranch();
+		const branch = await ctx.sessionManager.getBranch(undefined, { withoutImages: true });
 		rememberBindingInvalidation(sessionId, invalidationReasonFromBranch(branch));
 		restoreColdSeedCalibration(sessionId, branch);
 		const stored = await readStoredBinding(sessionFile);
