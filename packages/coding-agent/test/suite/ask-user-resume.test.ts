@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AssistantMessage, JsonValue, Usage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createEventBus } from "../../src/core/event-bus.ts";
 import { formatUserMessage } from "../../src/core/extensions/builtin/ask-user/format.ts";
@@ -16,6 +17,7 @@ import type {
 	ToolDefinition,
 } from "../../src/core/extensions/types.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
+import { createHarness, createTestUiContext, getMessageText } from "./harness.ts";
 
 const CALL_ID = "call_ask_user_1";
 const TIMEOUT_MS = 30 * 60 * 1000;
@@ -108,10 +110,16 @@ async function unrestorableSession(required: boolean): Promise<SessionManager> {
 	return SessionManager.open(file);
 }
 
-async function danglingSession(waitForAnswer = true, required = false): Promise<SessionManager> {
+const spawnedBy = { parentSessionId: "parent", rootSessionId: "root", taskId: "task" };
+
+async function danglingSession(
+	waitForAnswer = true,
+	required = false,
+	parent?: typeof spawnedBy,
+): Promise<SessionManager> {
 	const root = await mkdtemp(join(tmpdir(), "ask-user-resume-"));
 	roots.push(root);
-	const writer = SessionManager.create(root, join(root, "sessions"));
+	const writer = SessionManager.create(root, join(root, "sessions"), { spawnedBy: parent });
 	writer.appendMessage({
 		role: "user",
 		content: "pick a library",
@@ -171,10 +179,12 @@ async function resumedIds(sessionManager: SessionManager): Promise<string[]> {
 
 function install(sessionManager: SessionManager) {
 	const userMessages: string[] = [];
+	const sendMessage = vi.fn();
 	const received = Promise.withResolvers<string>();
 	const handlers = new Map<string, StartHandler[]>();
 	const tools = new Map<string, ToolDefinition>();
 	const pi = {
+		sendMessage,
 		events: createEventBus(),
 		registerFlag() {},
 		registerCommand() {},
@@ -206,7 +216,7 @@ function install(sessionManager: SessionManager) {
 		},
 	};
 	askUserExtension(pi as unknown as ExtensionAPI);
-	return { userMessages, received, handlers, events: pi.events, tools };
+	return { userMessages, received, handlers, events: pi.events, tools, sendMessage };
 }
 
 function ctx(sessionManager: SessionManager, question?: ExtensionContext["ui"]["question"]): ExtensionContext {
@@ -233,6 +243,107 @@ async function emitStart(
 }
 
 describe("ask-user resume", () => {
+	it.each(["engine wake", "prompt after reopening"])(
+		"delivers a delegated async refusal exactly once on %s without starting a turn",
+		async (nextTurn) => {
+			const manager = await danglingSession(false, true, spawnedBy);
+			manager.appendMessage({
+				role: "toolResult",
+				toolCallId: CALL_ID,
+				toolName: "ask_user_question",
+				content: [{ type: "text", text: "accepted" }],
+				details: { accepted: true, requestId: CALL_ID, status: "pending" },
+				isError: false,
+				timestamp: 3,
+			});
+			const file = manager.getSessionFile();
+			if (!file) throw new Error("missing session file");
+			const question = vi.fn(async () => ANSWER);
+			const seen: string[] = [];
+			const open = async () => {
+				const harness = await createHarness({
+					sessionManager: SessionManager.open(file),
+					restoreSessionContext: true,
+					sessionStartEvent: { type: "session_start", reason: "resume" },
+					extensionFactories: [askUserExtension],
+				});
+				harness.setResponses([
+					(context) => {
+						seen.push(...context.messages.map(getMessageText));
+						return fauxAssistantMessage("done");
+					},
+				]);
+				await harness.session.bindExtensions({ mode: "rpc", uiContext: createTestUiContext({ question }) });
+				await harness.session.waitForIdle();
+				expect(harness.faux.state.callCount).toBe(0);
+				return harness;
+			};
+			let worker = await open();
+			try {
+				if (nextTurn === "engine wake") {
+					await worker.session.sendCustomMessage(
+						{ customType: "goal-continuation", content: "continue", display: false },
+						{ triggerTurn: true },
+					);
+				} else {
+					worker.cleanup();
+					worker = await open();
+					await worker.session.prompt("continue");
+				}
+				await worker.session.waitForIdle();
+				expect(question).not.toHaveBeenCalled();
+				expect(worker.faux.state.callCount).toBe(1);
+				expect(seen.filter((text) => text.includes("do not take the action it gates"))).toHaveLength(1);
+			} finally {
+				worker.cleanup();
+			}
+		},
+	);
+
+	it("refuses even a previously registered tool when the session switches to a child", async () => {
+		const manager = SessionManager.inMemory();
+		const { handlers, tools } = install(manager);
+		const question = vi.fn(async () => ANSWER);
+		const context = ctx(manager, question);
+		await emitStart(handlers, "new", context);
+		const tool = tools.get("ask_user_question");
+		if (!tool) throw new Error("missing root tool");
+		manager.newSession({ spawnedBy });
+		await emitStart(handlers, "new", context);
+		const result = await tool.execute(CALL_ID, ARGS, undefined, undefined, context as ExtensionToolContext);
+		expect(result.details).toMatchObject({ status: "unavailable" });
+		expect(question).not.toHaveBeenCalled();
+	});
+
+	it.each(["startup", "resume", "reload"] as const)(
+		"refuses a delegated session's pending gate without asking the user on %s",
+		async (reason) => {
+			const manager = await danglingSession(true, true, spawnedBy);
+			const { handlers, tools, sendMessage } = install(manager);
+			const question = vi.fn(async () => ANSWER);
+			await emitStart(handlers, reason, ctx(manager, question));
+			expect(question).not.toHaveBeenCalled();
+			expect(tools.size).toBe(0);
+			expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ customType: "ask-user-refused" }), {
+				triggerTurn: false,
+			});
+			await emitStart(handlers, "reload", ctx(manager, question));
+			expect(sendMessage).toHaveBeenCalledTimes(1);
+		},
+	);
+
+	it("does not resurrect an async question when ask-user is disabled", async () => {
+		const manager = await danglingSession(false);
+		const { handlers } = install(manager);
+		const question = vi.fn(async () => ANSWER);
+		await emitStart(handlers, "resume", {
+			...ctx(manager, question),
+			getAskUserSettings: () => ({ enabled: false, timeoutMinutes: 30 }),
+		});
+		expect(question).not.toHaveBeenCalled();
+		expect(getPendingQuestions(manager.getSessionId())).toEqual([]);
+	});
+
 	// #8697: after restart the timeout arrives as a user message, not a tool result.
 	it("delivers a resumed blocking timeout as one English user message that still gates the action", async () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });

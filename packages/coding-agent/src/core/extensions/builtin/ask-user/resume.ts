@@ -150,8 +150,8 @@ export function heldTheRun({ saved }: DanglingQuestion): boolean {
 }
 
 /**
- * A start without a question UI (print mode) cannot ask, so a question that gates an action ends as refused there. No turn
- * is started for it: the refusal goes ahead of the prompt the start was made for.
+ * When a session cannot ask, record the refusal without starting a turn. The nextTurn queue is
+ * memory-only and engine wakes do not drain it.
  */
 export function refuseGatingQuestions(
 	pi: Pick<ExtensionAPI, "appendEntry" | "sendMessage" | "events">,
@@ -170,7 +170,7 @@ export function refuseGatingQuestions(
 				content: formatUserMessage(lost, request.requestId, request.questions, true),
 				display: false,
 			},
-			{ deliverAs: "nextTurn" },
+			{ triggerTurn: false },
 		);
 	}
 }
