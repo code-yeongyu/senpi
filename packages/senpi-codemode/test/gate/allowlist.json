@@ -8983,6 +8983,13 @@
 			],
 			"reason": "senpi#10005: the kernel's PATH scan skips the Store's WSL alias, as the bash tool does; one new contract.",
 			"changes": []
+		},
+		"senpi#10005 system shell": {
+			"additions": [
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) names Git Bash before the bundled shell when shellPath is system (senpi#10005)"
+			],
+			"reason": "senpi#10005: shellPath system puts the machine's own bash before the bundled shell in the kernel too; one new contract.",
+			"changes": []
 		}
 	}
 }
