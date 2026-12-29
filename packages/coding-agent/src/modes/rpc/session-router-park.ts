@@ -238,7 +238,8 @@ async function claimReady(
 		host.parks.finish(key);
 		const connected = (): boolean =>
 			owner === undefined || (!host.releasedConnections.has(owner) && host.writer.hasConnection(owner));
-		if (success) {
+		if (success && (!owned || connected())) {
+			const registeredOwner = owned ? owner : undefined;
 			const replacement: ParkCommand = {
 				type: "park_session",
 				cwd: command.cwd,
@@ -246,18 +247,13 @@ async function claimReady(
 				context: command.context,
 				...(owned ? { ownerEvents: true } : {}),
 			};
-			if (owned) {
-				if (connected())
-					host.parks.replace(
-						key,
-						(released) => buildPark(host, replacement, owner, true, released),
-						owner,
-						connected,
-						true,
-					);
-			} else {
-				host.parks.replace(key, (released) => buildPark(host, replacement, undefined, false, released));
-			}
+			host.parks.replace(
+				key,
+				(released) => buildPark(host, replacement, registeredOwner, owned, released),
+				registeredOwner,
+				owned ? connected : undefined,
+				owned,
+			);
 		}
 	}
 }
