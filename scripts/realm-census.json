@@ -9381,6 +9381,10 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
+    "packages/coding-agent/src/modes/interactive/terminal-session-state.ts#states": {
+      "class": "per-copy-safe",
+      "reason": "The local client and terminal endpoint share receipts only for the AgentSession created by this copy."
+    },
     "packages/coding-agent/src/modes/interactive/session-control-commands.ts#PRESENTER_FRAMES": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"

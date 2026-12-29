@@ -13,21 +13,20 @@
  * so a retry is answered from its receipt instead of being delivered twice.
  */
 import type { AgentSession } from "../../core/agent-session.ts";
-import { isSessionArchived } from "../../core/session-archived.ts";
-import { readSessionSettled, settledFields } from "../../core/session-settled.ts";
 import { ConnectionRoles } from "../rpc/connection-roles.ts";
 import { SessionEventWriter } from "../rpc/session-event-writer.ts";
 import { subscribeSessionRecords } from "../rpc/session-record-stream.ts";
 import type { SessionStatusEntryView } from "../rpc/session-status.ts";
 import { sessionRuntimeView } from "../rpc/session-status-source.ts";
 import type { ControlConnection } from "./session-control-server.ts";
+import { terminalState } from "./terminal-session-state.ts";
 import type { TerminalPresenterSurface } from "./terminal-presenter-surface.ts";
 
 export class ControlAttachments {
 	readonly writer = new SessionEventWriter(() => {});
 	readonly roles = new ConnectionRoles();
-	readonly receipts = new Map<string, TerminalInputReceipt>();
-	private readonly attached = new Set<string>();
+	readonly receipts: Map<string, TerminalInputReceipt>;
+	private readonly attached: Set<string>;
 	private readonly stopRecords: () => void;
 	private readonly session: AgentSession;
 	/** The terminal's MCP form presenters (D11 S3-6b), when enforcement is on. */
@@ -35,6 +34,9 @@ export class ControlAttachments {
 
 	constructor(session: AgentSession, pendingQuestions: () => number, presenters?: TerminalPresenterSurface) {
 		this.session = session;
+		const state = terminalState(session);
+		this.receipts = state.receipts;
+		this.attached = state.attached;
 		this.presenters = presenters;
 		this.writer.status.setSource({
 			sessionIds: () => [this.handle],
@@ -104,24 +106,11 @@ export class ControlAttachments {
 
 	dispose(): void {
 		this.stopRecords();
+		this.attached.clear();
 	}
 
 	private entryView(): SessionStatusEntryView {
-		const manager = this.session.sessionManager;
-		const path = this.session.sessionFile;
-		const name = manager.getSessionName();
-		return {
-			state: "open",
-			kind: "interactive",
-			cwd: manager.getCwd(),
-			attachments: 1 + this.attached.size,
-			durableSessionId: this.session.sessionId,
-			...(path !== undefined ? { sessionPath: path } : {}),
-			...(name !== undefined ? { name } : {}),
-			archived: isSessionArchived(manager),
-			settled: settledFields(readSessionSettled(manager)),
-			context: {},
-		};
+		return terminalState(this.session).entryView();
 	}
 }
 
