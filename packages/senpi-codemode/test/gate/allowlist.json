@@ -8925,6 +8925,18 @@
 			"reason": "senpi#9693: a cell gets the outcome that a binding settled in the same turn of the event loop as the abort. Two contracts cover an abort from the transport and one from the end of the turn.",
 			"changes": []
 		},
+		"senpi#9967": {
+			"additions": [
+				"legacyContracts/test/kernel-death-reason.test.ts/host memory state names the cgroup limit with the least room left, own or above, and the kills under it",
+				"legacyContracts/test/kernel-death-reason.test.ts/host memory state says nothing of a limit when no group has one, or under cgroup v1",
+				"legacyContracts/test/memory-settings.test.ts/codemode memory settings Given a process limited to 6 GiB on a larger machine then every default stays under the limit and in order",
+				"legacyContracts/test/memory-settings.test.ts/codemode memory settings Given a process limited to 1 GiB on a larger machine then every default stays under the limit and in order",
+				"legacyContracts/test/memory-settings.test.ts/codemode memory settings Given a process limited to 0.5 GiB on a larger machine then every default stays under the limit and in order",
+				"legacyContracts/test/memory-settings.test.ts/codemode memory settings Given no limit, which Node reports as 0, then the machine's memory decides",
+				"legacyContracts/test/memory-settings.test.ts/codemode memory settings Given no limit, which Node reports as 18446744073709552000, then the machine's memory decides"
+			],
+			"reason": "senpi#9967: memory defaults and the killed-kernel notice follow the cgroup limit; contracts cover limited, unlimited and nested groups."
+		},
 		"senpi#9713": {
 			"additions": [
 				"imports/extension/packages/senpi-codemode/src/tool/repeatable-cell-output.ts",
