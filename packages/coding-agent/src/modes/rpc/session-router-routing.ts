@@ -30,6 +30,7 @@ import { otherAttachments, releaseConnection } from "./session-router-attachment
 import { liveIncarnation } from "./session-router-relocation.ts";
 import { close, tearDownUnloaded } from "./session-router-close.ts";
 import type { RouterContext } from "./session-router-context.ts";
+import { sessionBinding } from "./session-router-starting-binding.ts";
 import { claimDormantEnd, clearRetiredParks, type DormantEnd } from "./session-router-dormant.ts";
 import { code, detail, error } from "./session-router-errors.ts";
 import { answerListSessions, answerProtocolInfo, answerSubscriptionLimits } from "./session-router-host-reads.ts";
@@ -263,7 +264,7 @@ async function dispatch(
 		await dispatchSessionBinding(
 			command,
 			entry,
-			host.bindings.get(sessionId),
+			sessionBinding(host, sessionId),
 			() => acknowledgePrompt(host, command.id, sessionId),
 			(observedStarts) => host.registry.holderPids?.(observedStarts) ?? Promise.resolve([]),
 		);

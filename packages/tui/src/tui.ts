@@ -3625,7 +3625,12 @@ export abstract class TuiBase extends Container {
 		}
 
 		if (this.#muxViewportRepaintPending) {
-			this.#muxViewportRepaintPending = false;
+			if (heightChanged && isTermuxSession()) {
+				// Termux skips the height branch below, so keep the theme repaint for the next frame, which sees the new height.
+				this.requestRender();
+			} else {
+				this.#muxViewportRepaintPending = false;
+			}
 			if (preserveScrollbackOnResize && !heightChanged) {
 				logRedraw("scrollback-preserving viewport repaint");
 				// A frame queued before the focus event may have grown the content: follow it exactly as an
@@ -3661,7 +3666,24 @@ export abstract class TuiBase extends Container {
 		if (heightChanged && !isTermuxSession()) {
 			logRedraw(`terminal height changed (${this.previousHeight} -> ${height})`);
 			if (preserveScrollbackOnResize) {
-				if (!this.renderMuxViewportRepaint(newLines, rawLines, cursorPos, width, height)) {
+				const viewportTop = Math.max(0, newLines.length - height);
+				// A smaller terminal cuts the rows under the cursor first and scrolls only as far as the cursor needs.
+				const firstRow =
+					height < this.previousHeight
+						? Math.min(viewportTop, Math.max(this.previousViewportTop, this.hardwareCursorRow - height + 1))
+						: viewportTop;
+				if (
+					!this.renderMuxViewportRepaint(
+						newLines,
+						rawLines,
+						cursorPos,
+						width,
+						height,
+						viewportTop,
+						"relative",
+						firstRow,
+					)
+				) {
 					fullRender(true, false);
 				}
 			} else {
