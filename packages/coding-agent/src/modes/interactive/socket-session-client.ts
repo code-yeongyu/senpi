@@ -198,7 +198,7 @@ export class SocketSessionClient implements SessionClient {
 		const exact = sessions.filter((r) => r.sessionId === ref || r.durableSessionId === ref || r.sessionPath === ref);
 		const matches = exact.length ? exact : sessions.filter((r) => r.durableSessionId?.startsWith(ref));
 		const row = matches.length === 1 ? matches[0] : undefined;
-		if (!row?.durableSessionId)
+		if (!row?.sessionId)
 			throw new SessionClientError(
 				"refused",
 				matches.length > 1 ? "Ambiguous session reference" : "No live session matches the reference",
@@ -209,7 +209,8 @@ export class SocketSessionClient implements SessionClient {
 		await this.request({
 			type: "attach_session",
 			sessionId,
-			durableSessionId: row.durableSessionId,
+			// A terminal control endpoint uses its session id as both the handle and the durable identity.
+			durableSessionId: row.durableSessionId ?? sessionId,
 			...(telemetryConsent !== undefined ? { telemetry: { consent: telemetryConsent } } : {}),
 		});
 		this.sessionId = sessionId;
@@ -316,7 +317,10 @@ export class SocketSessionClient implements SessionClient {
 			if (
 				error instanceof SessionClientError &&
 				error.code === "refused" &&
-				(error.message === "question_already_resolved" || error.message === "unknown_extension_ui_request")
+				(error.message === "already_answered" ||
+					error.message === "question_already_resolved" ||
+					error.message === "unknown_extension_ui_request" ||
+					error.message === "unknown_request")
 			)
 				return "already_settled";
 			throw error;

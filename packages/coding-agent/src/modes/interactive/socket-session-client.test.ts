@@ -17,17 +17,17 @@ const marker = { type: "snapshot_marker", markerId: "cut" };
 
 // #9993: the shared node:net JSONL server authenticates an actual Unix socket. Hold the
 // snapshot and command replies so records can cross each response in either order.
-async function fixture(options: EndpointOptions = {}) {
+async function fixture(options: EndpointOptions = {}, ref = "dura") {
 	const directory = await mkdtemp(join(tmpdir(), "attach-"));
 	const host = await endpoint({
 		...options,
 		directory,
-		hold: ["get_snapshot", "get_commands", "prompt"],
-		answer: () => "none",
+		hold: ["get_snapshot", "get_commands", "prompt", ...(options.hold ?? [])],
+		answer: options.answer ?? (() => "none"),
 	});
 	const client = new SocketSessionClient({
 		address: `unix://${host.path}`,
-		ref: "dura",
+		ref,
 		telemetryConsent: "declined",
 		requestDeadlineMs: 2000,
 	});
@@ -38,7 +38,7 @@ async function fixture(options: EndpointOptions = {}) {
 	}
 	async function attach(listener: (record: SessionRecord) => void = () => {}) {
 		const ready = client.attach(listener);
-		await host.command("get_snapshot");
+		await Promise.race([host.command("get_snapshot"), ready]);
 		host.send(marker);
 		await reply("get_snapshot", { data: snapshot });
 		await reply("get_commands", { data: { commands: [] } });
@@ -111,6 +111,18 @@ describe("SocketSessionClient", () => {
 		expect(host.commands.at(-1)).toMatchObject({ type: "release_attachment", sessionId: "live" });
 		expect(client.link.get()).toBe("closed");
 		expect(states).toEqual(["connecting", "live"]);
+	});
+
+	// #9993: the terminal lists its durable identity only as sessionId but checks both fields on attach.
+	it("uses the terminal session id for both identities when the listing omits durableSessionId", async () => {
+		await using rig = await fixture({ hold: ["list_sessions"] }, "live");
+		const ready = rig.attach();
+		await rig.reply("list_sessions", {
+			data: { sessions: [{ sessionId: "live", surface: "tui", retain_on_disconnect: true }] },
+		});
+		expect((await ready).marker).toBe("cut");
+		expect(await rig.host.command("attach_session")).toMatchObject({ sessionId: "live", durableSessionId: "live" });
+		expect(rig.client.link.get()).toBe("live");
 	});
 
 	it("waits for a matching marker after the reply and tolerates a refused command listing", async () => {
@@ -263,6 +275,7 @@ describe("SocketSessionClient", () => {
 		{ reply: { disposition: "unknown" }, result: "already_settled" },
 		{ reply: { success: false, error: "question_already_resolved" }, result: "already_settled" },
 		{ reply: { success: false, error: "unknown_extension_ui_request" }, result: "already_settled" },
+		{ reply: { success: false, error: "unknown_request" }, result: "already_settled" },
 	])("maps the dialog receipt $reply to $result", async ({ reply, result }) => {
 		await using rig = await fixture();
 		await rig.attach();
@@ -270,6 +283,16 @@ describe("SocketSessionClient", () => {
 		const command = await rig.reply("extension_ui_response", reply);
 		expect(command).toMatchObject({ sessionId: "live", uiRequestId: "dialog", answerId: "attempt", confirmed: true });
 		expect(await answer).toBe(result);
+	});
+
+	// #9993: the terminal's answer ledger refuses a different answer id for the same question.
+	it("treats a second answer refused as already_answered as settled", async () => {
+		await using rig = await fixture({
+			answer: (command) => (command.answerId === "second" ? { error: "already_answered" } : undefined),
+		});
+		await rig.attach();
+		expect(await rig.client.answer("question", { comment: "yes", answers: {} }, { id: "first" })).toBe("applied");
+		expect(await rig.client.answer("question", { cancelled: true }, { id: "second" })).toBe("already_settled");
 	});
 
 	it("does not treat an incomplete answer as a settled dialog", async () => {
