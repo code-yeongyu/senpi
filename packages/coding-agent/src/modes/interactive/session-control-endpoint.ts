@@ -20,6 +20,7 @@ import type {
 } from "../../core/extensions/types.ts";
 import { thisProcessStartTime } from "../rpc/host-daemon-registration.ts";
 import { gcHostEndpoints } from "../rpc/host-gc.ts";
+import { trackOpportunisticHostGc } from "../rpc/host-gc-pass-registry.ts";
 import { createSocketSecret, socketSecretPath } from "../rpc/socket-transport.ts";
 import { ControlAttachments } from "./session-control-attach.ts";
 import { runControlCommand } from "./session-control-commands.ts";
@@ -159,11 +160,14 @@ async function openEndpoint(
 	endpoint.wake("inbox");
 	void inbox.armed.then(() => endpoint.wake("inbox"));
 	// Other terminals' dead records can still name a session its next run needs, so the sweep keeps
-	// those; the ones that name nothing are reaped here, off the path.
+	// those; the ones that name nothing are reaped here, off the path. Recorded, because its locks are files in this
+	// agent directory: whoever removes the directory joins it first.
 	setImmediate(() => {
-		gcHostEndpoints(agentDir, { kinds: ["tui"], keepDeadNamingSessions: true }).catch((error: unknown) =>
-			surface.notice(`control endpoint gc of dead terminals failed: ${errorText(error)}`),
+		const sweep = gcHostEndpoints(agentDir, { kinds: ["tui"], keepDeadNamingSessions: true }).then(
+			() => undefined,
+			(error: unknown) => surface.notice(`control endpoint gc of dead terminals failed: ${errorText(error)}`),
 		);
+		trackOpportunisticHostGc(agentDir, sweep);
 	});
 	return endpoint;
 }
