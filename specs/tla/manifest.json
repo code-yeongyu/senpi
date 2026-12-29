@@ -21,6 +21,15 @@
       "description": "Provider-visible order matches persisted replay when a ticket is consumed"
     },
     {
+      "id": "session-stream-cut",
+      "spec": "specs/tla/session-stream-cut.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/interactive/socket-session-client.ts",
+        "packages/coding-agent/src/modes/interactive/session-message-stream.ts"
+      ],
+      "description": "Attaching during an answer preserves the running prefix and applies post-marker deltas once"
+    },
+    {
       "id": "prune-prefix",
       "spec": "specs/tla/prune-prefix.tla.ts",
       "watch": [

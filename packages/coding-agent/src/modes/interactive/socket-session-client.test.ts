@@ -136,7 +136,9 @@ describe("SocketSessionClient", () => {
 		host.send(marker);
 		host.send({ type: "agent_start" });
 		await reply("get_commands", { success: false, error: "unsupported" });
-		expect((await ready).commands).toEqual([]);
+		const initial = await ready;
+		expect(initial.commands).toEqual([]);
+		expect(initial.commandsError).toMatchObject({ code: "refused", message: "unsupported" });
 		await client.abort({ intent: "interrupt", id: "halt" });
 		expect(host.commands.at(-1)).toMatchObject({
 			type: "abort",
@@ -233,6 +235,10 @@ describe("SocketSessionClient", () => {
 		},
 		{
 			data: { disposition: "handled", replayed: true },
+			expected: { disposition: "handled", replayed: true, clientMessageId: "input" },
+		},
+		{
+			data: { disposition: "held", replayed: true },
 			expected: { disposition: "held", replayed: true, clientMessageId: "input" },
 		},
 	])("returns the $data.disposition prompt receipt with the input identity", async ({ data, expected }) => {

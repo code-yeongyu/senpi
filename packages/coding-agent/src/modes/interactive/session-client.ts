@@ -34,8 +34,12 @@ export type SessionLinkState = "connecting" | "live" | "resyncing" | "closed";
 export interface SessionSnapshot {
 	readonly state: RpcSessionState;
 	readonly entries: readonly SessionEntry[];
+	/** An in-flight assistant is not a persisted entry. Install it before rendering live deltas. */
+	readonly streamingMessage?: AssistantMessage;
 	readonly nextBefore: string | null;
 	readonly commands: readonly RpcSlashCommand[];
+	/** An older endpoint can serve the session even when command discovery fails. */
+	readonly commandsError?: SessionClientError;
 	readonly marker: string;
 }
 
@@ -74,7 +78,8 @@ export interface UserInput {
 }
 
 export interface PromptReceipt {
-	readonly disposition: "started" | "queued" | "held";
+	/** A handled command has finished. A held input still awaits admission. */
+	readonly disposition: "started" | "queued" | "held" | "handled";
 	readonly clientMessageId: string;
 	readonly replayed?: boolean;
 	readonly duplicate?: boolean;

@@ -1,4 +1,4 @@
-import { fauxAssistantMessage } from "@earendil-works/pi-ai/compat";
+import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/compat";
 import { describe, expect, it } from "vitest";
 import type { QuestionResponse } from "../../src/core/extensions/types.ts";
 import { LocalSessionClient } from "../../src/modes/interactive/local-session-client.ts";
@@ -65,6 +65,39 @@ async function pair() {
 }
 
 describe("SessionClient conformance (#9993)", () => {
+	it("presents the same unfinished assistant at the cut and keeps its copy stable", async () => {
+		await using rig = await pair();
+		const { harness } = rig;
+		const reached = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const stop = harness.agent.subscribe((event) => {
+			if (event.type !== "message_update" || event.assistantMessageEvent.type !== "text_delta") return;
+			if (event.assistantMessageEvent.contentIndex !== 0) return;
+			reached.resolve();
+			return resume.promise;
+		});
+		harness.setResponses([fauxAssistantMessage([fauxText("part"), fauxText("rest")])]);
+		const turn = harness.session.prompt("Two parts");
+		try {
+			await reached.promise;
+			const remote = await observe(rig.socket);
+			const owner = await observe(rig.local);
+			expect(getMessageText(owner.snapshot.streamingMessage)).toBe("part");
+			expect(owner.snapshot.streamingMessage).toEqual(remote.snapshot.streamingMessage);
+			resume.resolve();
+			await Promise.all([owner.idle, remote.idle]);
+			expect(getMessageText(owner.snapshot.streamingMessage)).toBe("part");
+			for (const view of [owner, remote]) {
+				const updates = view.records().filter((record) => record.type === "message_update");
+				expect(getMessageText(updates.at(-1)?.message)).toBe("part\nrest");
+			}
+		} finally {
+			resume.resolve();
+			stop();
+			await turn;
+		}
+	});
+
 	it.each(["local", "socket"] as const)("delivers the same ordered turn when %s drives it", async (driver) => {
 		await using rig = await pair();
 		const { harness, local, socket } = rig;

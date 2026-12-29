@@ -108,6 +108,7 @@ export class LocalSessionClient implements SessionClient {
 		// History can yield. getSnapshot marks the cut synchronously with its state
 		// capture, not when its promise resolves. Only queue events after that cut.
 		const pending: SessionRecord[] = [];
+		let streamingMessage: SessionSnapshot["streamingMessage"];
 		let marked = false;
 		let live = false;
 		const emit: Listener = (record) => {
@@ -119,7 +120,18 @@ export class LocalSessionClient implements SessionClient {
 		});
 		this.unsubscribe = stop;
 		try {
-			const snapshot = await getSnapshot(this.session, {}, { enqueue: () => (marked = true) });
+			const snapshot = await getSnapshot(
+				this.session,
+				{},
+				{
+					enqueue: () => {
+						// Freeze the partial at the same cut as history, before another delta can mutate it.
+						const active = this.session.agent.state.streamingMessage;
+						if (active?.role === "assistant") streamingMessage = structuredClone(active);
+						marked = true;
+					},
+				},
+			);
 			this.requireLive();
 			if ("error" in snapshot) throw new SessionClientError("refused", snapshot.error);
 			const { state, entries, next_before, markerId } = snapshot.data;
@@ -135,7 +147,7 @@ export class LocalSessionClient implements SessionClient {
 					live = true;
 				}),
 			);
-			return { state, entries, nextBefore: next_before, commands, marker: markerId };
+			return { state, entries, nextBefore: next_before, commands, marker: markerId, streamingMessage };
 		} catch (error) {
 			stop();
 			this.unsubscribe = undefined;
@@ -163,7 +175,7 @@ export class LocalSessionClient implements SessionClient {
 		});
 		if (!data?.disposition) throw new SessionClientError("outcome_unknown", "Missing admission receipt");
 		return {
-			disposition: data.disposition === "handled" ? "held" : data.disposition,
+			disposition: data.disposition,
 			clientMessageId: data.clientMessageId ?? options.id,
 			...("duplicate" in data && data.duplicate ? { duplicate: true } : {}),
 			...("replayed" in data && data.replayed ? { replayed: true } : {}),
