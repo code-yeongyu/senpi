@@ -49,6 +49,8 @@ export interface PipeFallbackSessionOptions {
 export interface PipeFallbackSessionError {
 	readonly code: "spawn_error";
 	readonly message: string;
+	/** Node's name for the cause, `ENOENT` for example, when there is one. */
+	readonly errno?: string;
 }
 
 export interface PipeFallbackSessionExit {
@@ -117,10 +119,11 @@ export function shouldUsePipeFallback(
 	return isPipeFallbackForced(env) || nativeLoadResult.native === null;
 }
 
-function normalizeSpawnError(command: string, error: Error): PipeFallbackSessionError {
+function normalizeSpawnError(command: string, error: Error & { code?: unknown }): PipeFallbackSessionError {
 	return {
 		code: "spawn_error",
 		message: `Failed to spawn pipe fallback command "${command}": ${error.message}`,
+		...(typeof error.code === "string" ? { errno: error.code } : {}),
 	};
 }
 
@@ -460,7 +463,10 @@ export class PipeFallbackSession {
 			} else if (event.event === "error") {
 				state.reportedError = event.message;
 				if (event.stage === "shell") {
-					this.spawnError ??= normalizeSpawnError(this.options.command, new Error(event.message));
+					this.spawnError ??= normalizeSpawnError(
+						this.options.command,
+						Object.assign(new Error(event.message), { code: event.errno }),
+					);
 					this.markStarted();
 				} else if (event.stage === "supervisor") {
 					state.supervisorError = event.message;

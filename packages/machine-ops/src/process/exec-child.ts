@@ -73,7 +73,9 @@ async function runInProcessGroup(request: ExecChildRequest): Promise<ExecChildEx
 
 /** The session lays its environment over this process's own, so a name the request leaves out is removed there. */
 function wholeEnvironment(env: ExecChildRequest["env"]): Record<string, string | undefined> {
-	const absent = Object.keys(process.env).filter((name) => !(name in env));
+	// Windows ignores the case of a name.
+	const given = new Set(Object.keys(env).map((name) => name.toUpperCase()));
+	const absent = Object.keys(process.env).filter((name) => !given.has(name.toUpperCase()));
 	return { ...Object.fromEntries(absent.map((name) => [name, undefined])), ...env };
 }
 
@@ -87,8 +89,6 @@ async function runInWindowsJob(request: ExecChildRequest): Promise<ExecChildExit
 		drainWhileWriting: true,
 	});
 	const stopData = session.onData(request.onData);
-	if (request.input !== undefined) session.write(request.input);
-	session.closeInput();
 	let release: NodeJS.Timeout | undefined;
 	const givenUp = new Promise<undefined>((resolve) => {
 		whenKilled(request.killed, () => {
@@ -100,18 +100,22 @@ async function runInWindowsJob(request: ExecChildRequest): Promise<ExecChildExit
 	});
 	try {
 		await Promise.race([session.whenStarted(), givenUp]);
+		// Not before the start: when Windows refuses the job, the session starts the command again with a new stdin.
+		if (request.input !== undefined) session.write(request.input);
+		session.closeInput();
 		const pid = session.pid;
 		if (pid !== undefined) {
 			request.onSpawn(pid);
 			session.onExit(() => request.onExit(pid));
 		}
 		const exit = await Promise.race([session.waitExit(), givenUp]);
-		if (exit?.error !== undefined) throw new Error(exit.error.message);
+		if (exit?.error !== undefined) throw Object.assign(new Error(exit.error.message), { code: exit.error.errno });
 		return { exitCode: exit?.exitCode ?? null, signal: exit?.signal ?? null };
 	} finally {
-		clearTimeout(release);
 		stopData();
 		request.onEnd("stdout");
 		request.onEnd("stderr");
+		// Last: a caller that fails on the final output aborts once more, which starts the timer again.
+		clearTimeout(release);
 	}
 }

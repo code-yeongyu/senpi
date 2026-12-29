@@ -120,6 +120,17 @@ describe.skipIf(onWindows && gitBash === undefined).each(Object.entries(PATHS))(
 	});
 });
 
+it("reports a shell that is not there as a missing file", async () => {
+	// A remote machine tells the caller why by this code. On Windows the shell starts through a job (senpi#9952).
+	vi.mocked(shellModule.getShellConfig).mockReturnValue({
+		shell: join(tmpdir(), "senpi-9952-no-shell.exe"),
+		args: ["-c"],
+		kind: "bash",
+	});
+	const run = createLocalBashOperations().exec("echo never", tmpdir(), { onData: () => {} });
+	await expect(run).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 // Two programs that stay: a native one, and a second bash, which Git Bash starts through a process that then exits.
 const node = process.execPath.replaceAll("\\", "/");
 const STAYING = `'${node}' -e 'console.log("native=" + process.pid); setInterval(() => {}, 1000)' &
