@@ -126,9 +126,9 @@ describe("provider error episode: event-driven success-then-terminal", () => {
 			errorMessage: "timeout",
 		} as never);
 		const rendered = h.render(200);
-		expect(rendered).toContain("timeout");
-		expect(rendered).not.toContain("/model");
-		expect(rendered).toContain("timeout");
+		expect(rendered).toContain("The request to the provider timed out. Check your connection and try again.");
+		expect(rendered.match(/timed out/g)).toHaveLength(1);
+		expect(rendered).not.toContain("Retrying");
 		expect(rendered).not.toContain("/model");
 	});
 });

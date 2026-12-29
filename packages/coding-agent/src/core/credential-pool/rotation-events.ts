@@ -1,6 +1,6 @@
 import { type AssistantMessageEvent, sanitizeProviderDiagnostic } from "@earendil-works/pi-ai";
 import { attachProviderDiagnostic } from "@earendil-works/pi-ai/utils/provider-diagnostic-carrier";
-import { TURN_RETRY_SUPPRESSION_PREFIX, unsafeTransportReplay } from "@earendil-works/pi-ai/utils/retry";
+import { isProviderReplaySuppressed, TURN_RETRY_SUPPRESSION_PREFIX } from "@earendil-works/pi-ai/utils/retry";
 
 /**
  * Frames that announce the message or open a block without delivering any of
@@ -34,10 +34,13 @@ export function rotationErrorFromEvent(event: AssistantMessageEvent): unknown {
 	// delta. Preserve that replay barrier when projecting it onto an Error.
 	const raw = event.error.errorMessage ?? "provider stream error";
 	const failure = new Error(
-		unsafeTransportReplay(event.error) && !raw.startsWith(TURN_RETRY_SUPPRESSION_PREFIX)
+		isProviderReplaySuppressed(event.error) && !raw.startsWith(TURN_RETRY_SUPPRESSION_PREFIX)
 			? TURN_RETRY_SUPPRESSION_PREFIX + raw
 			: raw,
 	);
+	// Cancelling an SSE request can look like a missing end-of-stream event.
+	// The explicit abort owns the decision, even if its text says to retry.
+	if (event.reason === "aborted" || event.error.stopReason === "aborted") failure.name = "AbortError";
 	attachProviderDiagnostic(failure, sanitizeProviderDiagnostic(event.error.providerDiagnostic));
 	const status = event.error.providerDiagnostic?.httpStatus;
 	return status === undefined ? failure : Object.assign(failure, { status });

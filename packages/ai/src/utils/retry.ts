@@ -254,14 +254,14 @@ function transportSymptom(text: string) {
 	return undefined;
 }
 
-/** Transport loss after a tool call does not establish whether the tool ran. */
-export function unsafeTransportReplay(message: AssistantMessage): boolean {
+/** The error wording cannot prove that a previously emitted tool did not run.
+ * Some adapters send only an error string without an assistant body. */
+export function isProviderReplaySuppressed(
+	message: Pick<AssistantMessage, "errorMessage"> & Partial<Pick<AssistantMessage, "content">>,
+): boolean {
 	return (
 		message.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX) === true ||
-		(message.content.some((part) => part.type === "toolCall") &&
-			(message.providerDiagnostic?.category === "network" ||
-				isProviderTimeoutError(message) ||
-				transportSymptom(message.errorMessage ?? "") !== undefined))
+		message.content?.some((part) => part.type === "toolCall") === true
 	);
 }
 
@@ -618,7 +618,7 @@ export async function retryAssistantCall(
  * before restarting the assistant turn.
  */
 export function isRetryableAssistantError(message: AssistantMessage): boolean {
-	if (unsafeTransportReplay(message)) return false;
+	if (isProviderReplaySuppressed(message)) return false;
 	const siwc = siwcRecoveryFromDiagnostic(message.providerDiagnostic);
 	if (
 		siwc !== undefined &&

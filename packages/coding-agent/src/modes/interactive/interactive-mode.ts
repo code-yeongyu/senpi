@@ -5955,7 +5955,9 @@ export class InteractiveMode {
 						this.getProviderErrors().record(renderedMessage.errorMessage ?? "", this.toolOutputExpanded);
 					} else if (renderedMessage.stopReason === "error") {
 						// A refusal after a dropped attempt owns its own row, not the previous retry's notice.
-						this.providerErrors?.clear();
+						this.providerErrors?.clear(
+							renderedMessage.content.at(-1)?.type === "toolCall" ? undefined : renderedMessage.errorMessage,
+						);
 					} else if (renderedMessage.stopReason === "stop" || renderedMessage.stopReason === "toolUse") {
 						this.providerErrors?.clear();
 						this.clearStatusIndicator("retry");
@@ -6495,7 +6497,11 @@ export class InteractiveMode {
 				}
 				this.clearStatusIndicator("retry");
 				// Show error only on final failure (success shows normal response)
-				if (event.success || event.finalError === "Retry cancelled") {
+				if (
+					event.success ||
+					event.finalError === "Retry cancelled" ||
+					this.providerErrors?.alreadyShown(event.finalError)
+				) {
 					this.providerErrors?.clear();
 				} else if (this.providerErrors?.hasActiveRetry === true || isRetryableProviderError(event.finalError)) {
 					this.getProviderErrors().finish(event.finalError, event.attempt);

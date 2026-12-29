@@ -85,6 +85,18 @@ describe("transport errors in the working area (#9986)", () => {
 		expect(h.render(200)).not.toContain("verbose");
 	});
 
+	it("ends a transport retry on the refusal itself, not a second copy or a stale network notice", async () => {
+		const h = view();
+		await h.event({ type: "auto_retry_start", attempt: 1, maxAttempts: 2, delayMs: 2000, errorMessage: reset });
+		const refusal = assistantFailure("401 Unauthorized: incorrect API key");
+		await h.event({ type: "message_start", message: refusal });
+		await h.event({ type: "message_end", message: refusal });
+		await h.event({ type: "auto_retry_end", success: false, attempt: 1, finalError: refusal.errorMessage });
+		await h.event({ type: "agent_idle" });
+		expect(h.render(200).match(/401 Unauthorized/g)).toHaveLength(1);
+		expect(h.render(200)).not.toMatch(/connection dropped|Retry failed after|Retrying/i);
+	});
+
 	it("uses a short reason in the published wait without changing the event", () => {
 		const event = {
 			type: "auto_retry_start" as const,
@@ -126,24 +138,36 @@ describe("transport errors in the working area (#9986)", () => {
 		expect(error.errorMessage).toBe(reset);
 	});
 
-	it.each([true, false])("honors a replay barrier before retry or fallback (suppressed: %s)", async (suppressed) => {
+	it("does not interpret a cancelled stream's missing terminal event as permission to retry", () => {
+		const error = assistantFailure("OpenAI Responses stream ended before a terminal response event");
+		error.stopReason = "aborted";
+		const cause = rotationErrorFromEvent({ type: "error", reason: "aborted", error });
+		expect(classifyCredentialFailure(cause).kind).toBe("fail_request");
+	});
+
+	it.each([
+		["marked reset", `senpi:no-turn-retry:${reset}`, false],
+		["reset after a tool", reset, true],
+		["gateway timeout after a tool", "504 Gateway Timeout", true],
+		["suppressed request repair", "senpi:no-turn-retry:400 invalid_request_error: Connection error.", false],
+		["request repair after a tool", "400 invalid_request_error: read ECONNRESET", true],
+	] as const)("does not replay a %s on this model or another", async (_label, errorMessage, withTool) => {
 		const h = await createHarness({
+			api: "anthropic-messages",
+			provider: "anthropic",
 			models: [{ id: "faux-1" }, { id: "faux-2" }],
 			settings: {
 				retry: {
 					enabled: true,
 					maxRetries: 1,
 					baseDelayMs: 1,
-					fallbackChains: { "faux/faux-1": ["faux/faux-2"] },
+					fallbackChains: { "anthropic/faux-1": ["anthropic/faux-2"] },
 				},
 			},
 		});
 		sessions.push(h);
-		const failure = fauxAssistantMessage("", {
-			stopReason: "error",
-			errorMessage: suppressed ? `senpi:no-turn-retry:${reset}` : reset,
-		});
-		if (!suppressed) failure.content = [{ type: "toolCall", id: "once", name: "write", arguments: {} }];
+		const failure = fauxAssistantMessage("", { stopReason: "error", errorMessage });
+		if (withTool) failure.content = [{ type: "toolCall", id: "once", name: "write", arguments: {} }];
 		h.setResponses([failure, fauxAssistantMessage("unexpected replay")]);
 		await h.session.prompt("test");
 		await h.session.waitForIdle();

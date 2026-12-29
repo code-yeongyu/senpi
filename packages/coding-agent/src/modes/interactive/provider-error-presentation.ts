@@ -131,12 +131,14 @@ export class ProviderErrorPresentation {
 	private pending = false;
 	private lastReason: string | undefined;
 	private lastTransport: string | undefined;
+	private shownByAssistant: string | undefined;
 
 	constructor(chat: Container) {
 		this.chat = chat;
 	}
 
 	record(raw: string, expanded = false): void {
+		this.shownByAssistant = undefined;
 		this.pending = true;
 		this.retryAwaitingFinish = true;
 		if (!this.notice) {
@@ -157,13 +159,19 @@ export class ProviderErrorPresentation {
 	}
 
 	/** A success or cleanup ends the episode: no finish is owed afterward. */
-	clear(): void {
+	clear(shownByAssistant?: string): void {
+		this.shownByAssistant = shownByAssistant;
 		this.pending = false;
 		this.retryAwaitingFinish = false;
 		this.lastReason = undefined;
 		this.lastTransport = undefined;
 		// Keep diagnostics reachable through the existing expansion affordance.
 		this.notice?.setSummary(undefined);
+	}
+
+	/** A hard failure can arrive on both message_end and auto_retry_end. */
+	alreadyShown(raw: string | undefined): boolean {
+		return raw !== undefined && raw === this.shownByAssistant;
 	}
 
 	/**
@@ -214,5 +222,6 @@ export class ProviderErrorPresentation {
 		this.finish();
 		this.notice = undefined;
 		this.lastReason = undefined;
+		this.shownByAssistant = undefined;
 	}
 }
