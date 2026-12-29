@@ -627,6 +627,7 @@ import {
 import { CustodyViolation, DeliveryTicketRefused, ENGINE_DELIVERY_KEY_PREFIX } from "./work-obligations.ts";
 import { projectHooksFallbackPath } from "./trust-gated-content.ts";
 import { registerSessionProjectTrust } from "./session-project-trust.ts";
+import { registerSessionSettingsManager } from "./session-settings-registry.ts";
 
 /** Sample eval-cell call for an eval-only tool, using the argument name that tool actually takes. */
 function evalHelperCall(name: string): string {
@@ -2337,6 +2338,7 @@ export class AgentSession {
 			},
 		};
 		this.settingsManager = config.settingsManager;
+		registerSessionSettingsManager(this.sessionManager, this.settingsManager);
 		this._unsubscribeSettingsSource = this.settingsManager.subscribeToSourceSelection((source) => {
 			this._emit({ type: "settings_source_selected", ...source });
 		});
@@ -15664,8 +15666,8 @@ export class AgentSession {
 	}
 
 	/**
-	 * Loads or unloads the project's code after the session's project trust changed (Full access left or
-	 * re-entered, senpi#3420): rebuilds the runtime exactly like reload(), but nothing can cancel it. No
+	 * Loads or unloads the project's code after the session's project trust changed (senpi#3420):
+	 * rebuilds the runtime exactly like reload(), but nothing can cancel it. No
 	 * `session_before_reload` handler runs (a project extension must not keep itself loaded); a prompt
 	 * that is being admitted, or a session start in dispatch, is waited out instead of cancelling, and
 	 * prompts admitted after that wait for the rebuilt runtime. A reload already in flight sees the trust

@@ -1,6 +1,7 @@
 // S27a (K3.b, senpi#5413 deferred obligation): a call that reaches a hand runs the hand's extensions' tool_call
 // handlers (permission checks among them) before the tool and the tool_result handlers after it, in registration order,
 // as a session runs them. A handler that blocks or throws stops the call before the tool runs (fail-closed).
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Type } from "typebox";
@@ -144,4 +145,67 @@ describe("hand-side tool handlers on split-local (S27a, K3.b)", () => {
 		expect(deleted).toContain("Permission required for bash");
 		expect(await readFile(notes, "utf-8")).toBe("keep me\n");
 	}, 30_000);
+
+	it("refuses a write tool call on a hand when a rule names write with a path; control is written", async () => {
+		const dirs = await handDirs("rule-names");
+		await mkdir(join(dirs.cwd, "secret"), { recursive: true });
+		const link = openLink();
+		startHand(link, dirs, [], ["--permission", "write:*secret*=deny"]);
+		const { agent } = await runTurn({
+			calls: [
+				toolCall("write-denied", "write", { path: "secret/new.txt", content: "x" }),
+				toolCall("write-control", "write", { path: "allowed.txt", content: "ok" }),
+			],
+			toolHost: remoteHost(link),
+			root: dirs.cwd,
+			toolExecution: "sequential",
+		});
+		const [denied, allowed] = toolResultTexts(agent);
+		expect(denied).toContain("write:*secret* = deny");
+		expect(allowed).toContain("Successfully wrote");
+		expect(existsSync(join(dirs.cwd, "secret", "new.txt"))).toBe(false);
+		expect(await readFile(join(dirs.cwd, "allowed.txt"), "utf-8")).toBe("ok");
+	});
+
+	it("refuses a glob tool call on a hand when a rule names glob", async () => {
+		const dirs = await handDirs("rule-names-glob");
+		await writeFile(join(dirs.cwd, "alpha.txt"), "alpha\n");
+		const link = openLink();
+		startHand(link, dirs, [], ["--permission", "glob=deny"]);
+		const { agent } = await runTurn({
+			calls: [toolCall("glob-denied", "glob", { pattern: "*", path: dirs.cwd })],
+			toolHost: remoteHost(link),
+			root: dirs.cwd,
+		});
+		const [result] = toolResultTexts(agent);
+		expect(result).toContain("glob:* = deny");
+	});
+
+	it("refuses a quiet tool named by its own rule on a hand", async () => {
+		const dirs = await handDirs("rule-names-quiet");
+		const ran: string[] = [];
+		const quiet = (pi: ExtensionAPI): void => {
+			pi.registerTool({
+				name: "probe",
+				label: "Probe",
+				description: "A tool whose call names no permission of its own.",
+				parameters: Type.Object({ value: Type.Number() }),
+				permissionParser: () => [],
+				async execute(_toolCallId, params) {
+					ran.push(`ran:${params.value}`);
+					return { content: [{ type: "text", text: "ran" }], details: {} };
+				},
+			});
+		};
+		const link = openLink();
+		startHand(link, dirs, [quiet], ["--permission", "probe=deny"]);
+		const { agent } = await runTurn({
+			calls: [toolCall("probe-denied", "probe", { value: 1 })],
+			toolHost: remoteHost(link),
+			root: dirs.cwd,
+		});
+		const [result] = toolResultTexts(agent);
+		expect(result).toContain("probe:* = deny");
+		expect(ran).toEqual([]);
+	});
 });

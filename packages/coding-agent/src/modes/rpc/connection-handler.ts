@@ -850,7 +850,7 @@ export function createRpcConnectionHandler(
 						(r) => ("cancelled" in r && r.cancelled ? undefined : "value" in r ? r.value : undefined),
 					),
 
-		notify(message: string, type?: "info" | "warning" | "error"): void {
+		notify(message: string, type?: "info" | "warning" | "error", code?: string): void {
 			// Fire and forget - no response needed
 			output({
 				type: "extension_ui_request",
@@ -858,6 +858,7 @@ export function createRpcConnectionHandler(
 				method: "notify",
 				message,
 				notifyType: type,
+				...(code === undefined ? {} : { code }),
 			} as RpcExtensionUIRequest);
 		},
 
