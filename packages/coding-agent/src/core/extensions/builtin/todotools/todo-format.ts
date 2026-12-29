@@ -82,12 +82,17 @@ export const GPT_HANDOFF_CUES: Readonly<Record<HandoffMoment, string>> = {
 	"all-closed": `Handoff due: every task is closed. Your final message is the ${GPT_HANDOFF_LABELS} handoff block, with Now and Next saying no task remains; any other report an instruction asks for (a self-review, a checklist, a summary) goes inside You need.`,
 };
 
+/** The closing cue where the prompt keeps the default block for open work only (gemini-4-neon, senpi#8279). */
+export const PROGRESS_BLOCK_CLOSING_CUE =
+	"Every task is closed. Your final message is the result itself, with no handoff block; any other report an instruction asks for (a self-review, a checklist, a summary) is part of it.";
+
 /**
  * The cue line appended to a todo result, or nothing when no handoff moment was reached or the
  * active preset defines no handoff block to cue (senpi#6977).
  */
 export function formatHandoffCue(moment: HandoffMoment | undefined, kind: HandoffCueKind = "default"): string {
 	if (moment === undefined || kind === "none") return "";
+	if (kind === "progress-block" && moment === "all-closed") return `\n\n${PROGRESS_BLOCK_CLOSING_CUE}`;
 	return `\n\n${(kind === "gpt-block" ? GPT_HANDOFF_CUES : HANDOFF_CUES)[moment]}`;
 }
 
