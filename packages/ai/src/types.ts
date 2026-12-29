@@ -876,6 +876,12 @@ export interface AssistantMessage {
 	 * response moments before: an `auth` failure then means the provider refused this request, not the key.
 	 */
 	credentialServedRecently?: true;
+	/**
+	 * Set by the generic credential pool on the terminal error of a request that had already streamed output:
+	 * the login that served it is now blocked, and this many other logins for the provider remain usable. The
+	 * session may retire the partial answer and replay the turn once on another login (senpi#9994).
+	 */
+	credentialPoolRetry?: { remaining: number };
 	rawStopReason?: string;
 	/**
 	 * Provider indication of whether the model explicitly ended its turn.

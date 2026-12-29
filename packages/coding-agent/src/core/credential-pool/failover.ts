@@ -5,6 +5,7 @@ import { credentialPoolBlockedDiagnostic } from "@earendil-works/pi-ai/utils/pro
 import { coolingProbe, noSlotsMessage, soonestRetryAt } from "./all-blocked.ts";
 import { hasRefusedGrant } from "./auth-reprobe.ts";
 import { type CredentialAction, type CredentialBlock, classifyCredentialFailure } from "./classify.ts";
+import { STORE_BUSY } from "./health-write.ts";
 
 /**
  * Re-exported for the lanes that still recognize the marker (the Claude SDK
@@ -59,8 +60,15 @@ export type RunCredentialFailoverOptions<TEvent, TSlot extends RunSlot> = {
 	 * error that would erase them.
 	 */
 	errorFromEvent?: (event: TEvent) => unknown | undefined;
-	/** Persisted BEFORE a replacement slot is selected so a crash never forgets a block. */
-	persistBlock: (slot: TSlot, block: CredentialBlock, error?: unknown) => void | Promise<void>;
+	/**
+	 * Persisted BEFORE a replacement slot is selected so a crash never forgets a block. Returns
+	 * {@link STORE_BUSY} when the health write was skipped because the state file stayed locked.
+	 */
+	persistBlock: (
+		slot: TSlot,
+		block: CredentialBlock,
+		error?: unknown,
+	) => void | typeof STORE_BUSY | Promise<void | typeof STORE_BUSY>;
 	onRotate?: (event: CredentialFailoverEvent<TSlot>) => void | Promise<void>;
 	onSuccess?: (slot: TSlot) => void | Promise<void>;
 	/**
@@ -69,6 +77,12 @@ export type RunCredentialFailoverOptions<TEvent, TSlot extends RunSlot> = {
 	 * (senpi#3975).
 	 */
 	withPoolRetryAt?: (event: TEvent, retryAt: number) => TEvent;
+	/**
+	 * Marks the terminal event forwarded after a committed-output failure that blocked its slot while
+	 * `remaining` other usable slots wait in the pool, so the session retires the partial and replays
+	 * the turn on the next login (senpi#9994). Never called when the block did not persist.
+	 */
+	withPoolRetry?: (event: TEvent, remaining: number) => TEvent;
 	/**
 	 * Called once when the request leaves a selected slot without a verdict on it: neither a success
 	 * nor a persisted block (an abort, a request-scoped failure, exhausted same-slot retries, or the
@@ -114,6 +128,20 @@ export function isAvailable(
 	// A live lease marks the one caller admitted to run the half-open probe.
 	// listSlots excludes that lease for later callers; the holder must remain runnable.
 	return true;
+}
+
+/**
+ * How many other usable slots remain after a committed-output block. A health write the busy store
+ * skipped (`STORE_BUSY`) proves nothing, so it offers no retry (senpi#9994).
+ */
+function remainingPoolSlots<TSlot extends RunSlot>(
+	persisted: void | typeof STORE_BUSY,
+	slots: readonly TSlot[],
+	attempted: ReadonlySet<string>,
+	now: number,
+): number {
+	if (persisted === STORE_BUSY) return 0;
+	return slots.filter((slot) => !attempted.has(slot.name) && isAvailable(slot, now)).length;
 }
 
 /**
@@ -323,7 +351,7 @@ export async function* runCredentialFailover<TEvent, TSlot extends RunSlot>(
 				}
 
 				unsettled = undefined;
-				await options.persistBlock(slot, action.block, error);
+				const persisted = await options.persistBlock(slot, action.block, error);
 				attempted.add(slot.name);
 				const failure = new CredentialFailoverError(action, error);
 				lastError = failure;
@@ -335,7 +363,10 @@ export async function* runCredentialFailover<TEvent, TSlot extends RunSlot>(
 				});
 				if (committedOutput) {
 					if (terminalEvent !== undefined) {
-						yield terminalEvent;
+						const remaining = remainingPoolSlots(persisted, slots, attempted, now());
+						yield remaining > 0 && options.withPoolRetry !== undefined
+							? options.withPoolRetry(terminalEvent, remaining)
+							: terminalEvent;
 						return;
 					}
 					throw failure;

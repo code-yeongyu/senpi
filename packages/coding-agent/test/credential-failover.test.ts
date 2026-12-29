@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { CredentialFailoverError, type RunSlot, runCredentialFailover } from "../src/core/credential-pool/failover.ts";
+import { STORE_BUSY } from "../src/core/credential-pool/health-write.ts";
 
 type Event = { type: string };
 
@@ -197,6 +198,78 @@ describe("generic credential failover runner", () => {
 		const failure = caught as CredentialFailoverError;
 		expect(failure.retryAt).toBe(NOW + 60_000);
 		expect(failure.cause).toBe(original);
+	});
+
+	test("a committed-output block offers the remaining usable logins once the block lands", async () => {
+		const terminal: Event = { type: "error" };
+		const offers: number[] = [];
+		const stream = runCredentialFailover<Event, RunSlot>({
+			listSlots: () => [{ name: "alpha" }, { name: "beta" }, { name: "gamma" }],
+			select: firstAvailable,
+			runAttempt: () => failWith(rateLimited(), { type: "text_delta" }, terminal),
+			isCommittedOutput: committedUnlessBookkeeping,
+			errorFromEvent: (event) => (event === terminal ? rateLimited() : undefined),
+			persistBlock: () => {},
+			withPoolRetry: (event, remaining) => {
+				offers.push(remaining);
+				return event;
+			},
+		});
+
+		const seen = await collect(stream);
+
+		expect(offers).toEqual([2]);
+		expect(seen.at(-1)).toBe(terminal);
+	});
+
+	test("a health write the busy store skipped offers no pool retry", async () => {
+		const terminal: Event = { type: "error" };
+		const offers: number[] = [];
+		const stream = runCredentialFailover<Event, RunSlot>({
+			listSlots: () => [{ name: "alpha" }, { name: "beta" }],
+			select: firstAvailable,
+			runAttempt: () => failWith(rateLimited(), { type: "text_delta" }, terminal),
+			isCommittedOutput: committedUnlessBookkeeping,
+			errorFromEvent: (event) => (event === terminal ? rateLimited() : undefined),
+			persistBlock: () => STORE_BUSY,
+			withPoolRetry: (event, remaining) => {
+				offers.push(remaining);
+				return event;
+			},
+		});
+
+		const seen = await collect(stream);
+
+		expect(offers).toEqual([]);
+		expect(seen.at(-1)).toBe(terminal);
+	});
+
+	test("no pool retry is offered when every other login is blocked", async () => {
+		const NOW = 1_756_000_000_000;
+		const terminal: Event = { type: "error" };
+		const offers: number[] = [];
+		const stream = runCredentialFailover<Event, RunSlot>({
+			listSlots: () => [
+				{ name: "alpha" },
+				{ name: "beta", blockedUntil: NOW + 60_000, blockReason: "rate_limit" },
+				{ name: "gamma", blockReason: "account_disabled" },
+			],
+			select: firstAvailable,
+			runAttempt: () => failWith(rateLimited(), { type: "text_delta" }, terminal),
+			isCommittedOutput: committedUnlessBookkeeping,
+			errorFromEvent: (event) => (event === terminal ? rateLimited() : undefined),
+			persistBlock: () => {},
+			withPoolRetry: (event, remaining) => {
+				offers.push(remaining);
+				return event;
+			},
+			now: () => NOW,
+		});
+
+		const seen = await collect(stream);
+
+		expect(offers).toEqual([]);
+		expect(seen.at(-1)).toBe(terminal);
 	});
 });
 

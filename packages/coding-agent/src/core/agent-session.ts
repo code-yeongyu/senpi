@@ -126,6 +126,7 @@ import { type BashResult, executeBashWithOperations } from "./bash-executor.ts";
 import { envValue } from "./brand.ts";
 import { QueuedInputDispositions } from "./queued-input-dispositions.ts";
 import { isTurnRetryableFailure, TURN_RETRY_SUPPRESSION_PREFIX } from "./turn-retry-eligibility.ts";
+import { credentialPoolRetryOffer, type CredentialPoolRetryOffer } from "./credential-pool/pool-retry.ts";
 import { BridgedCallKeys } from "./session-call-keys.ts";
 import { CLOSING_HOLD_KEY, SESSION_CLOSED_ENTRY, type SessionClosedRecord } from "./session-closed.ts";
 import { carryRecovery, recoveryCarrier, SessionRecoveryIdentity } from "./session-recovery-identity.ts";
@@ -2075,6 +2076,8 @@ export class AgentSession {
 	// Retry state
 	private _retryAbortController: AbortController | undefined = undefined;
 	private _retryAttempt = 0;
+	private _poolRetryAttempts = 0;
+	private _poolRetryBudget = 0;
 	/** Attempt time spent on the current same-model retry sequence and the rung (model and thinking level) it ran on (senpi#9420). */
 	private _sameModelAttemptTimeMs = 0;
 	private _sameModelAttemptSelector: string | undefined = undefined;
@@ -4711,7 +4714,8 @@ export class AgentSession {
 				!this._isRetryableError(lastAssistant) &&
 				!this._isHardErrorFallbackEligible(lastAssistant) &&
 				!isCursorZeroTokenResourceExhausted(lastAssistant) &&
-				!isCursorQuotaResourceExhausted(lastAssistant, this.model?.contextWindow ?? 0))
+				!isCursorQuotaResourceExhausted(lastAssistant, this.model?.contextWindow ?? 0) &&
+				!this._canPoolRetry(lastAssistant))
 		) {
 			return;
 		}
@@ -4972,6 +4976,9 @@ export class AgentSession {
 		if (!settings.enabled) {
 			return false;
 		}
+		if (this._canPoolRetry(lastAssistant)) {
+			return true;
+		}
 		// The same-model budget comes from the resolved profile so a provider-declared
 		// budget (e.g. kimi-code's 9) is honoured; identical to settings.maxRetries for
 		// providers without a profile.
@@ -5093,6 +5100,8 @@ export class AgentSession {
 		if (event.type === "message_start" && event.message.role === "user") {
 			this._overflowRecoveryRungs = 0;
 			this._retryFallback.resetTurn();
+			this._poolRetryAttempts = 0;
+			this._poolRetryBudget = 0;
 			this._fallbackTurnFailures = [];
 			this._modelPoolRetried.clear();
 			this._forcedToolChoiceRecovery.reset();
@@ -5255,6 +5264,9 @@ export class AgentSession {
 			// raised (senpi#3866) carries an OS error whose text can read like any provider's wording.
 			const localFailure = this._isLocalFailure(msg);
 			endedInProviderError = msg.stopReason === "error" && !localFailure;
+			const poolOffer = !localFailure ? this._poolRetryOffer(msg) : undefined;
+			const poolRetry =
+				poolOffer !== undefined && this.settingsManager.getRetrySettings().enabled && this._canPoolRetry(msg);
 			if (msg.stopReason !== "error") this._queuedDrainBackoffAttempt = 0;
 			if (msg.stopReason !== "error" && msg.stopReason !== "aborted") this._clearBlockedByHistory();
 			if (endedInProviderError) {
@@ -5273,7 +5285,8 @@ export class AgentSession {
 			if (
 				endedInProviderError &&
 				(isHealthExhaustionFailure(msg.errorMessage) || usageLimitScope(msg) === "account") &&
-				this.model
+				this.model &&
+				poolOffer === undefined
 			) {
 				// The failure is the model's that produced it, not a model the user picked after it was sent (senpi#6893).
 				const abandoned = this._manualSwitchAwaitingRequest;
@@ -5328,7 +5341,8 @@ export class AgentSession {
 					hardErrorFallbackEligible ||
 					cursorZeroTokenRe ||
 					cursorQuotaRe ||
-					claudeSdkSameModelRemint);
+					claudeSdkSameModelRemint ||
+					poolRetry);
 			let compactedBeforeRetry = false;
 			if (
 				retryCanAdmitProvider &&
@@ -5364,6 +5378,12 @@ export class AgentSession {
 					}
 				} else if (claudeSdkSameModelRemint) {
 					retryOutcome = await this._handleRetryableError(msg, { sameModelRemint: true });
+				} else if (poolRetry && poolOffer !== undefined) {
+					// The pool blocked the serving login mid-stream while another login can serve
+					// (senpi#9994): retire the partial answer and replay the turn immediately on it.
+					this._reservePoolRetry(poolOffer);
+					this._retireFailedRetryAssistant(msg);
+					retryOutcome = await this._handleRetryableError(msg, { sameModelImmediate: true });
 				} else if (retryableError) {
 					retryOutcome = await this._handleRetryableError(msg);
 				} else if (hardErrorFallbackEligible) {
@@ -5380,7 +5400,8 @@ export class AgentSession {
 				retryOutcome === "not-handled" &&
 				endedInProviderError &&
 				!this._runFallbackExhausted &&
-				!this._retryFallback.hasConfiguredChain()
+				!this._retryFallback.hasConfiguredChain() &&
+				poolOffer === undefined
 			)
 				this._emitFallbackUnavailable(msg);
 			if (retryOutcome === "continued") {
@@ -15924,6 +15945,28 @@ export class AgentSession {
 	// =========================================================================
 	// Auto-Retry
 	// =========================================================================
+
+	/** Pool retry offer on a failed response, unless a manual model switch owns the next request. */
+	private _poolRetryOffer(message: AssistantMessage): CredentialPoolRetryOffer | undefined {
+		if (this._manualSwitchAwaitingRequest) return undefined;
+		return credentialPoolRetryOffer(message);
+	}
+
+	/**
+	 * Whether the current user turn may spend another retry on the pool's offer. The budget is the
+	 * largest number of other usable logins a failure reported, so a health write that silently did
+	 * not land can never loop one login through the pool (senpi#9994).
+	 */
+	private _canPoolRetry(message: AssistantMessage): boolean {
+		const offer = this._poolRetryOffer(message);
+		if (offer === undefined) return false;
+		return this._poolRetryAttempts < Math.max(this._poolRetryBudget, offer.remaining);
+	}
+
+	private _reservePoolRetry(offer: CredentialPoolRetryOffer): void {
+		this._poolRetryBudget = Math.max(this._poolRetryBudget, offer.remaining);
+		this._poolRetryAttempts += 1;
+	}
 
 	/**
 	 * Check if an error is retryable (overloaded, rate limit, server errors).

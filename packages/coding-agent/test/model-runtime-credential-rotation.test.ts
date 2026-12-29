@@ -603,6 +603,8 @@ describe("credential rotation over a pooled provider", () => {
 		// The session layer decides replay from the provider's own text; the pool
 		// must not stamp a marker that would disable retry and fallback outright.
 		expect(terminal?.type === "error" ? terminal.error.errorMessage : undefined).toBe("429 rate limited");
+		// The other login can serve, so the terminal error carries the pool's retry offer.
+		expect(terminal?.type === "error" ? terminal.error.credentialPoolRetry : undefined).toEqual({ remaining: 1 });
 	});
 
 	test("env slots form a pool and a rotated env value clears its own stale block", async () => {

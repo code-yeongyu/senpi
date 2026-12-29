@@ -147,6 +147,15 @@ function withPoolRetryAt(event: AssistantMessageEvent, retryAt: number): Assista
 	return providerDiagnostic === undefined ? event : { ...event, error: { ...event.error, providerDiagnostic } };
 }
 
+/**
+ * Attaches the count of other usable logins to the terminal error of a committed-output failure so
+ * the session retires the partial answer and replays the turn on the next login (senpi#9994).
+ */
+function withPoolRetry(event: AssistantMessageEvent, remaining: number): AssistantMessageEvent {
+	if (event.type !== "error") return event;
+	return { ...event, error: { ...event.error, credentialPoolRetry: { remaining } } };
+}
+
 function failoverReason(block: CredentialBlock): SdkErrorKind {
 	return block.reason === "account_disabled" ? "billing" : block.reason;
 }
@@ -247,6 +256,7 @@ export function streamWithCredentialRotation(
 		isStreamStart: isRotationStreamStart,
 		errorFromEvent: rotationErrorFromEvent,
 		withPoolRetryAt,
+		withPoolRetry,
 		classify: (error, context) =>
 			classifyCredentialFailure(error, {
 				...context,
@@ -328,6 +338,7 @@ export function streamWithCredentialRotation(
 						: {}),
 					...(error === undefined ? {} : { excerpt: redactBlockExcerpt(credentialFailureText(error)) }),
 				});
+			return written === STORE_BUSY ? STORE_BUSY : undefined;
 		},
 		providerId: sources.providerId,
 		now,
