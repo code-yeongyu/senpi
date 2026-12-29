@@ -7838,7 +7838,7 @@ folder in `trust.json`, an entry that holds no decision. The folder then inherit
 for a linked git worktree, from its main checkout, so it is decided as if nothing were saved: a session that may ask
 asks, and any other, a Full access session among them, opens it untrusted; an answer the host process gave the folder
 before the entry was saved does not apply either. `saved` reads `null` afterwards. It never adds trust to the session it is
-sent in: the session's trust goes, unless a `project_trust` handler decides the folder is trusted (that handler is not overruled, so it never refuses `no_inherit`). An engine older than this
+sent in: the session's trust goes, unless a `project_trust` handler decides the folder is trusted (that handler is not overruled, so it never refuses `no_inherit`). `no_inherit` and `do_not_trust` hold for every other open session of the folder as well, and of a linked worktree that inherits the folder's decision: each drops its trust at its next use of project content. An engine older than this
 answers `invalid_argument`, and reads such an entry as no entry at all, so the folder inherits there as before.
 A later `trust`, `trust_parent` or `do_not_trust` replaces the entry.
 Errors: `invalid_argument` for an unknown choice or an `expectedCwd` that is not a string, `project_cwd_mismatch` when `expectedCwd` names another folder than the session's (nothing is saved or applied), `project_trust_locked` when the launch named the trust, and

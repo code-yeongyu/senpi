@@ -4,7 +4,7 @@ import type { ResourceLoaderReloadOptions } from "../../core/resource-loader.ts"
 import { sessionExtensionFlagValues } from "../../core/session-extension-flags.ts";
 import { SettingsManager } from "../../core/settings-manager.ts";
 import {
-	getSavedProjectTrust,
+	getSavedProjectTrustState,
 	hasTrustRequiringProjectResources,
 	ProjectTrustStore,
 } from "../../core/trust-manager.ts";
@@ -45,7 +45,8 @@ export async function resolveLooplessSettings(
 	const trustStore = new ProjectTrustStore(agentDir);
 	const flagValues = sessionExtensionFlagValues(parsed.unknownFlags, launchProfile);
 	const hasTrustRequiringResources = hasTrustRequiringProjectResources(cwd, agentDir);
-	const savedProjectTrust = await getSavedProjectTrust(trustStore, cwd);
+	const savedState = await getSavedProjectTrustState(trustStore, cwd);
+	const savedProjectTrust = savedState === "no_inherit" ? null : savedState;
 	if (savedProjectTrust === true && launchTrust !== false) markPersonTrustedFolder(cwd, agentDir);
 	else clearPersonTrustedFolder(cwd, agentDir);
 	const fullAccess = isFullAccessChosen(
@@ -68,7 +69,7 @@ export async function resolveLooplessSettings(
 		projectTrusted,
 		projectTrustVacuous: trustIsVacuous,
 		projectTrustLocked: launchTrust !== undefined,
-		projectTrustBasis: savedProjectTrust,
+		projectTrustBasis: savedState,
 	});
 	const askProjectTrust: NonNullable<ResourceLoaderReloadOptions["resolveProjectTrust"]> = ({ extensionsResult }) =>
 		resolveProjectTrusted({

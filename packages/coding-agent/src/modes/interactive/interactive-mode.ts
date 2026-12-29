@@ -203,6 +203,7 @@ import { formatTimings, resetTimings, time } from "../../core/timings.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { isFullAccessChosen, untrustedProjectNotice } from "../../core/project-trust.ts";
+import { clearPersonTrustedFolder } from "../../core/session-project-trust.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
 import { buildDeadlineStoppedStatus } from "../../core/turn-deadline.ts";
 import { UnknownCommandError } from "../../core/unknown-command.ts";
@@ -9418,10 +9419,14 @@ export class InteractiveMode {
 				onSelect: (selection) => {
 					done();
 					trustStore.setMany(selection.updates).then(
-						() =>
+						() => {
+							if (!selection.trusted) clearPersonTrustedFolder(cwd, this.runtimeHost.services.agentDir);
 							this.showStatus(
-								`Saved trust decision: ${selection.trusted ? "trusted" : "untrusted"}. Restart ${APP_NAME} for this to take effect.`,
-							),
+								selection.trusted
+									? `Saved trust decision: trusted. Restart ${APP_NAME} for this to take effect.`
+									: `Saved trust decision: untrusted. It holds from now on; restart ${APP_NAME} to end what the project already started.`,
+							);
+						},
 						(error: unknown) =>
 							this.showWarning(
 								`Could not save trust decision: ${error instanceof Error ? error.message : String(error)}`,

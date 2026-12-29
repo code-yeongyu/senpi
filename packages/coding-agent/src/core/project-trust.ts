@@ -9,6 +9,7 @@ import type { DefaultProjectTrust, ProjectTrustBasis } from "./settings-manager.
 import {
 	getProjectTrustOptions,
 	getSavedProjectTrust,
+	getSavedProjectTrustState,
 	hasTrustRequiringProjectResources,
 	type ProjectTrustOption,
 	type ProjectTrustStore,
@@ -64,6 +65,13 @@ export function projectTrustBasisOf(inputs: ProjectTrustBasisInputs): ProjectTru
 	return inputs.nothingGated && inputs.savedProjectTrust !== false && !inputs.explicit ? "vacuous" : "untrusted";
 }
 
+export interface PersonTrustAnswer {
+	/** "Trust, this session only": nothing was saved. */
+	readonly sessionOnly: boolean;
+	/** It was given while `no_inherit` was saved for the folder, and stays so. */
+	readonly overNoInherit: boolean;
+}
+
 export interface ResolveProjectTrustedOptions {
 	cwd: string;
 	/** The agent dir whose MCP settings decide whether a root `.mcp.json` is loaded. */
@@ -74,8 +82,11 @@ export interface ResolveProjectTrustedOptions {
 	extensionsResult?: LoadExtensionsResult;
 	projectTrustContext: ProjectTrustContext;
 	onExtensionError?: (message: string) => void;
-	/** Called only when the terminal dialog returns the person's "Trust, this session only" choice. */
-	onPersonSessionTrust?: () => void;
+	/**
+	 * Called when the dialog was answered with a trust that counts as the person's: a saved one, once it is saved, as for
+	 * every later reader of the store; an unsaved one only from the person at the terminal, not from an RPC client.
+	 */
+	onPersonSessionTrust?: (answer: PersonTrustAnswer) => void;
 }
 
 function ownerNote(path: string): string {
@@ -148,9 +159,9 @@ export async function resolveProjectTrusted(options: ResolveProjectTrustedOption
 		}
 	}
 
-	const decision = await getSavedProjectTrust(options.trustStore, options.cwd);
-	if (decision !== null) {
-		return decision;
+	const saved = await getSavedProjectTrustState(options.trustStore, options.cwd);
+	if (saved === true || saved === false) {
+		return saved;
 	}
 
 	switch (options.defaultProjectTrust ?? "ask") {
@@ -169,8 +180,11 @@ export async function resolveProjectTrusted(options: ResolveProjectTrustedOption
 	const selected = await selectProjectTrustOption(options.cwd, options.agentDir, options.projectTrustContext);
 	if (selected !== undefined) {
 		const terminalPerson = options.projectTrustContext.hasUI && options.projectTrustContext.mode === "tui";
-		if (terminalPerson && selected.trusted && selected.updates.length === 0) options.onPersonSessionTrust?.();
 		await saveProjectTrustPromptResult(options.trustStore, selected);
+		const sessionOnly = selected.updates.length === 0;
+		if (selected.trusted && (!sessionOnly || terminalPerson)) {
+			options.onPersonSessionTrust?.({ sessionOnly, overNoInherit: sessionOnly && saved === "no_inherit" });
+		}
 		return selected.trusted;
 	}
 	return false;

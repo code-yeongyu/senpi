@@ -13444,6 +13444,10 @@
       "class": "per-copy-safe",
       "reason": "folders this copy's terminal dialog marked; a copy that misses the mark falls back to the saved decision, never to trusted"
     },
+    "packages/coding-agent/src/core/linked-worktree-checkout.ts#mainCheckoutKeys": {
+      "class": "per-copy-safe",
+      "reason": "main checkouts this copy found for the worktrees its sessions opened; a copy that misses one reads what is saved for the worktree itself, which trusts no more"
+    },
     "packages/coding-agent/src/core/session-project-trust.ts#realFolders": {
       "class": "per-copy-safe",
       "reason": "real paths this copy resolved for folders its sessions opened; a copy that misses one compares the spelling, which trusts no more"
