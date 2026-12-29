@@ -2,6 +2,8 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
 	type AssistantMessage,
 	describeProviderFailureForUser,
+	providerErrorDetail,
+	providerTransportReason,
 	SERVER_FALLBACK_ABORTED_DIAGNOSTIC,
 } from "@earendil-works/pi-ai";
 import { usageLimitScope } from "../../core/retry-fallback/usage-limit.ts";
@@ -11,11 +13,19 @@ import { usageLimitScope } from "../../core/retry-fallback/usage-limit.ts";
  * undefined when no classifier recognised the failure and the row shows the raw provider error.
  */
 export function describedProviderError(message: AssistantMessage): string | undefined {
+	const category = message.providerDiagnostic?.category;
+	if (
+		category &&
+		["auth", "quota", "invalid_request", "context_limit"].includes(category) &&
+		providerTransportReason(message.errorMessage)
+	)
+		return undefined;
 	return message.errorCause?.type === "usage_limit" && message.errorCause.scope === "account"
-		? message.errorMessage
+		? message.errorMessage && providerErrorDetail(message.errorMessage)
 		: describeProviderFailureForUser(message.errorMessage, {
 				model: `${message.provider}/${message.model}`,
 				usageLimit: usageLimitScope(message),
+				suppressed: message.content.some((part) => part.type === "toolCall"),
 			});
 }
 
