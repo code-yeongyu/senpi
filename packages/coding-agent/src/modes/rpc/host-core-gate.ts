@@ -189,6 +189,11 @@ export class HostCoreGate {
 		while (this.answering.size > 0) await Promise.allSettled([...this.answering]);
 	}
 
+	get switching(): boolean {
+		const state = this.handover?.view()?.state;
+		return state === "handover_switching" || state === "handover_completed";
+	}
+
 	async dispatch(command: RpcCommand): Promise<object | undefined> {
 		this.inFlight++;
 		let response: RpcResponse | undefined;

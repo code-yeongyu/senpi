@@ -38,7 +38,8 @@ import { publishHostInstanceId } from "./host-identity-env.ts";
 import { installSupervisedHostLogPrefix } from "./host-supervisor-log.ts";
 import { listenForSuccessor } from "./predecessor-endpoint.ts";
 import { authRecord } from "./rpc-auth-proof.ts";
-import { EXPECTED_RUNTIME_BUILD_ID_ENV } from "./host-idle-handover.ts";
+import { validateRpcInboundRecord } from "./method-classes-schema.ts";
+import { EXPECTED_RUNTIME_BUILD_ID_ENV, type IdleHandoverRequest } from "./host-idle-handover.ts";
 import { runningInstallPath } from "./host-install.ts";
 import { type HostIdleOverrides, RPC_CLOSE_GRACE_MS_ENV, resolveHostIdlePolicy } from "./host-idle-policy.ts";
 import { guardInternalHop } from "./host-internal-hop-guard.ts";
@@ -282,8 +283,21 @@ export function createHostCore(
 		router.setInheritedHandover(undefined);
 		router.canReopen = () => !startup.held;
 	} else restore();
+	const handover = hooks.handover;
 	const gate = new HostCoreGate((command) => (startup ? startup.route(command) : router.handle(command)), {
 		...hooks,
+		// The requester supplies a complete replacement environment, not the outgoing
+		// host's. Copy a pending hold at switch time, not its original launch setting.
+		...(startup &&
+			handover && {
+				handover: {
+					...handover,
+					perform: (request: IdleHandoverRequest) =>
+						handover.perform(
+							startup.held ? { ...request, env: { ...request.env, SENPI_DESKTOP_STARTUP_HOLD: "1" } } : request,
+						),
+				},
+			}),
 		machineWork: machineOps,
 		conditionalDrain: (instanceId) => {
 			const decision = router.closeIdleDrainAdmission(instanceId);
@@ -384,9 +398,32 @@ export function createHostCore(
 			return;
 		}
 		if (writer.handleMcpForm(parsed)) return;
-		const control = startup && authRecord(parsed);
-		if (startup && control?.type === "desktop_startup") {
-			if (delegated || connection?.startsWith("generation-route-") || hooks.shouldReopenParked?.() === false) {
+		if (await gate.intercept(parsed, (answer) => writer.enqueueControl(answer), connection)) return;
+		const shapeError = rpcCommandShapeError(parsed);
+		if (shapeError) {
+			await writer.enqueueControl(parseError(shapeError));
+			return;
+		}
+		const command = parsed as RpcCommand;
+		if (command.type === "desktop_startup") {
+			const admission = await router.validateHostControl(command);
+			if (admission) {
+				await writer.enqueueControl(admission);
+				return;
+			}
+			const validated = validateRpcInboundRecord(command);
+			if (!validated.ok) {
+				await writer.enqueueControl(parseError(validated.reason));
+				return;
+			}
+			const control = command;
+			if (
+				!startup ||
+				(command.action !== "stop" && gate.switching) ||
+				delegated ||
+				connection?.startsWith("generation-route-") ||
+				hooks.shouldReopenParked?.() === false
+			) {
 				await writer.enqueueControl({
 					id: control.id,
 					type: "response",
@@ -399,13 +436,6 @@ export function createHostCore(
 			}
 			return;
 		}
-		if (await gate.intercept(parsed, (answer) => writer.enqueueControl(answer), connection)) return;
-		const shapeError = rpcCommandShapeError(parsed);
-		if (shapeError) {
-			await writer.enqueueControl(parseError(shapeError));
-			return;
-		}
-		const command = parsed as RpcCommand;
 		const retained = withOpenRetention(command, delegated, machineOwned);
 		if (connection && command.type === "set_client_info" && !command.sessionId) {
 			await answerLine(

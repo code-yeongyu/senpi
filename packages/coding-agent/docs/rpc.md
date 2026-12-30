@@ -1891,16 +1891,24 @@ the agent can reach (method class `device_admin`), so the attachment gate applie
 ### Desktop startup hold
 
 For a dedicated Desktop socket, launch the in-process host with `SENPI_DESKTOP_STARTUP_HOLD=1`.
-Set it on every launch, including a replacement or a handoff. Do not use this mode on a shared
-CLI endpoint. Without the option, hosts start recovery as before. The host consumes the option
-at launch so that a CLI started by a tool does not inherit it.
+Set it on each fresh launch or ensure, never on a shared CLI endpoint. Without the option,
+recovery starts as before. The host consumes the option so a CLI started by a tool does not inherit it.
+A child crash ends its supervisor. After ensuring the replacement, query the new `instanceId`
+and epoch 1, check controls again and release that instance, even if the window stayed open.
+During an update the outgoing host passes a pending hold to the successor. A released host
+does not add a hold to the update request. Read the new endpoint before changing readiness.
 
 Read `desktopStartup: { instanceId, epoch, held }` from `list_sessions` or `get_protocol_info`.
 If it is absent the host has not opted in. While held, parks stay unloaded. `close_session`
 on a dormant handle removes the park and keeps the transcript. Opening or waking a session
 fails with `desktop_startup_held`. Connecting, probing and disconnecting never grant readiness.
 
-Send the host control `desktop_startup { instanceId, epoch, action }` directly to the endpoint.
+On a loaded session, ordinary `abort` and `interrupt` still work with their usual permissions.
+Use `abort { sessionId, awaitIdle: true }` to wait for the end of the turn. `keepQueued: true`
+requests another turn and is refused during the hold. Cancellation, queue removal, detaching
+and status reads never wake a park. To stop dormant work use its listed `close_session` handle.
+
+Send the connection-local control `desktop_startup { instanceId, epoch, action }` directly to the endpoint.
 The reply contains the current state. A stale instance or epoch fails with `stale_desktop_startup`.
 
 - `release`: only after the person can see and stop work. The ordinary recovery scan runs once.

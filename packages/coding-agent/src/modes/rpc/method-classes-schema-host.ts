@@ -80,6 +80,12 @@ const MoveInlineFile = Type.Object({
 const { sessionPath: _sessionPath, cwd: _cwd, ...moveImportOpenProperties } = openProperties;
 
 export const HOST_RECORD_SCHEMAS = {
+	desktop_startup: command("desktop_startup", {
+		instanceId: Id,
+		epoch: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+		action: literals("hold", "release", "stop"),
+		sessionId: OptId,
+	}),
 	drain_if_idle: command("drain_if_idle", { instanceId: Id }),
 	get_protocol_info: command("get_protocol_info", {
 		auth: Opt(Type.Object({ client_nonce: Id })),

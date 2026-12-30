@@ -1,4 +1,5 @@
 import { hostInstanceId } from "./protocol-identity.ts";
+import { rpcMethodEffect } from "./method-effects.ts";
 import type { RpcCommand, RpcResponse } from "./rpc-types.ts";
 import type { SessionCommandRouter } from "./session-command-router.ts";
 import { error } from "./session-router-errors.ts";
@@ -46,7 +47,7 @@ export class DesktopStartup {
 		return { instanceId: hostInstanceId(), epoch: this.epoch, held: this.held };
 	}
 
-	async control(input: Readonly<Record<string, unknown>>): Promise<object> {
+	async control(input: Extract<RpcCommand, { type: "desktop_startup" }>): Promise<RpcResponse> {
 		const id = typeof input.id === "string" ? input.id : undefined;
 		const refuse = (code: string) => error(id, "desktop_startup", code);
 		if (input.instanceId !== hostInstanceId() || input.epoch !== this.epoch) return refuse("stale_desktop_startup");
@@ -99,16 +100,59 @@ export class DesktopStartup {
 			return reply;
 		}
 		if (!this.held) return this.router.handle(command);
-		if (command.type === "close_session") {
+		// Only these two methods resolve a dormant handle without activating it. Everything
+		// else below goes through the normal identity/attachment checks but skips wakeForCommand.
+		if (command.type === "close_session" || command.type === "unload_session" || command.type === "retire_session") {
 			this.closing++;
 			try {
-				return await this.router.handle(command);
+				return await (command.type === "retire_session"
+					? this.router.handleWithoutWake(command)
+					: this.router.handle(command));
 			} finally {
 				this.closing--;
 			}
 		}
-		// Never let a route wake a dormant handle before the explicit release, including attach by durable id.
-		if (command.type === "set_client_info" && !command.sessionId) return this.router.handle(command);
+		if (allowedWhileHeld(command)) return this.router.handleWithoutWake(command);
 		return error(command.id, command.type, "desktop_startup_held", this.view());
+	}
+}
+
+function allowedWhileHeld(command: RpcCommand): boolean {
+	// An effect-free read can still wake a park if routed normally. In particular get_state
+	// must be usable to verify Stop, but must never instantiate a session to do so.
+	if (rpcMethodEffect(command.type) === "read") return true;
+	switch (command.type) {
+		case "abort":
+		case "interrupt":
+			// Keeping the queue explicitly requests another turn after abort.
+			return command.keepQueued !== true;
+		case "set_auto_retry":
+		case "set_auto_compaction":
+			return command.enabled === false;
+		case "set_session_settled":
+			return command.settled === true;
+		case "realtime":
+			return command.input?.type === "close" || command.input?.type === "cancel" || command.input?.type === "clear";
+		case "set_client_info":
+			return !command.sessionId;
+		case "abort_retry":
+		case "abort_compaction":
+		case "abort_branch_summary":
+		case "abort_bash":
+		case "eval_cells.stop":
+		case "clear_queue":
+		case "dequeue_message":
+		case "withdraw_held_input":
+		case "pause_for_run":
+		case "cancel_for_run":
+		case "request_self_settle":
+		case "login_cancel":
+		case "cancel_attempt":
+		case "release_session":
+		case "release_attachment":
+		case "detach_connection":
+			return true;
+		default:
+			return false;
 	}
 }

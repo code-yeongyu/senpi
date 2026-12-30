@@ -179,6 +179,15 @@ it("holds the Desktop burst across probes, disconnect and restart; only release 
 			expect(desktopStartup.held).toBe(true);
 			expect(await viewer.ask("get_protocol_info")).toMatchObject({ data: { desktopStartup } });
 			const closed = sessions.find((row) => row.durableSessionId === parks.find((p) => p.name === "closed")?.id);
+			// A live-only control on a dormant handle must not wake it first.
+			await viewer.ask("abort", { sessionId: closed?.sessionId });
+			expect(await viewer.ask("list_sessions")).toMatchObject({
+				data: {
+					sessions: expect.arrayContaining([
+						expect.objectContaining({ sessionId: closed?.sessionId, dormant: true }),
+					]),
+				},
+			});
 			expect(await viewer.ask("close_session", { sessionId: closed?.sessionId })).toMatchObject({ success: true });
 			expect(await viewer.ask("open_session", { sessionPath: parks[0].sessionPath })).toMatchObject({
 				success: false,
@@ -212,8 +221,24 @@ it("holds the Desktop burst across probes, disconnect and restart; only release 
 					},
 				});
 			}
+			const engine = sessions.find((row) => row.durableSessionId === parks[0].id);
+			const target = { sessionId: engine?.sessionId };
+			expect(await viewer.ask("attach_session", { ...target, durableSessionId: parks[0].id })).toMatchObject({
+				success: true,
+			});
+			expect(await viewer.ask("get_state", target)).toMatchObject({ data: { isStreaming: true } });
 			const rearmed = await viewer.ask("desktop_startup", { ...release, action: "hold" });
 			expect(rearmed).toMatchObject({ success: true, data: { held: true, epoch: desktopStartup.epoch + 1 } });
+			expect(await viewer.ask("abort", { ...target, keepQueued: true })).toMatchObject({
+				success: false,
+				error: "desktop_startup_held",
+			});
+			expect(await viewer.ask("abort_retry", target)).toMatchObject({ success: true });
+			expect(await viewer.ask("clear_queue", target)).toMatchObject({ success: true });
+			expect(await viewer.ask("get_state", target)).toMatchObject({ data: { isStreaming: true } });
+			expect(await viewer.ask("abort", { ...target, awaitIdle: true })).toMatchObject({ success: true });
+			expect(await viewer.ask("get_state", target)).toMatchObject({ data: { isStreaming: false } });
+			expect(await viewer.ask("get_protocol_info")).toMatchObject({ data: { desktopStartup: { held: true } } });
 			expect(await viewer.ask("desktop_startup", release)).toMatchObject({
 				success: false,
 				error: "stale_desktop_startup",

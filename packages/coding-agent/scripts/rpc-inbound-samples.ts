@@ -38,6 +38,7 @@ const ACCOUNT = "rpc-sample-account";
 type RpcInboundSampleTable = { readonly [K in RpcMethodType]: RpcInboundRecordOf<K> };
 
 export const RPC_INBOUND_SAMPLES = {
+	desktop_startup: { type: "desktop_startup", instanceId: SAMPLE_ID, epoch: 1, action: "hold" },
 	drain_if_idle: { type: "drain_if_idle", instanceId: SAMPLE_ID },
 	get_protocol_info: { type: "get_protocol_info" },
 	open_session: { type: "open_session" },

@@ -1,4 +1,5 @@
 import { withSessionStoreLocks } from "../../core/file-lock.ts";
+import { invalidCompactAdmission, unknownCompactAdmission } from "./compact-admission-validation.ts";
 import type { DeferredDetach } from "./connection-detach.ts";
 import type { HandoverParkedEntry } from "./host-handover-parked.ts";
 import type { InheritedHandover } from "./host-handover-reopen.ts";
@@ -30,6 +31,13 @@ export class SessionCommandRouter {
 	}
 	get sessionCount(): number {
 		return this.context.registry.size;
+	}
+	validateHostControl(command: RpcCommand) {
+		return invalidCompactAdmission(command) ?? unknownCompactAdmission(this.context, command);
+	}
+	/** Preserve the dispatcher's ordinary authorization, without starting a dormant runtime. */
+	handleWithoutWake(command: RpcCommand): Promise<RpcResponse | undefined> {
+		return withSessionStoreLocks(() => handle(this.context, command));
 	}
 	/** A command that brings work to a dormant session loads it first (senpi#7609). */
 	handle(command: RpcCommand): Promise<RpcResponse | undefined> {
