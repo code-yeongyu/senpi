@@ -1,3 +1,45 @@
+## 2026-12-25 - The summary request reads the conversation's prompt cache (senpi#9600)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/conversation-summary.ts`: on the Claude subscription, `anthropic-messages` and `openai-completions`, the first attempt sends the conversation as the next turn would, with the summary instruction after it and a note that says where the part to summarize ends. The note names a kept message by its first line, which is found exactly once in the conversation and in the messages as they are sent. When those messages no longer hold every message of the range whole and before that kept message, as after a context reduction, nothing is sent and the separate request follows. The same holds on the Claude subscription when an answer was edited since the last compaction, because Claude Code still holds its first wording.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative.ts`: tries it first. The separate request of before follows when the fork is refused, fails, is empty or calls a tool. An empty answer, a tool call, or two paid failures in a row end the first attempts for that model in the session. It may use at most half of the compaction's time, so the separate request still has the rest. senpi runs no called tool, and an answer that used a tool the provider runs itself is dropped, too. A model that answered without a usable summary is not asked that way again in the session. A configured summary model, append-only compaction and a context without room for the answer go straight to the separate request.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts`: exports the output headroom.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/index.ts`, `packages/coding-agent/src/core/extensions/builtin/compaction/log.ts`: `fork_summary_unused` in the compaction log says why the first attempt gave no summary. The progress preview starts again when it is dropped.
+- Sending the turn's request again with a note on the range, and most of that note's wording, come from the extension that @vibewriter-hand shared in the issue.
+
+### Why
+
+- The separate request leaves out all or most of the tools, lowers the reasoning level, drops the previous summary's message and the notices between messages. Each of these breaks the cached prefix, so the whole conversation was written to the cache again for one summary.
+
+### Why an extension could not handle it
+
+- This is the builtin compaction extension's own request.
+
+### Expected merge conflict zones
+
+- MEDIUM: the start of the attempt loop and the end of `runExtensionCompaction` in `speculative.ts`.
+- LOW: `generateCompaction` in `index.ts`.
+
+## 2026-12-26 - A slice without a summary keeps the largest part that fits (senpi#9737)
+
+### What changed
+
+- `resume-slice.ts`: `planResumeSlice` searches for the largest target that fits instead of halving it, on either side of the budget when the provider reported the token scale, and counts the session's first message, which every compaction keeps.
+- `switch-admission.ts`: `pendingSwitchKeepRecentTokens` takes the transcript in both units.
+
+### Why
+
+- Halving kept about half of what fitted.
+
+### Why an extension could not handle it
+
+- This is the builtin compaction's own planning.
+
+### Expected merge conflict zones
+
+- LOW: fork-only files.
+
 ## 2026-12-25 - No tool result vanishes from a summary's input (senpi#9716)
 
 ### What changed

@@ -286,6 +286,13 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		if (await maybePromptResumeStoppedGoal(pi, ctx, stoppedInterruptedGoal ? "resume" : event.reason, goal)) {
 			return;
 		}
+		if (
+			goal &&
+			(await readGoalBranchFacts(ctx.sessionManager)).deadlineStop === undefined &&
+			(await monitorContinuation.restoreParkedWait(goal))
+		) {
+			return;
+		}
 		if (goal && event.reason === "reload") {
 			// A reload retires the extension generation and every armed continuation
 			// timer with it. Re-engage through the reload path: stopped goals stay
@@ -294,14 +301,17 @@ export default function goalExtension(pi: ExtensionAPI): void {
 				ctx,
 				goal,
 				monitor: monitorContinuation,
-				readTrailingContinuations: async () => readTrailingGoalContinuations(await ctx.sessionManager.getBranch()),
+				readTrailingContinuations: async () =>
+					readTrailingGoalContinuations(await ctx.sessionManager.getBranch(undefined, { withoutImages: true })),
 				queueContinuation: (limitWait) => queueGoalContinuationForCurrentSession(pi, ctx, goal, limitWait),
 			});
 		} else if (goal) {
 			// Migration-lite admission: a resumed session carrying a trailing flood of
 			// historical continuations must not reignite on load. Skip the auto-queue,
 			// leave the goal active (no status rewrite), and tell the user how to resume.
-			const trailing = readTrailingGoalContinuations(await ctx.sessionManager.getBranch());
+			const trailing = readTrailingGoalContinuations(
+				await ctx.sessionManager.getBranch(undefined, { withoutImages: true }),
+			);
 			// A session a host restart interrupted is not a cold resume (senpi#7020): its streak goes on.
 			if (trailing.counted >= GOAL_CONTINUATION_CAP && event.continued !== true) {
 				// The load-time flood suppression parks the goal without rewriting its
@@ -320,7 +330,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 				// Held engine turns ask nothing anyway; they keep the held wake the queue path records (senpi#3853).
 				const providerFailure =
 					(event.reason === "startup" || event.reason === "resume") && ctx.engineTurnsHeld?.() !== true
-						? readTrailingProviderFailure(await ctx.sessionManager.getBranch())
+						? readTrailingProviderFailure(await ctx.sessionManager.getBranch(undefined, { withoutImages: true }))
 						: undefined;
 				if (providerFailure !== undefined) {
 					monitorContinuation.resumeProviderRetryAfterRestart(ctx, goal, providerFailure);
@@ -349,7 +359,9 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		const goal = await readGoal(goalStoreRef(ctx));
 		if (goal?.status !== "active") return;
 		monitorContinuation.noteContinuationStarted();
-		const trailing = readTrailingGoalContinuations(await ctx.sessionManager.getBranch());
+		const trailing = readTrailingGoalContinuations(
+			await ctx.sessionManager.getBranch(undefined, { withoutImages: true }),
+		);
 		await queueGoalContinuationForCurrentSession(pi, ctx, goal, trailing.waitingOutLimit);
 	});
 
@@ -393,6 +405,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 	);
 
 	pi.on("agent_start", async (_event, ctx) => {
+		monitorContinuation.noteTurnStarted();
 		if (pendingReport) await reportPendingEnd(ctx);
 		lastAgentEnd = undefined;
 		lastTodoOutcome = undefined;
@@ -425,6 +438,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.on("agent_end", async (event, ctx) => {
+		monitorContinuation.noteTurnEnded();
 		const mode: GoalAccountingMode =
 			blockedThisTurnGoalId !== null
 				? "activeOrBlocked"
@@ -620,8 +634,10 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		goal: Goal,
 		limitWait = false,
 	): Promise<void> {
+		const repeatableText = await monitorContinuation.repeatableInstructions(ctx, goal);
 		const continuedGoal = await queueGoalContinuation(extensionApi, ctx, goal, {
 			continuationPending,
+			repeatableText,
 			idleReplyStreak: monitorContinuation.idleReplyStreak(),
 			markContinuationPending: () => {
 				continuationPending = true;

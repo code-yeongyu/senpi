@@ -11,6 +11,7 @@ import type { RouterContext } from "./session-router-context.ts";
 import { code, error } from "./session-router-errors.ts";
 import { stopSweep } from "./session-router-occupancy.ts";
 import { clearRetainedRecord, recordRetainedSession } from "./session-router-residency.ts";
+import { endStartingBinding } from "./session-router-starting-binding.ts";
 import type { RpcSessionEntry } from "./session-registry-types.ts";
 
 /** How long a stop lets a cut turn settle before its teardown proceeds anyway: the default close grace. */
@@ -166,6 +167,7 @@ export async function finalizeClose(
 	host.finalizations.set(sessionId, finalization);
 	try {
 		const workerExit = host.registry.peek(sessionId)?.worker?.exited;
+		endStartingBinding(host, sessionId);
 		try {
 			await disposeWithinGrace(binding, host.registry.closeGraceMs, sessionId);
 		} catch (cause) {
@@ -202,11 +204,17 @@ async function disposeWithinGrace(
 	sessionId: string,
 ): Promise<void> {
 	if (binding === undefined) return;
+	// Async wrapper: a dispose that throws synchronously becomes a rejection, so the race below
+	// still runs its finally and clears the timer instead of leaking it for up to `graceMs`.
+	// (Same shape as `abortForHostShutdownWithin` above.)
+	const disposed = (async () => {
+		await binding.dispose();
+		return "disposed" as const;
+	})();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const late = new Promise<"late">((resolve) => {
 		timer = setTimeout(() => resolve("late"), graceMs);
 	});
-	const disposed = binding.dispose().then(() => "disposed" as const);
 	try {
 		if ((await Promise.race([disposed, late])) === "disposed") return;
 	} finally {
@@ -274,7 +282,8 @@ export async function dispose(host: RouterContext): Promise<void> {
 	await host.parks.stop();
 	if (host.admissions) await host.admissions.dispose();
 	await Promise.all(
-		[...host.bindings.entries()].map(async ([sessionId, binding]) => {
+		[...new Set([...host.bindings.keys(), ...host.startingBindings.keys()])].map(async (sessionId) => {
+			const binding = host.bindings.get(sessionId);
 			const entry = host.registry.peek(sessionId);
 			// A retained session outlives this process: it parks under the transcript it is on now (its record stays
 			// for the next host on the endpoint, which reopens it) instead of closing, so attached clients do not read

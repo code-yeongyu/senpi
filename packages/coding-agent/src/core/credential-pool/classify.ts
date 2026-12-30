@@ -7,6 +7,7 @@ import {
 	OAuthTokenEndpointError,
 } from "@earendil-works/pi-ai/utils/oauth-refresh-error";
 import { getOverflowPatterns } from "@earendil-works/pi-ai/utils/overflow";
+import { providerTransportReason, TURN_RETRY_SUPPRESSION_PREFIX } from "@earendil-works/pi-ai/utils/retry";
 import { extract429RetryAfterMs, parseRetryAfterMsMarker } from "@earendil-works/pi-ai/utils/retry-hint";
 import { isSiwcMissingResponsesScope, siwcRecoveryFromDiagnostic } from "@earendil-works/pi-ai/utils/siwc-errors";
 import { rateLimitModelFamily } from "./model-scope.ts";
@@ -177,15 +178,12 @@ const RATE_LIMIT_TEXT = /rate[ _-]?limit|too many requests|resource_exhausted/i;
 const BILLING_TEXT =
 	/billing|credits?[ _-]?(?:required|exhausted|balance)|insufficient[ _-]?(?:funds|quota|credit)|payment[ _-]?required|quota[ _-]?exhausted/i;
 const OVERLOAD_TEXT = /overloaded/i;
-const NETWORK_TEXT =
-	/econnreset|econnrefused|etimedout|enotfound|socket hang up|fetch failed|network error|request timed out/i;
 // A WebSocket transport reports its faults as close codes and adapter
 // verdicts rather than HTTP text. 1008 (policy) and 1009 (message too big)
 // describe the request, so replaying it cannot help; every other closure,
 // the runtime's bare error event, and the connect/liveness watchdogs are the
 // transport's fault and earn the same-slot retry a reset does.
 const WEBSOCKET_REQUEST_FAULT_TEXT = /websocket closed 100[89]\b/i;
-const WEBSOCKET_TRANSPORT_FAULT_TEXT = /websocket (?:closed|error|connect timeout|liveness timeout)/i;
 const FAIL_FAST_TEXT =
 	/context[ _-]?(?:length|window)|maximum context|invalid[ _-]?model|model[ _-]?not[ _-]?found|malformed[ _-]?stream|premature[ _-]?(?:close|stream)/i;
 const ABORT_TEXT = /\baborted?\b/i;
@@ -296,7 +294,7 @@ function isRefreshNetworkFault(refresh: ModelsError, text: string): boolean {
 		if (typeof code === "string") return NETWORK_FAULT_CODES.has(code);
 		error = Reflect.get(error, "cause");
 	}
-	return NETWORK_TEXT.test(text);
+	return providerTransportReason(text) !== undefined;
 }
 
 /** A structured provider diagnostic that names a refused credential, with or without a status. */
@@ -367,6 +365,7 @@ export function classifyCredentialFailure(
 	const status = normalized.status;
 	const failureCount = context.failureCount ?? 0;
 
+	if (text.startsWith(TURN_RETRY_SUPPRESSION_PREFIX)) return { kind: "fail_request" };
 	if (error instanceof Error && error.name === "AbortError") return { kind: "fail_request" };
 	const siwc = siwcRecoveryFromDiagnostic(readProviderDiagnostic(error));
 	switch (siwc) {
@@ -406,7 +405,7 @@ export function classifyCredentialFailure(
 		status === 408 ||
 		(status !== undefined && status >= 500 && status < 600) ||
 		(status === undefined &&
-			(TEMPORARY_FAULT_TEXT.test(text) || NETWORK_TEXT.test(text) || OVERLOAD_TEXT.test(text)));
+			(TEMPORARY_FAULT_TEXT.test(text) || providerTransportReason(text) !== undefined || OVERLOAD_TEXT.test(text)));
 	const codedLimit = limitFromProviderCode(error);
 	const usageLimit =
 		codedLimit !== undefined ? codedLimit.kind === "spent" : isAccountUsageLimitText(text) && !isOverflowText(text);
@@ -506,13 +505,10 @@ export function classifyCredentialFailure(
 		return { kind: "fail_request" };
 	}
 	if (WEBSOCKET_REQUEST_FAULT_TEXT.test(text)) return { kind: "fail_request" };
-	if (WEBSOCKET_TRANSPORT_FAULT_TEXT.test(text)) {
-		return { kind: "retry_same", maxAttempts: RETRY_SAME_MAX_ATTEMPTS };
-	}
 	if (status === 529 || OVERLOAD_TEXT.test(text) || (status !== undefined && status >= 500 && status < 600)) {
 		return { kind: "retry_same", maxAttempts: RETRY_SAME_MAX_ATTEMPTS };
 	}
-	if (status === 408 || NETWORK_TEXT.test(text)) {
+	if (status === 408 || providerTransportReason(text) !== undefined) {
 		return { kind: "retry_same", maxAttempts: RETRY_SAME_MAX_ATTEMPTS };
 	}
 	return { kind: "fail_request" };

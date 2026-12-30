@@ -8,7 +8,7 @@ senpi's compaction policy: when to compact, what survives, and how failures degr
 |---|---|
 | Event wiring and blocking, speculative and idle orchestration | `index.ts` |
 | Thresholds, reserve, keep-recent sizing | `policy.ts`, `orchestration.ts`, `speculation-lead.ts` |
-| Speculative and blocking summarization | `speculative.ts`, `speculative-summary.ts`, `speculative-job.ts`, `warm-candidate.ts` |
+| Speculative and blocking summarization | `speculative.ts`, `conversation-summary.ts` (first attempt, on the turn's cached request), `speculative-summary.ts`, `speculative-job.ts`, `warm-candidate.ts` |
 | Idle trigger and its bounded retry | `idle.ts`, `idle-retry.ts` |
 | Per-request context reduction, no model call | `context-pipeline.ts`, `context-reduction*.ts` |
 | Tool-result caps and the emergency prune | `tool-admission.ts`, `tool-truncation.ts`, `emergency-prune.ts` |

@@ -1,10 +1,10 @@
 import { rm } from "node:fs/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { readHostStatus } from "../src/modes/rpc/host-status.ts";
-import { signalGeneration } from "../src/modes/rpc/host-stop.ts";
 import {
 	type GenerationScratch,
 	type JsonlPeer,
+	reapGenerations,
 	reapProcessesUnder,
 	waitForPidGone,
 } from "./helpers/rpc-generation-support.ts";
@@ -17,7 +17,7 @@ const pids: number[] = [];
 
 afterEach(async () => {
 	for (const peer of peers.splice(0)) peer.destroy();
-	for (const pid of pids.splice(0)) if (signalGeneration(pid, "SIGKILL")) await waitForPidGone(pid, 20_000);
+	await reapGenerations(pids.splice(0));
 	for (const qa of scratches.splice(0)) {
 		await reapProcessesUnder(qa.root);
 		await rm(qa.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });

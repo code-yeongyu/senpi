@@ -212,7 +212,8 @@ export class InteractiveThemeController {
 	/**
 	 * Record reported colors: themes use the default colors for tokens set to "", the system theme is
 	 * generated from all of them, and light/dark detection uses them. Re-renders only when they changed, or
-	 * with `appearanceChanged`, once in full even when they did not.
+	 * with `appearanceChanged`, through the theme repaint path. A fixed theme whose report answered with the
+	 * same complete colors writes nothing.
 	 */
 	private applyTerminalColors(reported: TerminalColors, appearanceChanged = false): void {
 		const previous = this.terminalColors;
@@ -223,23 +224,35 @@ export class InteractiveThemeController {
 		};
 		// Re-rendering rebuilds every component, so skip it when nothing changed (including timeouts).
 		if (previous && sameTerminalColors(previous, next)) {
-			if (appearanceChanged) this.redrawAll();
+			if (appearanceChanged && !this.appearanceReportUnchanged(reported)) this.redrawAll();
 			return;
 		}
 		this.terminalColors = next;
 		setTerminalColors(next);
 		if (next.background) writeTerminalThemeHint(getTerminalTheme());
 		this.reapplyForTerminal();
-		this.ui.invalidate();
-		// The first report colors the startup frame. A later change also restyles lines already written to the
-		// scrollback, which only a full redraw repaints.
-		this.ui.requestRender(previous !== undefined || appearanceChanged);
+		if (previous !== undefined || appearanceChanged) {
+			this.ui.requestThemeRepaint();
+		} else {
+			// The first report colors the startup frame with a normal differential render.
+			this.ui.invalidate();
+			this.ui.requestRender();
+		}
 	}
 
-	/** Rebuild every component and repaint the screen and scrollback from scratch. */
+	/**
+	 * A fixed theme ignores a light/dark report when the terminal answered with the same complete colors:
+	 * foreground, background and the whole palette. Partial answers and timeouts fall back to the previous
+	 * colors and still repaint once, as #9302 required.
+	 */
+	private appearanceReportUnchanged(reported: TerminalColors): boolean {
+		if (this.autoSyncEnabled) return false;
+		return reported.foreground !== undefined && reported.background !== undefined && reported.palette !== undefined;
+	}
+
+	/** Rebuild every component and repaint through the TUI's scrollback-safe theme repaint path. */
 	private redrawAll(): void {
-		this.ui.invalidate();
-		this.ui.requestRender(true);
+		this.ui.requestThemeRepaint();
 	}
 
 	/**
@@ -272,8 +285,10 @@ export class InteractiveThemeController {
 
 	/**
 	 * The terminal reported a light/dark switch. Its colors changed too, so query them again: they decide
-	 * the appearance and the screen is redrawn once they settle, whatever the theme. The reported scheme only
-	 * matters for an auto theme on a terminal that does not report its background.
+	 * the appearance and the screen is repainted once they settle when the answer can change it. A fixed
+	 * theme answered with the same complete colors writes nothing; a timeout or partial answer still
+	 * repaints once, as #9302 required. The reported scheme only matters for an auto theme on a terminal
+	 * that does not report its background.
 	 */
 	private applyTerminalColorSchemeChange(terminalTheme: TerminalTheme): void {
 		if (this.autoSyncEnabled) {

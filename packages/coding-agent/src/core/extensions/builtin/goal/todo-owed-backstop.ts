@@ -140,8 +140,9 @@ export async function firstTodoOwedSuppression(
 	if (openTodoTaskContents(todo.phases).length === 0) return "no-open-tasks";
 	if (collectOnDutySources(input).length > 0) return "waiting";
 	// A stopped goal already shows its own stop notice and resume action; a todo nudge or a
-	// "waiting" footer on top of it would contradict that notice.
-	if (input.goal?.status === "active" && input.goal.continuationStoppedAt !== undefined) return "goal-stopped";
+	// "waiting" footer on top of it would contradict that notice, and the model could only repeat why it stopped.
+	const goalStatus = input.goal ? goalDisplayStatus(input.goal) : undefined;
+	if (goalStatus === "paused" || goalStatus === "blocked") return "goal-stopped";
 	if (calledAskUser(event.messages)) return "ask-user-call";
 	if (endsWithQuestion(assistantText(lastAssistantMessage(event.messages)))) return "question";
 	if (!readTurnEndBackstopSetting(ctx)) return "disabled";

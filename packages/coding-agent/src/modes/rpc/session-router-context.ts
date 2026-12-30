@@ -18,7 +18,8 @@ import { createRpcSessionBinding, type RpcSessionBinding } from "./session-bindi
 import { drainSessionEffects, installSessionEffectSink } from "./session-effect-status.ts";
 import type { SessionEventWriter } from "./session-event-writer.ts";
 
-import type { RpcSessionRegistry } from "./session-registry.ts";
+import type { RpcSessionEntry, RpcSessionRegistry } from "./session-registry.ts";
+import type { StartingBinding } from "./session-router-starting-binding.ts";
 import { SessionAttachOrder } from "./session-attach-order.ts";
 import { tearDownReleased } from "./session-router-close.ts";
 import { routingIdOf } from "./session-router-errors.ts";
@@ -40,6 +41,10 @@ export class RouterContext {
 			)
 		: undefined;
 	readonly bindings = new Map<string, RpcSessionBinding>();
+	/** Loaded sessions whose extensions are still starting (senpi#10023): attachable, but not yet in `bindings`. */
+	readonly startingBindings = new Map<string, StartingBinding>();
+	/** Loaded sessions whose `session_opened` is still owed: the first client that has one, opener or not, sends it. */
+	readonly unannouncedOpens = new WeakSet<RpcSessionEntry>();
 
 	readonly stopLimitBroadcast: () => void;
 

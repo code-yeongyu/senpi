@@ -6,7 +6,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { heldNoticeDeliveryIds } from "./engine-turn-hold-notices.ts";
 import { isSessionControlDeliveryDetails, SESSION_CONTROL_DELIVERY_TYPE } from "./extensions/session-control-types.ts";
 import type { CustomMessage } from "./messages.ts";
-import type { HistoryReducer } from "./session-history-reduce.ts";
+import { foldAtLoad, type HistoryReducer } from "./session-history-reduce.ts";
 import { STOP_RESUME_CUSTOM_TYPE } from "./stop-resume-directive.ts";
 
 export function deliveryIdOf(message: AgentMessage): string | undefined {
@@ -66,3 +66,5 @@ export const writtenDeliveryIds: HistoryReducer<Set<string>> = {
 		return ids;
 	},
 };
+
+foldAtLoad(writtenDeliveryIds);

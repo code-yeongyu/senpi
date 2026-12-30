@@ -9,6 +9,7 @@ export const LOOP_CORE_MODULES = [
 	"agent-loop.ts",
 	"assistant-terminal-state.ts",
 	"empty-assistant-recovery.ts",
+	"empty-thinking-run.ts",
 	"internal-events.ts",
 	"local-failure.ts",
 	"response-timing.ts",

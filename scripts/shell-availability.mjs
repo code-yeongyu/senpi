@@ -11,7 +11,7 @@
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { isMainScript } from "./shell-pin.mjs";
-import { verifyNpmPublish } from "./verify-npm-publish.mjs";
+import { fetchReadback, fileStatus, verifyNpmPublish } from "./verify-npm-publish.mjs";
 
 const REGISTRY = "https://registry.npmjs.org";
 const DEADLINE_MS = 45 * 60 * 1000;
@@ -19,20 +19,24 @@ const POLL_INTERVAL_MS = 15 * 1000;
 export const EXIT_PENDING = 75;
 
 /** One look at one package: `{state: "available" | "pending" | "unreadable", detail}`; throws when npm serves other bytes. */
-async function readPackage({ name, version, integrity }, attempt, fetchImpl) {
+async function readPackage({ name, version, integrity }, fetchImpl) {
 	const spec = `${name}@${version}`;
 	const unreadable = (reason) => ({ state: "unreadable", detail: `${spec}: ${reason}` });
 	let dist;
+	let file;
 	try {
-		const response = await fetchImpl(`${REGISTRY}/${encodeURIComponent(name)}/${version}?_senpi_readback=${attempt}`, { cache: "no-store" });
+		const response = await fetchReadback(fetchImpl, `${REGISTRY}/${encodeURIComponent(name)}/${version}`);
 		if (response.status === 404) return { state: "pending", detail: `${spec}: HTTP 404` };
 		if (!response.ok) return unreadable(`HTTP ${response.status}`);
 		({ dist } = await response.json());
+		if (!dist?.integrity) return { state: "pending", detail: `${spec}: no integrity yet` };
+		if (dist.integrity === integrity) file = await fileStatus(fetchImpl, dist.tarball);
 	} catch (error) {
 		return unreadable(error.message);
 	}
 	if (dist?.integrity !== integrity) throw new Error(`npm serves ${spec} with integrity ${dist?.integrity}, packed was ${integrity}`);
 	if (!dist.attestations?.provenance) return { state: "pending", detail: `${spec}: no provenance yet` };
+	if (file !== 200) return { state: "pending", detail: `${spec}: listed, tarball HTTP ${file}` };
 	return { state: "available", detail: spec };
 }
 
@@ -43,7 +47,7 @@ export async function waitForShells({
 	const started = now();
 	const remaining = () => Math.max(0, deadlineMs - (now() - started));
 	for (let attempt = 1; ; attempt += 1) {
-		const seen = await Promise.all(packages.map((pkg) => readPackage(pkg, attempt, fetchImpl)));
+		const seen = await Promise.all(packages.map((pkg) => readPackage(pkg, fetchImpl)));
 		const waiting = seen.filter(({ state }) => state !== "available");
 		if (waiting.length === 0) break;
 		const detail = waiting.map((entry) => entry.detail).join("; ");

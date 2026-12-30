@@ -1,19 +1,15 @@
 #!/usr/bin/env node
 
-// senpi#7894: the npm half of a publish-only release, run by publish-npm.yml's `release` job, the only job that holds
-// npm's OIDC grant. It installs, builds and checks nothing: the `pack` job built and validated every package on
-// InstaBox with `node scripts/publish.mjs --pack-dir=<dir>`, which wrote the tarballs and a manifest (publish order,
-// sha256 of each tarball). This script refuses a manifest whose sha256 is not the one the pack job reported, a tarball
-// whose sha256 is not the manifest's, and a version that is not the dispatched one; then it publishes each tarball
-// that npm does not have yet, in the manifest's order, with provenance. Imports node built-ins and four small scripts
-// only, so the job needs a sparse checkout of them and no install.
+// The hosted publisher checks the entire lockstep set before the first upload. It uses
+// built-ins and the scripts in its sparse checkout, with no install or build.
 
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { appendFileSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { assertRegistryPackagesKnown, queryNpmRegistry, queryWithRetry } from "./npm-registry.mjs";
+import { registryPackageNames } from "./registry-packages.mjs";
+import { assertRegistryPackagesKnown, queryNpmRegistry } from "./npm-registry.mjs";
 import { buildPublishArgs, publishPackage } from "./publish-command.mjs";
 import { assertLiveRunOnMain } from "./release-ref-guard.mjs";
 
@@ -29,44 +25,61 @@ function readVerifiedManifest({ dir, version, manifestSha256 }) {
 	const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
 	if (manifest.version !== version) throw new Error(`the tarballs are version ${manifest.version}, this run publishes ${version}`);
 	if (!Array.isArray(manifest.packages) || manifest.packages.length === 0) throw new Error("manifest.json lists no packages");
+	const expected = new Set(registryPackageNames.values());
+	const files = new Set(readdirSync(dir).filter(file => file.endsWith(".tgz")));
 	for (const pkg of manifest.packages) {
+		if (!expected.delete(pkg.name)) throw new Error(`Unexpected or duplicate package: ${pkg.name}`);
 		if (pkg.version !== version) throw new Error(`${pkg.name} is ${pkg.version}, not the lockstep version ${version}`);
 		if (basename(pkg.tarball) !== pkg.tarball) throw new Error(`${pkg.name}: tarball ${pkg.tarball} is not a plain file name`);
 		if (!SHA256.test(pkg.sha256 ?? "")) throw new Error(`${pkg.name}: manifest has no sha256`);
-		const tarballSha = sha256Of(join(dir, pkg.tarball));
+		if (!files.delete(pkg.tarball)) throw new Error(`Missing or duplicate tarball: ${pkg.tarball}`);
+		const path = join(dir, pkg.tarball);
+		const bytes = readFileSync(path);
+		const tarballSha = createHash("sha256").update(bytes).digest("hex");
 		if (tarballSha !== pkg.sha256) throw new Error(`${pkg.tarball} sha256 is ${tarballSha}, the manifest says ${pkg.sha256}`);
+		const packed = JSON.parse(execFileSync("tar", ["-xOzf", path, "package/package.json"], { encoding: "utf8" }));
+		if (packed.name !== pkg.name) throw new Error(`${pkg.tarball}: expected name ${pkg.name}, got ${packed.name}`);
+		if (packed.version !== version) throw new Error(`${pkg.tarball}: expected version ${version}, got ${packed.version}`);
+		const config = packed.publishConfig;
+		if (config !== undefined && (!config || typeof config !== "object" || Array.isArray(config) || Object.keys(config).some(key => key !== "access"))) {
+			throw new Error(`${pkg.name}: only access is allowed in publishConfig`);
+		}
+		pkg.integrity = "sha512-" + createHash("sha512").update(bytes).digest("base64");
 	}
+	if (expected.size) throw new Error(`Missing packages: ${[...expected].join(", ")}`);
+	if (files.size) throw new Error(`Unexpected tarballs: ${[...files].join(", ")}`);
 	return manifest.packages;
 }
 
 /**
  * Publish the verified tarballs. `npm(args)` runs npm and throws on a non-zero exit (its message carries npm's output);
- * `view(spec)` returns the published version of `spec`, or null when npm has none.
+ * `view(spec, field)` returns the requested field (default version), or null when npm has none.
  */
 export function publishTarballs({ dir, version, manifestSha256, dryRun, env, npm, view, log = console.log }) {
 	const packages = readVerifiedManifest({ dir, version, manifestSha256 });
 	assertLiveRunOnMain({ dryRun, env, what: "npm publish", ref: `refs/tags/v${version}` });
-	assertRegistryPackagesKnown(packages.map(({ name }) => name), (name) => queryWithRetry(() => view(name)));
+	assertRegistryPackagesKnown(packages.map(pkg => pkg.name), name => view(name, "name"));
 	const args = dryRun
 		? ["publish", "--dry-run", "--access", "public", "--tag", "latest", "--ignore-scripts"]
 		: buildPublishArgs({ githubActions: env.GITHUB_ACTIONS === "true" });
 	const outcomes = [];
 	for (const pkg of packages) {
 		const spec = `${pkg.name}@${pkg.version}`;
-		if (view(spec) !== null) {
+		const current = view(spec);
+		if (current !== null) {
+			if (current !== version) throw new Error(`Expected ${spec}, registry returned ${current}`);
 			log(`Skipping ${spec}: already published`);
 			outcomes.push([spec, "already-published"]);
 			continue;
 		}
-		const outcome = publishPackage(pkg, () => npm([...args, join(dir, pkg.tarball)]), (candidate) =>
-			queryWithRetry(() => {
-				// After a duplicate-version conflict, a 404 may still be registry propagation lag.
-				const published = view(candidate);
-				if (published === null) throw new Error(`${candidate} is not yet visible on npm`);
-				return published;
-			}));
+		// Confirm a duplicate once. Only the separate wait job polls for propagation.
+		const outcome = publishPackage(pkg, () => npm([...args, join(dir, pkg.tarball)]), view);
 		log(`${dryRun ? "Dry-run published" : outcome === "published" ? "Published" : "Skipped (a concurrent run published it)"} ${spec} from ${pkg.tarball} (sha256 ${pkg.sha256})`);
 		outcomes.push([spec, dryRun ? "dry-run" : outcome]);
+	}
+	if (!dryRun && env.GITHUB_OUTPUT) {
+		const integrities = Object.fromEntries(packages.map(pkg => [pkg.name, pkg.integrity]));
+		appendFileSync(env.GITHUB_OUTPUT, `integrities=${JSON.stringify(integrities)}\n`);
 	}
 	return outcomes;
 }
@@ -82,8 +95,8 @@ function npmCli(args) {
 	}
 }
 
-function viewCli(spec) {
-	const result = queryNpmRegistry(spec, "version");
+function viewCli(spec, field = "version") {
+	const result = queryNpmRegistry(spec, field);
 	return result === null ? null : JSON.parse(result);
 }
 
@@ -95,7 +108,7 @@ function main(argv) {
 	const dir = value("--dir");
 	const version = value("--version");
 	const manifestSha256 = value("--manifest-sha256");
-	const dryRun = argv.includes("--dry-run");
+	const dryRun = argv.includes("--dry-run") || process.env.npm_config_dry_run === "true";
 	if (!dir || !version || !manifestSha256) {
 		console.error("Usage: node scripts/publish-tarballs.mjs --dir <dir> --version <version> --manifest-sha256 <sha256> [--dry-run]");
 		process.exit(1);

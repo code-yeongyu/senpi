@@ -58,6 +58,7 @@ export class EvalDetachedCellManager {
 	readonly #registerRunJob: EvalDetachedCellManagerOptions["registerRunJob"];
 	/** The release of each detached cell's turn job, dropped once the cell ended. */
 	readonly #runJobs = new Map<string, () => void>();
+	readonly #ledger: EvalDetachedCellManagerOptions["ledger"];
 
 	constructor(options: EvalDetachedCellManagerOptions = {}) {
 		this.#onStatusChange = options.onStatusChange;
@@ -68,6 +69,7 @@ export class EvalDetachedCellManager {
 		this.#runBudgetSeconds = options.runBudgetSeconds ?? DEFAULT_RUN_BUDGET_SECONDS;
 		this.#maxDetachedCells = options.maxDetachedCells ?? DEFAULT_MAX_DETACHED_CELLS;
 		this.#registerRunJob = options.registerRunJob;
+		this.#ledger = options.ledger;
 		const artifactsDir = options.artifactsDir;
 		this.#terminalSnapshots = new TerminalSnapshotStore({
 			byteBudget: options.retainedResultsBytes ?? DEFAULT_RETAINED_RESULTS_MB * 1024 * 1024,
@@ -151,6 +153,11 @@ export class EvalDetachedCellManager {
 		cell.detached = true;
 		cell.wasDetached = true;
 		this.#detached.set(cell.cellId, cell);
+		this.#ledger?.add({
+			cellId: cell.cellId,
+			language: cell.input.language,
+			...(cell.input.summary ? { summary: cell.input.summary } : {}),
+		});
 		const release = this.#registerRunJob?.({
 			kind: "eval_cell",
 			id: cell.cellId,
@@ -160,6 +167,11 @@ export class EvalDetachedCellManager {
 		if (release !== undefined) this.#runJobs.set(cell.cellId, release);
 		this.#emitStatus();
 		return true;
+	}
+
+	/** Resolves once every detached cell is remembered on disk; at once for a session that keeps no ledger. */
+	async ledgerWritten(): Promise<void> {
+		await this.#ledger?.flush();
 	}
 
 	/**
@@ -277,6 +289,7 @@ export class EvalDetachedCellManager {
 	async dispose(): Promise<void> {
 		await this.stopAllDetached("Session ended; detached eval cell cancelled", { notice: "wake" });
 		await this.#notificationQueue.flush();
+		await this.ledgerWritten();
 		this.#cells.clear();
 		this.#terminalSnapshots.clear();
 	}
@@ -310,7 +323,8 @@ export class EvalDetachedCellManager {
 			const ready = cell.notificationQueued ? undefined : cell.finalResult;
 			const release = ready === undefined ? undefined : this.#settling.hold(cell);
 			this.#emitStatus();
-			if (!cell.notificationQueued) {
+			if (cell.notificationQueued) this.#ledger?.settle(cell.cellId);
+			else {
 				cell.notificationQueued = true;
 				this.#unannounced.set(cell, this.#now());
 				this.#notificationQueue.enqueue({
@@ -322,6 +336,7 @@ export class EvalDetachedCellManager {
 					...(ready === undefined ? {} : { ready }),
 					onDelivered: () => {
 						this.#unannounced.delete(cell);
+						this.#ledger?.settle(cell.cellId);
 						release?.();
 					},
 				});

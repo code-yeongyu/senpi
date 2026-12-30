@@ -39,6 +39,7 @@ import {
 import { OutputCapture } from "../utils/output-capture.ts";
 import { type BundledShellLocator, getShellConfig, getShellEnv } from "./shell-config.ts";
 import { listWindowsProcessRowsSync, type WindowsProcessRow, windowsTreeKillArgs } from "./windows-process-tree.ts";
+import { shellInvocation, wslLauncherFailed } from "./windows-bash.ts";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const MAX_TIMEOUT_SECONDS = MAX_TIMEOUT_MS / 1000;
@@ -465,6 +466,8 @@ export class NodeExecutionEnv implements ExecutionEnv {
 		const cwd = options?.cwd ? resolvePath(this.cwd, options.cwd) : this.cwd;
 		const shellConfig = await getShellConfig(runCommand, this.shellPath, undefined, this.locateBundled);
 		if (!shellConfig.ok) return shellConfig;
+		const failureHint = shellConfig.value.failureHint;
+		const withFailureHint = (message: string) => (failureHint === undefined ? message : `${message}\n${failureHint}`);
 		try {
 			await access(cwd, constants.F_OK);
 		} catch (error) {
@@ -606,26 +609,22 @@ export class NodeExecutionEnv implements ExecutionEnv {
 			};
 
 			try {
-				const commandFromStdin = shellConfig.value.commandTransport === "stdin";
-				child = spawn(
-					shellConfig.value.shell,
-					commandFromStdin ? shellConfig.value.args : [...shellConfig.value.args, command],
-					{
-						cwd,
-						detached: process.platform !== "win32",
-						env: getShellEnv(this.shellEnv, options?.env, options?.inheritEnv),
-						stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],
-						windowsHide: true,
-					},
-				);
+				const { args, env: commandEnv, stdin } = shellInvocation(shellConfig.value, command);
+				child = spawn(shellConfig.value.shell, args, {
+					cwd,
+					detached: process.platform !== "win32",
+					env: { ...getShellEnv(this.shellEnv, options?.env, options?.inheritEnv), ...commandEnv },
+					stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+					windowsHide: true,
+				});
 				if (child.pid) this.activeChildPids.add(child.pid);
-				if (commandFromStdin) {
+				if (stdin !== undefined) {
 					child.stdin?.on("error", () => {});
-					child.stdin?.end(command);
+					child.stdin?.end(stdin);
 				}
 			} catch (error) {
 				const cause = toError(error);
-				settle(err(new ExecutionError("spawn_error", cause.message, cause)));
+				settle(err(new ExecutionError("spawn_error", withFailureHint(cause.message), cause)));
 				return;
 			}
 
@@ -723,11 +722,15 @@ export class NodeExecutionEnv implements ExecutionEnv {
 						settle(err(spillError));
 						return;
 					}
-					const output = capture.snapshot();
 					// A process killed by a signal (e.g. OOM killer) has no exit code; map it
 					// to the conventional 128 + signal number so callers do not mistake it
 					// for a successful exit.
 					const exitCode = code ?? (exitSignal ? 128 + (osConstants.signals[exitSignal] ?? 0) : 1);
+					if (failureHint !== undefined && wslLauncherFailed(exitCode, capture.snapshot().text)) {
+						capture.push(`\n${failureHint}\n`);
+						capture.flush();
+					}
+					const output = capture.snapshot();
 					settle(
 						ok({
 							exitCode,
@@ -737,7 +740,7 @@ export class NodeExecutionEnv implements ExecutionEnv {
 						}),
 					);
 				},
-				(error: Error) => settle(err(new ExecutionError("spawn_error", error.message, error))),
+				(error: Error) => settle(err(new ExecutionError("spawn_error", withFailureHint(error.message), error))),
 			);
 		});
 	}

@@ -185,6 +185,8 @@ describe("pi-messages", () => {
 				...context.messages,
 				assistant,
 				{ role: "user", content: "Next", timestamp: 2, retainedAnswers: 1 },
+				{ role: "user", content: "Notice", timestamp: 3, details: { repeatableText: [] } },
+				{ role: "user", content: "Answer", timestamp: 4, details: { repeatableText: [], origin: "ask-user" } },
 			],
 		};
 		await stream(createModel(baseUrl), normalizeContext(hinted), { apiKey: "test-key" }).result();
@@ -193,6 +195,8 @@ describe("pi-messages", () => {
 		expect(sent[1]).not.toHaveProperty("promptCacheBreakpoint");
 		expect(sent[1]).toMatchObject({ role: "assistant", content: [{ type: "text", text: "earlier answer" }] });
 		expect(sent[2]).toEqual({ role: "user", content: "Next", timestamp: 2 });
+		expect(sent[3]).toEqual({ role: "user", content: "Notice", timestamp: 3 });
+		expect(sent[4]).toEqual({ role: "user", content: "Answer", timestamp: 4, details: { origin: "ask-user" } });
 	});
 
 	it("forwards parsed wire events in order before converting them", async () => {

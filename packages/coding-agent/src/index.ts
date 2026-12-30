@@ -55,7 +55,7 @@ export {
 	collectEntriesForBranchSummary,
 	compact,
 	DEFAULT_COMPACTION_SETTINGS,
-	estimateTokens,
+	estimateTokensAfresh as estimateTokens,
 	type FileOperations,
 	findCutPoint,
 	findTurnStartIndex,
@@ -266,6 +266,7 @@ export type {
 	SessionResumedEvent,
 	SessionShutdownEvent,
 	SessionStopEvent,
+	SessionSwitchFailedEvent,
 	SessionStopFailedItem,
 	SessionStopItem,
 	SessionStopOwnerReport,
@@ -289,6 +290,7 @@ export type {
 	ToolExecutionUpdateEvent,
 	ToolExposure,
 	ToolInfo,
+	ToolSearchCatalogEntry,
 	ToolLoadout,
 	ToolLoadoutChanges,
 	ToolNamespace,
@@ -363,6 +365,7 @@ export {
 	type MessageHandoffBlock,
 } from "./core/handoff-block.ts";
 export { convertToLlm } from "./core/messages.ts";
+export type { RepeatableText } from "./core/repeated-text.ts";
 export { ModelRegistry } from "./core/model-registry.ts";
 export {
 	type ModelScopeDiagnostic,

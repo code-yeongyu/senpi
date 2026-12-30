@@ -178,12 +178,15 @@ export async function runEvalCell(
 			finalized.then((result) => ({ kind: "result" as const, result })),
 			execution.detached.then(() => ({ kind: "detached" as const })),
 		]);
-		if (outcome.kind === "detached")
+		if (outcome.kind === "detached") {
+			// The model hears of a background cell only once a crash can no longer hide it (senpi#10052).
+			await cellManager.ledgerWritten();
 			return resultAfterDetach(
 				cellManager.peek(invocation.cellId),
 				invocation.input,
 				cellManager.liveCells(undefined, { except: invocation.cellId }).length,
 			);
+		}
 		return outcome.result;
 	} finally {
 		steeringSignal?.removeEventListener("abort", onSteering);

@@ -135,7 +135,7 @@ const cases = [
 		name: "background completion callback",
 		arm: () => {},
 		fire: ({ completion }: ReturnType<typeof fixture>) =>
-			completion.notifyCompletion("bash_1", { exitResult: null, fullOutput: () => "" }),
+			completion.notifyCompletion("bash_1", { exitResult: null, programsWarning: undefined, fullOutput: () => "" }),
 	},
 	{
 		name: "monitor ended callback",
@@ -228,9 +228,15 @@ describe("#4711 deferred terminal context readers", () => {
 	it("retires a completion notifier instead of retrying its retired context", () => {
 		const f = fixture();
 		f.fail(new StaleExtensionContextError("retired test generation"));
-		f.completion.notifyCompletion("bash_1", { exitResult: null, fullOutput: () => "" });
+		f.completion.notifyCompletion("bash_1", { exitResult: null, programsWarning: undefined, fullOutput: () => "" });
 		f.fail(new Error("a retired notifier must not read context again"));
-		expect(() => f.completion.notifyCompletion("bash_2", { exitResult: null, fullOutput: () => "" })).not.toThrow();
+		expect(() =>
+			f.completion.notifyCompletion("bash_2", {
+				exitResult: null,
+				programsWarning: undefined,
+				fullOutput: () => "",
+			}),
+		).not.toThrow();
 		expect(f.sendMessage).not.toHaveBeenCalled();
 	});
 });

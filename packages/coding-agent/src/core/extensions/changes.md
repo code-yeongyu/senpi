@@ -1,3 +1,171 @@
+## 2026-12-29 - A UI can say that it shows one dialog (senpi#9963)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: `capabilities.singleDialog`.
+
+### Why
+
+- A caller with several questions needs to know whether a second dialog closes the first.
+
+### Why an extension could not handle it
+
+- The mode that draws the dialogs is the only one that knows.
+
+### Expected merge conflict zones
+
+- LOW: `ExtensionUIContext.capabilities`.
+
+## 2026-12-28 - `withoutImages` for session reads (senpi#9949)
+
+### What changed
+
+- `ReadonlySessionManager` reads take `{ withoutImages: true }`, and a history reducer may declare `withoutImages: true`. The built-in extensions that only look for a marker pass it: goal, loop, todo tools, ask-user, cache keep-alive, the compaction todo bridge and checkpoint state, the Stop hook state and the Anthropic subscription wiring.
+- `packages/coding-agent/docs/extensions.md` and `docs/session-format.md` describe the option.
+- `packages/coding-agent/src/core/extensions/types.ts`: `ToolDefinition.renderResultWithoutImageData`. A tool with its own `renderResult` is handed its images whole, as before, and its card keeps them whole. A tool that sets the flag lets the card keep display-size previews instead and gets every image part with an empty `data`. `packages/coding-agent/src/core/extensions/builtin/mcp/expose/proxy.ts` and `packages/coding-agent/src/core/extensions/builtin/mcp/expose/register.ts` set it: their renderers show a one-line title.
+
+### Why
+
+- A handler that scans the branch on every turn loaded every image of the session each time.
+
+### Why an extension could not handle it
+
+- The option is part of the read contract the engine gives extensions.
+
+### Expected merge conflict zones
+
+- LOW: the call sites are one argument each.
+
+## 2026-12-29 - A notice can carry a code
+
+### What changed
+
+- `types.ts`: `ui.notify` takes an optional third argument, a code that a client can read.
+
+### Why
+
+- A client can tell the notice about ignored project settings from any other.
+
+### Why an extension could not handle it
+
+- Trust is decided before a project's extensions load.
+
+### Expected merge conflict zones
+
+- LOW: the signature of `notify`.
+
+## 2026-12-28 - Extensions see whether the goal backstop is set (senpi#3877)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` and `runner.ts`: `getPromptCacheGoalBackstopMaxSeconds` may answer `undefined`, which means that the user set no period.
+
+### Why
+
+- The goal extension owns its default and has to tell it from a period the user set.
+
+### Why an extension could not handle it
+
+- The context an extension receives is built here.
+
+### Expected merge conflict zones
+
+- LOW: one signature in each of two interfaces and one default.
+
+## 2026-12-25 - `session_switch_failed` (senpi#9890)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`, `packages/coding-agent/src/core/extensions/event-placement.ts`, `packages/coding-agent/src/core/extensions/index.ts`: the event, its handler overload and its placement on the loop.
+
+### Why
+
+- See `src/core/changes.md`.
+
+### Why an extension could not handle it
+
+- Event types are declared in core.
+
+### Expected merge conflict zones
+
+- LOW: next to `session_before_switch`.
+
+## 2026-12-25 - Handlers that may edit a message in place are followed by a declaration (senpi#9886)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: after each `message_end` handler the message counts as edited, so what was known about it is read again.
+
+### Why
+
+- A `message_end` handler gets the message itself and may write into it.
+
+### Why an extension could not handle it
+
+- The runner is what hands the message out.
+
+### Expected merge conflict zones
+
+- LOW: one line in the `settle` step of `emitMessageEnd()`.
+
+## 2026-12-25 - `ctx.streamConversationFork` (senpi#9600)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`, `packages/coding-agent/src/core/extensions/runner.ts`: a new optional context method that asks a question on top of the conversation exactly as the next turn would send it. It is absent when the host does not provide it.
+
+### Why
+
+- An extension that rebuilt the request itself missed the turn's prompt cache.
+
+### Why an extension could not handle it
+
+- The method is part of the public extension context.
+
+### Expected merge conflict zones
+
+- LOW: next to `getPromptCachePrefixRequest` in both files.
+
+## 2026-12-26 - Expose read-only `pi.getToolSearchCatalog()` on `ExtensionAPI` (senpi#9784)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: added `ToolSearchCatalogEntry`, `ExtensionAPI.getToolSearchCatalog(): readonly ToolSearchCatalogEntry[]`, and `ExtensionRuntimeState.getToolSearchCatalog`.
+- `packages/coding-agent/src/core/extensions/loader.ts`: defaulted `runtime.getToolSearchCatalog` to `() => []` and exposed `pi.getToolSearchCatalog()` behind `assertActive()`.
+- `packages/coding-agent/src/core/extensions/extension-load-key.ts`: added `bindToolSearchCatalogForExtensionLoad(api, readCatalog)` backed by the existing `loadKeys` `WeakMap` (no new globals and no `loader.ts` -> `builtin/` import cycle).
+- `packages/coding-agent/src/core/extensions/index.ts` and `packages/coding-agent/src/index.ts`: re-exported `type ToolSearchCatalogEntry`.
+- `packages/coding-agent/test/extension-tool-search-catalog.test.ts`: added coverage for inactive `[]`, MCP/extension snapshots, defensive cloning, disposed service fallback, and stale-context rejection.
+
+### Why
+
+- External provider extensions need deferred `tool_search` group and source metadata (for example to surface sibling tools from the same MCP or extension group), which previously required importing internal unexported `getToolSearchServiceForExtension`.
+
+### Why an extension could not handle it
+
+- Only the host owns the extension load's `ExtensionAPI` contract and `ToolSearchService` registry; external extensions are barred from importing internal `builtin/tool-search/service.ts` helpers.
+
+### Expected merge conflict zones
+
+- LOW: `ExtensionAPI` / `ExtensionRuntimeState` in `packages/coding-agent/src/core/extensions/types.ts` and `packages/coding-agent/src/index.ts` type re-exports.
+
+## 2026-12-25 - An eval binding's settled outcome survives an abort (senpi#9693)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/eval-bindings.ts`: `dispatch()` checks for an abort only before it calls the handler, and returns the handler's outcome or error as it is.
+
+### Why
+
+- An abort that arrived while the handler finished replaced its answer with `AbortError`, so the caller was told that nothing was done although the handler had acted.
+
+### Why an extension could not handle it
+
+- The registry sits between the binding's extension and its caller.
+
+### Expected merge conflict zones
+
+- LOW: `EvalBindingRegistry.dispatch()`.
+
 ## 2026-12-25 - Extension grants are described without examples
 
 ### What changed

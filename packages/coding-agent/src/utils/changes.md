@@ -1,5 +1,199 @@
 # changes
 
+## 2026-12-29 - The bash tool and the terminal take the bundled Windows shell first (senpi#10005)
+
+### What changed
+
+- `packages/coding-agent/src/utils/windows-bash-shell.ts`: the bundled shell comes before Git Bash and PATH. A config command keeps its shell unless `SENPI_WINDOWS_SHELL=bundled` is set.
+- `packages/coding-agent/src/utils/shell.ts`: `getShellConfig` is asynchronous. Every caller awaits it.
+- `packages/coding-agent/src/utils/bundled-shell.ts`: the content check and the start check no longer hold the thread. Commands that ask together share one look. cmd.exe makes the first start, because Windows holds the caller of a start until security software has looked at the file.
+- `packages/coding-agent/docs/windows.md`: describes the order and the setting.
+
+### Why
+
+- Same as in `packages/agent/src/changes.md`.
+- One host serves many sessions. As the first choice, the synchronous check would have stopped all of them at the first command of a process, for up to 10 s when security software holds the file.
+
+### Why an extension could not handle it
+
+- The engine chooses the shell before an extension sees the command.
+
+### Expected merge conflict zones
+
+- LOW: `resolveWindowsBashShell` exists only in this fork.
+
+## 2026-12-29 - A quit on Windows ends a running command through its job (senpi#9483)
+
+### What changed
+
+- `packages/coding-agent/src/utils/shell.ts`: a tracked command can carry a function that ends its whole job. `killTrackedDetachedChildren` calls it first, and lists the processes only for commands without one.
+
+### Why
+
+- The listing starts PowerShell, whose first start took several seconds on hosted machines, and it blocks the quit.
+
+### Why an extension could not handle it
+
+- The engine ends its commands when it quits.
+
+### Expected merge conflict zones
+
+- LOW: `killTrackedDetachedChildren`.
+
+## 2026-12-28 - Display-size image previews from the image worker (senpi#9949)
+
+### What changed
+
+- `packages/coding-agent/src/utils/image-resize-core.ts`: `imagePreviewSize` and `renderImagePreviewInProcess` make a PNG that fits a box of pixels, from any image format Photon reads.
+- `packages/coding-agent/src/utils/image-resize-worker.ts`: the worker answers a `previewBox` request with that preview, and serves more than one request.
+- `packages/coding-agent/src/utils/png-downscale.ts` (new): `downscalePng` scales an 8-bit truecolour PNG down as its rows come out of the decompressor, with two source rows and one result row in memory. The preview queue uses it for screenshots; a picture it does not read (palette, 16 bits, interlaced, rotated by EXIF, animated, wider than 65,535 pixels, any other format) goes to the image worker.
+- `packages/coding-agent/src/utils/exif-orientation.ts`: `getExifOrientation` is exported, and reads a WebP chunk's size as an unsigned number: a damaged size with its top bit set made the walk over the chunks stand still, which would now freeze the interface, since the card calls it on the main thread. A tool card reads it to lay a photo out as it is shown: the preview of a JPEG or WebP whose orientation lays it on its side is made upright, so the card swaps the sides of the header's size for it.
+- `packages/coding-agent/src/utils/image-resize.ts`: `ImagePreviewRenderer` keeps one worker for a run of previews, referenced only while a preview is being made, and falls back to rendering in-process where no worker can be started. A worker that has answered and then fails on one image yields no preview for it; the next image gets a new worker.
+
+### Why
+
+- A tool card keeps and sends its images at display size. Decoding a screenshot in Photon takes 60 MB of WebAssembly memory, which on the main thread never shrinks and in a worker comes with a second JavaScript heap: a turn that read 24 screenshots peaked above `main`. Scaling row by row needs neither.
+
+### Why an extension could not handle it
+
+- The image worker and its entry points are engine code.
+
+### Expected merge conflict zones
+
+- LOW: additions beside the existing resize functions; `image-resize-worker.ts` listens with `on` instead of `once`.
+
+## 2026-12-29 - Process look-ups start PowerShell by its full path (senpi#9446)
+
+### What changed
+
+- `packages/coding-agent/src/utils/process-identity.ts`: `windowsPowerShell` names PowerShell below the Windows folder. `readProcessIdentity` uses it, and so do `orphan-reaper.ts`, `process-start-probe.ts` and `session-held.ts`.
+
+### Why
+
+- PATH can lack the PowerShell folder. The look-up then failed, and senpi could not tell whose process a pid was.
+
+### Why an extension could not handle it
+
+- The host and the terminal make these look-ups themselves.
+
+### Expected merge conflict zones
+
+- LOW: the Windows branch of `readProcessIdentity`.
+
+## 2026-12-28 - Tool images within limits are kept without decoding (senpi#9958)
+
+### What changed
+
+- `packages/coding-agent/src/utils/tool-result-images.ts`: `normalizeToolResultImages` keeps an image block as it is, without decoding it, when its type is `image/png`, `image/jpeg`, `image/gif` or `image/webp` exactly, its data is canonical base64, and, with resizing on, its first 24 bytes are a PNG header whose size is within the limits. Any other block is processed as before.
+- `packages/coding-agent/src/utils/image-resize-core.ts`: `resizeLimits` gives the limits a resize uses, for both callers.
+
+### Why
+
+- An image within the limits came back unchanged only after it was decoded from base64, copied to a fresh worker, decoded to pixels and encoded again: 31 ms and megabytes of transient memory per screenshot, and twice for an image of the `read` tool.
+
+### Why an extension could not handle it
+
+- The normalization runs inside the session's tool-result path.
+
+### Expected merge conflict zones
+
+- LOW: one condition in the loop of `normalizeToolResultImages` and helpers above it; one line in `resizeImageInProcess`.
+
+## 2026-12-28 - The shell config names the variable for Git Bash (senpi#9822)
+
+### What changed
+
+- `packages/coding-agent/src/utils/shell.ts`: `commandTransport` may name a variable. An extension that starts the shell of `getShellConfig` itself has to put the command into that variable; appended to `args`, the call fails with a message on Git Bash. `sh.exe` follows the same rule as `bash.exe`.
+- `packages/coding-agent/src/utils/windows-bash-shell.ts`: the bundled shell keeps taking the command as an argument.
+
+### Why
+
+- Git Bash parses its command line again: it cut a command over about 8 KB, exited with 0, and turned `\\` into `\`.
+
+### Why an extension could not handle it
+
+- The engine starts the shell; an extension sees the command only before that.
+
+### Expected merge conflict zones
+
+- LOW: `getShellConfigForPath`.
+
+## 2026-12-27 - The exact start can be read without blocking (senpi#9680)
+
+### What changed
+
+- `packages/coding-agent/src/utils/process-start-identity.ts`: `exactStartOf` reads the stamp asynchronously on Linux.
+- `packages/coding-agent/src/utils/process-identity.ts`: on Linux, `processIsRunning` reports a killed process gone only once its last thread has ended.
+
+### Why
+
+- Session code must not block the shared host on a file read.
+- A killed host's main thread ends before its other threads, which still hold its socket for some milliseconds. The next start then found the socket taken.
+
+### Why an extension could not handle it
+
+- It is a shared utility below the extension layer.
+
+### Expected merge conflict zones
+
+- NONE: additive.
+
+## 2026-12-27 - A process's exact start stamp (senpi#9845)
+
+### What changed
+
+- `packages/coding-agent/src/utils/process-start-identity.ts`: `recordExactStart` and `matchesExactStart`.
+- `packages/coding-agent/src/utils/process-identity.ts`: `DaemonPidFile` has an optional `exactStart`; the macOS reader also returns the microseconds of a start.
+
+### Why
+
+- To tell apart two processes that wore one pid.
+
+### Why an extension could not handle it
+
+- The record is written before any session exists.
+
+### Expected merge conflict zones
+
+- LOW: `parseDaemonPidFile` and `darwinSysctlReader`.
+
+## 2026-12-25 - Windows shell resolution: first non-launcher match, a re-probed start and a WSL failure hint (senpi#9497)
+
+### What changed
+
+- `packages/coding-agent/src/utils/shell.ts` and `packages/coding-agent/src/utils/windows-bash-shell.ts`: PATH lookup uses the shared `chooseBashMatch` (the first `where` match that is not the WSL launcher, including the Store alias), a known-empty WSL launcher counts as no shell for every caller except config commands, and a kept WSL launcher beside a usable bundled shell carries the `failureHint` in `ShellConfig`.
+- `packages/coding-agent/src/utils/bundled-shell.ts`: the start probe keeps only a good answer; a refused start is probed again on the next command.
+
+### Why
+
+- The first WSL launcher on PATH hid a real bash later on PATH and, beside a corrupt bundle, hid the recovery message. Security software can allow a refused shell while senpi runs.
+
+### Why an extension could not handle it
+
+- Shell resolution and the bundled start probe are core utilities that the built-in tools and terminal sessions import.
+
+### Expected merge conflict zones
+
+- LOW: the PATH step of `resolveWindowsBashShell`, `findExecutableOnPath` in `shell.ts`, and `createStartProbe` in `bundled-shell.ts`.
+
+## 2026-12-26 - Windows process look-ups without a PowerShell module (senpi#3070)
+
+### What changed
+
+- `process-identity.ts`: the commands for one process's start, its command line and the start of every process, through .NET and `[wmi]`. `readProcessIdentity` answers the same text as before.
+
+### Why
+
+- Inside a host, PowerShell's search for a cmdlet's module did not come back, so the look-ups ran into their timeout.
+
+### Why an extension could not handle it
+
+- These look-ups belong to the core and to the RPC host.
+
+### Expected merge conflict zones
+
+- LOW: the win32 command in `readProcessIdentity`.
+
 ## 2026-12-25 - File watches stay open when a quit ends the process (senpi#9646)
 
 ### What changed

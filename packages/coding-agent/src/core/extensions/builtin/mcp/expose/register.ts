@@ -122,6 +122,7 @@ export function createMcpToolDefinition(entry: McpToolCatalogEntry, name: string
 				: `${name}: ${result.details?.preview ?? "(empty result)"}`;
 			return new Text(theme.fg("toolOutput", title), 0, 0);
 		},
+		renderResultWithoutImageData: true,
 	};
 }
 
@@ -152,6 +153,7 @@ export async function executeMcpCatalogEntry(
 					server: entry.server,
 					tool: entry.tool,
 				}),
+				isError: true,
 			};
 		}
 		const current = outcome.entry;

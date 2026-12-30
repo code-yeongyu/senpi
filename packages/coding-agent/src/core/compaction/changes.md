@@ -1,3 +1,75 @@
+## 2026-12-25 - Token estimates are read once per message (senpi#9886)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/compaction.ts`: `estimateTokens()` is a fact of its message; the snapshot, the text hash and the cache key that checked an estimate are gone.
+
+### Why
+
+- The check cost as much as the estimate.
+
+### Why an extension could not handle it
+
+- Compaction decides with these numbers in core.
+
+### Expected merge conflict zones
+
+- MEDIUM: `estimateTokens()` and its former cache.
+
+## 2026-12-27 - Branch summaries see wakes as the start of a turn (senpi#9847)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/branch-summarization.ts`: the refusal rule gets custom messages and summaries too, not only plain messages.
+
+### Why
+
+- Without them, a refused wake took the task out of the summary and stayed in itself.
+
+### Why an extension could not handle it
+
+- The summary's input is prepared here.
+
+### Expected merge conflict zones
+
+- LOW: the first pass of `prepareBranchEntries`.
+
+## 2026-12-25 - One rule decides whether a usage is trusted (senpi#9702)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/compaction.ts`: `trustedUsageIndex()` finds the last usage that no later compaction or context edit has made stale. `estimateProjectedContextTokens()` uses it instead of its own copy of the rule.
+
+### Why
+
+- The rule existed here and in the session, and the session needs its answer before it unpacks any text.
+
+### Why an extension could not handle it
+
+- Token estimates belong to core compaction.
+
+### Expected merge conflict zones
+
+- MEDIUM: the start of `estimateProjectedContextTokens()`.
+
+## 2026-12-26 - A context's size in the unit of the keep budget (senpi#9737)
+
+### What changed
+
+- `compaction.ts`: `contextKeepBudgetTokens` gives a context's size in the estimate that the cut uses.
+
+### Why
+
+- A held model switch compared two different estimates, so a dense transcript looked too small to compact.
+
+### Why an extension could not handle it
+
+- The cut and its estimate are the session's own.
+
+### Expected merge conflict zones
+
+- LOW: next to `keepBudgetTokens`.
+
 ## 2026-12-23 - A failed summary carries the provider's own message
 
 ### What changed

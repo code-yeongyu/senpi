@@ -174,7 +174,16 @@ export function createCellDecision(
 		const parsers = state.parsers;
 		// Every path probe reads this cell's facts, fetched off the host thread when missing (senpi#4565).
 		const facts = new PathFacts();
-		const parse = () => permissionRequestsFor(() => [], parsers, call.tool, call.input, call.cwd, facts);
+		const parse = () =>
+			permissionRequestsFor(
+				() => [],
+				parsers,
+				call.tool,
+				call.input,
+				call.cwd,
+				facts,
+				(name) => service.hasToolNameRule(name),
+			);
 		const parsed = parse();
 		if (facts.incomplete) return decideWithPathFacts(parse, facts).then((requests) => decideRequests(requests));
 		return decideRequests(parsed);
@@ -202,10 +211,11 @@ export function createCellDecision(
 				const decision = service.dispatchDecision(request.permission, targets, {
 					presetBound: state.preset === "auto",
 					...(identity ? { identity } : {}),
+					...(request.pathClass === undefined ? {} : { identityClass: request.pathClass }),
 					facts,
 				});
 				if (decision.action !== "deny") return undefined;
-				const matcher = service.identityMatcher(request.permission, identity);
+				const matcher = service.identityMatcher(request.pathClass ?? request.permission, identity);
 				const configured = provenance(
 					request.permission,
 					typeof targets === "string" ? [targets] : targets,
@@ -230,8 +240,15 @@ export function createCellDecision(
 			for (const request of requests) {
 				for (const pattern of request.patterns) {
 					const identity =
-						executed !== undefined && service.identityWanted(request.permission)
-							? service.prepareIdentity(request.permission, [executed], call.cwd, kernel)
+						executed !== undefined &&
+						service.identityWanted(request.pathClass ?? request.permission, request.permission)
+							? service.prepareIdentity(
+									request.pathClass ?? request.permission,
+									[executed],
+									call.cwd,
+									kernel,
+									request.permission,
+								)
 							: undefined;
 					if (identity instanceof Promise) pendingIdentities.push(identity);
 					plan.push({ request, pattern, identity });

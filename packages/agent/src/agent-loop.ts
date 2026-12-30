@@ -39,6 +39,7 @@ import {
 	shouldFinalizeIdleAsStop,
 	shouldTerminateAssistantTurn,
 } from "./assistant-terminal-state.ts";
+import { watchEmptyThinking } from "./empty-thinking-run.ts";
 import { createResponseTimingRecorder } from "./response-timing.ts";
 import { type InternalLoopConfig, internalProgressSink } from "./internal-events.ts";
 import { getDefaultStreamFn, withEmptyAssistantRecovery } from "./stream-fn.ts";
@@ -489,7 +490,7 @@ async function runLoop(
  * model such as Kimi K3.1 Pro) when a level is carried over from another model; that model rejects the
  * request, so it is raised to the model's lowest supported level instead (omo#12316).
  */
-function sendableReasoning(
+export function sendableReasoning(
 	model: AgentLoopConfig["model"],
 	reasoning: AgentLoopConfig["reasoning"],
 ): AgentLoopConfig["reasoning"] {
@@ -772,6 +773,7 @@ async function streamAssistantResponse(
 			normalizeTimeoutMs(config.streamStartTimeoutMs),
 			liveness,
 		);
+		const noteEmptyThinking = watchEmptyThinking();
 		while (true) {
 			const next = await eventReader.next();
 			if (next.done) break;
@@ -781,6 +783,7 @@ async function streamAssistantResponse(
 				await sink?.(event);
 				continue;
 			}
+			noteEmptyThinking(event);
 			switch (event.type) {
 				case "start":
 					responseTiming.started();

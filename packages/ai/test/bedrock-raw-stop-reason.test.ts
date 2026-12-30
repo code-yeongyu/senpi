@@ -122,13 +122,14 @@ describe("Bedrock raw stop reasons", () => {
 		expect(message.errorMessage).toBeUndefined();
 	});
 
-	it("preserves raw Bedrock stop reasons for provider error stops", async () => {
-		bedrockMock.stopReason = "guardrail_intervened";
+	it.each(["guardrail_intervened", "content_filtered"])("marks %s as a policy refusal", async (stopReason) => {
+		bedrockMock.stopReason = stopReason;
 
 		const message = await streamBedrock(model, context, { cacheRetention: "none" }).result();
 
 		expect(message.stopReason).toBe("error");
-		expect(message.rawStopReason).toBe("guardrail_intervened");
-		expect(message.errorMessage).toBe("Provider stopped with: guardrail_intervened");
+		expect(message.rawStopReason).toBe(stopReason);
+		expect(message.errorMessage).toBe(`Provider stopped with: ${stopReason}`);
+		expect(message.stopDetails).toEqual({ type: "refusal" });
 	});
 });

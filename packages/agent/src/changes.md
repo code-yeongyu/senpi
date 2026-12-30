@@ -1,3 +1,156 @@
+## 2026-12-29 - On Windows the bundled shell runs first (senpi#10005)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `SENPI_WINDOWS_SHELL` also takes `installed`. `auto` means the bundled shell first.
+- `packages/agent/src/harness/env/shell-config.ts`: follows that order. The bash of the machine runs when the bundled shell cannot.
+- `locateBundledShell` and `explicitWindowsShell` are asynchronous, and so are the readers they take.
+
+### Why
+
+- omp runs commands in its own shell on every machine. senpi carries the same shell and used it only where no other bash was found, so commands behaved differently from one Windows machine to the next.
+
+### Why an extension could not handle it
+
+- The engine chooses the shell before an extension sees the command.
+
+### Expected merge conflict zones
+
+- LOW: the Windows branch of `getShellConfig`.
+
+## 2026-12-28 - Storing a tool result does not copy its images (senpi#9949)
+
+### What changed
+
+- `packages/agent/src/execution/prepared/executor-freeze.ts`: `toStoreValue` shares strings of 32 KiB and more with the value it returns instead of serializing and parsing them.
+
+### Why
+
+- Each image a tool returned was stringified and parsed twice, about four times its size in short-lived strings.
+
+### Why an extension could not handle it
+
+- The prepared executor is engine code.
+
+### Expected merge conflict zones
+
+- LOW: one function.
+
+## 2026-12-28 - A command reaches Git Bash in the environment (senpi#9822)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `getBashShellConfig` answers `commandTransport: { env }` for Git Bash and MSYS2 on Windows. `shellInvocation` turns a shell and a command into arguments, a variable or stdin; `getBundledShellConfig` keeps the bundled shell on arguments.
+- `packages/agent/src/harness/env/nodejs.ts`, `packages/agent/src/harness/env/shell-config.ts`: use both.
+
+### Why
+
+- Git Bash parses its command line again: it cut a command over about 8 KB, exited with 0, and turned `\\` into `\`.
+
+### Why an extension could not handle it
+
+- The engine starts the shell; an extension sees the command only before that.
+
+### Expected merge conflict zones
+
+- MEDIUM: upstream passes the command in a variable as well (earendil-works/pi#12369), with other names, in `nodejs.ts` and the shell config.
+
+## 2026-12-27 - A reply of nothing but empty thinking blocks is ended (oh-my-openagent#18035)
+
+### What changed
+
+- `packages/agent/src/empty-thinking-run.ts`: counts the empty thinking blocks in a row and throws at 100. Text, a tool call and thinking with content start the count again.
+- `packages/agent/src/agent-loop.ts`: feeds it every event of a reply. The error ends the reply like a provider failure, so retry and fallback apply.
+- `packages/agent/src/empty-assistant-recovery.ts`: counts as well, because it holds such a reply back until it says something.
+- `packages/agent/src/conformance/loop-core-manifest.ts`: lists the new module.
+
+### Why
+
+- A model produced more than 1,300 empty thinking blocks, and nothing ended the reply.
+
+### Why an extension could not handle it
+
+- Extensions can't end the provider's stream from inside a reply.
+
+### Expected merge conflict zones
+
+- LOW: the event loops of `streamAssistantResponse` and `createRetryingStream`.
+
+## 2026-12-25 - `sendableReasoning` is exported (senpi#9600)
+
+### What changed
+
+- `packages/agent/src/agent-loop.ts`: exports `sendableReasoning`, the level a request is sent at.
+
+### Why
+
+- A request that repeats a turn outside the loop has to raise thinking-off on a thinking-only model the same way.
+
+### Why an extension could not handle it
+
+- The rule lives in the agent loop.
+
+### Expected merge conflict zones
+
+- LOW: the declaration of `sendableReasoning`.
+
+## 2026-12-25 - The bundled shell's content is checked against the pin (senpi#9560)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `locateBundledShell` asks an optional `damagedFile` for a file whose content differs from the pin and answers `invalid` with its name, before the start probe.
+
+### Why
+
+- Only sizes were compared, so damage that keeps the size passed.
+
+### Why an extension could not handle it
+
+- The engine chooses the shell before any extension sees a command.
+
+### Expected merge conflict zones
+
+- LOW: the end of `inspect`.
+
+## 2026-12-25 - Windows shell resolution: empty WSL, later PATH matches, a refused start and a broken WSL failure (senpi#9497)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `isWslLauncherPath` also recognises the Microsoft Store WSL alias in `Microsoft\WindowsApps`, and `chooseBashMatch` picks the first `where` match that is not a WSL launcher, falling back to the first launcher. `wslLauncherFailed` tells a launcher failure (exit code outside 0-255, or WSL's `Wsl/Service/...` or `Error code: Wsl/` diagnostic, including UTF-16 output) from the command's own failure, and `wslLauncherFailureHint` names `SENPI_WINDOWS_SHELL=bundled`.
+- `packages/agent/src/harness/env/shell-config.ts`: uses the chosen PATH match, treats a WSL launcher known to have no distribution as no shell so a corrupt bundled shell reports its recovery message, and gives a kept WSL launcher that hint when a usable bundled shell exists.
+- `packages/agent/src/harness/env/nodejs.ts`: names the hint when the WSL launcher cannot start or the launcher itself fails; an ordinary failing command gets no hint.
+
+### Why
+
+- A real `bash.exe` later on PATH was ignored when the WSL launcher came first. A corrupt bundled shell never showed its recovery message when the only PATH bash was an empty WSL launcher. A registered WSL distribution can be broken without a probe telling us, so its failure now names the bundled shell.
+
+### Why an extension could not handle it
+
+- The harness resolves its shell below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: `findBashOnPath` and the WSL branch of `getShellConfig` in `shell-config.ts`; the launcher helpers in `windows-bash.ts`; the spawn-error and completion paths in `nodejs.ts`.
+
+## 2026-12-25 - Windows process lists start by full path and never look empty when they failed (senpi#9446)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-process-tree.ts`: `windowsSystemTool`, `runWindowsTool` and `listWindowsProcesses`. The tree kill's list starts PowerShell by full path and reads `Win32_Process` through `[wmisearcher]`.
+- `packages/agent/src/node.ts`: exports them.
+
+### Why
+
+- PATH may lack the PowerShell directory, and `Get-CimInstance` took 22 to 37 s on Windows arm64, past every limit.
+
+### Why an extension could not handle it
+
+- The engine's own tree kill and the built-in Chrome and MCP cleanups use it.
+
+### Expected merge conflict zones
+
+- LOW: the export block in `node.ts`.
+
 ## 2026-12-25 - The harness summary counts its retained answers (senpi#9666)
 
 ### What changed

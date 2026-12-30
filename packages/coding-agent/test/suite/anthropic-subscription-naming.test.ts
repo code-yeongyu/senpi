@@ -25,6 +25,11 @@ const ALLOWED: ReadonlyArray<{ file: string; literal: string; why: string }> = [
 		why: "compares model.api, the frozen wire id",
 	},
 	{ file: "utils/prompt-cache-ttl.ts", literal: "claude-sdk-oauth", why: "switches on model.api, the frozen wire id" },
+	{
+		file: "ai/src/api/transform-messages.ts",
+		literal: "claude-sdk-oauth",
+		why: "compares model.api, the frozen wire id",
+	},
 	// Frozen persisted tokens: renaming any breaks resume or auth for existing users.
 	{
 		file: "anthropic-subscription/affinity.ts",
