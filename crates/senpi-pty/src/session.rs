@@ -1,8 +1,14 @@
 use crate::session_input::PtyInput;
-use crate::session_threads::{finish, spawn_reader, spawn_timeout, ReaderThread};
+#[cfg(unix)]
+use crate::session_reader_unix::{spawn_reader, ReaderThread};
+#[cfg(windows)]
+use crate::session_reader_windows::{spawn_reader, ReaderThread};
+use crate::session_threads::{finish, spawn_timeout};
 use crate::signals::{kill_signal, process_group, send_signal, signal_signal};
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use std::fmt::{Display, Formatter};
+#[cfg(unix)]
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -131,10 +137,7 @@ pub struct PtySession {
 }
 
 impl PtySession {
-    pub fn start(
-        opts: PtySessionOptions,
-        mut on_chunk: impl FnMut(&[u8]) + Send + 'static,
-    ) -> PtyResult<Self> {
+    pub fn start(opts: PtySessionOptions, on_chunk: impl FnMut(&[u8]) + Send + 'static) -> PtyResult<Self> {
         let pty_system = portable_pty::native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -168,6 +171,10 @@ impl PtySession {
             .master
             .take_writer()
             .map_err(|error| PtyError::new(error.to_string()))?;
+        // Before the command starts, so that a failure leaves no command behind. `pair.slave` keeps the terminal open.
+        #[cfg(unix)]
+        let reader_thread = spawn_reader(reader, clone_terminal(&*pair.master)?, on_chunk)
+            .map_err(|error| PtyError::new(error.to_string()))?;
         let child = pair
             .slave
             .spawn_command(command)
@@ -198,8 +205,10 @@ impl PtySession {
         let mut dsr_tail: Vec<u8> = Vec::new();
         #[cfg(windows)]
         let mut dsr_answered_initial = false;
+        #[cfg(windows)]
+        let mut on_chunk = on_chunk;
+        #[cfg(windows)]
         let reader_thread = spawn_reader(reader, move |chunk| {
-            #[cfg(windows)]
             answer_conpty_cursor_query(
                 chunk,
                 &mut dsr_tail,
@@ -363,6 +372,17 @@ fn drain_output(
     if let Some(reader_thread) = reader_thread {
         reader_thread.finish(programs);
     }
+}
+
+#[cfg(unix)]
+fn clone_terminal(master: &dyn MasterPty) -> PtyResult<OwnedFd> {
+    let fd = master
+        .as_raw_fd()
+        .ok_or_else(|| PtyError::new("the pty master has no descriptor"))?;
+    // SAFETY: `master` keeps `fd` open for the duration of this call.
+    unsafe { BorrowedFd::borrow_raw(fd) }
+        .try_clone_to_owned()
+        .map_err(|error| PtyError::new(error.to_string()))
 }
 
 /// portable-pty's Unix writer writes `\n` + VEOF into the master when dropped, to hand a live child
