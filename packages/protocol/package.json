@@ -17,7 +17,7 @@
 	],
 	"scripts": {
 		"clean": "shx rm -rf dist",
-		"build": "tsc -p tsconfig.build.json",
+		"build": "node ../../scripts/tsc.mjs -p tsconfig.build.json",
 		"test": "bun --bun ../../scripts/run-tests.mjs vitest --run",
 		"prepublishOnly": "npm run clean && npm run build"
 	},
