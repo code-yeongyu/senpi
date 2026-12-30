@@ -117,8 +117,25 @@ export class SessionCommandRouter {
 		this.context.routes.dispose();
 		return dispose(this.context);
 	}
+	canReopen?: () => boolean;
+	// A clientless reopen awaits the fork check before it increments opensInFlight.
+	private restoring = 0;
+	get opening(): boolean {
+		return this.restoring > 0 || this.context.opensInFlight > 0 || this.context.opensByConnection.size > 0;
+	}
 	reopenParked(entry: HandoverParkedEntry): Promise<RpcResponse | undefined> {
-		return reopenParked(this.context, entry);
+		if (this.canReopen?.() === false)
+			return Promise.resolve({
+				type: "response",
+				command: "open_session",
+				success: false,
+				error: "desktop_startup_held",
+			});
+		if (!this.canReopen) return reopenParked(this.context, entry);
+		this.restoring++;
+		return reopenParked(this.context, entry).finally(() => {
+			this.restoring--;
+		});
 	}
 	/** Whether a connection holds a session here or has an open in flight (oh-my-openagent#14272). */
 	holdsSessions(connectionId: string): boolean {

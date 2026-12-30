@@ -1888,6 +1888,31 @@ ending, so a choice could not be kept) carry no `errorData`.
 Who may call it: only a connection attached to the session. It moves where the session's tools run, which changes what
 the agent can reach (method class `device_admin`), so the attachment gate applies to it: an unattached connection is refused with `session_not_attached`.
 
+### Desktop startup hold
+
+For a dedicated Desktop socket, launch the in-process host with `SENPI_DESKTOP_STARTUP_HOLD=1`.
+Set it on every launch, including a replacement or a handoff. Do not use this mode on a shared
+CLI endpoint. Without the option, hosts start recovery as before. The host consumes the option
+at launch so that a CLI started by a tool does not inherit it.
+
+Read `desktopStartup: { instanceId, epoch, held }` from `list_sessions` or `get_protocol_info`.
+If it is absent the host has not opted in. While held, parks stay unloaded. `close_session`
+on a dormant handle removes the park and keeps the transcript. Opening or waking a session
+fails with `desktop_startup_held`. Connecting, probing and disconnecting never grant readiness.
+
+Send the host control `desktop_startup { instanceId, epoch, action }` directly to the endpoint.
+The reply contains the current state. A stale instance or epoch fails with `stale_desktop_startup`.
+
+- `release`: only after the person can see and stop work. The ordinary recovery scan runs once.
+  A close in flight returns `session_closing`; finish the close before releasing.
+- `hold`: on a previously released host, hold live sessions and return a new epoch. If an open
+  is still in flight (`session_opening`), wait for its outcome before retrying. A request already
+  sent cannot be recalled by a hold.
+- `stop`: include the listed `sessionId` of a loaded session to issue a user Stop while held.
+
+After 150 seconds without release the host logs a warning, never an automatic release. Normal
+empty-host exit still applies. If the host exits, read the replacement's own state before acting.
+
 ### Host identity (`get_protocol_info`)
 
 Supervised socket hosts additionally report `lifecycle: "ready" | "stopping" | "unresponsive"`.

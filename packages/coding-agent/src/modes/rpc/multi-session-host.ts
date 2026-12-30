@@ -26,6 +26,7 @@ import type { LaunchProofSource } from "./delegated-connection.ts";
 import { parseClientCapabilities } from "./custom-capability.ts";
 import { ClientOccupancy } from "./host-client-occupancy.ts";
 import { HostCoreGate, type HostCoreHooks } from "./host-core-gate.ts";
+import { DesktopStartup } from "./desktop-startup.ts";
 import { answerLine } from "./host-line-answer.ts";
 import { bindRegisteredEndpoint } from "./host-bare-endpoint-registration.ts";
 import { createHostDaemonPaths } from "./host-daemon-paths.ts";
@@ -109,6 +110,8 @@ export interface MultiSessionHostOptions {
 	creationModel?: { provider: string; modelId: string };
 	initialThinkingLevel?: string;
 	listen?: string;
+	/** Opt in only for an in-process socket dedicated to Desktop. */
+	desktopStartupHold?: boolean;
 	/** Resolved `--tool-runtime`; absent means `in-process`. Advertised as `tool_runtime:<value>`. */
 	toolRuntime?: ToolRuntimeKind;
 	/** Test seam: defaults to the real shared-session binding. */
@@ -152,6 +155,10 @@ const WINDOWS_SHUTDOWN_DISPOSE_BOUND_MS = 10_000;
 export async function runMultiSessionHost(options: MultiSessionHostOptions): Promise<never> {
 	// A supervised host child writes the endpoint's shared stderr.log; its supervisor named the generation (senpi#8515).
 	installSupervisedHostLogPrefix();
+	// A launch option of this host only. Its tools and independent CLI children must not inherit it.
+	const desktopStartupHold = options.desktopStartupHold ?? process.env.SENPI_DESKTOP_STARTUP_HOLD === "1";
+	delete process.env.SENPI_DESKTOP_STARTUP_HOLD;
+	if (desktopStartupHold) options = { ...options, desktopStartupHold };
 	// Before any session exists, so every child the host ever starts inherits the system directories (senpi#8027).
 	await normalizeHostSystemPath();
 	return runAsHostGenerationProcess(() =>
@@ -237,7 +244,8 @@ export function createHostCore(
 			canExitWhenEmpty: () => (idle.canExitWhenEmpty?.() ?? true) && !machineOps.busy(),
 		},
 	);
-	if (endpointSocket !== undefined)
+	const restore = (current?: () => boolean) => {
+		if (endpointSocket === undefined) return;
 		reopenHandoverParkedSessions(
 			async (entry) => {
 				const refused = await router.reopenParked(entry);
@@ -255,14 +263,26 @@ export function createHostCore(
 			{
 				hostInstance: hostInstanceId(),
 				hostSocket: endpointSocket,
-				...(hooks.shouldReopenParked !== undefined ? { shouldReopen: hooks.shouldReopenParked } : {}),
-				onProgress: (state) => router.setInheritedHandover(state),
+				shouldReopen: () => current?.() !== false && hooks.shouldReopenParked?.() !== false,
+				canOpen: current,
+				onProgress: (state) => {
+					if (current?.() !== false) router.setInheritedHandover(state);
+				},
 			},
 		).catch((cause: unknown) => {
-			router.setInheritedHandover(undefined);
+			if (current?.() !== false) router.setInheritedHandover(undefined);
 			process.stderr.write(`senpi rpc successor reopen parked set failed: ${String(cause)}\n`);
 		});
-	const gate = new HostCoreGate((command) => router.handle(command), {
+	};
+	const startup =
+		options.desktopStartupHold && endpointSocket !== undefined
+			? new DesktopStartup(router, registry, restore)
+			: undefined;
+	if (startup) {
+		router.setInheritedHandover(undefined);
+		router.canReopen = () => !startup.held;
+	} else restore();
+	const gate = new HostCoreGate((command) => (startup ? startup.route(command) : router.handle(command)), {
 		...hooks,
 		machineWork: machineOps,
 		conditionalDrain: (instanceId) => {
@@ -364,6 +384,21 @@ export function createHostCore(
 			return;
 		}
 		if (writer.handleMcpForm(parsed)) return;
+		const control = startup && authRecord(parsed);
+		if (startup && control?.type === "desktop_startup") {
+			if (delegated || connection?.startsWith("generation-route-") || hooks.shouldReopenParked?.() === false) {
+				await writer.enqueueControl({
+					id: control.id,
+					type: "response",
+					command: "desktop_startup",
+					success: false,
+					error: "desktop_startup_unavailable",
+				});
+			} else {
+				await writer.enqueueControl(await startup.control(control));
+			}
+			return;
+		}
 		if (await gate.intercept(parsed, (answer) => writer.enqueueControl(answer), connection)) return;
 		const shapeError = rpcCommandShapeError(parsed);
 		if (shapeError) {
@@ -395,6 +430,7 @@ export function createHostCore(
 		mcpRegistry,
 		/** Only host shutdown drains idle transports. A session close releases just its leases. */
 		async disposeSessions() {
+			startup?.dispose();
 			try {
 				await router.dispose();
 			} finally {

@@ -492,6 +492,7 @@ import {
 	type RunHoldOwner,
 	RunHolds,
 } from "./run-holds.ts";
+import { raceWithAbortSignal } from "../utils/abort.ts";
 import { CONTINUATION_TYPES, HOST_DRAIN_HOLD_KEY, restartHoldData, restartRelease } from "./host-restart-continuation.ts";
 import { REDUCTION_RESUME_TYPE } from "./extensions/builtin/compaction/context-reduction-handoff.ts";
 import { startRunResumeTurn } from "./run-resume-turn.ts";
@@ -1791,6 +1792,7 @@ export class AgentSession {
 	private _engineResumeWindow: boolean;
 	/** The one continuation a host restart owes this session has been made (senpi#7020). */
 	private _restartContinued = false;
+	private _desktopStartup?: PromiseWithResolvers<void>;
 	/**
 	 * senpi#8533: the hand-over of input a draining generation held. `reopenedDrained` is set when extension binding
 	 * finished (session_start handlers, default tools, the restart continuation) on a session that came back under the
@@ -3156,6 +3158,11 @@ export class AgentSession {
 			const failed = this._failedResponse;
 			this._failedResponse = undefined;
 			const previous = (await previousPrepareRequest?.(request, signal)) ?? undefined;
+			// A re-arm during a running turn also gates its next request (including a retry). Stop must still abort it.
+			while (this._desktopStartup) {
+				if (this._disposed) throw new Error("Session disposed during Desktop startup");
+				await raceWithAbortSignal(this._desktopStartup.promise, signal);
+			}
 			const model = previous?.model ?? this.agent.state.model;
 			const thinkingLevel = previous?.thinkingLevel ?? this.agent.state.thinkingLevel;
 			this._noteModelRequestStarted(model, thinkingLevel);
@@ -6110,6 +6117,7 @@ export class AgentSession {
 	 */
 	dispose(): void {
 		this._disposed = true;
+		this._desktopStartup?.resolve();
 		this._idleHolds.stop();
 		this._contextUsageCache = undefined;
 		this._unregisterProjectTrust();
@@ -7576,6 +7584,7 @@ export class AgentSession {
 	 * the two arrive, and only once.
 	 */
 	private _runHandedOverInput(): void {
+		if (this._desktopStartup) return;
 		const handOver = this._handOver;
 		if (!handOver.inputRestored || !handOver.reopenedDrained || handOver.ran || this._drainingHere) return;
 		handOver.ran = true;
@@ -9960,12 +9969,38 @@ export class AgentSession {
 		this._engineTurnHold.addHold("unattended", { key: HOST_DRAIN_HOLD_KEY });
 	}
 
+	/** Re-arm on an existing Desktop endpoint. Never resume a hold the endpoint does not own. */
+	setDesktopStartupHeld(held: boolean): void {
+		const key = "desktop-startup";
+		if (held) {
+			this._desktopStartup ??= Promise.withResolvers<void>();
+			this._engineTurnHold.addHold("unattended", { key });
+			return;
+		}
+		const waiting = this._desktopStartup;
+		this._desktopStartup = undefined;
+		waiting?.resolve();
+		if (this._engineTurnHold.getHold(key) === undefined) return;
+		if (this._engineTurnHold.holds.length === 1 && this._engineTurnHold.noticeCount > 0) {
+			void this._resumeOnce({})
+				.then(({ settled }) => settled)
+				.catch((error: unknown) =>
+					this._sessionLogger.warn("desktop_startup_release_failed", { error: String(error) }),
+				);
+		} else {
+			this._engineTurnHold.release([key], "resume_session");
+		}
+		this._continueAfterHostRestart();
+		if (!this.automaticInputHoldLive()) this._runHandedOverInput();
+	}
+
 	/**
 	 * A session reopened because it was live when its previous host ended continues as that host left it (senpi#7020):
 	 * it releases the holds the restart caused, through the ordinary Resume when they are the only ones, so the wakes
 	 * held during a drain are delivered, a goal resumes and an engine-started run the restart cut continues once.
 	 */
 	private _continueAfterHostRestart(): void {
+		if (this._desktopStartup) return;
 		if (this._sessionStartEvent.continued !== true || this._restartContinued) return;
 		// The run stood still on a question that gates an action: it goes on only once that question is settled again.
 		const answer = restoredAnswer(this.sessionManager.getSessionId());
@@ -14916,6 +14951,9 @@ export class AgentSession {
 		if (this._lifecycleBinding.isRestored) await this._lifecycleBinding.refreshFacts();
 		if (this._lifecycleBinding.needsRestore) await this._lifecycleBinding.restore();
 		const reopenedDrained = this._engineTurnHold.getHold(HOST_DRAIN_HOLD_KEY) !== undefined;
+		// A predecessor can die while held. Continued reopens run only after this endpoint's own startup release.
+		if (!this._desktopStartup && this._sessionStartEvent.continued && this._engineTurnHold.getHold("desktop-startup"))
+			this.setDesktopStartupHeld(false);
 		this._continueAfterHostRestart();
 		if (reopenedDrained) {
 			this._handOver.reopenedDrained = true;
