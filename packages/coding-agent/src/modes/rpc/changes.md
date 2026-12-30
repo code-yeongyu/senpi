@@ -1,3 +1,21 @@
+## 2026-12-30 - A user command stopped during the shell look-up does not start (senpi#10005)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/tool-child/user-bash-job.ts`: the same check for the user's own command. It also acts on a stop that came before it listened.
+
+### Why
+
+- The first look at a new shell takes seconds. A stop in that time was not heard, and the command ran to its end.
+
+### Why an extension could not handle it
+
+- The tool child starts the command.
+
+### Expected merge conflict zones
+
+- LOW: this file exists only in this fork.
+
 ## 2026-12-29 - `set_project_trust` with `no_inherit` or `do_not_trust` holds for the whole host
 
 ### What changed

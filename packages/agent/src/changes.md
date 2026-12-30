@@ -1,3 +1,23 @@
+## 2026-12-29 - On Windows the bundled shell runs first (senpi#10005)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `SENPI_WINDOWS_SHELL` also takes `installed`. `auto` means the bundled shell first.
+- `packages/agent/src/harness/env/shell-config.ts`: follows that order. The bash of the machine runs when the bundled shell cannot.
+- `locateBundledShell` and `explicitWindowsShell` are asynchronous, and so are the readers they take.
+
+### Why
+
+- omp runs commands in its own shell on every machine. senpi carries the same shell and used it only where no other bash was found, so commands behaved differently from one Windows machine to the next.
+
+### Why an extension could not handle it
+
+- The engine chooses the shell before an extension sees the command.
+
+### Expected merge conflict zones
+
+- LOW: the Windows branch of `getShellConfig`.
+
 ## 2026-12-28 - Storing a tool result does not copy its images (senpi#9949)
 
 ### What changed

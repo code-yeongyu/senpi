@@ -1,3 +1,23 @@
+## 2026-12-29 - A terminal reports its exit beside a program that holds its output (senpi#10005)
+
+### What changed
+
+- `crates/senpi-pty/src/session_reader_unix.rs`: new, for Linux and macOS. One thread asks the terminal for unread output, reads and delivers. Once the shell has ended and nothing is unread, the session stops waiting when the terminal has stood still for 250 ms, or after 1 s when another program goes on writing. It delivers nothing after the exit, and the other program keeps running.
+- `crates/senpi-pty/src/session_reader_windows.rs`: the Windows reader, moved out of `session_threads.rs` without a change.
+
+### Why
+
+- A program started with `setsid`, or one that ignores the hangup, held the output for as long as it ran. The exit was never reported, and the timeout had already ended with the shell.
+- A first version (#10063) stopped waiting by the clock alone and could lose the shell's last output on a busy machine.
+
+### Why an extension could not handle it
+
+- The native addon reads the terminal.
+
+### Expected merge conflict zones
+
+- LOW: this crate exists only in this fork.
+
 ## 2026-12-29 - A Windows terminal ends its programs through a Job Object (senpi#9956)
 
 ### What changed
