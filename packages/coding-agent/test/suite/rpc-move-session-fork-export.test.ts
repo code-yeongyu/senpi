@@ -122,6 +122,50 @@ describe("a session forked onto another device (senpi#7457)", () => {
 		expect(readFileSync(sessionPath, "utf8")).toContain("still waiting");
 	});
 
+	it.each([
+		[
+			"a turn follows",
+			[{ type: "message", message: { role: "user", content: "kept word for word", timestamp: 3 } }],
+			"k1",
+		],
+		["nothing of the conversation follows", [], "c1"],
+	])("keeps what a compaction kept from an entry on that stays behind, when %s", async (_when, tail, firstKept) => {
+		await using rig = await twoDevices();
+		const { b, sessionPath } = rig;
+		const mode = { type: "custom", customType: "permission_mode", data: { preset: "full-access" } };
+		const waiting = { type: "custom", customType: "pending_input_transition", data: { text: "still waiting" } };
+		const compaction = { type: "compaction", summary: "what came before", firstKeptEntryId: "m1", tokensBefore: 9 };
+		const rows = [
+			["m1", mode],
+			["p1", waiting],
+			...tail.map((row) => ["k1", row] as const),
+			["c1", compaction],
+		] as const;
+		let parentId = "u1";
+		for (const [id, fields] of rows) {
+			appendFileSync(
+				sessionPath,
+				`${JSON.stringify({ id, parentId, timestamp: "2026-10-19T00:00:02.000Z", ...fields })}\n`,
+			);
+			parentId = id;
+		}
+		const textOf = async (file: string) =>
+			JSON.stringify((await SessionManager.open(file).buildSessionContext()).messages.map((message) => message));
+		const original = await textOf(sessionPath);
+		await move(b, { op: "prepare", moveId: MOVE_ID });
+
+		const { bundle_dir: bundleDir } = (await rig.exportFork()).data as Exported;
+		expect(lines(join(bundleDir, "files", "session.jsonl")).at(-1)).toMatchObject({
+			id: "c1",
+			firstKeptEntryId: firstKept,
+		});
+		const imported = await rig.importFork({ bundleDir });
+		const forked = await textOf((imported.data as { session_path: string }).session_path);
+		expect(forked).toContain("what came before");
+		expect(forked.includes("kept word for word")).toBe(tail.length > 0);
+		expect(forked).toBe(original);
+	});
+
 	it("answers the same bundle again, also after the original went on, and lands one session", async () => {
 		await using rig = await twoDevices();
 		const { b, repoB, agentB, sessionPath } = rig;

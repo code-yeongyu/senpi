@@ -6,7 +6,12 @@
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { PENDING_INPUT_TRANSITION } from "../pending-input-store.ts";
-import { type FileEntry, loadEntriesFromFileAsync, type SessionHeader } from "../session-manager.ts";
+import {
+	type CompactionEntry,
+	type FileEntry,
+	loadEntriesFromFileAsync,
+	type SessionHeader,
+} from "../session-manager.ts";
 import { recordedRepositoryIdentity } from "../session-rebind.ts";
 import { serializeByKey } from "../session-sidecar-store.ts";
 import { pathExists } from "../tools/path-utils.ts";
@@ -106,15 +111,32 @@ async function writeForkBundle(options: ExportSessionForkOptions): Promise<MoveM
 	}
 }
 
-/** Every entry but the header and what stays with the original; an entry behind a left one follows the one before it. */
+/**
+ * Every entry but the header and what stays with the original; an entry behind a left one follows the one before it, and
+ * a compaction that kept the conversation from a left one on keeps it from the next one on its branch.
+ */
 function conversation(entries: readonly FileEntry[]): FileEntry[] {
 	const parentOfLeft = new Map<string, string | null>();
+	const originals = new Map(
+		entries.flatMap((entry) => (entry.type === "session" ? [] : [[entry.id, entry] as const])),
+	);
+	const firstKept = (compaction: CompactionEntry): string => {
+		// Without any entry left between them the compaction kept nothing: it names itself, as the engine writes it.
+		let next = compaction.id;
+		for (let at = compaction.parentId; at !== null && at !== compaction.firstKeptEntryId;) {
+			if (!parentOfLeft.has(at)) next = at;
+			at = originals.get(at)?.parentId ?? null;
+		}
+		return next;
+	};
 	const kept: FileEntry[] = [];
 	for (const entry of entries) {
 		if (entry.type === "session") continue;
 		let parentId = entry.parentId;
 		while (parentId !== null && parentOfLeft.has(parentId)) parentId = parentOfLeft.get(parentId) ?? null;
 		if (staysWithTheOriginal(entry)) parentOfLeft.set(entry.id, parentId);
+		else if (entry.type === "compaction" && parentOfLeft.has(entry.firstKeptEntryId))
+			kept.push({ ...entry, parentId, firstKeptEntryId: firstKept(entry) });
 		else kept.push(parentId === entry.parentId ? entry : { ...entry, parentId });
 	}
 	return kept;
