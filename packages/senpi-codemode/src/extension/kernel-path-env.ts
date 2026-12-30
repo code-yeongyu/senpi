@@ -6,12 +6,14 @@ import {
 	explicitWindowsShell,
 	type ExtensionContext,
 	locateBundledWindowsShell,
+	readWindowsShellMode,
 	SettingsManager,
 	shellFailureLogFields,
 	withBundledBunCommands,
 } from "@code-yeongyu/senpi";
 
-type BundledShellLocator = typeof locateBundledWindowsShell;
+type BundledShell = Awaited<ReturnType<typeof locateBundledWindowsShell>>;
+type BundledShellLocator = () => BundledShell | Promise<BundledShell>;
 
 export interface KernelPathEnvOptions {
 	readonly platform?: NodeJS.Platform;
@@ -46,12 +48,12 @@ export const KERNEL_BASH_ENV = "SENPI_KERNEL_BASH";
  * none) and puts that bash's directory first on PATH when it is the Git install, a configured path or the bundled shell.
  * Throws when `SENPI_WINDOWS_SHELL` asks for a shell that cannot be given: no kernel may start with another one.
  */
-export function kernelShellEnv(options: KernelPathEnvOptions = {}): Record<string, string> {
+export async function kernelShellEnv(options: KernelPathEnvOptions = {}): Promise<Record<string, string>> {
 	const base = options.env ?? process.env;
 	const withBun = (options.withBundledBun ?? withBundledBunCommands)(base);
 	const isFile = options.isFile ?? existsSync;
 	const win32Host = (options.platform ?? process.platform) === "win32";
-	const bash = win32Host ? resolveKernelBash(base, isFile, options) : undefined;
+	const bash = win32Host ? await resolveKernelBash(base, isFile, options) : undefined;
 	const env = withBashFirst(withBun, bash, isFile);
 	const pathKey = pathKeyOf(env);
 	const value = env[pathKey];
@@ -68,18 +70,19 @@ interface KernelBash {
 	readonly promotable: boolean;
 }
 
-// The bash tool's win32 order (`getShellConfig`): the `shellPath` setting, then `SENPI_GIT_BASH_PATH`, then the Git for
-// Windows install, bash.exe on PATH and the bundled shell. Its PATH step runs `where bash.exe` synchronously for up to
-// 5 s, and the WSL launcher it usually finds first is no use here (senpi#3990), so the kernel scans PATH itself and
-// skips the launcher. A configured path that is missing names nothing; the bash tool reports it.
+// The bash tool's win32 order (`getShellConfig`): the `shellPath` setting, then `SENPI_GIT_BASH_PATH`, then the bundled
+// shell, the Git for Windows install and bash.exe on PATH; `SENPI_WINDOWS_SHELL=installed` puts the bundled shell last.
+// Its PATH step runs `where bash.exe` synchronously for up to 5 s, and the WSL launcher it usually finds first is no use
+// here (senpi#3990), so the kernel scans PATH itself and skips the launcher. A configured path that is missing names
+// nothing; the bash tool reports it.
 // Only absolute paths count: a relative PATH entry or configured path is the kernel's working directory, a project the
 // agent works in, whose own bash.exe must never run for a bare `bash`. The install and PATH steps probe only local
 // drive paths, so a UNC or device entry never makes runtime creation wait on the network.
-function resolveKernelBash(
+async function resolveKernelBash(
 	env: NodeJS.ProcessEnv,
 	isFile: (path: string) => boolean,
 	{ readShellPath, locateBundled = locateBundledWindowsShell, agentDir }: KernelPathEnvOptions,
-): KernelBash | undefined {
+): Promise<KernelBash | undefined> {
 	const systemRoot = env.SystemRoot ?? env.windir;
 	const usable = (candidate: string) => !isWslLauncher(candidate, systemRoot) && isFile(candidate);
 	const configured = readShellPath?.() || env.SENPI_GIT_BASH_PATH;
@@ -87,10 +90,24 @@ function resolveKernelBash(
 		return win32.isAbsolute(configured) && isBashLike(configured) && usable(configured)
 			? { path: configured, promotable: true }
 			: undefined;
-	const explicit = explicitWindowsShell(env, locateBundled);
+	const explicit = await explicitWindowsShell(env, locateBundled);
 	if (explicit) {
 		if ("failure" in explicit) throw new Error(explicit.failure);
 		return { path: explicit.bash, promotable: true };
+	}
+	const fromBundle = async (): Promise<KernelBash | undefined> => {
+		const bundled = await locateBundled();
+		if (bundled.kind === "found") return { path: bundled.bash, promotable: true };
+		if (bundled.kind === "invalid" && bundled.blocked) {
+			const hint = bundledShellBlockedHint(win32.join(bundled.dir, "bash.exe"));
+			createSessionLogger(agentDir).warn("bundled_shell_blocked", shellFailureLogFields(hint));
+		}
+		return undefined;
+	};
+	const bundledFirst = readWindowsShellMode(env) === "auto";
+	if (bundledFirst) {
+		const bundled = await fromBundle();
+		if (bundled !== undefined) return bundled;
 	}
 	const bashIn = (dirs: readonly (string | undefined)[]) =>
 		dirs
@@ -102,13 +119,7 @@ function resolveKernelBash(
 	if (install !== undefined) return { path: install, promotable: true };
 	const onPath = bashIn(pathEntries(env));
 	if (onPath !== undefined) return { path: onPath, promotable: false };
-	const bundled = locateBundled();
-	if (bundled.kind === "found") return { path: bundled.bash, promotable: true };
-	if (bundled.kind === "invalid" && bundled.blocked) {
-		const hint = bundledShellBlockedHint(win32.join(bundled.dir, "bash.exe"));
-		createSessionLogger(agentDir).warn("bundled_shell_blocked", shellFailureLogFields(hint));
-	}
-	return undefined;
+	return bundledFirst ? undefined : await fromBundle();
 }
 
 // A bare `bash` in a cell resolves through the kernel's PATH, where a default Git for Windows install
@@ -143,9 +154,10 @@ function isBashLike(path: string): boolean {
 }
 
 // The WSL launcher is <SystemRoot>\System32\bash.exe (or Sysnative for a 32-bit process), whatever the Windows
-// directory is called; C:\Windows covers an environment without SystemRoot.
+// directory is called; C:\Windows covers an environment without SystemRoot. The Store puts a second one on PATH.
 function isWslLauncher(path: string, systemRoot: string | undefined): boolean {
 	const file = comparable(path);
+	if (file.endsWith(comparable(String.raw`\Microsoft\WindowsApps\bash.exe`))) return true;
 	return [systemRoot, String.raw`C:\Windows`].some(
 		(root) =>
 			root !== undefined &&

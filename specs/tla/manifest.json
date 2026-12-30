@@ -214,7 +214,7 @@
         "packages/agent/src/harness/env/shell-config.ts",
         "packages/senpi-codemode/src/extension/kernel-path-env.ts"
       ],
-      "description": "Windows shell resolution per caller keeps working setups unchanged and adds the bundled shell last"
+      "description": "Windows shell resolution per caller runs the bundled shell first, with a bash of the machine as the way out, or last when set to installed"
     },
     {
       "id": "shell-pin-chain",

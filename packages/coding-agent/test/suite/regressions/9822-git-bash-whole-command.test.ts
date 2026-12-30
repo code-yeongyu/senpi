@@ -25,7 +25,11 @@ beforeEach(() => {
 	setPlatform("win32");
 	const config = getBashShellConfig(gitBash ?? "C:\\Program Files\\Git\\bin\\bash.exe");
 	restorePlatform();
-	vi.spyOn(shellModule, "getShellConfig").mockReturnValue({ ...config, shell: gitBash ?? "/bin/bash", kind: "bash" });
+	vi.spyOn(shellModule, "getShellConfig").mockResolvedValue({
+		...config,
+		shell: gitBash ?? "/bin/bash",
+		kind: "bash",
+	});
 });
 afterEach(() => {
 	restorePlatform();
@@ -122,7 +126,7 @@ describe.skipIf(onWindows && gitBash === undefined).each(Object.entries(PATHS))(
 
 it("reports a shell that is not there as a missing file", async () => {
 	// A remote machine tells the caller why by this code. On Windows the shell starts through a job (senpi#9952).
-	vi.mocked(shellModule.getShellConfig).mockReturnValue({
+	vi.mocked(shellModule.getShellConfig).mockResolvedValue({
 		shell: join(tmpdir(), "senpi-9952-no-shell.exe"),
 		args: ["-c"],
 		kind: "bash",
