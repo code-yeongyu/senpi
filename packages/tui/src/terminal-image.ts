@@ -229,19 +229,39 @@ function withoutImageHint<T extends TerminalCapabilities>(caps: T): Omit<T, "ima
 	return rest;
 }
 
+/** What PI_IMAGE_PROTOCOL asks for: a protocol, null for none, undefined when it says nothing. */
+function imagesAskedForByEnvironment(): ImageProtocol | null | undefined {
+	const imageProtocol = process.env.PI_IMAGE_PROTOCOL?.toLowerCase();
+	return imageProtocol === "kitty" || imageProtocol === "iterm2"
+		? imageProtocol
+		: imageProtocol === "none" || imageProtocol === "0"
+			? null
+			: undefined;
+}
+
+/**
+ * True when this terminal draws no images for the rest of the run, so nothing has to be kept for a picture: images
+ * are turned off by a setting or the environment, or the terminal has no image protocol. False while they are off
+ * only for now: set aside by a fullscreen renderer (`setCapabilities`), or inside tmux or herdr, where what a pane
+ * can show changes with the screen in use, the pane's visibility and the answer to a probe.
+ */
+export function imagesStayOff(): boolean {
+	if (getCapabilities().images) return false;
+	const asked = capabilityOverrides.images !== undefined ? capabilityOverrides.images : imagesAskedForByEnvironment();
+	if (asked !== undefined) return asked === null;
+	const termProgram = process.env.TERM_PROGRAM?.toLowerCase();
+	if (process.env.TMUX || process.env.TERM?.toLowerCase().startsWith("tmux")) return false;
+	if (termProgram === "herdr" || process.env.HERDR_ENV === "1") return false;
+	return detectCapabilitiesFromEnvironment(() => false, false).images === null;
+}
+
 export function detectCapabilities(
 	tmuxForwardsHyperlink?: () => boolean,
 	tmuxPassthroughState?: () => TmuxPassthroughState,
 ): DetectedTerminalCapabilities {
 	if (!tmuxForwardsHyperlink || !tmuxPassthroughState) {
 		const hyperlinks = parseBooleanCapabilityOverride(process.env.PI_HYPERLINKS);
-		const imageProtocol = process.env.PI_IMAGE_PROTOCOL?.toLowerCase();
-		const images =
-			imageProtocol === "kitty" || imageProtocol === "iterm2"
-				? imageProtocol
-				: imageProtocol === "none" || imageProtocol === "0"
-					? null
-					: undefined;
+		const images = imagesAskedForByEnvironment();
 		const requested = capabilityOverrides.images === undefined ? images : capabilityOverrides.images;
 		const allowPlaceholders =
 			cachedCapabilities.regularScreens > 0 &&

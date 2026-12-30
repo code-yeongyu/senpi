@@ -692,7 +692,7 @@ jobs:
   shell-wait:
     name: Wait for bundled shell availability
     needs: [shell-release, pool]
-    if: ${{ inputs.shell_run_id != '' && inputs.dry_run != true && needs.shell-release.result == 'success' }}
+    if: ${{ !cancelled() && inputs.shell_run_id != '' && inputs.dry_run != true && needs.shell-release.result == 'success' }}
     runs-on: ${{ needs.pool.outputs.pool == 'instabox' && 'instabox-small' || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -722,7 +722,7 @@ jobs:
   # Verify npm propagation separately from the publisher so a retry never republishes (npm returns E403).
   wait-npm-propagation:
     needs: [release, pool]
-    if: ${{ inputs.publish-only == true && inputs.dry_run != true && needs.release.result == 'success' }}
+    if: ${{ !cancelled() && inputs.publish-only == true && inputs.dry_run != true && needs.release.result == 'success' }}
     runs-on: ${{ needs.pool.outputs.pool == 'instabox' && 'instabox-small' || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -761,12 +761,17 @@ jobs:
   # The hosted checks independently read npm using the publisher's SHA-512 values.
   verify-npm-readback:
     needs: [release, wait-npm-propagation]
-    if: ${{ inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id == '' && needs.release.result == 'success' }}
+    if: ${{ !cancelled() && inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id == '' && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
+      - name: Refuse a skipped npm waiter
+        if: ${{ needs.wait-npm-propagation.result == 'skipped' && github.run_attempt == 1 }}
+        run: |
+          echo "::error::Packages are uploaded, the waiting job was skipped, this is a workflow defect. Re-run the failed jobs once npm shows every package."
+          exit 1
       - *readback-checkout
       - *readback-node
       - &compare-npm
@@ -776,8 +781,8 @@ jobs:
         env:
           NPM_PUBLISH_VERSION: ${{ inputs.version }}
           NPM_PUBLISH_INTEGRITIES: ${{ needs.release.outputs.integrities }}
-          NPM_PUBLISH_READBACK_DEADLINE_MS: '5000'
-          NPM_PUBLISH_READBACK_POLL_INTERVAL_MS: '1000'
+          NPM_PUBLISH_READBACK_DEADLINE_MS: '180000'
+          NPM_PUBLISH_READBACK_POLL_INTERVAL_MS: '5000'
         run: |
           set -euo pipefail
           NPM_PUBLISH_GIT_COMMIT="$(git rev-parse --verify "refs/tags/v${NPM_PUBLISH_VERSION}^{commit}")" node scripts/verify-npm-publish.mjs --require-integrity
@@ -785,20 +790,26 @@ jobs:
   shell-verify:
     name: Bundled shell availability
     needs: [shell-release, shell-wait]
-    if: ${{ inputs.shell_run_id != '' && inputs.dry_run != true && needs.shell-release.result == 'success' }}
+    if: ${{ !cancelled() && inputs.shell_run_id != '' && inputs.dry_run != true && needs.shell-release.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
+      - name: Refuse a skipped shell waiter
+        if: ${{ needs.shell-wait.result == 'skipped' && github.run_attempt == 1 }}
+        run: |
+          echo "::error::Packages are uploaded, the waiting job was skipped, this is a workflow defect. Re-run the failed jobs once npm shows every package."
+          exit 1
       - *readback-checkout
       - *readback-node
       - name: Compare every bundled shell package with the uploaded tarballs
+        timeout-minutes: 5
         env:
           NPM_PUBLISH_VERSION: ${{ needs.shell-release.outputs.version }}
           NPM_PUBLISH_INTEGRITIES: ${{ needs.shell-release.outputs.integrities }}
-          NPM_PUBLISH_READBACK_DEADLINE_MS: '5000'
-          NPM_PUBLISH_READBACK_POLL_INTERVAL_MS: '1000'
+          NPM_PUBLISH_READBACK_DEADLINE_MS: '180000'
+          NPM_PUBLISH_READBACK_POLL_INTERVAL_MS: '5000'
         run: node scripts/verify-npm-publish.mjs --require-integrity --shell --git-commit "$GITHUB_SHA"
 
   # Stamp without caches or push credentials and upload only the release refs bundle.
@@ -1198,6 +1209,11 @@ jobs:
       contents: write
       issues: write
     steps:
+      - name: Refuse a skipped npm waiter
+        if: ${{ needs.wait-npm-propagation.result == 'skipped' && github.run_attempt == 1 }}
+        run: |
+          echo "::error::Packages are uploaded, the waiting job was skipped, this is a workflow defect. Re-run the failed jobs once npm shows every package."
+          exit 1
       - name: Checkout release scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

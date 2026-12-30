@@ -876,6 +876,11 @@ export interface AssistantMessage {
 	 * response moments before: an `auth` failure then means the provider refused this request, not the key.
 	 */
 	credentialServedRecently?: true;
+	/**
+	 * Set by the generic credential pool when a mid-stream usage limit blocked the failing login and its block write
+	 * committed with this many untried usable logins still available on the same provider (senpi#9994).
+	 */
+	credentialPoolRemainingSlots?: number;
 	rawStopReason?: string;
 	/**
 	 * Provider indication of whether the model explicitly ended its turn.

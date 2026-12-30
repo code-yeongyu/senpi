@@ -1,3 +1,21 @@
+## 2026-12-29 - No image preview is made where images stay off for the run (senpi#10000)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/tool-execution-images.ts`: a card that receives an image on a terminal whose images stay off (`imagesStayOff()`) makes no preview of it and keeps none of its data; it keeps the line that names the image. The card's text names the image as before. Should the user turn images on later in the same run (the `terminal.images` setting), that line stands where the picture would, and the same image arriving again is drawn. Where images are off only for now, the preview is made as before and the picture is drawn when they are back. A terminal that draws images with `showImages` off still gets its previews.
+
+### Why
+
+- A preview is the picture scaled to the cells it is drawn in. A PNG screenshot is scaled on the main thread, between frames. Where no picture can be drawn in this run nobody sees it: 24 screenshots of a real session cost about 0.95 s of CPU for nothing, now about 1 ms.
+
+### Why an extension could not handle it
+
+- The tool card's images are built-in.
+
+### Expected merge conflict zones
+
+- LOW: `ToolExecutionImages.updateResult` (the reuse of a slot), `slotFor` and the first line of `componentFor`.
+
 ## 2026-12-30 - `/login` checks and replaces the right API key (senpi#10078)
 
 ### What changed

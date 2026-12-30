@@ -212,6 +212,7 @@ export {
 	IMAGE_LOADING_LABEL,
 	type ImageRenderOptions,
 	imageFallback,
+	imagesStayOff,
 	isImageLine,
 	KITTY_PLACEHOLDER_MAX,
 	outerKittyGraphicsMode,

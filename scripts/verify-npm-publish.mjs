@@ -137,7 +137,7 @@ export async function verifyNpmPublish({
 		}
 		const elapsed = now() - started;
 		if (elapsed >= deadlineMs) {
-			throw new Error(`npm registry readback deadline expired after ${elapsed}ms; pending: ${lastPending.join("; ")}. Re-run failed jobs to resume readback without publishing.`);
+			throw new Error(`npm registry readback deadline expired after ${elapsed}ms; pending: ${lastPending.join("; ")}. Re-run failed jobs safely to resume readback without publishing.`);
 		}
 		log(`npm registry readback pending (poll ${attempt}, ${elapsed}ms): ${lastPending.join("; ")}`);
 		await sleepImpl(Math.min(pollIntervalMs, Math.max(0, deadlineMs - elapsed)));
