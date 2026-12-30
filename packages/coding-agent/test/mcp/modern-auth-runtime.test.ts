@@ -125,3 +125,25 @@ it("does not resend when the sign-in is cleared between the refresh and the rese
 	expect(refreshes(log) - refreshes(before)).toBe(1);
 	expect(calls(log) - calls(before)).toBe(1);
 });
+
+it("still reports MCP_MRTR_CONTEXT_CHANGED when the connection closes after the sign-in is cleared between refresh and resend", async () => {
+	const { fixture, harness, connection, before } = await signedInModernServer(["--revoke-on", "tools/call"]);
+	await harness.store.update((current) => ({ ...current, expiresAt: Date.now() + 60_000 }));
+	const refresh = McpRefreshManager.prototype.refresh;
+	vi.spyOn(McpRefreshManager.prototype, "refresh").mockImplementation(async function (
+		this: McpRefreshManager,
+		...args: Parameters<McpRefreshManager["refresh"]>
+	) {
+		const tokens = await refresh.apply(this, args);
+		await harness.store.update(() => undefined);
+		await connection.dispose();
+		return tokens;
+	});
+
+	const error = await rejection(connection.client.callTool({ name: "fixture" }));
+
+	const log = await fixture.getLog();
+	expect(error).toMatchObject({ code: "MCP_MRTR_CONTEXT_CHANGED" });
+	expect(refreshes(log) - refreshes(before)).toBe(1);
+	expect(calls(log) - calls(before)).toBe(1);
+});
