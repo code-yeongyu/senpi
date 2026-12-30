@@ -59,7 +59,7 @@ afterEach(async () => {
 	await rm(dir, { recursive: true, force: true });
 });
 
-async function open(settings: Partial<Settings> = {}): Promise<AgentSession> {
+async function open(settings: Partial<Settings> = {}, mode: "print" | "rpc" = "print"): Promise<AgentSession> {
 	const address = server.address();
 	if (address === null || typeof address === "string") throw new Error("no port");
 	const model = { id: "m1", contextWindow: 100_000, maxTokens: 1_000 };
@@ -94,7 +94,7 @@ async function open(settings: Partial<Settings> = {}): Promise<AgentSession> {
 		sessionManager: SessionManager.create(dir, join(dir, "sessions")),
 	});
 	session = created.session;
-	await session.bindExtensions({});
+	await session.bindExtensions({ mode });
 	return session;
 }
 
@@ -131,4 +131,34 @@ it("counts the replays anew on the provider it falls back to", async () => {
 	const { text } = await conversation(real);
 	expect(text).toContain("served by two-beta");
 	for (const replayed of ["one-alpha", "two-alpha"]) expect(text).not.toContain(partial(replayed));
+});
+
+it("keeps a title written after the failed answer, and tells clients when all of the state stands again", async () => {
+	limited = new Set(["one-alpha"]);
+	const real = await open({}, "rpc");
+	const manager = real.sessionManager;
+	let ended = false;
+	real.subscribe((event) => {
+		if (event.type === "agent_end" && !ended) {
+			ended = true;
+			manager.appendCustomEntry("first");
+			manager.appendSessionInfo("A title");
+			manager.appendCustomEntry("second");
+		}
+		// Only the retry tells of this entry: a listener that writes then comes after all of the state.
+		if (event.type === "entry_appended" && event.entry.type === "custom" && event.entry.customType === "first")
+			manager.appendCustomEntry("listener");
+	});
+	await real.prompt("hello");
+
+	expect(requests).toEqual(["one-alpha", "one-beta"]);
+	const { text, branch } = await conversation(real);
+	expect(text).not.toContain(partial("one-alpha"));
+	expect(manager.getSessionName()).toBe("A title");
+	const written = branch.flatMap((entry) => (entry.type === "custom" ? [entry.customType] : []));
+	expect(written.filter((type) => ["first", "second", "listener"].includes(type))).toEqual([
+		"first",
+		"second",
+		"listener",
+	]);
 });

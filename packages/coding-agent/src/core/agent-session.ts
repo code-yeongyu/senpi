@@ -5887,9 +5887,9 @@ export class AgentSession {
 		// Extensions write their state when a turn ends, and a summary call may have answered meanwhile (senpi#7686).
 		// Neither is conversation, so neither keeps the failed answer in the context (senpi#9994).
 		const after = branch.slice(failedAt + 1);
-		if (after.some((entry) => entry.type !== "usage" && entry.type !== "custom")) return;
+		if (after.some((entry) => entry.type !== "usage" && entry.type !== "custom" && entry.type !== "session_info")) return;
 		const state = await Promise.all(
-			after.filter((entry) => entry.type === "custom").map((entry) => this.sessionManager.getEntry(entry.id)),
+			after.filter((entry) => entry.type !== "usage").map((entry) => this.sessionManager.getEntry(entry.id)),
 		);
 		// Something was written while the state was read: judge the new end of the branch.
 		if (this.sessionManager.getLeafId() !== branch.at(-1)?.id) return this._retireFailedRetryAssistant(message);
@@ -5900,14 +5900,18 @@ export class AgentSession {
 			this.sessionManager.branch(failed.parentId);
 		}
 		// The extensions' state stays on the branch the turn goes on with.
+		const kept: string[] = [];
 		for (const entry of state) {
+			if (entry?.type === "session_info") kept.push(this.sessionManager.appendSessionInfo(entry.name ?? ""));
 			if (entry?.type !== "custom") continue;
-			this._emitEntryAppended(
+			kept.push(
 				this.sessionManager.appendCustomEntry(entry.customType, entry.data, {
 					startupBookkeeping: entry.startupBookkeeping,
 				}),
 			);
 		}
+		// Told only when all of it stands: a listener's own write must come after it.
+		for (const id of kept) this._emitEntryAppended(id);
 		const messageIndex = this.agent.state.messages.lastIndexOf(message);
 		if (messageIndex !== -1) {
 			this.agent.state.messages = this.agent.state.messages.slice(0, messageIndex);
