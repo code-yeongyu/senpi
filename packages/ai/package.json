@@ -90,12 +90,12 @@
 		"hydrate-model-data": "tsx scripts/generate-models.ts --strict --data-only",
 		"generate-model-catalog": "tsx scripts/generate-models.ts --strict --json-only --json-output ../../.artifacts/model-catalog",
 		"check:model-data": "tsx scripts/check-model-data.ts",
-		"build": "tsgo -p tsconfig.build.json && shx chmod +x dist/cli.js && shx rm -rf dist/providers/data && shx cp -r src/providers/data dist/providers/data",
-		"build:offline": "npm run check:model-data && tsc -p tsconfig.build.json && shx chmod +x dist/cli.js && shx rm -rf dist/providers/data && shx cp -r src/providers/data dist/providers/data",
+		"build": "node ../../scripts/tsc.mjs -p tsconfig.build.json && shx chmod +x dist/cli.js && shx rm -rf dist/providers/data && shx cp -r src/providers/data dist/providers/data",
+		"build:offline": "npm run check:model-data && node ../../scripts/tsc.mjs -p tsconfig.build.json && shx chmod +x dist/cli.js && shx rm -rf dist/providers/data && shx cp -r src/providers/data dist/providers/data",
 		"test": "node ../../scripts/run-tests.mjs vitest --run",
-		"prepublishOnly": "shx rm -rf dist && tsx scripts/generate-models.ts && tsc -p tsconfig.build.json && shx chmod +x dist/cli.js",
-		"dev": "tsc -p tsconfig.build.json --watch --preserveWatchOutput",
-		"dev:tsc": "tsc -p tsconfig.build.json --watch --preserveWatchOutput"
+		"prepublishOnly": "shx rm -rf dist && tsx scripts/generate-models.ts && node ../../scripts/tsc.mjs -p tsconfig.build.json && shx chmod +x dist/cli.js",
+		"dev": "node ../../scripts/tsc.mjs -p tsconfig.build.json --watch --preserveWatchOutput",
+		"dev:tsc": "node ../../scripts/tsc.mjs -p tsconfig.build.json --watch --preserveWatchOutput"
 	},
 	"dependencies": {
 		"@anthropic-ai/sdk": "0.127.0",
