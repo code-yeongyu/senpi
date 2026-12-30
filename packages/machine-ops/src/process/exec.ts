@@ -146,11 +146,11 @@ export async function runExec(req: ExecRequest, ctx: OpContext, deps: ExecDepend
 			input: commandTransport === "stdin" ? req.command : undefined,
 			killed: killed.signal,
 			killTree: deps.killTree,
-			onSpawn: (childPid) => {
+			onSpawn: (childPid, endTree) => {
 				spawned.pid = childPid;
 				preferExecChildAsOomVictim(childPid);
 				if (token !== undefined) scopes?.attach(token, childPid);
-				req.onSpawn?.(childPid);
+				req.onSpawn?.(childPid, endTree);
 			},
 			onExit: (childPid) => req.onExit?.(childPid),
 			onData: (raw, stream) => {
