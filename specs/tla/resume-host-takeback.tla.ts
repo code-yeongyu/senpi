@@ -40,7 +40,7 @@ let t2Local = false // T2 became the local writer of S
 let otherAlive = true // O (another session of H) is still alive
 let hostSignalled = false // T signalled the host process (must never happen)
 let hostRan = 0 // times C's message ran on H
-let localRan = 0 // times C's message ran on T
+let givenBack = 0 // times C's message was put into T's editor
 let message: MessageState = "none"
 let finished = false
 
@@ -207,7 +207,7 @@ export function tRetake() {
 }
 
 // T switches onto S. It must have waited for the holder record and keeps the claim until the new
-// local holder record is published. Any handed-back queued text is restored once here.
+// local holder record is published. Any handed-back queued text is put into T's editor once here; the person sends it.
 export function tSwitch() {
   if (phase !== "switching" || claim !== "t") return
   tLocal = true
@@ -215,7 +215,7 @@ export function tSwitch() {
   phase = "resumed"
   if (message === "handed") {
     message = "restored"
-    localRan++
+    givenBack++
   }
 }
 
@@ -246,14 +246,14 @@ export const claimOwnedOrReleased = () => (active() ? claim === "t" : claim !== 
 
 export const acceptedMessageOnce = () =>
   hostRan <= 1 &&
-  localRan <= 1 &&
-  hostRan + localRan <= 1 &&
+  givenBack <= 1 &&
+  hostRan + givenBack <= 1 &&
   message !== "lost" &&
-  (message !== "restored" || (localRan === 1 && hostRan === 0)) &&
-  (message !== "turn" || (hostRan === 1 && localRan === 0)) &&
-  (message !== "queued" || (hostRan === 0 && localRan === 0)) &&
-  (message !== "handed" || (hostRan === 0 && localRan === 0)) &&
-  (message !== "refused" || (hostRan === 0 && localRan === 0))
+  (message !== "restored" || (givenBack === 1 && hostRan === 0)) &&
+  (message !== "turn" || (hostRan === 1 && givenBack === 0)) &&
+  (message !== "queued" || (hostRan === 0 && givenBack === 0)) &&
+  (message !== "handed" || (hostRan === 0 && givenBack === 0)) &&
+  (message !== "refused" || (hostRan === 0 && givenBack === 0))
 
 export const noHandedTextLeftOnResume = () => phase !== "resumed" || (message !== "handed" && message !== "queued")
 

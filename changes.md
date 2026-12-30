@@ -1,5 +1,65 @@
 # changes — senpi-monorepo root
 
+## 2026-12-29 - A plain Windows command runs in a Job Object (senpi#9952)
+
+### What changed
+
+- `packages/machine-ops/src/process/exec-child.ts`: new. Starts one command and waits for it. On Windows it uses the pipe session of `packages/pty`, which owns a Job Object; elsewhere it uses a process group as before.
+- `packages/machine-ops/src/process/exec.ts`: uses it, and stops a command through one abort signal.
+- `packages/pty/src/pipe-fallback.ts`: names the stream of each chunk, and can wait for output that still arrives after the shell's exit.
+- `packages/pty/runtime/windows-job-supervisor.mjs`: says why a program could not start as Node does (`errno`), so a missing shell is still reported as a missing file.
+
+### Why
+
+- Git Bash starts programs whose parent exits at once. The search by parent missed them, so they kept running after a timeout or an abort.
+
+### Why an extension could not handle it
+
+- The operation layer starts and stops the process.
+
+### Expected merge conflict zones
+
+- LOW: `packages/machine-ops` exists only in this fork.
+
+## 2026-12-29 - node-forge moves to 1.5.0 (senpi#10051)
+
+### What changed
+
+- `package.json` `overrides`: the scoped `node-forge` pins under `@anthropic-ai/sandbox-runtime` and `@earendil-works/gondolin` 1.4.5 -> 1.5.0. `package-lock.json`, `bun.lock` and the locks of the two example extensions (sandbox, gondolin) follow.
+
+### Why
+
+- Seven advisories cover `node-forge` up to 1.4.5, two of them high, so `scripts/npm-audit-gate.mjs` failed on `main`. 1.5.0 is the first release outside all seven, inside the ranges both parents declare (`^1.4.0`, `^1.3.3`).
+
+### Why an extension could not handle it
+
+- Dependency resolution for the monorepo is set by the root manifest.
+
+### Expected merge conflict zones
+
+- LOW: the two `node-forge` lines in the root `overrides`; the lockfiles regenerate on any conflict.
+
+## 2026-12-29 - Model the short-frame growth scrollback boundary (senpi#9985)
+
+### What changed
+
+- `specs/tla/tui-footer-scroll.tla.ts`: bounded model of short/medium frames, transcript growth/queue batches, detach, content updates, resize, hold and scroll replay, with `noContentBelowFooter` and `liveAreaStaysOnScreen`.
+- `specs/tla/manifest.json` and `specs/tla/MUTATIONS.md`: register the model with its watched renderer files and bounded scenario.
+- `specs/tla/FooterScroll.tla` and `specs/tla/FooterScroll.cfg`: check the history and screen directly in TLC, including held history and a switch to reproduce the old scroll.
+
+### Why
+
+- A short frame can grow past the screen. The checked bounds cover the point where the first rows enter history.
+
+### Why an extension could not handle it
+
+- The model checks the pi-tui main-screen frame/scrollback transition, which is internal to the renderer.
+
+### Expected merge conflict zones
+
+- LOW: the TUI entries in `specs/tla/manifest.json`.
+- LOW: the `tui-footer-scroll` row in `specs/tla/MUTATIONS.md`.
+
 ## 2026-12-26 - Windows pipe sessions own their programs through a job object (senpi#9474, senpi#9480)
 
 ### What changed

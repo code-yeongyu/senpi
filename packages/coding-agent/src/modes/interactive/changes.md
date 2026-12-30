@@ -1,3 +1,132 @@
+## 2026-12-29 - The terminal says that it shows one dialog (senpi#9963)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: sets `singleDialog`.
+
+### Why
+
+- Same as above.
+
+### Why an extension could not handle it
+
+- The terminal draws the dialogs.
+
+### Expected merge conflict zones
+
+- LOW: `createExtensionUIContext`.
+
+## 2026-12-28 - Tool images are kept and sent as previews (senpi#9949)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/image-preview-store.ts` (new), `packages/coding-agent/src/modes/interactive/components/tool-execution-images.ts`, `packages/coding-agent/src/modes/interactive/components/tool-execution.ts`: a tool card keeps each image as a PNG no larger than the cells it is drawn in, stored in one unlinked temporary file of the process and read back when the card is painted. The card's retained result holds no image data, only each image's pixel size (`withoutImageDataKeepingSize` in `packages/coding-agent/src/core/tools/render-utils.ts`), which is what the text of a card says about an image a terminal cannot show. A tool that brings its own `renderResult` keeps its result whole unless it sets `renderResultWithoutImageData` (`isBuiltInResultRenderer` in `packages/coding-agent/src/core/tools/renderers/index.ts` tells the built-in renderers, which read no image data). The `Image` components exist only while the card renders. The rows of an image are laid out for its own pixel size as it is shown (read from its header, with the sides swapped for an EXIF orientation that lays a photo on its side), so a card takes the rows it took before and holds them, under `[Image Loading...]`, until the preview is made. A picture the preview queue cannot handle gets no preview and does not stop the pictures queued behind it.
+- `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts`: a fullscreen child that holds an image stays rendered only on the screen and one screen around it, not in the whole main-screen window. The rows held while a preview is made show `[Image Loading...]`.
+
+### Why
+
+- A card kept the image at the size the model reads (megabytes of base64) for the whole session, and the terminal was sent that size for a box of 60 cells: 10 to 16 MiB decoded for each screenshot. Three of them overflow the 32 MiB image store of a terminal on the WebAssembly Ghostty engine (Doriterm), which then shows blank rows.
+
+### Why an extension could not handle it
+
+- The tool card and the transcript container are built-in interactive components.
+
+### Expected merge conflict zones
+
+- MEDIUM: `ToolExecutionImages` (rewritten), `ToolExecutionComponent.updateResult`, and the retained ranges of `ProgressiveTranscriptContainer`.
+
+## 2026-12-29 - "Do not trust" chosen with `/trust` holds from then on
+
+### What changed
+
+- `interactive-mode.ts`: after the choice is saved, the yes the process remembers for the folder ends, as `set_project_trust` does it, and the status line says that the choice holds from now on.
+
+### Why
+
+- A decision about a project holds for every reader of its settings, from the moment it is saved.
+
+### Why an extension could not handle it
+
+- `/trust` is a built-in command of the terminal screen.
+
+### Expected merge conflict zones
+
+- LOW: `showTrustSelector`.
+
+## 2026-12-29 - The terminal names what an untrusted project holds back
+
+### What changed
+
+- `interactive-mode.ts`: the line about an untrusted project names what did not load; a full-access session shows that line instead of the trust question.
+
+### Why
+
+- A person sees what is off and how to turn it on.
+
+### Why an extension could not handle it
+
+- Trust is decided before a project's extensions load.
+
+### Expected merge conflict zones
+
+- LOW: `renderProjectTrustWarningIfNeeded` and the check after a reload.
+
+## 2026-12-29 - Keep local errors and summary failures distinct (senpi#10011)
+
+### What changed
+
+`packages/coding-agent/src/modes/interactive/interactive-mode.ts` preserves local operation names and closes the retry banner when compaction supplies the notice.
+
+### Why
+
+A socket error during a session move looked like a provider refusal. The retry banner could also replace compaction instructions.
+
+### Why an extension could not handle it
+
+Interactive mode owns the banner and the final error row.
+
+### Expected merge conflict zones
+
+The compaction event and `showError`.
+
+## 2026-12-28 - Theme and appearance repaints use the scrollback-safe TUI path (senpi#9960)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/theme/theme-controller.ts`: color reports and committed theme changes request `ui.requestThemeRepaint()`. The first color report remains a differential render; a fixed theme answered with the same complete colors writes nothing, while partial answers and timeouts still repaint once.
+
+### Why
+
+- Under fixed and auto themes, every report forced a full render into multiplexer scrollback (senpi#9960).
+
+### Why an extension could not handle it
+
+- The theme controller owns the terminal color query, DEC 2031 subscription and committed theme changes.
+
+### Expected merge conflict zones
+
+- LOW: `applyTerminalColors`, `redrawAll`, and the theme setters in `theme-controller.ts`.
+
+## 2026-12-29 - Use one countdown and one final notice for a failed request (senpi#9991)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/provider-error-presentation.ts`, `packages/coding-agent/src/modes/interactive/provider-error-reason.ts` and `packages/coding-agent/src/modes/interactive/components/status-indicator.ts` show the cause beside the retry count.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/provider-error-description.ts` and `packages/coding-agent/src/modes/interactive/components/assistant-render-descriptors.ts` give each failure one owner.
+- `packages/coding-agent/src/modes/interactive/aborted-error-label.ts` and `packages/coding-agent/src/modes/interactive/components/tree-selector.ts` use the same wording for unrun tools, history and copied text.
+
+### Why
+
+Transient rows could expose the runtime's fetch advice or take the place of a later request refusal.
+
+### Why an extension could not handle it
+
+Only the interactive renderer owns message replay, the working indicator and the final transcript row.
+
+### Expected merge conflict zones
+
+Retry and compaction events in `packages/coding-agent/src/modes/interactive/interactive-mode.ts` and error text in `packages/coding-agent/src/modes/interactive/components/tree-selector.ts`.
+
 ## 2026-11-12 - Long-session animation has a separate presentation cadence (senpi#6537)
 
 ### What changed

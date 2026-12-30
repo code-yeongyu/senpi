@@ -1,4 +1,5 @@
 import type { AgentState } from "@earendil-works/pi-agent-core";
+import { transportErrorText } from "@earendil-works/pi-ai/utils/provider-failure-description";
 import { existsSync, readFileSync, writeFileSync } from "fs";
 import { basename, join } from "path";
 import { APP_NAME, expandTildePath, getExportTemplateDir } from "../../config.ts";
@@ -158,8 +159,13 @@ function generateHtml(sessionData: SessionData, themeName?: string): string {
 	const containerBg = themeExport.cardBg ?? derivedExportColors.cardBg;
 	const infoBg = themeExport.infoBg ?? derivedExportColors.infoBg;
 
-	// Base64 encode session data to avoid escaping issues
-	const sessionDataBase64 = Buffer.from(JSON.stringify(sessionData)).toString("base64");
+	// The viewer uses errorMessage for both its tree and transcript. Only
+	// change the copy embedded in the HTML, never the active session.
+	const entries = sessionData.entries.map((entry) => {
+		if (entry.type !== "message" || entry.message.role !== "assistant" || !entry.message.errorMessage) return entry;
+		return { ...entry, message: { ...entry.message, errorMessage: transportErrorText(entry.message.errorMessage) } };
+	});
+	const sessionDataBase64 = Buffer.from(JSON.stringify({ ...sessionData, entries })).toString("base64");
 
 	// Build the CSS with theme variables injected
 	const css = fillTemplate(templateCss, {

@@ -1554,7 +1554,7 @@ An opened session keeps entry bodies (message text, tool results, summaries) in 
 | `isOnBranch(id)` | `boolean` | Whether the entry is on the path from the leaf to the root. Synchronous; reads no body |
 | `getLeafId()`, `getLabel(id)`, `getSessionName()`, `getHeader()`, `getCwd()`, `getSessionDir()`, `getSessionId()`, `getSessionFile()` | as before | Synchronous |
 
-`options` is `{ readonly signal?: AbortSignal }`. Each read covers the history as of the call; entries appended while it is pending are not included, and the arrays it returns are yours. Aborting the signal rejects the read with `signal.reason` (an `AbortError` when none is given). The free functions `buildSessionContext(entries, leafId)` and `buildSessionProjection(entries, leafId)` stay synchronous folds over entries you already read.
+`options` is `{ readonly signal?: AbortSignal; readonly withoutImages?: boolean }`. With `withoutImages: true`, image payloads of 32 KiB and more stay in the session file: their parts come back in place with an empty `data`. Pass it whenever the handler only looks for a marker, a count or text, since a session full of screenshots otherwise loads all of them for each read; never build a model request or a session file from such a read. Each read covers the history as of the call; entries appended while it is pending are not included, and the arrays it returns are yours. Aborting the signal rejects the read with `signal.reason` (an `AbortError` when none is given). The free functions `buildSessionContext(entries, leafId)` and `buildSessionProjection(entries, leafId)` stay synchronous folds over entries you already read.
 
 Three errors are exported from `@code-yeongyu/senpi`:
 
@@ -1562,7 +1562,7 @@ Three errors are exported from `@code-yeongyu/senpi`:
 - `SessionTranscriptUnreadableError` (`name === "SessionTranscriptUnreadableError"`, plus `entryId`): the session file no longer holds a body its index recorded (deleted, truncated or rewritten), even after one re-index. A read never returns a placeholder.
 - `SessionReadNotAwaitedError` (`name === "SessionReadNotAwaitedError"`, `code === "session_read_not_awaited"`, plus `method`): code used a read's result without awaiting it, for example `for (const entry of ctx.sessionManager.getBranch())`, `getBranch().filter(...)`, `getBranch()[0]` or `buildSessionContext().messages`. Extensions written for the legacy synchronous SessionManager API fail this way. Other index reads (`getBranch()[1]`) and fields the error does not know return `undefined` instead, so always await the read as shown in the migration below. The extension's error report names the extension.
 
-A handler that runs every turn and needs only the latest or the since-last of something should use `reduceHistory` instead of scanning `getEntries()`. A reducer is a stable, module-level `{ initial(), add(state, entry) }`; the session reads the history once and folds only the entries appended since, without reading the file again. Treat the returned state as read-only, and do not rely on `parentId`: an entry kept across a compaction can carry a rewritten link, as in `getEntries()`. A reducer that throws starts over on the next call.
+A handler that runs every turn and needs only the latest or the since-last of something should use `reduceHistory` instead of scanning `getEntries()`. A reducer is a stable, module-level `{ initial(), add(state, entry), withoutImages?: true }` (the flag as above, for a fold that keeps no picture); the session reads the history once and folds only the entries appended since, without reading the file again. Treat the returned state as read-only, and do not rely on `parentId`: an entry kept across a compaction can carry a rewritten link, as in `getEntries()`. A reducer that throws starts over on the next call.
 
 ```typescript
 const latestNote = { initial: () => undefined, add: (latest, entry) => (entry.type === "custom" && entry.customType === "note" ? entry : latest) };
@@ -3005,6 +3005,8 @@ In a skills folder, only what decides the skills counts: each `SKILL.md`, a Mark
 
 On macOS, a watch target that names its entries (the JSON files, a missing `.senpi` directory, or a `config-watch:register` target with literal filters) is checked by a `stat` of those paths once per second instead of a directory watch, so a change to them is noticed up to a second later. macOS serves a directory watch every change in the whole tree below it, which made each session pay for every write in the project.
 
+On Linux, a folder is compared by `stat` once per second in two cases: when the system has no file watch left for it, and while a watched folder is missing. The first case shows one notice per session. It lasts until the next reload, so raise `fs.inotify.max_user_watches` and `fs.inotify.max_user_instances` and run `/reload`.
+
 > **Cost on a multi-session host:** the watcher runs per session. Each session's `config-reload` instance lazily spawns one
 > `node:worker_threads` Worker for recursive filesystem watching, so a host serving N sessions carries about N extra
 > OS threads and ~5 MB per session ([senpi#1794](https://github.com/code-yeongyu/senpi/issues/1794)). It is the
@@ -3643,7 +3645,9 @@ renderCall(args, theme, context) {
 
 #### renderResult
 
-Renders the tool result or output:
+Renders the tool result or output. The card shows the images of a result itself, in rows of its own, so a renderer does not draw them.
+
+A tool with its own `renderResult` is handed the result's image parts whole, and its card keeps them whole for as long as it lives: megabytes for each screenshot. If the renderer reads no image data, set `renderResultWithoutImageData: true` on the tool definition. The card then keeps display-size previews instead, and `renderResult` gets each image part with an empty `data`; its `type`, `mimeType` and place in `content` stay.
 
 ```typescript
 renderResult(result, { expanded, isPartial }, theme, context) {

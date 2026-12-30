@@ -7,6 +7,7 @@ import {
 	readFileSync,
 	renameSync,
 	rmSync,
+	symlinkSync,
 	unwatchFile,
 	utimesSync,
 	watchFile,
@@ -50,8 +51,9 @@ function eventSource(): EventSourceProbe {
 		subscribe: (path, callback) => {
 			rootPath ??= path;
 			listeners.set(path, callback);
+			// A replaced directory is subscribed again before its old subscription is released.
 			return () => {
-				listeners.delete(path);
+				if (listeners.get(path) === callback) listeners.delete(path);
 			};
 		},
 		emit: (filename) => {
@@ -332,6 +334,59 @@ describe("config reload watch engine", () => {
 		vi.advanceTimersByTime(200);
 
 		expect(source.watchedPaths()).toContain(added);
+	});
+
+	it("reports an edit made between the scan of a replaced directory and its new watch once", () => {
+		vi.useFakeTimers();
+		tempDir = mkdtempSync(join(tmpdir(), "senpi-config-reload-watch-"));
+		const skill = join(tempDir, "skill");
+		mkdirSync(skill);
+		writeFileSync(join(skill, "SKILL.md"), "first");
+		const source = eventSource();
+		const onRealChange = vi.fn();
+		createEngine({
+			targets: [{ id: "skills", kind: "dir-recursive", path: tempDir }],
+			subscribe: source.subscribe,
+			onRealChange,
+		});
+		rmSync(skill, { recursive: true });
+		mkdirSync(skill);
+		writeFileSync(join(skill, "SKILL.md"), "second");
+		source.emit("skill");
+		vi.advanceTimersByTime(200);
+		onRealChange.mockClear();
+
+		// No event names this edit; the source raises the name-less one when the new watch is in place.
+		writeFileSync(join(skill, "SKILL.md"), "third");
+		source.emitFrom(skill, null);
+		vi.advanceTimersByTime(200);
+		source.emitFrom(skill, null);
+		vi.advanceTimersByTime(200);
+
+		expect(onRealChange.mock.calls).toEqual([
+			[{ changedPaths: [join(skill, "SKILL.md")], created: [], deleted: [] }],
+		]);
+	});
+
+	it("reads a target that is a link, and reports nothing when it looks again", () => {
+		vi.useFakeTimers();
+		tempDir = mkdtempSync(join(tmpdir(), "senpi-config-reload-watch-"));
+		mkdirSync(join(tempDir, "real"));
+		writeFileSync(join(tempDir, "real", "settings.json"), "one");
+		const agentDir = join(tempDir, "agent");
+		symlinkSync(join(tempDir, "real"), agentDir, "dir");
+		const source = eventSource();
+		const onRealChange = vi.fn();
+		const engine = createEngine({
+			targets: [{ id: "settings", kind: "dir", path: agentDir, allowList: ["settings.json"] }],
+			subscribe: source.subscribe,
+			onRealChange,
+		});
+		expect([...engine.getBaselineSnapshot().keys()]).toEqual([join(agentDir, "settings.json")]);
+
+		source.emit(null);
+		vi.advanceTimersByTime(200);
+		expect(onRealChange).not.toHaveBeenCalled();
 	});
 
 	it("releases the watcher for a directory that leaves scope", () => {

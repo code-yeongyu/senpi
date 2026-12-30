@@ -134,6 +134,7 @@ async function waitForFollowUpQueue(ctx: ExtensionContext): Promise<void> {
 
 /** The latest valid stop state per session and turn, folded without a full-history view: Stop runs every turn (senpi#2537). */
 const latestStopStates: HistoryReducer<Map<string, StopState>> = {
+	withoutImages: true,
 	initial: () => new Map(),
 	add: (states, entry) => {
 		if (entry.type === "custom" && entry.customType === STOP_STATE_CUSTOM_TYPE && isStopState(entry.data)) {

@@ -5,6 +5,7 @@
  * project settings file, both of which trust gates.
  */
 import {
+	cpSync,
 	chmodSync,
 	existsSync,
 	mkdirSync,
@@ -193,7 +194,7 @@ describe("senpi#6176: project trust over RPC", () => {
 		expect(await host.commandNames(await host.open())).not.toContain(SKILL_COMMAND);
 	});
 
-	it("under Full access, no_inherit drops a trust that came from a saved decision, keeps one from Full access alone, and the next session is trusted", async () => {
+	it("under Full access, no_inherit drops the saved trust, and the next session opens untrusted", async () => {
 		const host = await startHost([], [], { permissionPreset: "full-access" });
 		writeFileSync(host.trustFile, JSON.stringify({ [host.cwd]: true }));
 		const savedTrusted = await host.open();
@@ -204,14 +205,26 @@ describe("senpi#6176: project trust over RPC", () => {
 			data: { projectTrusted: false, saved: null },
 		});
 		const fullAccess = await host.open();
-		expect(await host.commandNames(fullAccess)).toContain(SKILL_COMMAND);
+		expect(await host.commandNames(fullAccess)).not.toContain(SKILL_COMMAND);
 		expect(await host.send({ type: "set_project_trust", sessionId: fullAccess, choice: "no_inherit" })).toMatchObject(
 			{
 				success: true,
-				data: { projectTrusted: true },
+				data: { projectTrusted: false },
 			},
 		);
 		expect(host.savedTrust()).toEqual({ [host.cwd]: null });
+	});
+
+	it("shows the project's permission preset as soon as the person trusts it, and the person's own once that is withdrawn", async () => {
+		const host = await startHost([], [], { permissionPreset: "ask" });
+		writeFileSync(join(host.configDir, "settings.json"), JSON.stringify({ permissionPreset: "workspace" }));
+		const sessionId = await host.open();
+		const shown = async () => (await host.send({ type: "get_state", sessionId })).data;
+		expect(await shown()).toMatchObject({ permissionPreset: "ask" });
+		await host.send({ type: "set_project_trust", sessionId, choice: "trust" });
+		expect(await shown()).toMatchObject({ permissionPreset: "workspace" });
+		await host.send({ type: "set_project_trust", sessionId, choice: "do_not_trust" });
+		expect(await shown()).toMatchObject({ permissionPreset: "ask" });
 	});
 
 	// #6823 review H1: the host process remembers an unsaved answer per folder; an explicit no_inherit entry is a saved
@@ -354,6 +367,26 @@ describe("senpi#6176: project trust over RPC", () => {
 		const answer = await host.send({ type: "set_project_trust", sessionId, choice: "trust" });
 		expect(answer).toMatchObject({ success: true, data: { projectTrusted: true } });
 		expect(await host.commandNames(sessionId)).toContain(SKILL_COMMAND);
+	});
+
+	it("counts --approve for the folder it was started in: another folder is decided by itself", async () => {
+		const host = await startHost(["--approve"]);
+		const other = join(host.cwd, "..", "other");
+		cpSync(host.cwd, other, { recursive: true });
+		const trustOf = async (sessionId: string) => (await host.send({ type: "get_project_trust", sessionId })).data;
+
+		const here = await host.open();
+		expect(await trustOf(here)).toMatchObject({ projectTrusted: true, locked: true });
+		expect(await host.commandNames(here)).toContain(SKILL_COMMAND);
+
+		const opened = await host.send({ type: "open_session", cwd: other });
+		const there = String((opened.data as { sessionId: string }).sessionId);
+		expect(await trustOf(there)).toMatchObject({ projectTrusted: false, locked: false });
+		expect(await host.commandNames(there)).not.toContain(SKILL_COMMAND);
+		expect(await host.send({ type: "set_project_trust", sessionId: there, choice: "trust" })).toMatchObject({
+			success: true,
+		});
+		expect(await host.commandNames(there)).toContain(SKILL_COMMAND);
 	});
 
 	it("refuses when the launch named the trust, and saves nothing", async () => {

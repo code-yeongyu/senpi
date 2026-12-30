@@ -50,12 +50,15 @@ describe("shell config kind resolution", () => {
 		expect(config.args).toEqual(["-NoProfile", "-Command"]);
 	});
 
-	it("resolves an explicit bash path with -c", () => {
+	it("resolves an explicit bash path with -c, and names the variable that carries the command on Windows", () => {
 		const bash = join(dir, "bash.exe");
 		writeFileSync(bash, "");
 		const config = getShellConfig(bash);
 		expect(config.kind).toBe("bash");
-		expect(config.args).toEqual(["-c"]);
+		expect(config.args[0]).toBe("-c");
+		expect(config.commandTransport).toEqual(
+			process.platform === "win32" ? { env: "SENPI_SHELL_COMMAND" } : undefined,
+		);
 	});
 
 	it("honors SENPI_GIT_BASH_PATH ahead of other resolution", () => {

@@ -1,21 +1,27 @@
-import { type ProjectTrustDecision, ProjectTrustStore } from "./trust-manager.ts";
+import { knownTrustKeys } from "./linked-worktree-checkout.ts";
+import {
+	type ProjectTrustNearestEntry,
+	ProjectTrustStore,
+	type SavedProjectTrust,
+	savedTrustOf,
+} from "./trust-manager.ts";
 import { hasTrustRequiringProjectResourcesAsync } from "./trust-requiring-resources.ts";
-import { projectTrustKey, trustStoreWriteSequence, trustWithdrawnSince } from "./trust-store-write-log.ts";
+import { decidingWriteSince, projectTrustKey, trustStoreWriteSequence, withdrawalIn } from "./trust-store-write-log.ts";
 
 /**
  * What the trust store held for the folder at one look: its revision (`undefined`: not read, so the next look reads),
- * and the nearest decision (`null`: none).
+ * and what the nearest entry says (`null`: there is none).
  */
 interface StoreLook {
 	readonly revision: string | undefined;
-	readonly decision: ProjectTrustDecision;
+	readonly decision: SavedProjectTrust;
 }
 
 /**
- * What the store held for the folder when the session's trust was decided: the nearest decision (`null`: none),
+ * What the store held for the folder when the session's trust was decided: what is saved for it (`null`: nothing),
  * `"unreadable"` (that read failed), or `undefined` (not read: the first look is the basis, and withdraws nothing).
  */
-export type ProjectTrustBasis = ProjectTrustDecision | "unreadable" | undefined;
+export type ProjectTrustBasis = SavedProjectTrust | "unreadable" | undefined;
 
 /**
  * The folder a settings manager decides trust for, and the cached facts that can withdraw that trust. Reading the cache
@@ -27,6 +33,8 @@ export class ProjectTrustFolder {
 	/** The folder held nothing that asks for a decision at open and nobody decided: untrusted, and nothing was asked. */
 	#vacuous: boolean;
 	#seenWrites = trustStoreWriteSequence();
+	/** The folder whose entry decided at `#seenWrites` (`null`: nothing was saved; `undefined`: not known before a look). */
+	#decidedAt: string | null | undefined;
 	/** The folder as the trust store keys it, fixed at open so the first read already matches a saved decision. */
 	readonly #key: string;
 	readonly #store: ProjectTrustStore;
@@ -39,12 +47,13 @@ export class ProjectTrustFolder {
 	#looking: Promise<void> = Promise.resolve();
 	/** The last look at the store failed: no saved decision is known, so nothing it decides is trusted until one succeeds. */
 	#unreadable = false;
-	/** A look found a "Do not trust" saved since the one before it, by any process; taken by `takeStoreWithdrawal()`. */
-	#storeWithdrawn = false;
+	/** The "Do not trust" or `no_inherit` a look found saved since the one before it; taken by `takeStoreWithdrawal()`. */
+	#storeWithdrawal: ProjectTrustNearestEntry | undefined;
 
 	/**
-	 * A "Do not trust" saved after `basis` withdraws the trust at the next look, while one already in it does not (a trust
-	 * given for the session over it). Nothing is read here: the folder only compares later, asynchronous looks with it.
+	 * A "Do not trust" or `no_inherit` saved after `basis` withdraws the trust at the next look, while one already in it
+	 * does not (a trust given for the session over it). Nothing is read here: the folder only compares later, asynchronous
+	 * looks with it.
 	 */
 	constructor(cwd: string, agentDir: string, vacuous: boolean, basis: ProjectTrustBasis) {
 		this.cwd = cwd;
@@ -72,15 +81,27 @@ export class ProjectTrustFolder {
 		return this.#unreadable;
 	}
 
+	/** What the last look found saved for the folder; `undefined` before the first one. */
+	get saved(): SavedProjectTrust | undefined {
+		return this.#storeLook?.revision === undefined ? undefined : this.#storeLook.decision;
+	}
+
 	/**
-	 * In memory: a "Do not trust" for the folder was saved in this process since the last call, or the last
-	 * `refreshStore()` found one saved by any process.
+	 * In memory: the "Do not trust" or `no_inherit` saved for the folder in this process since the last call, or found by
+	 * the last `refreshStore()`, whichever process saved it. Once a look has shown that a linked worktree has no entry of its
+	 * own, one saved for its main checkout counts as well.
 	 */
-	takeStoreWithdrawal(): boolean {
-		const withdrawn = this.#storeWithdrawn || trustWithdrawnSince(this.#key, this.#seenWrites);
-		this.#storeWithdrawn = false;
+	takeStoreWithdrawal(): ProjectTrustNearestEntry | undefined {
+		const keys = this.#decidedAt === undefined ? [this.#key] : knownTrustKeys(this.#key);
+		const write = decidingWriteSince(keys, this.#seenWrites, this.#decidedAt);
+		if (write !== undefined) this.#decidedAt = write.path;
+		const against = write !== undefined && withdrawalIn(write.decision) !== undefined;
+		const withdrawal = against
+			? { path: write.path, decision: write.decision === false ? false : null }
+			: this.#storeWithdrawal;
+		this.#storeWithdrawal = undefined;
 		this.#seenWrites = trustStoreWriteSequence();
-		return withdrawn;
+		return withdrawal;
 	}
 
 	/**
@@ -108,12 +129,17 @@ export class ProjectTrustFolder {
 		await look;
 	}
 
-	/** The store as it is now, compared with `previous`: a "Do not trust" that was not there withdraws the trust. */
+	/** The store as it is now, compared with `previous`: a withdrawal that was not there ends the trust. */
 	async #lookAtStore(previous: StoreLook | undefined): Promise<StoreLook> {
 		if (previous?.revision !== undefined && previous.revision === (await this.#store.revision())) return previous;
+		const writes = trustStoreWriteSequence();
 		const { revision, entry } = await this.#store.readNearestEntry(this.#key);
-		const decision = entry?.decision ?? null;
-		if (decision === false && previous !== undefined && previous.decision !== false) this.#storeWithdrawn = true;
+		const decision = savedTrustOf(entry);
+		// Writes this folder took in while the store was read are newer than what the read found.
+		if (this.#seenWrites <= writes) this.#decidedAt = entry === null ? null : entry.path;
+		if (previous !== undefined && previous.decision !== decision) {
+			if (entry !== null && withdrawalIn(decision) !== undefined) this.#storeWithdrawal = entry;
+		}
 		return { revision, decision };
 	}
 

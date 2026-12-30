@@ -25,6 +25,7 @@ export interface InteractiveHarness {
 	readonly output: string[];
 	readonly sessionId: () => string;
 	readonly entries: () => Promise<unknown[]>;
+	readonly editorText: () => string;
 	readonly waitForOutput: (text: string) => Promise<void>;
 	readonly dispose: () => Promise<void>;
 }
@@ -125,6 +126,7 @@ export async function startInteractiveMode(
 		output,
 		sessionId: () => runtime.session.sessionManager.getSessionId(),
 		entries: async () => await runtime.session.sessionManager.getEntries(),
+		editorText: () => (mode as unknown as { editor: { getText(): string } }).editor.getText(),
 		waitForOutput: (text) =>
 			output.join("").includes(text)
 				? Promise.resolve()

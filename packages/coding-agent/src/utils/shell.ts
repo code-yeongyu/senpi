@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import {
+	type CommandTransport,
 	chooseBashMatch,
 	listWindowsProcessRowsSync,
 	type WindowsProcessRow,
@@ -20,7 +21,7 @@ export type ShellKind = "bash" | "sh" | "cmd" | "powershell";
 export interface ShellConfig {
 	shell: string;
 	args: string[];
-	commandTransport?: "argv" | "stdin";
+	commandTransport?: CommandTransport;
 	/** Detected shell family. Lets PTY callers pass the right command transport per shell. */
 	kind?: ShellKind;
 	/** The way out named when this WSL launcher fails, beside a usable bundled shell. */
@@ -60,7 +61,7 @@ function getShellConfigForPath(shellPath: string): ShellConfig {
 		case "powershell":
 			return { shell: shellPath, args: ["-NoProfile", "-Command"], kind };
 		case "sh":
-			return { shell: shellPath, args: ["-c"], kind };
+			return { ...getBashShellConfig(shellPath), kind };
 		default:
 			return getBashShellConfig(shellPath);
 	}
@@ -231,6 +232,8 @@ interface TrackedDetachedChildState {
 	readonly pid: number;
 	readonly pgid: number;
 	leaderExited: boolean;
+	/** Ends the Windows job that holds the command, without a look-up. */
+	readonly endTree?: () => void;
 }
 
 /**
@@ -245,8 +248,8 @@ interface TrackedDetachedChildState {
  */
 const trackedDetachedChildren = new Map<number, TrackedDetachedChildState>();
 
-export function trackDetachedChildPid(pid: number): void {
-	trackedDetachedChildren.set(pid, { pid, pgid: pid, leaderExited: false });
+export function trackDetachedChildPid(pid: number, endTree?: () => void): void {
+	trackedDetachedChildren.set(pid, { pid, pgid: pid, leaderExited: false, endTree });
 }
 
 export function untrackDetachedChildPid(pid: number): void {
@@ -255,7 +258,9 @@ export function untrackDetachedChildPid(pid: number): void {
 
 /** Read-only snapshot of the tracked groups (diagnostics and tests; never module state). */
 export function listTrackedDetachedChildren(): readonly TrackedDetachedChild[] {
-	return Array.from(trackedDetachedChildren.values(), (entry) => Object.freeze({ ...entry }));
+	return Array.from(trackedDetachedChildren.values(), ({ pid, pgid, leaderExited }) =>
+		Object.freeze({ pid, pgid, leaderExited }),
+	);
 }
 
 /**
@@ -304,6 +309,13 @@ function trackedDetachedChildIsGone(entry: TrackedDetachedChildState): boolean {
 
 export function killTrackedDetachedChildren(): void {
 	pruneTrackedDetachedChildren();
+	if (trackedDetachedChildren.size === 0) return;
+	// The jobs go first: a listing starts PowerShell and can hold a quit for seconds (senpi#9483).
+	for (const { pid, endTree } of trackedDetachedChildren.values()) {
+		if (endTree === undefined) continue;
+		endTree();
+		trackedDetachedChildren.delete(pid);
+	}
 	if (trackedDetachedChildren.size === 0) return;
 	// One listing for the whole batch: each tree kill would otherwise list every process again.
 	const rows = process.platform === "win32" ? listWindowsProcesses() : undefined;

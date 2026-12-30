@@ -1,3 +1,59 @@
+## 2026-12-29 - A UI can say that it shows one dialog (senpi#9963)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: `capabilities.singleDialog`.
+
+### Why
+
+- A caller with several questions needs to know whether a second dialog closes the first.
+
+### Why an extension could not handle it
+
+- The mode that draws the dialogs is the only one that knows.
+
+### Expected merge conflict zones
+
+- LOW: `ExtensionUIContext.capabilities`.
+
+## 2026-12-28 - `withoutImages` for session reads (senpi#9949)
+
+### What changed
+
+- `ReadonlySessionManager` reads take `{ withoutImages: true }`, and a history reducer may declare `withoutImages: true`. The built-in extensions that only look for a marker pass it: goal, loop, todo tools, ask-user, cache keep-alive, the compaction todo bridge and checkpoint state, the Stop hook state and the Anthropic subscription wiring.
+- `packages/coding-agent/docs/extensions.md` and `docs/session-format.md` describe the option.
+- `packages/coding-agent/src/core/extensions/types.ts`: `ToolDefinition.renderResultWithoutImageData`. A tool with its own `renderResult` is handed its images whole, as before, and its card keeps them whole. A tool that sets the flag lets the card keep display-size previews instead and gets every image part with an empty `data`. `packages/coding-agent/src/core/extensions/builtin/mcp/expose/proxy.ts` and `packages/coding-agent/src/core/extensions/builtin/mcp/expose/register.ts` set it: their renderers show a one-line title.
+
+### Why
+
+- A handler that scans the branch on every turn loaded every image of the session each time.
+
+### Why an extension could not handle it
+
+- The option is part of the read contract the engine gives extensions.
+
+### Expected merge conflict zones
+
+- LOW: the call sites are one argument each.
+
+## 2026-12-29 - A notice can carry a code
+
+### What changed
+
+- `types.ts`: `ui.notify` takes an optional third argument, a code that a client can read.
+
+### Why
+
+- A client can tell the notice about ignored project settings from any other.
+
+### Why an extension could not handle it
+
+- Trust is decided before a project's extensions load.
+
+### Expected merge conflict zones
+
+- LOW: the signature of `notify`.
+
 ## 2026-12-28 - Extensions see whether the goal backstop is set (senpi#3877)
 
 ### What changed

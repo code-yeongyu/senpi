@@ -328,8 +328,11 @@ export interface RpcConnectionHandler {
 	 * identity now, as the outgoing one a later replacement announces.
 	 */
 	sessionPersisted(): void;
-	/** Feed one inbound JSONL line (command or extension_ui_response). */
-	handleInputLine(line: string): Promise<void>;
+	/**
+	 * Feed one inbound JSONL line (command or extension_ui_response). It waits for `ready`, unless `whileStarting` says
+	 * that this command needs no started extension.
+	 */
+	handleInputLine(line: string, whileStarting?: boolean): Promise<void>;
 	/**
 	 * `prompt` calls this handler started that have not settled. The command answers before the
 	 * prompt's preflight ends, so this is the only record of a prompt that has not started its run yet.
@@ -850,7 +853,7 @@ export function createRpcConnectionHandler(
 						(r) => ("cancelled" in r && r.cancelled ? undefined : "value" in r ? r.value : undefined),
 					),
 
-		notify(message: string, type?: "info" | "warning" | "error"): void {
+		notify(message: string, type?: "info" | "warning" | "error", code?: string): void {
 			// Fire and forget - no response needed
 			output({
 				type: "extension_ui_request",
@@ -858,6 +861,7 @@ export function createRpcConnectionHandler(
 				method: "notify",
 				message,
 				notifyType: type,
+				...(code === undefined ? {} : { code }),
 			} as RpcExtensionUIRequest);
 		},
 
@@ -3024,12 +3028,20 @@ export function createRpcConnectionHandler(
 	// as soon as the caller awaits `ready`.
 	let unbindMcpForms: (() => void) | undefined;
 	const ready = rebindSession();
+	let started = false;
+	void ready.then(
+		() => {
+			started = true;
+		},
+		() => {},
+	);
 
 	return {
 		ready,
-		async handleInputLine(line: string) {
+		async handleInputLine(line: string, whileStarting = false) {
 			const requestContext = rpcOwners.capture()?.context;
-			await ready;
+			// Once started every line takes the same path, so a read never overtakes the command sent before it.
+			if (started || !whileStarting) await ready;
 			await handleInputLine(line, requestContext);
 		},
 		pendingPrompts() {

@@ -6,6 +6,7 @@ import {
 	getImageDimensions,
 	type ImageDimensions,
 	imageFallback,
+	renderedImageCellSize,
 	renderImage,
 	type TerminalCapabilities,
 } from "../terminal-image.ts";
@@ -37,6 +38,21 @@ export interface ImageOptions {
 	filename?: string;
 	/** Kitty image ID. If provided, reuses this ID (for animations/updates). */
 	imageId?: number;
+	/** The pixels the image is laid out for, when they are not its own (`ImageRenderOptions.layoutDimensions`). */
+	layoutDimensions?: ImageDimensions;
+}
+
+/** The cell box an `Image` fits its picture in at a render width. */
+function imageBox(width: number, options: ImageOptions): { maxWidthCells: number; maxHeightCells: number } {
+	const maxWidthCells = Math.max(1, Math.min(width - 2, options.maxWidthCells ?? 60));
+	const cell = getCellDimensions();
+	const defaultMaxHeight = Math.max(1, Math.ceil((maxWidthCells * cell.widthPx) / cell.heightPx));
+	return { maxWidthCells, maxHeightCells: options.maxHeightCells ?? defaultMaxHeight };
+}
+
+/** Rows an `Image` of these dimensions takes at `width`: what holds its place while its data is not there yet. */
+export function imageRows(dimensions: ImageDimensions, width: number, options: ImageOptions = {}): number {
+	return getCapabilities().images ? renderedImageCellSize(dimensions, imageBox(width, options)).rows : 1;
 }
 
 export class Image implements Component {
@@ -85,10 +101,7 @@ export class Image implements Component {
 			return cached.lines;
 		}
 
-		const maxWidth = Math.max(1, Math.min(width - 2, this.options.maxWidthCells ?? 60));
-		const cellDimensions = getCellDimensions();
-		const defaultMaxHeight = Math.max(1, Math.ceil((maxWidth * cellDimensions.widthPx) / cellDimensions.heightPx));
-		const maxHeight = this.options.maxHeightCells ?? defaultMaxHeight;
+		const box = imageBox(width, this.options);
 
 		let lines: string[];
 
@@ -97,10 +110,10 @@ export class Image implements Component {
 				this.imageId = allocateImageId();
 			}
 			const result = renderImage(this.base64Data, this.dimensions, {
-				maxWidthCells: maxWidth,
-				maxHeightCells: maxHeight,
+				...box,
 				imageId: this.imageId,
 				moveCursor: false,
+				layoutDimensions: this.options.layoutDimensions,
 			});
 
 			if (result) {

@@ -17,6 +17,8 @@ export interface SessionBodySource {
 	readonly pagers: readonly SessionFilePages[];
 	/** The caller is folding the complete history in append order. */
 	readonly sequential?: boolean;
+	/** The caller reads no pictures: their long payloads stay on disk (`ReadOptions.withoutImages`). */
+	readonly withoutImages?: boolean;
 	/** The persisted entries for `ids`, parsed from the file whole: the recovery for a string gone from the store. */
 	readonly recover: (ids: ReadonlySet<string>, signal: AbortSignal) => Promise<ReadonlyMap<string, SessionEntry>>;
 	/** A line parsed from the file, with what loading takes out of every entry taken out (its call keys). */
@@ -50,6 +52,20 @@ function holdsToken(value: unknown): boolean {
 	if (typeof value !== "object" || value === null) return false;
 	for (const item of Object.values(value)) if (holdsToken(item)) return true;
 	return false;
+}
+
+/** `value` with an empty `data` in every image part whose payload is a resident token; the parts it does not change are shared. */
+function withoutImageTokens<T>(value: T): T {
+	if (typeof value !== "object" || value === null) return value;
+	let copy: object | undefined;
+	for (const [key, item] of Object.entries(value)) {
+		const omitted =
+			key === "data" && Reflect.get(value, "type") === "image" && holdsToken(item) ? "" : withoutImageTokens(item);
+		if (omitted === item) continue;
+		copy ??= Array.isArray(value) ? [...value] : { ...value };
+		Reflect.set(copy, key, omitted);
+	}
+	return (copy ?? value) as T;
 }
 
 export class SessionBodyReader {
@@ -99,7 +115,8 @@ export class SessionBodyReader {
 				const lose = (): undefined => {
 					missing.add(entry.id);
 				};
-				materialized.push(await abortable(this.source.residentStore.materializeAsync(entry, lose), this.signal));
+				const wanted = this.source.withoutImages === true ? withoutImageTokens(entry) : entry;
+				materialized.push(await abortable(this.source.residentStore.materializeAsync(wanted, lose), this.signal));
 			}
 		}
 		const recovered =
@@ -133,7 +150,7 @@ export class SessionBodyReader {
 			const pager = this.pagers.find((candidate) => candidate.token === token);
 			if (pager === undefined) throw new SessionTranscriptUnreadableError(firstId);
 			const file = await abortable(this.fileOf(pager, firstId), this.signal);
-			read.set(token, await abortable(file.readLines(lines), this.signal));
+			read.set(token, await abortable(file.readLines(lines, this.source), this.signal));
 		}
 		const found = new Map<SessionEntry, { readonly line: FileEntry; readonly token: string }>();
 		for (const [entry, skeleton] of skeletons) {

@@ -40,13 +40,18 @@ function verifyBuild(text) {
 	assert.match(steps[scan].run, /AMEngineVersion[\s\S]*AntivirusSignatureVersion[\s\S]*AntivirusSignatureAge[\s\S]*throw "Defender engine or signature unknown/);
 	const noticesStep = steps.find(step => step.name === "Generate and verify notices");
 	assert.ok(noticesStep, "notices verification step must exist");
-	assert.match(noticesStep.run, /cargo tree --locked -p omp-shell --edges normal,build --target \$env:TARGET --format "\{p\}" --prefix none/);
+	assert.match(noticesStep.run, /cargo --config 'resolver\.feature-unification="package"' tree --locked -p omp-shell --edges normal,build --target \$env:TARGET --format "\{p\}" --prefix none/);
 	assert.match(noticesStep.run, /shell-notices-check\.mjs --tree \$tree --notices \$notices/);
 	assert.doesNotMatch(noticesStep.run, /shell-notices-augment\.mjs/);
 	assert.doesNotMatch(noticesStep.run, /cargo metadata/);
 	assert.equal(steps[scan].if, undefined);
 	assert.equal(steps[upload].if, undefined);
 	assert.equal(steps[upload].with.name, "${{ matrix.artifact }}");
+	for (const step of steps) {
+		for (const line of (step.run ?? "").split("\n")) {
+			if (/^\s*cargo\s+(test|build)\b/.test(line)) assert.match(line, /^\s*cargo --config 'resolver\.feature-unification="package"' (test|build) /, "the shell-only build stays package-scoped");
+		}
+	}
 }
 
 function verifyConformanceGate(text) {
@@ -125,7 +130,7 @@ test("rejects checkout verification moved after the build", () => {
 	const workflow = parse(source);
 	const { steps } = workflow.jobs.build;
 	const [check] = steps.splice(steps.findIndex(step => step.run?.includes("--assert-checkout")), 1);
-	steps.splice(steps.findIndex(step => step.run?.includes("cargo build")) + 1, 0, check);
+	steps.splice(steps.findIndex(step => /\bcargo\b.*\bbuild\b/.test(step.run ?? "")) + 1, 0, check);
 	assert.throws(() => verifyBuild(stringify(workflow)), /checkout assertion/);
 });
 
@@ -157,7 +162,7 @@ test("PR-time shell notices workflow verifies both Windows targets on notice and
 	assert.match(verifyStep.run, /x86_64-pc-windows-msvc/);
 	assert.match(verifyStep.run, /aarch64-pc-windows-msvc/);
 	assert.match(verifyStep.run, /cargo about generate --manifest-path crates\/shell\/Cargo\.toml --target "\$target"/);
-	assert.match(verifyStep.run, /cargo tree --locked -p omp-shell --edges normal,build --target "\$target" --format "\{p\}" --prefix none/);
+	assert.match(verifyStep.run, /cargo --config 'resolver\.feature-unification="package"' tree --locked -p omp-shell --edges normal,build --target "\$target" --format "\{p\}" --prefix none/);
 	assert.match(verifyStep.run, /shell-notices-check\.mjs --tree "\$tree" --notices "\$notices"/);
 });
 

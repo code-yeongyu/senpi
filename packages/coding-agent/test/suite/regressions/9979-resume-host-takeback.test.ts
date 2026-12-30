@@ -65,11 +65,10 @@ it("End it there and resume here ends only the target session, keeps the other o
 				message: "say still-here",
 			});
 			await otherReply;
-			const entries = await mode.entries();
-			const restored = entries.filter(
-				(entry) => JSON.stringify(entry).includes('"QUEUED TEXT"') && JSON.stringify(entry).includes('"user"'),
-			);
-			expect(restored).toHaveLength(1);
+			// The person decides whether it is sent: it lies in the editor, once, and no turn has started with it.
+			expect(mode.editorText()).toBe("QUEUED TEXT");
+			const messages = (await mode.entries()).filter((entry) => (entry as { type?: string }).type === "message");
+			expect(JSON.stringify(messages)).not.toContain("QUEUED TEXT");
 			expect(harness.fake.requests.some((request) => request.latest.includes("QUEUED TEXT"))).toBe(false);
 		} finally {
 			await mode.dispose();
