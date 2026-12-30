@@ -3,6 +3,10 @@ name: Native Prebuilds
 on:
   workflow_call:
     inputs:
+      fresh:
+        description: 'Build all release targets from source without caches'
+        type: boolean
+        default: false
       dry_run:
         description: 'Give a release rehearsal its own native build queue'
         type: boolean
@@ -19,7 +23,7 @@ on:
     outputs:
       ready:
         description: "'true' when every target's prebuild was reused or built in this run (see job ready)"
-        value: ${{ jobs.ready.outputs.ready || jobs.plan.outputs.reused_all }}
+        value: ${{ jobs.build.outputs.fresh || jobs.ready.outputs.ready || jobs.plan.outputs.reused_all }}
   workflow_dispatch:
     inputs:
       native_package_dir:
@@ -81,10 +85,11 @@ jobs:
   # (scripts/native-prebuild-key.mjs). This Linux job restores the targets whose key already has a
   # prebuild in the Actions cache, verifies each file's sha256 against the record the build job wrote,
   # and re-uploads it under the artifact name the build job would have used. Only the remaining
-  # targets reach the build matrix, so a release whose inputs main already built starts no macOS job.
+  # targets reach the build matrix, so a cache hit on a rehearsal needs no build.
   # The cache is scoped by GitHub per branch: a run reads its own ref's entries and the default
   # branch's, so a pull request (including a fork) can never write an entry a release on main reads.
   plan:
+    if: ${{ !inputs.fresh }}
     name: Plan native prebuilds
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -173,8 +178,7 @@ jobs:
           key: ${{ fromJSON(steps.keys.outputs.keys)['native-prebuild-linux-arm64'] }}
 
       # A pull request builds the Linux targets only (scripts/ci-platform-scope.mjs, senpi#6834); the darwin/win32 targets
-      # build on the push to main after the merge. Only a pull request runs the classifier: a release checks out its tag,
-      # whose copy may predate it, and always builds every target.
+      # build on the push to main after the merge. Only a pull request runs the classifier.
       - name: Platform scope
         id: scope
         if: github.event_name == 'pull_request'
@@ -256,26 +260,23 @@ jobs:
           retention-days: 14
 
   build:
-    name: Build ${{ matrix.artifact }}
+    name: Build native-prebuild-${{ matrix.node_platform }}-${{ matrix.node_arch }}
     needs: plan
-    if: ${{ needs.plan.outputs.missing_count != '0' }}
+    if: ${{ !cancelled() && (inputs.fresh || (needs.plan.result == 'success' && needs.plan.outputs.missing_count != '0')) }}
+    outputs:
+      fresh: ${{ inputs.fresh && job.status == 'success' && 'true' || '' }}
     # Do not let checkout-controlled matrix data choose a paid runner. A fork always
     # gets Ubuntu. Same-repository PRs may also need hosted macOS and Windows.
     runs-on: >-
       ${{ (github.event.pull_request.head.repo.full_name || github.repository) != github.repository && 'ubuntu-latest' ||
-          matrix.linux && 'ubuntu-latest' ||
-          matrix.runner == 'macos-latest' && 'macos-latest' ||
-          matrix.runner == 'windows-latest' && 'windows-latest' || 'ubuntu-latest' }}
-    continue-on-error: ${{ matrix.best_effort }}
+          matrix.node_platform == 'darwin' && 'macos-latest' ||
+          matrix.node_platform == 'win32' && 'windows-latest' || 'ubuntu-latest' }}
+    continue-on-error: ${{ !inputs.fresh && matrix.best_effort }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
-      # Rows live in scripts/native-prebuild-targets.json; plan passes only the targets it could not
-      # reuse, each with its reuse key. cross_compile gates the on-runner test/probe steps (target arch
-      # != runner arch). napi_cross_compile passes --cross-compile to napi, which requires zig (or
-      # cargo-xwin); darwin cross builds use Apple's native toolchain instead, so they keep
-      # napi_cross_compile false.
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+      # Live releases start every target in parallel. Other callers build the rows selected by plan.
+      matrix: ${{ fromJSON(inputs.fresh && '{"node_platform":["win32","darwin","linux"],"node_arch":["x64","arm64"]}' || needs.plan.outputs.matrix) }}
 
     defaults:
       run:
@@ -288,7 +289,7 @@ jobs:
       NODE_PLATFORM: ${{ matrix.node_platform }}
       NODE_ARCH: ${{ matrix.node_arch }}
       NAPI_CROSS_COMPILE: ${{ matrix.napi_cross_compile }}
-      LINUX_ROW: ${{ matrix.linux }}
+      CROSS_COMPILE: ${{ matrix.cross_compile }}
 
     steps:
       - name: Checkout
@@ -301,7 +302,22 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
+          cache: ${{ !inputs.fresh && 'npm' || '' }}
+          package-manager-cache: false
+
+      - name: Resolve release target
+        if: inputs.fresh
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from "node:fs";
+          import { loadTargets } from "./scripts/native-prebuild-key.mjs";
+          const { NODE_PLATFORM, NODE_ARCH, GITHUB_ENV } = process.env;
+          const row = loadTargets(".").find(t => t.node_platform === NODE_PLATFORM && t.node_arch === NODE_ARCH);
+          if (!row) throw new Error(`Unknown target ${NODE_PLATFORM}-${NODE_ARCH}`);
+          for (const field of ["napi_target", "rust_target", "napi_cross_compile", "cross_compile"]) {
+            appendFileSync(GITHUB_ENV, `${field.toUpperCase()}=${row[field]}\n`);
+          }
+          NODE
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
@@ -323,12 +339,13 @@ jobs:
 
       # One cache per target: rows sharing a runner OS would otherwise restore each other's target dir.
       - name: Cache Rust
+        if: ${{ !inputs.fresh }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: native-${{ matrix.rust_target }}
 
       - name: Setup Zig and cargo-zigbuild
-        if: ${{ matrix.linux }}
+        if: matrix.node_platform == 'linux'
         run: |
           set -euo pipefail
 
@@ -357,7 +374,7 @@ jobs:
           cargo install cargo-zigbuild --locked --version "${CARGO_ZIGBUILD_VERSION}"
 
       - name: Rust lifecycle tests
-        if: ${{ !matrix.cross_compile }}
+        if: env.CROSS_COMPILE != 'true'
         run: |
           set -euo pipefail
 
@@ -415,7 +432,7 @@ jobs:
           done
 
       - name: Node native load and lifecycle probe
-        if: ${{ !matrix.cross_compile }}
+        if: env.CROSS_COMPILE != 'true'
         run: |
           set -euo pipefail
 
@@ -506,7 +523,7 @@ jobs:
             secret_line="file_senpi_socket_secret=$(basename "${secret_file}")"
           fi
           {
-            echo "artifact=${{ matrix.artifact }}"
+            echo "artifact=native-prebuild-${host}"
             echo "napi_target=${NAPI_TARGET}"
             echo "rust_target=${RUST_TARGET}"
             echo "node_platform=${NODE_PLATFORM}"
@@ -519,6 +536,7 @@ jobs:
       # Written only after the lifecycle tests and the probe passed (earlier steps), so a reused
       # prebuild carries the evidence that its build ran them.
       - name: Record prebuild digest
+        if: ${{ !inputs.fresh }}
         env:
           TARGET_ARTIFACT: ${{ matrix.artifact }}
           KEY: ${{ matrix.key }}
@@ -532,7 +550,7 @@ jobs:
       - name: Upload native prebuild
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.artifact }}
+          name: native-prebuild-${{ matrix.node_platform }}-${{ matrix.node_arch }}
           path: ${{ runner.temp }}/native-prebuild-artifact
           if-no-files-found: error
           retention-days: 14
@@ -544,7 +562,7 @@ jobs:
     needs: [plan, build]
     # Runs after a partly failed build too, so the rows that did build are saved; a target that was
     # not built has no artifact and is skipped.
-    if: ${{ !cancelled() && needs.plan.outputs.missing_count != '0' && needs.build.result != 'skipped' }}
+    if: ${{ !cancelled() && !inputs.fresh && needs.plan.outputs.missing_count != '0' && needs.build.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -621,12 +639,12 @@ jobs:
 
   # A caller cannot read this workflow's result from needs.<job>.result: when every target is reused,
   # build and save are skipped, and a skipped job inside a called workflow can surface to the caller as
-  # a non-success result. A release with every target reused reports readiness directly from the
-  # completed plan. Keep the named check for direct runs and validate every other outcome below.
+  # a non-success result. A rehearsal with every target reused reports readiness from the plan.
+  # Live releases require the full build matrix and verify the complete file set in the caller.
   ready:
     name: Native prebuilds ready
     needs: [plan, build]
-    if: ${{ always() && (inputs.ref == '' || needs.plan.result != 'success' || needs.plan.outputs.missing_count != '0' || needs.build.result != 'skipped') }}
+    if: ${{ always() && !inputs.fresh && (inputs.ref == '' || needs.plan.result != 'success' || needs.plan.outputs.missing_count != '0' || needs.build.result != 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:

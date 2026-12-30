@@ -37,7 +37,7 @@ describe("publish-only workflow", () => {
 		assert.equal(native.uses, "./.github/workflows/native-prebuilds.yml");
 		assert.equal(native.needs, undefined, "start native work alongside pool selection");
 		// The ready output, including the cache-hit case, gates the hosted publisher.
-		assert.match(workflowJob(workflow, "release"), /always\(\) && inputs\.publish-only == true && needs\.native-prebuilds\.outputs\.ready == 'true'/);
+		assert.match(workflowJob(workflow, "release"), /always\(\) && inputs\.publish-only == true && \(needs\.native-prebuilds\.outputs\.ready == 'true' \|\| inputs\.native_sha256 != ''\)/);
 		const nativeDownload = workflow.match(/- name: Download native prebuilds[\s\S]*?(?=\n      - name: Build all workspaces)/)?.[0];
 		assert.ok(nativeDownload, "expected native prebuild download before workspace builds");
 		assert.match(nativeDownload, /if: inputs\.publish-only == true/);
@@ -234,7 +234,7 @@ function startedJobs(text, changed) {
 		if (context.needs[name]) return context.needs[name];
 		const { if: condition = "${{ true }}", needs = [] } = jobs[name];
 		const upstream = [needs].flat().map(run);
-		const ready = condition.includes("always()") || upstream.every(({ result }) => result === "success");
+		const ready = condition.includes("always()") || condition.includes("cancelled()") || upstream.every(({ result }) => result === "success");
 		const starts = ready && isTruthy(evaluateExpression(condition.slice(3, -2), context));
 		context.needs[name] = starts ? { result: "success", outputs: { ready: "true" } } : { result: "skipped", outputs: {} };
 		return context.needs[name];
@@ -257,6 +257,8 @@ describe("bundled shell mode (senpi#9103)", () => {
 		assert.deepEqual(startedJobs(workflow, { "publish-only": true, version: "2026.12.22" }), ["native-prebuilds", "pack", "pool", "release", "verify-npm-readback", "wait-npm-propagation"]);
 		assert.deepEqual(startedJobs(workflow, { "publish-only": true, version: "2026.12.22", build_run_id: "42" }),
 			["finalize-github-release", "native-prebuilds", "pack", "pool", "release", "wait-npm-propagation"]);
+		assert.deepEqual(startedJobs(workflow, { "publish-only": true, version: "2026.12.22", build_run_id: "42", native_sha256: "{}" }),
+			["finalize-github-release", "pack", "pool", "release", "wait-npm-propagation"]);
 	});
 
 	it("turns red when a job that starts a release loses its shell_run_id condition", () => {

@@ -179,13 +179,63 @@ describe("native-prebuilds.yml reuse wiring", () => {
 	it("builds only the planned matrix and records the digest after the lifecycle checks, before the upload", () => {
 		const build = job("build");
 		assert.match(build, /needs: plan\n/);
-		assert.match(build, /if: \$\{\{ needs\.plan\.outputs\.missing_count != '0' \}\}/);
-		assert.match(build, /matrix: \$\{\{ fromJSON\(needs\.plan\.outputs\.matrix\) \}\}/);
+		const { jobs } = parse(workflow);
+		const starts = (result, missing_count) => evaluateExpression(jobs.build.if.slice(3, -2), {
+			inputs: { fresh: false }, needs: { plan: { result, outputs: { missing_count } } },
+		});
+		assert.equal(starts("success", "0"), false);
+		assert.equal(starts("failure", "2"), false);
+		assert.equal(starts("success", "2"), true);
+		const planned = '{"include":[{"artifact":"planned"}]}';
+		const matrix = jobs.build.strategy.matrix;
+		assert.match(matrix, /^\$\{\{ fromJSON\(.+\) \}\}$/);
+		assert.deepEqual(evaluateExpression(matrix.slice(3, -2), { inputs: { fresh: false }, needs: { plan: { outputs: { matrix: planned } } } }), JSON.parse(planned));
 		assert.doesNotMatch(build, /include:\n\s+- artifact:/, "build rows belong in scripts/native-prebuild-targets.json");
 		const order = ["- name: Rust lifecycle tests", "- name: Node native load and lifecycle probe", "- name: Stage artifact", "- name: Record prebuild digest", "- name: Upload native prebuild"];
 		const positions = order.map((step) => build.indexOf(step));
 		assert.ok(positions.every((position, index) => position > 0 && (index === 0 || position > positions[index - 1])), `step order ${positions}`);
 		assert.match(build, /KEY: \$\{\{ matrix\.key \}\}/);
+	});
+
+	// senpi#10065: a tag build starts the complete matrix directly and uses no cached native files.
+	it("builds every release row from source even when the cache plan never ran", () => {
+		const { jobs, on } = parse(workflow);
+		const inputs = { fresh: true };
+		const context = { inputs, needs: { plan: { result: "skipped", outputs: {} } } };
+		const evaluate = (value, extra = {}) => evaluateExpression(value.slice(3, -2), { ...context, ...extra });
+		for (const name of ["plan", "save", "ready"]) assert.equal(evaluate(jobs[name].if), false, name);
+		const { build } = jobs;
+		assert.equal(evaluate(build.if), true);
+		assert.equal(evaluate(build.if, { cancelled: true }), false);
+		assert.equal(evaluate(build["continue-on-error"], { matrix: { best_effort: true } }), false);
+		const setup = build.steps.find(step => step.name === "Setup Node.js");
+		assert.equal(evaluate(setup.with.cache), "");
+		assert.equal(setup.with["package-manager-cache"], false);
+		for (const step of build.steps.filter(step => step.uses?.includes("cache") || step.name === "Record prebuild digest")) {
+			assert.equal(evaluate(step.if), false, step.name);
+		}
+		const matrix = evaluate(build.strategy.matrix);
+		const rows = matrix.node_platform.flatMap(platform => matrix.node_arch.map(arch => [platform, arch]));
+		assert.equal(rows.length, targets.length);
+		const resolve = build.steps.find(step => step.name === "Resolve release target");
+		for (const target of targets) {
+			const { node_platform, node_arch } = target;
+			assert.ok(rows.some(([p, a]) => p === node_platform && a === node_arch));
+			const output = join(scratch(), "env");
+			const result = spawnSync("bash", ["-e", "-c", resolve.run], {
+				cwd: repoRoot, encoding: "utf8", env: { PATH: process.env.PATH, NODE_PLATFORM: node_platform, NODE_ARCH: node_arch, GITHUB_ENV: output },
+			});
+			assert.equal(result.status, 0, result.stderr);
+			const env = Object.fromEntries(readFileSync(output, "utf8").trim().split("\n").map(line => line.split("=")));
+			assert.equal(env.RUST_TARGET, target.rust_target);
+			assert.equal(env.NAPI_TARGET, target.napi_target);
+			assert.equal(env.NAPI_CROSS_COMPILE, String(target.napi_cross_compile));
+			for (const step of build.steps.filter(step => ["Rust lifecycle tests", "Node native load and lifecycle probe"].includes(step.name))) {
+				assert.equal(evaluateExpression(step.if, { env }), !target.cross_compile);
+			}
+		}
+		const fresh = evaluate(build.outputs.fresh, { job: { status: "success" } });
+		assert.equal(evaluate(on.workflow_call.outputs.ready.value, { jobs: { build: { outputs: { fresh } } } }), "true");
 	});
 
 	it("reports ready only when plan succeeded and build ran exactly when targets were missing", () => {

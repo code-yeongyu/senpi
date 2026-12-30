@@ -118,10 +118,13 @@ function producesReleaseInputs(job) {
 function assertPlacement(entry) {
 	const { file, job } = entry;
 	for (const { context, github, label } of resolutions(entry)) {
-		const release = ["publish-npm.yml", "build-binaries.yml"].includes(file) &&
-			["Release", "Build Binaries"].includes(github.workflow) &&
-			["workflow_dispatch", "push"].includes(github.event_name);
-		if (!release || holdsKey(job) || secretsOf(job).length > 0 || job.permissions?.contents === "write" || job.permissions?.actions === "write") {
+		const release = github.event_name === "workflow_dispatch" && (
+			(file === "publish-npm.yml" && ["preflight", "forced-rest", "forced-shard", "wait-npm-propagation", "shell-wait"].includes(entry.name)) ||
+			(file === "build-binaries.yml" && entry.name === "probe")
+		);
+		const uploadsFiles = job.steps?.some(step => step.uses?.startsWith("actions/upload-artifact@") &&
+			!step.with?.name?.startsWith("forced-suite-result-"));
+		if (!release || producesReleaseInputs(job) || uploadsFiles || holdsKey(job) || secretsOf(job).length > 0 || job.permissions?.contents === "write" || job.permissions?.actions === "write") {
 			assert.match(label, HOSTED, `${entry.id} (${context}) must stay on GitHub`);
 		}
 	}
@@ -152,9 +155,9 @@ describe("workflow runner policy (senpi#9084)", () => {
 		}
 	});
 
-	it("builds and packs npm packages and stamps release refs on hosted Ubuntu for either pool", () => {
-		const producers = jobs.filter(({ file, job }) => file === "publish-npm.yml" && producesReleaseInputs(job));
-		for (const name of ["pack", "shell-pack", "stamp"]) assert.ok(producers.some((entry) => entry.name === name), name);
+	it("builds all downloadable release files and their checksums on hosted runners for either pool", () => {
+		const producers = jobs.filter(({ file, job }) => ["publish-npm.yml", "build-binaries.yml"].includes(file) && producesReleaseInputs(job));
+		for (const name of ["pack", "shell-pack", "stamp", "build"]) assert.ok(producers.some((entry) => entry.name === name), name);
 		for (const { id, job } of producers) assert.equal(job["runs-on"], "ubuntu-latest", id);
 	});
 

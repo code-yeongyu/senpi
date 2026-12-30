@@ -71,7 +71,18 @@ describe("build-binaries.yml release recovery wiring (senpi#4173, senpi#6851)", 
 	it("the publish run's finalize-github-release runs after its release job, only for a Build Binaries publish-only run", () => {
 		const job = publishWorkflow.jobs["finalize-github-release"];
 		assert.deepEqual([...job.needs].sort(), ["release", "wait-npm-propagation"].sort());
-		assert.equal(bare(job.if), "inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id != '' && needs.release.result == 'success'");
+		// senpi#10065: only the upload result and this job's own comparison gate finalization.
+		assert.match(bare(job.if), /^!cancelled\(\) && /);
+		for (const waiter of ["success", "failure", "skipped", "cancelled"]) {
+			for (const upload of ["success", "failure", "skipped", "cancelled"]) {
+				const needs = { release: { result: upload }, "wait-npm-propagation": { result: waiter } };
+				const inputs = { "publish-only": true, dry_run: false, build_run_id: "42" };
+				const starts = (changes, cancelled = false) => evaluateExpression(bare(job.if), { needs, inputs: { ...inputs, ...changes }, cancelled });
+				assert.equal(starts({}), upload === "success");
+				assert.equal(starts({}, true), false);
+				for (const changes of [{ dry_run: true }, { "publish-only": false }, { build_run_id: "" }]) assert.equal(starts(changes), false);
+			}
+		}
 		const readback = publishWorkflow.jobs["verify-npm-readback"];
 		const wait = publishWorkflow.jobs["wait-npm-propagation"];
 		assert.deepEqual(wait.needs, ["release", "pool"]);

@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       pool:
-        description: 'Linux runners for this dispatch. Choose hosted to use GitHub-hosted runners without a probe.'
+        description: 'Runner choice forwarded to npm publication. Binary builds and smoke tests always run hosted.'
         type: choice
         options: [auto, hosted]
         default: auto
@@ -48,15 +48,6 @@ jobs:
     steps:
       - run: echo "InstaBox release probe started" >> "$GITHUB_STEP_SUMMARY"
 
-  pool:
-    if: ${{ !inputs.probe_only }}
-    permissions:
-      actions: write
-      contents: read
-    uses: ./.github/workflows/release-pool.yml
-    with:
-      pool: ${{ inputs.pool || 'auto' }}
-
   # senpi#7902: the standalone archives ship the PTY addons CI builds from the source commit, the same
   # native-prebuild-* artifacts the npm publish stages, never the checked-in packages/pty prebuild.
   native-prebuilds:
@@ -66,16 +57,19 @@ jobs:
     uses: ./.github/workflows/native-prebuilds.yml
     with:
       dry_run: ${{ inputs.dry_run == true }}
-      ref: ${{ github.event.inputs.source_ref || github.event.inputs.tag || github.ref_name }}
+      fresh: ${{ inputs.dry_run != true }}
+      ref: ${{ github.event_name == 'push' && github.sha || github.event.inputs.source_ref || github.event.inputs.tag || github.ref_name }}
 
   # Keep the public GitHub Release publication last. Binary assets are staged in
   # a draft release first; cleanup removes the draft if later publishing fails.
   build:
-    needs: [native-prebuilds, pool]
+    needs: native-prebuilds
     # native-prebuilds skips its build jobs when every target is reused (senpi#6622), so its readiness is read from
     # the workflow output, not from the call's result (as publish-npm.yml does).
-    if: ${{ always() && needs.native-prebuilds.outputs.ready == 'true' }}
-    runs-on: ${{ needs.pool.outputs.pool == 'instabox' && 'instabox-large' || 'ubuntu-latest' }}
+    if: ${{ !cancelled() && !failure() && needs.native-prebuilds.outputs.ready == 'true' }}
+    runs-on: ubuntu-latest
+    outputs:
+      native_sha256: ${{ steps.native.outputs.sha256 }}
     # 1.6-3.4 min on 8 cores (runs 49298027262, 49287071499, 49256404771); the hosted runner has 4.
     timeout-minutes: 20
     permissions:
@@ -87,7 +81,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.SOURCE_REF }}
+          ref: ${{ github.event_name == 'push' && github.sha || env.SOURCE_REF }}
           persist-credentials: false
 
       - name: Setup Bun
@@ -96,6 +90,7 @@ jobs:
           # Cross-compilation downloads target executables matching the running Bun
           # release. Canary can advance before those target artifacts are published.
           bun-version: '1.5.0'
+          no-cache: true
 
       - name: Report Bun compiler version
         run: bun --version
@@ -113,6 +108,14 @@ jobs:
           pattern: native-prebuild-*
           path: ${{ runner.temp }}/native-prebuild-artifacts
           merge-multiple: true
+
+      - name: Record the tagged native files
+        id: native
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node scripts/release-native.mjs record "$RUNNER_TEMP/native-prebuild-artifacts"
 
       - name: Build binaries
         if: hashFiles('scripts/copy-native-pty-prebuilds.mjs') != ''
@@ -201,8 +204,8 @@ jobs:
 
   # The row value is the job name release-finalize.mjs reads.
   smoke-test-binaries:
-    runs-on: ${{ matrix.runner == 'ubuntu-latest' && needs.pool.outputs.pool == 'instabox' && 'instabox-small' || matrix.runner }}
-    needs: [build, pool]
+    runs-on: ${{ matrix.runner }}
+    needs: build
     # A smoke row works for 0.1-1.1 min (runs 49298027262, 49287071499); the cap covers two tries of the archive download.
     timeout-minutes: 12
     strategy:
@@ -456,6 +459,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BUILD_RUN_ID: ${{ github.run_id }}
+          NATIVE_SHA256: ${{ needs.build.outputs.native_sha256 }}
+          TAG_PUSH: ${{ github.event_name == 'push' }}
           RELEASE_POOL: ${{ inputs.pool || 'auto' }}
         run: |
           set -euo pipefail
@@ -467,7 +472,11 @@ jobs:
           echo "not_before=$(date -u -d '1 minute ago' +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_OUTPUT}"
           # senpi#9326: dispatch on the release tag, not main. npm provenance records the dispatched commit as gitCommit,
           # so only a run on refs/tags/v<version> attests the commit the tag names.
-          gh workflow run publish-npm.yml --ref "${RELEASE_TAG}" -f version="${VERSION}" -f publish-only=true -f build_run_id="${BUILD_RUN_ID}" -f pool="${RELEASE_POOL}"
+          native=()
+          if [[ "$TAG_PUSH" == true ]]; then
+            native=(-f "native_sha256=${NATIVE_SHA256:?missing native sha256 manifest}")
+          fi
+          gh workflow run publish-npm.yml --ref "${RELEASE_TAG}" -f version="${VERSION}" -f publish-only=true -f build_run_id="${BUILD_RUN_ID}" -f pool="${RELEASE_POOL}" "${native[@]}"
 
       - name: Find dispatched publish-npm.yml run
         id: find

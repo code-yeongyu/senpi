@@ -50,7 +50,7 @@ describe("release runner and event guard", () => {
 			for (const ready of ["true", ""]) {
 				for (const packed of ["success", "failure", "skipped"]) {
 					const context = {
-						inputs: { "publish-only": publishOnly },
+						inputs: { "publish-only": publishOnly, version: "2026.12.30", hotfix_prs: "", shell_run_id: "", native_sha256: "" },
 						needs: {
 							"native-prebuilds": { outputs: { ready } },
 							pack: { result: packed },
@@ -61,6 +61,9 @@ describe("release runner and event guard", () => {
 					assert.equal(evaluateExpression(release.jobs.pack.if.slice(3, -2), context), publishOnly && ready === "true");
 					assert.equal(evaluateExpression(publisher.if.slice(3, -2), context), publishOnly && ready === "true" && packed === "success");
 					assert.equal(evaluateExpression(release.jobs.stamp.if.slice(3, -2), context), !publishOnly);
+					context.inputs.native_sha256 = "manifest";
+					assert.equal(evaluateExpression(release.jobs.pack.if.slice(3, -2), context), publishOnly);
+					assert.equal(evaluateExpression(publisher.if.slice(3, -2), context), publishOnly && packed === "success");
 				}
 			}
 		}
@@ -147,9 +150,9 @@ describe("release runner and event guard", () => {
 			assert.notEqual(job.permissions, "write-all", name);
 			assert.equal(job.permissions?.["id-token"], undefined, name);
 		}
-		assert.equal(binaries.jobs.pool.uses, "./.github/workflows/release-pool.yml");
+		assert.equal(binaries.jobs.pool, undefined);
 		assert.equal(binaries.jobs["native-prebuilds"].with.release_pool, undefined);
-		assert.equal(runnerFor(binaries.jobs.build, selected), "instabox-large");
+		assert.equal(runnerFor(binaries.jobs.build, selected), "ubuntu-latest");
 		assert.equal(runnerFor(binaries.jobs.build, {}), "ubuntu-latest");
 		const released = [ "stage-github-release", "publish-npm", "finalize-release"];
 		assert.deepEqual(Object.fromEntries(released.map((name) => [name, binaries.jobs[name]["runs-on"]])), {
@@ -196,7 +199,7 @@ describe("release runner and event guard", () => {
 		const smoke = workflow("build-binaries.yml").jobs["smoke-test-binaries"];
 		assert.deepEqual(smoke.strategy.matrix.runner, ["ubuntu-latest", "macos-latest", "windows-latest"]);
 		const resolved = Object.fromEntries(smoke.strategy.matrix.runner.map((runner) => [runner, runnerFor(smoke, { matrix: { runner } })]));
-		assert.equal(runnerFor(smoke, { ...selected, matrix: { runner: "ubuntu-latest" } }), "instabox-small");
+		assert.equal(runnerFor(smoke, { ...selected, matrix: { runner: "ubuntu-latest" } }), "ubuntu-latest");
 		assert.deepEqual(resolved, { "ubuntu-latest": "ubuntu-latest", "macos-latest": "macos-latest", "windows-latest": "windows-latest" });
 	});
 });

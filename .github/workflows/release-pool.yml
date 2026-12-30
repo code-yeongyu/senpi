@@ -35,5 +35,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_POOL: ${{ inputs.pool }}
-          ELIGIBLE: ${{ github.repository == 'code-yeongyu/senpi' && ((github.workflow == 'Release' && github.event_name == 'workflow_dispatch') || (github.workflow == 'Build Binaries' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')))) }}
+          ELIGIBLE: ${{ github.repository == 'code-yeongyu/senpi' && github.workflow == 'Release' && github.event_name == 'workflow_dispatch' }}
         run: node scripts/release-pool.mjs >> "$GITHUB_STEP_SUMMARY"
