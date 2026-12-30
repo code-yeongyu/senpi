@@ -104,16 +104,21 @@ export class SessionBodyReader {
 		const missing = new Set<string>();
 		// An entry without any token is returned as loaded, never copied: a copy would drop what JSON cannot carry
 		// (a v1 array line's migration ids) and costs a walk of the whole entry.
-		const materialized = entries.map((entry) => {
+		const materialized: FileEntry[] = [];
+		for (const entry of entries) {
 			const skeleton = skeletonLines.get(entry);
-			if (skeleton !== undefined) return this.source.strip(overlaySkeleton(entry, skeleton.line, skeleton.token));
-			if (!holdsToken(entry)) return entry;
-			const wanted = this.source.withoutImages === true ? withoutImageTokens(entry) : entry;
-			return this.source.residentStore.materialize(wanted, () => {
-				missing.add(entry.id);
-				return undefined;
-			});
-		});
+			if (skeleton !== undefined) {
+				materialized.push(this.source.strip(overlaySkeleton(entry, skeleton.line, skeleton.token)));
+			} else if (!holdsToken(entry)) {
+				materialized.push(entry);
+			} else {
+				const lose = (): undefined => {
+					missing.add(entry.id);
+				};
+				const wanted = this.source.withoutImages === true ? withoutImageTokens(entry) : entry;
+				materialized.push(await abortable(this.source.residentStore.materializeAsync(wanted, lose), this.signal));
+			}
+		}
 		const recovered =
 			missing.size > 0 ? await abortable(this.source.recover(missing, this.signal), this.signal) : undefined;
 		this.signal.throwIfAborted();

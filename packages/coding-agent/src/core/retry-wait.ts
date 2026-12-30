@@ -1,3 +1,6 @@
+import { providerErrorDetail } from "@earendil-works/pi-ai/utils/provider-failure-description";
+import { providerTransportReason } from "@earendil-works/pi-ai/utils/retry";
+
 /**
  * The wait an agent-level auto-retry sleeps through, published on `session_status` and `list_sessions` so a
  * supervisor can tell "waiting on a provider until T" from work (senpi#7025). It exists only between an
@@ -43,7 +46,10 @@ export function nextRetryWait(
 	now: number,
 ): RetryWait | undefined {
 	if ("errorMessage" in event && event.type === "auto_retry_start") {
-		const error = event.errorMessage.slice(0, ERROR_CHARS);
+		const error = (providerTransportReason(event.errorMessage) ?? providerErrorDetail(event.errorMessage)).slice(
+			0,
+			ERROR_CHARS,
+		);
 		return {
 			kind: RATE_LIMITED.test(event.errorMessage) ? "rate_limit" : "retry",
 			attempt: event.attempt,

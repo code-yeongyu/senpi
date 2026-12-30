@@ -46,6 +46,7 @@ import {
 	hostChildSpawned,
 	publishSupervisorEndpoint,
 	supervisorPublished,
+	watchRegistration,
 } from "./host-lifecycle-startup.ts";
 import { createPublicProxy, ensurePublicSocketSecret } from "./host-lifecycle-proxy.ts";
 import { readSettingsFile, recordChildPid } from "./host-lifecycle-scratch.ts";
@@ -281,6 +282,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 			shuttingDown: () => state.shuttingDown,
 			shutdown,
 		}),
+		watchRegistration(paths.dir, () => void shutdown("ensure exited before the host was registered", 1)),
 	);
 
 	const teardown: SupervisorShutdown = {

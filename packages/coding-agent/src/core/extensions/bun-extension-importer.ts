@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
-import { dirname, extname, resolve } from "node:path";
+import { dirname, extname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
 	isCommonJsFile,
@@ -18,6 +18,7 @@ import {
 	ExtensionGenerationDisposedError,
 	extensionNamespace,
 	type ModuleSource,
+	nativeModuleId,
 	registerExtensionGraph,
 	runtimeModulePath,
 } from "./bun-extension-registry.ts";
@@ -92,7 +93,7 @@ export function createBunExtensionImporter(
 				options.preparedCache === undefined
 					? undefined
 					: createPreparedSourceCache(options.preparedCache.dir, [
-							"2",
+							"3",
 							options.preparedCache.release,
 							process.versions.bun ?? "",
 							runtimeModulePath ?? "virtual",
@@ -202,6 +203,16 @@ export function createBunExtensionImporter(
 						start: edge.importStart,
 						end: edge.importEnd,
 						text: rewriteCommonJsImport(clause, target.id, `${name}Cjs${commonJsImports++}`, attributes),
+					});
+				} else if (isAbsolute(target.id)) {
+					// A file Bun loads itself, imported by its path from a module without a folder, is looked up from the
+					// process's. Its own id is not, and carries the attribute that picks the loader.
+					const attributes = edge.attributesStart < 0 ? "" : contents.slice(edge.attributesStart, edge.importEnd);
+					const type = /\btype["']?\s*:\s*["']([\w-]+)["']/.exec(attributes)?.[1] ?? "";
+					edits.push({
+						start: edge.start - 1,
+						end: edge.attributesStart < 0 ? edge.end + 1 : edge.importEnd,
+						text: `${JSON.stringify(nativeModuleId(token, target.id, type))}${edge.attributesStart < 0 ? "" : ";"}`,
 					});
 				} else {
 					edits.push({ start: edge.start - 1, end: edge.end + 1, text: JSON.stringify(target.id) });

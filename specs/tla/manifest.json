@@ -11,6 +11,18 @@
       "description": "Atomic PTY capacity reservations and failure-isolating teardown clean every session"
     },
     {
+      "id": "session-client-attach",
+      "spec": "specs/tla/session-client-attach.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/interactive/session-client.ts",
+        "packages/coding-agent/src/modes/interactive/attach-client.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-attach.ts",
+        "packages/coding-agent/src/modes/rpc/get-snapshot.ts",
+        "packages/coding-agent/src/modes/rpc/session-record-stream.ts"
+      ],
+      "description": "Local and socket clients follow one owner log across attach and reconnect, apply answers and prompts at most once, and close settled dialogs"
+    },
+    {
       "id": "session-order",
       "spec": "specs/tla/session-order.tla.ts",
       "watch": [
@@ -155,6 +167,18 @@
       "description": "Host-wide open positions, one live path per durable ID, alias attachment and rollback"
     },
     {
+      "id": "rpc-open-lock",
+      "spec": "specs/tla/rpc-open-lock.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/session-retirement.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-open-turn.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-open.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-open-binding.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-starting-binding.ts"
+      ],
+      "description": "An unfinished open never refuses a loaded session to another client, whether or not its own client is still there (#10023)"
+    },
+    {
       "id": "rpc-stdout-deltas",
       "spec": "specs/tla/rpc-stdout-deltas.tla.ts",
       "watch": [
@@ -190,7 +214,7 @@
         "packages/agent/src/harness/env/shell-config.ts",
         "packages/senpi-codemode/src/extension/kernel-path-env.ts"
       ],
-      "description": "Windows shell resolution per caller keeps working setups unchanged and adds the bundled shell last"
+      "description": "Windows shell resolution per caller runs the bundled shell first, with a bash of the machine as the way out, or last when set to installed"
     },
     {
       "id": "shell-pin-chain",
@@ -232,6 +256,16 @@
       "description": "A bundled shell build is accepted only after a clean Defender scan on both arches and four full conformance legs"
     },
     {
+      "id": "terminal-output-end",
+      "spec": "specs/tla/terminal-output-end.tla.ts",
+      "checkDeadlock": true,
+      "watch": [
+        "crates/senpi-pty/src/session.rs",
+        "crates/senpi-pty/src/session_reader_unix.rs"
+      ],
+      "description": "A native terminal reports the shell's exit beside a program that holds its output, loses none of the shell's text and delivers nothing after the exit"
+    },
+    {
       "id": "shell-proof-gate",
       "spec": "specs/tla/shell-proof-gate.tla.ts",
       "watch": [
@@ -242,12 +276,31 @@
       "description": "A pull request whose diff reaches the bundled Windows shell merges only after the proof passed on both arches, and any other starts no Windows job for it"
     },
     {
+      "id": "windows-plain-command",
+      "spec": "specs/tla/windows-plain-command.tla.ts",
+      "watch": [
+        "packages/machine-ops/src/process/exec-child.ts",
+        "packages/machine-ops/src/process/exec.ts"
+      ],
+      "description": "A plain Windows command gets its stdin also when Windows refuses the job, and a stopped one leaves no program"
+    },
+    {
       "id": "shell-timeout",
       "spec": "specs/tla/shell-timeout.tla.ts",
       "watch": [
         "native/shell/overlay/senpi-timeout/main.rs"
       ],
       "description": "The bundled shell's timeout puts the suspended command in its job before resuming it, so no descendant outlives the deadline"
+    },
+    {
+      "id": "windows-terminal-end",
+      "spec": "specs/tla/windows-terminal-end.tla.ts",
+      "watch": [
+        "crates/senpi-pty/src/session.rs",
+        "crates/senpi-pty/src/session_threads.rs",
+        "crates/senpi-pty/src/windows_job.rs"
+      ],
+      "description": "A native Windows terminal reports its exit, leaves no program after a stop and no console host, and keeps a program that let go of the console when the shell exits by itself"
     },
     {
       "id": "windows-stop-report",
@@ -319,6 +372,16 @@
         "packages/tui/src/tui-main-screen.ts"
       ],
       "description": "Coalesce resizes, erase removed rows and publish synchronized frames with in-bounds cursor requests"
+    },
+    {
+      "id": "tui-footer-scroll",
+      "spec": "specs/tla/tui-footer-scroll.tla.ts",
+      "watch": [
+        "packages/tui/src/viewport-insert-scroll.ts",
+        "packages/tui/src/tui.ts",
+        "packages/tui/src/viewport-shift.ts"
+      ],
+      "description": "A growth frame scrolls into history only when the viewport top advances by the same amount, so the live area never lands in scrollback below its own footer (senpi#9985)"
     },
     {
       "id": "tui-history",
@@ -648,6 +711,43 @@
         "packages/coding-agent/src/core/extensions/builtin/goal/wait-channels.ts"
       ],
       "description": "A goal that waits on watched channels is re-checked early once and then rarely, one that waits on an unwatched channel at today's period, a restart costs no turn, a channel that cannot deliver any more is told, and no unfinished goal is left without a wake"
+    },
+    {
+      "id": "host-ensure-registration",
+      "spec": "specs/tla/host-ensure-registration.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/rpc/host-ensure-start.ts",
+        "packages/coding-agent/src/modes/rpc/host-lifecycle-startup.ts",
+        "packages/coding-agent/src/modes/rpc/host-startup-intent.ts",
+        "packages/coding-agent/src/modes/rpc/host-startup-run.ts",
+        "packages/coding-agent/src/modes/rpc/host-startup-wire.ts"
+      ],
+      "description": "An ensure reports registration over the existing startup pipe; EOF before it stops the host, while old handoffs and old ensures keep the host alive (senpi#9820)"
+    },
+    {
+      "id": "host-handover-parked-reopen",
+      "spec": "specs/tla/host-handover-parked-reopen.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/rpc/host-handover-reopen.ts",
+        "packages/coding-agent/src/modes/rpc/host-reservations.ts",
+        "packages/coding-agent/src/modes/rpc/session-held.ts",
+        "packages/coding-agent/src/core/session-holder-records.ts"
+      ],
+      "description": "A successor keeps a handover-parked session for a family holder (also without host_instance), still drops it for a standalone terminal, and does not count a reused pid as family"
+    },
+    {
+      "id": "resume-host-takeback",
+      "spec": "specs/tla/resume-host-takeback.tla.ts",
+      "checkDeadlock": true,
+      "watch": [
+        "packages/coding-agent/src/modes/interactive/interactive-mode.ts",
+        "packages/coding-agent/src/modes/interactive/host-session-takeover.ts",
+        "packages/coding-agent/src/core/foreign-session-holders.ts",
+        "packages/coding-agent/src/modes/rpc/session-release.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-attachments.ts",
+        "packages/coding-agent/src/modes/rpc/session-attachment-gate.ts"
+      ],
+      "description": "/resume takes back a host-held session only through the host's per-session release, never signals the host, keeps another session alive, waits for the holder record, retains the claim until switch, and restores handed-back queued text once (senpi#9979)"
     }
   ]
 }

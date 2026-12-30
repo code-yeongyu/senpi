@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { accessSync, constants } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { HostToKernelMessage, KernelToHostMessage } from "../../bridge/protocol.ts";
 import { isKernelToHostMessage, parseBridgeJsonLine, validateBridgeMessage } from "../../bridge/protocol.ts";
@@ -82,7 +82,7 @@ export function resolveJavaScriptProcessCommand(
 	if (runtimeNameOf(execPath) !== undefined && isExecutable(execPath)) return execPath;
 	const path = searchPath ?? process.env.PATH ?? "";
 	const pathValue = path.trim().length === 0 ? "" : path;
-	const directories = pathValue.split(platform === "win32" ? ";" : ":").filter((directory) => directory.length > 0);
+	const directories = pathValue.split(platform === "win32" ? ";" : ":").filter((directory) => isAbsolute(directory));
 	for (const name of candidates) {
 		for (const directory of directories) {
 			for (const extension of extensions) {
@@ -152,7 +152,10 @@ export function spawnProcessWorker(url: URL, options: JavaScriptProcessWorkerOpt
 	const command = resolveJavaScriptProcessCommand(options.searchPath, process.platform, undefined, options.execPath);
 	const runtime = runtimeNameOf(command);
 	const bundledBun = runtime === undefined;
-	const args = runtime === "node" ? ["--experimental-strip-types", fileURLToPath(url)] : [fileURLToPath(url)];
+	const entry = fileURLToPath(url);
+	const args = runtime === "node" ? ["--experimental-strip-types", entry] : [entry];
+	// Starts beside its own program; the entry moves to the session's folder before the first cell.
+	const cwd = dirname(entry);
 	const env: NodeJS.ProcessEnv = {
 		...(options.inheritedEnv?.() ?? process.env),
 		...options.env,
@@ -162,8 +165,8 @@ export function spawnProcessWorker(url: URL, options: JavaScriptProcessWorkerOpt
 	};
 	const child =
 		options.spawn === undefined
-			? spawnSubprocess(undefined, { command, args, cwd: options.cwd, env })
-			: options.spawn(command, args, { cwd: options.cwd, env });
+			? spawnSubprocess(undefined, { command, args, cwd, env })
+			: options.spawn(command, args, { cwd, env });
 	attestKernelChild(options.attestSpawn, child);
 	const messageHandlers = new Set<(message: KernelToHostMessage) => void>();
 	const errorHandlers = new Set<(error: Error) => void>();

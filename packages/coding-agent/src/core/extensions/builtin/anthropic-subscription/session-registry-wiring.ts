@@ -39,7 +39,7 @@ import {
 	releaseSessionWhenIdle,
 	switchSessionModel,
 } from "./session-registry.ts";
-import { sentOncePerRequest } from "./sent-once.ts";
+import { forgetClaudeCodeOwnership, sentOncePerRequest } from "./sent-once.ts";
 import { sentMessageHashes, sentMessages } from "./session-sync.ts";
 
 /** This extension's id in the builtin list, which keeps the old name (AGENTS.md, NAMES). */
@@ -123,6 +123,7 @@ export function registerSessionRegistry(
 	pi.on("session_compact", async (event, ctx) => {
 		if (!event.accepted) return;
 		recordPendingFork(ctx.sessionManager.getSessionId(), "compaction");
+		forgetClaudeCodeOwnership(ctx.sessionManager.getSessionId());
 		await invalidateBinding(pi, ctx, "compaction");
 	});
 	pi.on("session_tree", async (event, ctx) => {

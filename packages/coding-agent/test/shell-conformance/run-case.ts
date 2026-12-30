@@ -37,7 +37,7 @@ async function execute(
 	const file = join(cwd, "case.sh");
 	const script =
 		c.id === "W06"
-			? commandForShell(
+			? await commandForShell(
 					c.script,
 					() => "win32",
 					() => ({ kind: "bash" }),

@@ -97,7 +97,7 @@ import {
 import { getCursorContextLimit } from "@earendil-works/pi-ai/utils/cursor-context-limit";
 import { isOAuthRefreshUnavailableError } from "@earendil-works/pi-ai/utils/oauth-refresh-error";
 import { isNonRecoverableFixedOverheadOverflow } from "@earendil-works/pi-ai/utils/overflow";
-import { retryTransientCall } from "@earendil-works/pi-ai/utils/retry";
+import { isProviderReplaySuppressed, retryTransientCall } from "@earendil-works/pi-ai/utils/retry";
 import { extract429RetryAfterMs, parseRetryAfterMsMarker } from "@earendil-works/pi-ai/utils/retry-hint";
 import { retryBackoffDelayMs } from "@earendil-works/pi-ai/utils/retry-profile/backoff";
 import type { ToolRuntimeKind } from "../cli/tool-runtime.ts";
@@ -627,6 +627,7 @@ import {
 import { CustodyViolation, DeliveryTicketRefused, ENGINE_DELIVERY_KEY_PREFIX } from "./work-obligations.ts";
 import { projectHooksFallbackPath } from "./trust-gated-content.ts";
 import { registerSessionProjectTrust } from "./session-project-trust.ts";
+import { registerSessionSettingsManager } from "./session-settings-registry.ts";
 
 /** Sample eval-cell call for an eval-only tool, using the argument name that tool actually takes. */
 function evalHelperCall(name: string): string {
@@ -1467,6 +1468,10 @@ export interface QueuedInputOptions extends ClientMessageIdentity {
 	expectedTurnId?: string;
 	/** Queue ahead of the input already waiting, as an answer the agent asked for is (senpi#3785). */
 	ahead?: boolean;
+	/** `false` queues the text as it is: no command, skill or template is looked up (senpi#9594). Default: true. */
+	expandPromptTemplates?: boolean;
+	/** As on `prompt()`, which takes this input while a hold keeps the queue. The queue never refuses an unknown command. */
+	unknownCommandAsText?: boolean;
 }
 
 /** Internal: the id of the `input` event a queued input passed, so its delivery can report `started`. */
@@ -2333,6 +2338,7 @@ export class AgentSession {
 			},
 		};
 		this.settingsManager = config.settingsManager;
+		registerSessionSettingsManager(this.sessionManager, this.settingsManager);
 		this._unsubscribeSettingsSource = this.settingsManager.subscribeToSourceSelection((source) => {
 			this._emit({ type: "settings_source_selected", ...source });
 		});
@@ -3822,7 +3828,7 @@ export class AgentSession {
 		}
 		if (event.type === "message_end" && event.message.role === "assistant") {
 			const message = event.message as AssistantMessage;
-			if (message.stopReason !== "error") return;
+			if (message.stopReason !== "error" && !isProviderTimeoutError(message)) return;
 			const kind = isProviderStreamStallError(message)
 				? "stall"
 				: isProviderTimeoutError(message)
@@ -4702,6 +4708,7 @@ export class AgentSession {
 		if (
 			!lastAssistant ||
 			this._isLocalFailure(lastAssistant) ||
+			lastAssistant.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX) ||
 			(this._forcedToolChoiceRecovery.decide(lastAssistant, this.model, this._manualSwitchAwaitingRequest) !==
 				"recover" &&
 				!this._isRetryableError(lastAssistant) &&
@@ -4954,7 +4961,11 @@ export class AgentSession {
 		}
 		const lastAssistant = this._lastAssistantMessage ?? this._findLastAssistantInMessages(messages);
 		// The predictor agrees with the agent_end handler: a local failure never retries (senpi#3890).
-		if (!lastAssistant || this._isLocalFailure(lastAssistant)) {
+		if (
+			!lastAssistant ||
+			this._isLocalFailure(lastAssistant) ||
+			lastAssistant.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX)
+		) {
 			return false;
 		}
 		if (
@@ -5287,9 +5298,10 @@ export class AgentSession {
 			const retryAfterRequiredCompaction =
 				requiredAutoCompaction !== undefined && this._isRequiredCompactionError(msg);
 
-			const requestShape = localFailure
-				? "not-request-shape"
-				: this._requestShapeRecovery.decide(msg, this.model?.contextWindow ?? 0);
+			const mayReplay = !localFailure && !isProviderReplaySuppressed(msg);
+			const requestShape = mayReplay
+				? this._requestShapeRecovery.decide(msg, this.model?.contextWindow ?? 0)
+				: "not-request-shape";
 			if (requestShape === "not-request-shape") this._requestShapeRecovery.endStreak();
 			if (
 				requestShape !== "not-request-shape" &&
@@ -5313,9 +5325,12 @@ export class AgentSession {
 			// Retry transient failures normally and eligible hard errors only through a fallback.
 			const retryableError = requestShape === "not-request-shape" && this._isRetryableError(msg);
 			const hardErrorFallbackEligible = this._isHardErrorFallbackEligible(msg);
-			const cursorZeroTokenRe = !localFailure && isCursorZeroTokenResourceExhausted(msg);
-			const cursorQuotaRe = !localFailure && isCursorQuotaResourceExhausted(msg, this.model?.contextWindow ?? 0);
-			const claudeSdkSameModelRemint = !localFailure && this._isClaudeSdkSameModelRemintError(msg);
+			// Cursor quota recovery retires unpaired partial calls. An explicit
+			// provider replay barrier still takes precedence over that recovery.
+			const mayRecoverCursor = !localFailure && !msg.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX);
+			const cursorZeroTokenRe = mayRecoverCursor && isCursorZeroTokenResourceExhausted(msg);
+			const cursorQuotaRe = mayRecoverCursor && isCursorQuotaResourceExhausted(msg, this.model?.contextWindow ?? 0);
+			const claudeSdkSameModelRemint = mayReplay && this._isClaudeSdkSameModelRemintError(msg);
 			const retryCanAdmitProvider =
 				!userAbortSuppressedQueuedContinuation &&
 				this.settingsManager.getRetrySettings().enabled &&
@@ -8413,8 +8428,9 @@ export class AgentSession {
 		options?: QueuedInputOptions,
 	): Promise<QueuedInputDisposition> {
 		if (originOf(options) === "person") this._beginPersonInput();
+		const expands = options?.expandPromptTemplates ?? true;
 		// Check for extension commands (cannot be queued)
-		if (text.startsWith("/")) {
+		if (expands && text.startsWith("/")) {
 			this._throwIfExtensionCommand(text);
 		}
 
@@ -8429,10 +8445,10 @@ export class AgentSession {
 		if (!processedInput) return "handled";
 
 		// Expand skill commands and prompt templates
-		const skillExpansion = this._expandSkillCommand(processedInput.text);
-		let expandedText = typeof skillExpansion === "string" ? skillExpansion : await skillExpansion;
-		const templateExpansion = expandPromptTemplateWithMetadata(expandedText, [...this.promptTemplates]);
-		expandedText = templateExpansion.text;
+		const skillExpansion = expands ? this._expandSkillCommand(processedInput.text) : processedInput.text;
+		const skillText = typeof skillExpansion === "string" ? skillExpansion : await skillExpansion;
+		const templateExpansion = expandPromptTemplateWithMetadata(skillText, expands ? [...this.promptTemplates] : []);
+		const expandedText = templateExpansion.text;
 
 		const queuedOptions = { ...options, inputId: processedInput.inputId };
 		if (behavior === "steer") {
@@ -8471,7 +8487,7 @@ export class AgentSession {
 	 * Delivered after the current assistant turn finishes executing its tool calls,
 	 * before the next LLM call.
 	 * Runs `input` extension handlers, then expands skill commands and prompt templates.
-	 * Errors on extension commands.
+	 * Errors on extension commands. `expandPromptTemplates: false` skips both and takes the text as it is.
 	 * @param images Optional image attachments to include with the message
 	 * @param options Recovery enqueue order and input source; source defaults to interactive
 	 * @throws Error if text is an extension command
@@ -8486,7 +8502,7 @@ export class AgentSession {
 	 * Queue a follow-up message to be processed after the agent finishes.
 	 * Delivered only when agent has no more tool calls or steering messages.
 	 * Runs `input` extension handlers, then expands skill commands and prompt templates.
-	 * Errors on extension commands.
+	 * Errors on extension commands. `expandPromptTemplates: false` skips both and takes the text as it is.
 	 * @param images Optional image attachments to include with the message
 	 * @param options Recovery enqueue order and input source; source defaults to interactive
 	 * @throws Error if text is an extension command
@@ -15659,8 +15675,8 @@ export class AgentSession {
 	}
 
 	/**
-	 * Loads or unloads the project's code after the session's project trust changed (Full access left or
-	 * re-entered, senpi#3420): rebuilds the runtime exactly like reload(), but nothing can cancel it. No
+	 * Loads or unloads the project's code after the session's project trust changed (senpi#3420):
+	 * rebuilds the runtime exactly like reload(), but nothing can cancel it. No
 	 * `session_before_reload` handler runs (a project extension must not keep itself loaded); a prompt
 	 * that is being admitted, or a session start in dispatch, is waited out instead of cancelling, and
 	 * prompts admitted after that wait for the rebuilt runtime. A reload already in flight sees the trust
@@ -16000,7 +16016,7 @@ export class AgentSession {
 	/** A model configuration error hops only when `retry.modelConfigFallback` allows it (senpi#4282, omo#10832). */
 	private _isHardErrorFallbackEligible(message: AssistantMessage): boolean {
 		return (
-			!message.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX) &&
+			!isProviderReplaySuppressed(message) &&
 			!this._isLocalFailure(message) &&
 			!this._isRequiredCompactionError(message) &&
 			(!isModelConfigFailure(message) ||
@@ -16014,7 +16030,6 @@ export class AgentSession {
 			!isCursorZeroTokenResourceExhausted(message) &&
 			!isClassifierRefusal(message) &&
 			!isToolCallRecoveryStreamFailure(message) &&
-			!message.content.some((content) => content.type === "toolCall") &&
 			this._retryFallback.canTryFallback(refusesProvider(message) ? message.provider : undefined)
 		);
 	}
@@ -17380,7 +17395,8 @@ export class AgentSession {
 		let toolCalls = 0;
 		const usageTotals = createUsageTotals();
 
-		for (const entry of await this.sessionManager.getEntries()) {
+		const entries = await this.sessionManager.getEntries();
+		for (const entry of entries) {
 			if (entry.type === "usage") {
 				addUsageToTotals(usageTotals, entry.usage);
 			} else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
@@ -17426,7 +17442,7 @@ export class AgentSession {
 			cost: usageTotals.cost,
 			...(usageTotals.costUnknown ? { costUnknown: true as const } : {}),
 			contextUsage: this.getContextUsage(),
-			failures: computeSessionFailureReport(await this.sessionManager.getEntries()),
+			failures: computeSessionFailureReport(entries),
 		};
 	}
 

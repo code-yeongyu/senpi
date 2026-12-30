@@ -45,7 +45,7 @@ function assertSuiteConditions(steps) {
 // Runner allocation and required-status wiring are CI configuration contracts (#3130).
 test("CI allocates one macOS runner while retaining the other matrix legs", () => {
 	assert.ok(combined);
-	// macos-latest unless SENPI_MACOS_RUNNER names another pool (senpi#3457, workflow-runner-policy.test.mjs).
+	// The combined job stays on hosted macOS (senpi#10065).
 	assert.equal(runnerFor(combined, { github: RUNNER_CONTEXTS.push }), "macos-latest");
 	// Pull requests never run it; every push to main does (senpi#6834, senpi#7969, ci-platform-scope.test.mjs).
 	assert.equal(combined.if, "needs.platform-scope.outputs.full == 'true'");
@@ -179,7 +179,7 @@ const WINDOWS_PARTS = {
 		] },
 		"terminal-cross-os": { suites: [
 			{ id: "terminal_pty", cap: 2, run: "npm run test --workspace @earendil-works/pi-pty" },
-			{ id: "terminal_extension", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/shell-config-kind.test.ts test/suite/regressions/issue-1229-win-fswatch-noncanonical-abort.test.ts test/suite/regressions/9454-kill-bash-programs-may-remain.test.ts" },
+			{ id: "terminal_extension", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/shell-config-kind.test.ts test/suite/regressions/issue-1229-win-fswatch-noncanonical-abort.test.ts test/suite/regressions/9454-kill-bash-programs-may-remain.test.ts test/suite/regressions/9822-git-bash-whole-command.test.ts" },
 			// senpi#8526: the guard's case-variant and directory-link cases need a case-insensitive file system.
 			{ id: "agent_dir_guard", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/regressions/6246-project-settings-real-home.test.ts test/suite/regressions/4753-agent-directory-command.test.ts" },
 			// senpi#5350: the report of an account that vanished overnight came from Windows.

@@ -45,9 +45,7 @@ on:
   issue_comment:
     types: [created]
 
-permissions:
-  contents: read
-  issues: write
+permissions: {}
 
 concurrency:
   group: issue-analysis-${{ github.event.issue.number }}
@@ -61,6 +59,9 @@ jobs:
       (github.event_name == 'issues' && github.event.label.name == 'pi-analyze') ||
       (github.event_name == 'issue_comment' && !github.event.issue.pull_request && contains(github.event.comment.body, '@issuron'))
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     # Reads the event and one collaborator permission; no recent run worked longer than a few seconds.
     timeout-minutes: 5
     outputs:
@@ -196,6 +197,9 @@ jobs:
     needs: authorize
     if: needs.authorize.outputs.should_run == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     environment: pi-analyze
     timeout-minutes: 45
     env:

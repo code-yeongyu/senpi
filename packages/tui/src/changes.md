@@ -1,3 +1,105 @@
+## 2026-12-28 - Fullscreen images survive a terminal that drops them (senpi#9949)
+
+### What changed
+
+- `packages/tui/src/tui-alt-screen.ts`: a full redraw erases row by row instead of with ED 2 while images are uploaded; a placement by id asks the terminal to answer (`q=1`), and an answer that the image is gone sends it again, at most three times for one transmission and anew after the terminal gets the focus back; only answers about images this screen placed are taken, any other reaches the input listeners; images are checked again when the terminal gets the focus back; the offscreen image cache holds 8 MiB of decoded images instead of 64 MiB.
+- `packages/tui/src/tui-alt-screen.ts`: while the reader scrolls, an image the terminal does not hold is not sent. Its first row shows `[Image Loading...]` (`IMAGE_LOADING_LABEL`) over the rows it will take, and the frame after the view has rested for `imageSettleMs` (default 120, a new `TuiAltScreenOptions` field; 0 turns it off) sends the images then on screen. Output arriving under a view that follows the end delays nothing.
+- `packages/tui/src/terminal-image.ts`: `registerKittyImageMetadata` keeps the transmission of an image whose data (`payloadFingerprint`) and pixel size are unchanged, so a component that renders the same image again is placed by id instead of sent again.
+- `packages/tui/src/tui.ts`: `consumeImageReply` hook for the screen that placed the image.
+- `packages/tui/src/terminal-image.ts`, `packages/tui/src/components/image.ts`, `packages/tui/src/index.ts`: `renderedImageCellSize` and `imageRows` give the cells of an image before its data is there; `ImageOptions.layoutDimensions` and `ImageRenderOptions.layoutDimensions` lay an image out for other pixels than its own, so a preview takes the cells of the picture it was made from while its own pixels still say what a terminal decodes and where a crop cuts; `getPngDimensions` decodes the header only; `isImageLine`, `imageRows`, `payloadFingerprint` and `IMAGE_LOADING_LABEL` are exported.
+
+### Why
+
+- A Ghostty engine frees every image without a placement on ED 2. The fullscreen renderer deleted the placements, sent ED 2 on each resize and then placed the images by id, so every image shown before a resize became blank rows for good.
+- No terminal's retention is a contract: a storage limit, a viewer attached later or a dropped transfer loses images too.
+- Scrolling past a run of screenshots sent every one of them, megabytes the reader never saw, and a card painted again after its output was released sent its image again.
+
+### Why an extension could not handle it
+
+- The fullscreen renderer owns the frame and the terminal replies.
+
+### Expected merge conflict zones
+
+- MEDIUM: the frame writer and `prepareKittyScreen` in `tui-alt-screen.ts`.
+
+## 2026-12-29 - A smaller window keeps the lines that arrive in the same frame (senpi#9898)
+
+### What changed
+
+- `tui.ts`: where the terminal keeps its scrollback, a repaint for a smaller height starts at the row where the terminal's own top is now, so the rows above it are written on their way up. A terminal cuts the rows under the cursor first and scrolls only as far as the cursor needs. A taller window is painted as before. In Termux, a theme change that comes with a new height is painted with the next frame.
+- `viewport-insert-scroll.ts`: rows are inserted by scrolling only when the scrolled region is taller than the rows that arrive.
+
+### Why
+
+- New rows in the same frame as a smaller pane were never written, so the scrollback lacked them.
+- In a pane of four rows, a growing answer lost each new row in the same way.
+
+### Why an extension could not handle it
+
+- The TUI places every frame and owns the terminal's scrollback.
+
+### Expected merge conflict zones
+
+- MEDIUM: the height branch and the pending viewport repaint in `doRender`.
+- LOW: the region check in `planViewportInsertScroll`.
+
+## 2026-12-28 - Theme and appearance repaints keep scrollback in multiplexer panes and on Windows (senpi#9960)
+
+### What changed
+
+- `packages/tui/src/tui.ts`: `TuiBase.requestThemeRepaint()` repaints only the visible viewport in regular mode where scrollback is preserved (multiplexer panes and win32), keeping the frame, frame marks and pending resize placement; direct non-Windows terminals and fullscreen keep the full render. The pending viewport branch uses `preserveScrollbackOnResize`, placement keeps a pending theme repaint for the next frame, and that repaint covers every visible row. Rows added in the same frame as a theme change or a regained focus are written on their way up, so the scrollback keeps each of them once.
+
+### Why
+
+- Each light/dark report or theme change forced a full render, which cleared the visible screen and printed the whole transcript again into multiplexer scrollback (and win32), cutting off the previous copy (senpi#9960).
+- A repaint after a regained focus overwrote rows that arrived in the same frame, so they never reached the scrollback.
+- Two limits stay as they were: with a picture on the screen the whole transcript is printed again, and rows that arrive in the same frame as a smaller pane are still lost (senpi#9898).
+
+### Why an extension could not handle it
+
+- The theme controller owns terminal color reports and committed theme changes; the TUI owns scrollback-preserving rendering and resize placement.
+
+### Expected merge conflict zones
+
+- LOW: `TuiBase.requestThemeRepaint` near `requestRender`, and the pending-viewport branches in `doRender`.
+
+## 2026-12-29 - Keep the live area out of scrollback on a short-frame growth (senpi#9989)
+
+### What changed
+
+- `packages/tui/src/viewport-insert-scroll.ts`: `planViewportInsertScroll` no longer accepts a growth plan unless the visible viewport top advances by exactly `lineCountDelta`, falling back to the ordinary differential render otherwise.
+- `packages/tui/test/regression-9985-footer-below-scrollback.test.ts`: virtual-terminal regression and seeded interleaving property test for the footer/live-area invariant.
+
+### Why
+
+- When the previous frame was shorter than the terminal (or its top was kept after a shrink), the insert-scroll path scrolled by `lineCountDelta` while the viewport advanced less, pushing the old editor and footer into native scrollback below the old footer.
+
+### Why an extension could not handle it
+
+- The renderer's frame diff and insert-scroll plan are owned by pi-tui; no extension sees frame rows or terminal scroll regions.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/viewport-insert-scroll.ts` guard near the viewport-top calculation.
+
+## 2026-11-12 - Loader can animate cached message presentation (senpi#6537)
+
+### What changed
+
+- `packages/tui/src/components/loader.ts`: add optional presentation formatter/interval options, reuse an existing timer when its cadence matches, and stop the independent presentation timer with the loader.
+
+### Why
+
+- `packages/tui/src/components/loader.ts`: long-session status colors must move between slower message-content updates without speeding up decorative frames or rebuilding status content.
+
+### Why an extension could not handle it
+
+- `packages/tui/src/components/loader.ts`: the loader owns its message cache, decorative frames and timer lifecycle; a caller needs a presentation callback at that boundary.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/components/loader.ts`: indicator options, timer restart/stop, and display composition. Existing callers without presentation options retain their previous behavior.
+
 ## 2026-12-28 - A resized multiplexer pane neither repeats nor loses text (oh-my-openagent#18077)
 
 ### What changed

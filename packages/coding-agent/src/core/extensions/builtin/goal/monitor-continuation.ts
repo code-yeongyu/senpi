@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { subscribeProviderAccountEvents } from "../anthropic-subscription/account-events.ts";
+import type { RepeatableText } from "../../../repeated-text.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../types.ts";
 import {
 	isHumanInputMonitorNotification,
@@ -76,6 +78,7 @@ import {
 	buildGoalWaitLookNotice,
 	buildGoalWaitNotice,
 	buildTruncationRecoveryPrompt,
+	repeatableContinuationText,
 } from "./prompt.ts";
 import {
 	exhaustedLadderResumeDelayMs,
@@ -141,6 +144,7 @@ export class MonitorAwareGoalContinuation {
 	#hasStarted = false;
 	#ctx: ExtensionContext | undefined;
 	#goal: Goal | null = null;
+	#instructions: { readonly state: string; readonly source: string } | undefined;
 	#timer: ReturnType<typeof setTimeout> | undefined;
 	#deadlineTimer: ReturnType<typeof setTimeout> | undefined;
 	#timerGeneration = 0;
@@ -1044,6 +1048,7 @@ export class MonitorAwareGoalContinuation {
 		messages: readonly AgentMessage[],
 		timedLook = false,
 	): Promise<GoalContinuationAdmission> {
+		const repeatableText = await this.repeatableInstructions(ctx, goal);
 		const input = {
 			...(await this.#buildVerdictInput(ctx, goal, path, messages)),
 			...(path === "providerRecovery" && this.#limitWait ? { limitWait: true } : {}),
@@ -1053,6 +1058,7 @@ export class MonitorAwareGoalContinuation {
 		const admittedGoal = await admitAndQueueGoalContinuation(this.#pi, ctx, goal, {
 			input,
 			content: (continuationVerdict) => this.#buildContinuationContent(ctx, goal, continuationVerdict, timedLook),
+			repeatableText,
 			markContinuationPending: this.#markContinuationPending,
 		});
 		if (admittedGoal === null) {
@@ -1070,6 +1076,20 @@ export class MonitorAwareGoalContinuation {
 			this.#resetToollessContinuationStreak();
 		}
 		return { goal: admittedGoal, admitted: verdict.kind === "continue" };
+	}
+
+	/**
+	 * Names the goal instructions a request may send once. The name is new, so the next continuation goes out whole,
+	 * in a new process and whenever the objective or the todo list changed.
+	 */
+	async repeatableInstructions(ctx: ExtensionContext, goal: Goal): Promise<(content: string) => RepeatableText[]> {
+		const { todo } = await readGoalBranchFacts(ctx.sessionManager);
+		const state = JSON.stringify([goal.id, goal.objective, todo.phases]);
+		if (this.#instructions?.state !== state) {
+			this.#instructions = { state, source: `the goal instructions (copy ${randomUUID().slice(0, 8)})` };
+		}
+		const { source } = this.#instructions;
+		return (content) => repeatableContinuationText(content, goal, source);
 	}
 
 	#appendWarmupEntry(data: LiveGoalCacheWarmupEntryData): void {

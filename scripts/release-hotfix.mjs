@@ -22,6 +22,7 @@ const HOTFIX_TOOLING_WORKFLOWS = [
 	".github/workflows/build-binaries.yml",
 	".github/workflows/publish-npm.yml",
 	".github/workflows/native-prebuilds.yml",
+	".github/workflows/release-pool.yml",
 ];
 
 /** The gates a hotfix release does not run before publishing, printed in its record. */

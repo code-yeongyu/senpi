@@ -25,8 +25,22 @@ import { enqueueLegacyRecord } from "./legacy-record-depth.ts";
 import type { PromptPreflight } from "./prompt-preflights.ts";
 import { createToolAttributionSpans } from "./session-attribution.ts";
 import type { SessionEventWriter } from "./session-event-writer.ts";
+import type { RpcInboundRecord } from "./rpc-types.ts";
 import type { RpcSessionEntry } from "./session-registry.ts";
 import { structuredLaneEnabled } from "./structured-session-records.ts";
+
+/**
+ * What a loaded session answers while its extensions still start (senpi#10023): reads of its memory, the stop of a turn
+ * it already runs, and the answer to a question one of those extensions waits for. Everything else waits for them, and
+ * so does an `abort` sent after something that waits: it may be meant for that prompt.
+ */
+const WHILE_STARTING: ReadonlySet<unknown> = new Set<RpcInboundRecord["type"]>([
+	"get_state",
+	"get_messages",
+	"get_entries",
+	"abort",
+	"extension_ui_response",
+]);
 
 /** A session-owned adapter around the classic command and extension-UI wiring. */
 export interface RpcSessionBinding {
@@ -62,7 +76,13 @@ export async function createRpcSessionBinding(
 	entry: RpcSessionEntry,
 	writer: SessionEventWriter,
 	requestClose: () => void,
-	options: Pick<RpcConnectionOptions, "capabilities" | "clientInfo" | "connectionRoles"> = {},
+	{
+		onCreated,
+		...options
+	}: Pick<RpcConnectionOptions, "capabilities" | "clientInfo" | "connectionRoles"> & {
+		/** Hears the binding before the session's extensions have started; it serves `WHILE_STARTING` commands by then. */
+		readonly onCreated?: (binding: RpcSessionBinding) => void;
+	} = {},
 ): Promise<RpcSessionBinding> {
 	if (entry.worker) return entry.worker.bind(sessionId, writer, requestClose, options);
 	if (!entry.runtime) throw new Error("Session runtime was not created");
@@ -214,15 +234,19 @@ export async function createRpcSessionBinding(
 						},
 		});
 	});
-	await handler.ready;
-	return {
+	let commandWaits = false;
+	const binding: RpcSessionBinding = {
 		setClientCapabilities: (capabilities) =>
 			runWithProviderScope(entry.scope, () => handler.setClientCapabilities(capabilities)),
 		setAnswererPresence: (present) => handler.setAnswererPresence(present),
 		sessionPersisted: () => handler.sessionPersisted(),
 		handle: (command) => {
 			if (writer.handleMcpForm(command)) return Promise.resolve();
-			const invoke = () => runWithProviderScope(entry.scope, () => handler.handleInputLine(JSON.stringify(command)));
+			const type = "type" in command ? command.type : undefined;
+			const whileStarting = WHILE_STARTING.has(type) && !(type === "abort" && commandWaits);
+			if (!whileStarting) commandWaits = true;
+			const invoke = () =>
+				runWithProviderScope(entry.scope, () => handler.handleInputLine(JSON.stringify(command), whileStarting));
 			return carriesExtensionOwner(command)
 				? writer.connectionContext.withBinding(rpcBindingGeneration, invoke)
 				: invoke();
@@ -253,4 +277,7 @@ export async function createRpcSessionBinding(
 			return runWithProviderScope(entry.scope, () => handler.dispose());
 		},
 	};
+	onCreated?.(binding);
+	await handler.ready;
+	return binding;
 }

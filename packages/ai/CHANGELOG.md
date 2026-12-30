@@ -12,6 +12,137 @@
 
 ### Removed
 
+## [2026.12.30-3] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.30-2] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it adds `moonshotai/kimi-k3.2-flash`.
+
+### Fixed
+
+### Removed
+
+## [2026.12.30] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.29-6] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.29-5] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.29-4] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Anthropic request bodies with images are compressed without copying the whole body three times or holding the event loop ([#9957](https://github.com/code-yeongyu/senpi/pull/9957))
+- Provider retries recognize dropped connections and incomplete replies, and stop when a tool call may already have run ([#9991](https://github.com/code-yeongyu/senpi/pull/9991)).
+- Transport notices can keep the recovery step chosen by the caller ([#10011](https://github.com/code-yeongyu/senpi/pull/10011)).
+- After a switch from another model, Gemini 3+ no longer sees past tool calls as its own words, which it could repeat as text instead of calling the tool ([#10018](https://github.com/code-yeongyu/senpi/pull/10018))
+
+### Removed
+
+## [2026.12.29-2] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.29] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.28-5] - 2026-12-28
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.28-4] - 2026-12-28
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- First-party Anthropic Messages requests automatically use the 1-hour prompt-cache TTL when cache retention is unconfigured and the turn can outlive 5 minutes (high/xhigh/max reasoning effort, thinking budget `>= 16384`, or explicit `maxTokens >= 16384`), while keeping the 5-minute default for short turns and honoring explicit `cacheRetention` / `PI_CACHE_RETENTION` overrides ([#8280](https://github.com/code-yeongyu/senpi/pull/8280), [#3280](https://github.com/code-yeongyu/senpi/issues/3280))
+
+### Fixed
+
+- Retry Devin's exact transient catch-all `invalid_argument` instead of terminating the turn, while preserving fail-fast behavior for concrete validation failures ([#9660](https://github.com/code-yeongyu/senpi/pull/9660)).
+
+### Removed
+
 ## [2026.12.28-3] - 2026-12-28
 
 ### Breaking Changes

@@ -600,6 +600,81 @@ describe("permission service with a wedged or slow resolver (design 6.5, 6.5.1 /
 		expect((await viaAlias).action).toBe("deny");
 	});
 
+	it("a monitor deny sharing the read allow's pattern still refuses through a symbolic link when the resolver times out", async () => {
+		const alias = join(root, "plain", "alias");
+		symlinkSync(join(root, "real", "secret"), alias);
+		const askMonitor = (s: PermissionService) =>
+			settled(
+				s.ask(
+					{ sessionID: "s", permission: "monitor", patterns: [alias], always: [], metadata: {} },
+					{ autoApproveAsk: true, executed: [alias], identityClass: "read" },
+				),
+			);
+		const askRead = (s: PermissionService) =>
+			settled(
+				s.ask(
+					{ sessionID: "s", permission: "read", patterns: [alias], always: [alias], metadata: {} },
+					{ autoApproveAsk: true, executed: [alias] },
+				),
+			);
+		const rules = [allow("*secret*", "read"), deny("*secret*", "monitor")];
+
+		const slow = resolverWith({ stall: () => true });
+		const timedOut = service(rules, slow).service;
+		await flush(DEADLINE * 3);
+		const slowMonitor = askMonitor(timedOut);
+		const slowRead = askRead(timedOut);
+		await flush(DEADLINE * 4);
+		expect((await slowMonitor).ok).toBe(false);
+		expect(await slowRead).toEqual({ ok: true, value: undefined });
+
+		const working = service(rules, resolverWith({})).service;
+		await flush(DEADLINE * 2);
+		const workingMonitor = askMonitor(working);
+		const workingRead = askRead(working);
+		await flush(DEADLINE * 2);
+		expect((await workingMonitor).ok).toBe(false);
+		expect(await workingRead).toEqual({ ok: true, value: undefined });
+	});
+	it("a monitor deny sharing a read allow rule with an alias prefix still fails closed when the rule canonicalization times out", async () => {
+		const rules = [allow(`${root}/link/*`, "read"), deny(`${root}/link/*`, "monitor")];
+		const askMonitor = (s: PermissionService) =>
+			settled(
+				s.ask(
+					{ sessionID: "s", permission: "monitor", patterns: [`${real}/real/secret`], always: [], metadata: {} },
+					{ autoApproveAsk: true, executed: [`${real}/real/secret`], identityClass: "read" },
+				),
+			);
+		const askRead = (s: PermissionService) =>
+			settled(
+				s.ask(
+					{
+						sessionID: "s",
+						permission: "read",
+						patterns: [`${real}/real/secret`],
+						always: [`${real}/real/secret`],
+						metadata: {},
+					},
+					{ autoApproveAsk: true, executed: [`${real}/real/secret`] },
+				),
+			);
+		const slow = service(rules, resolverWith({ stall: (request) => request.kind === "canonicalizeRule" })).service;
+		await flush(DEADLINE * 3);
+		const slowMonitor = askMonitor(slow);
+		const slowRead = askRead(slow);
+		await flush(DEADLINE * 4);
+		expect((await slowMonitor).ok).toBe(false);
+		expect(await slowRead).toEqual({ ok: true, value: undefined });
+
+		const working = service(rules, resolverWith({})).service;
+		await flush(DEADLINE * 2);
+		const workingMonitor = askMonitor(working);
+		const workingRead = askRead(working);
+		await flush(DEADLINE * 2);
+		expect((await workingMonitor).ok).toBe(false);
+		expect(await workingRead).toEqual({ ok: true, value: undefined });
+	});
+
 	it("an ALLOW rule whose identity form times out is literal-only for the duration and recovers after the breaker closes (N3, R3-M3)", async () => {
 		let wedged = true;
 		const resolver = resolverWith({ stall: (request) => wedged && request.kind === "canonicalizeRule" });

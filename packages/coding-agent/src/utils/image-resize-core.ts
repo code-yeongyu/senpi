@@ -28,6 +28,11 @@ const DEFAULT_OPTIONS: Required<ImageResizeOptions> = {
 	jpegQuality: 80,
 };
 
+/** The limits `options` asks for, with the defaults for what it leaves out. */
+export function resizeLimits(options?: ImageResizeOptions): Required<ImageResizeOptions> {
+	return { ...DEFAULT_OPTIONS, ...options };
+}
+
 interface EncodedCandidate {
 	data: string;
 	encodedSize: number;
@@ -61,7 +66,7 @@ export async function resizeImageInProcess(
 	mimeType: string,
 	options?: ImageResizeOptions,
 ): Promise<ResizedImage | null> {
-	const opts = { ...DEFAULT_OPTIONS, ...options };
+	const opts = resizeLimits(options);
 	const inputBase64Size = Math.ceil(inputBytes.byteLength / 3) * 4;
 
 	const photon = await loadPhoton();

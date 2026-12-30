@@ -35,10 +35,12 @@ async function materializedByOneRequest(turns: number): Promise<number> {
 	harness.agent.state.messages = (await manager.buildSessionContext()).messages;
 	harness.setResponses([answer("done", 1_100)]);
 	const materialize = vi.spyOn(ResidentStringStore.prototype, "materialize");
+	const materializeAsync = vi.spyOn(ResidentStringStore.prototype, "materializeAsync");
 	await harness.session.prompt("next");
 	expect(harness.faux.getCallLog()).toHaveLength(1);
-	const calls = materialize.mock.calls.length;
+	const calls = materialize.mock.calls.length + materializeAsync.mock.calls.length;
 	materialize.mockRestore();
+	materializeAsync.mockRestore();
 	return calls;
 }
 

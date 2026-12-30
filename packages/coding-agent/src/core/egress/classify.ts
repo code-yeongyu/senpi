@@ -79,6 +79,7 @@ function compatFields(): readonly string[] {
 		"supportsWebSearchPreview",
 		"supportsToolSearch",
 		"supportsEagerToolInputStreaming",
+		"supportsGzipRequestBody",
 		"supportsCacheControlOnTools",
 		"supportsTemperature",
 		"supportsToolChoice",

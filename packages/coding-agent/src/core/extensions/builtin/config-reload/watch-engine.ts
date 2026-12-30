@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, type Stats } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, type Stats, statSync } from "node:fs";
 import { basename, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { ConfigFileLinkTracker, type LinkTargetStat } from "./config-file-links.ts";
 
@@ -27,6 +27,13 @@ export type WatchEventSource = (
 		readonly recursive: boolean;
 		/** The only direct children to report, links followed; the source may skip every other event. */
 		readonly entries?: readonly string[];
+		/**
+		 * Raise one name-less event once the watch is in place, so a change made since the caller read the directory is
+		 * found. With `statFallback`, a directory that is gone is waited for instead of refused.
+		 */
+		readonly catchUp?: boolean;
+		/** Compare the directory by stat when the system has no watch left for it (ENOSPC, EMFILE). */
+		readonly statFallback?: boolean;
 	},
 ) => () => void;
 
@@ -66,9 +73,15 @@ type TargetState = {
 	 * directories worth handing to the OS. Recursive targets subscribe per entry
 	 * here instead of registering their whole subtree.
 	 */
-	readonly watchedDirectories: Map<string, () => void>;
-	/** Directories currently in scope, refreshed by every scan. */
-	scannedDirectories: Set<string>;
+	readonly watchedDirectories: Map<string, WatchedDirectory>;
+	/** Directories currently in scope with the identity each scan found, refreshed by every scan. */
+	scannedDirectories: Map<string, string | undefined>;
+};
+
+type WatchedDirectory = {
+	/** `undefined` while the directory is missing, and always on macOS. */
+	readonly identity: string | undefined;
+	readonly unsubscribe: () => void;
 };
 
 type ResolvedWatchTarget = Omit<WatchTarget, "path"> & { readonly path: string };
@@ -77,8 +90,8 @@ type ScanResult = {
 	readonly hashes: Map<string, string>;
 	readonly links: Map<string, string>;
 	readonly allowedDirectories: Set<string>;
-	/** Directories visited by the scan, i.e. the in-scope directory set. */
-	readonly scannedDirectories: Set<string>;
+	/** Directories visited by the scan, i.e. the in-scope directory set, each with its identity. */
+	readonly scannedDirectories: Map<string, string | undefined>;
 };
 
 const DEFAULT_DEBOUNCE_MS = 200;
@@ -127,14 +140,14 @@ export class ConfigReloadWatchEngine {
 				hashes: scan.hashes,
 				links: scan.links,
 				allowedDirectories: scan.allowedDirectories,
-				watchedDirectories: new Map<string, () => void>(),
+				watchedDirectories: new Map<string, WatchedDirectory>(),
 				scannedDirectories: scan.scannedDirectories,
 			};
 		});
 
 		for (const state of this.#states) {
-			this.#attach(state, state.scannedDirectories);
-			this.#reconcileLinks(state);
+			this.#attach(state, false);
+			this.#reconcileLinks(state, false);
 		}
 	}
 
@@ -149,21 +162,29 @@ export class ConfigReloadWatchEngine {
 	 * scope — it skips `node_modules`, `.git`, symlinks, and filtered paths — so
 	 * watching that set directly gives identical coverage at a fraction of the
 	 * OS-level cost.
+	 *
+	 * An inotify watch stays on the directory it was given, not on the path, so a directory that was replaced or has
+	 * come back is watched again. A target that is missing is waited for, also by an engine that starts without it.
 	 */
-	#attach(state: TargetState, directories: ReadonlySet<string>): void {
-		const recursive = state.target.kind === "dir-recursive";
+	#attach(state: TargetState, catchUp: boolean): void {
+		const { path: root, kind } = state.target;
 		// The root is always watched so that creations directly beneath it are seen.
-		const wanted = recursive ? new Set([state.target.path, ...directories]) : new Set([state.target.path]);
+		const wanted = kind === "dir-recursive" ? new Set([root, ...state.scannedDirectories.keys()]) : [root];
 		for (const directory of wanted) {
-			if (state.watchedDirectories.has(directory)) {
+			const identity = state.scannedDirectories.get(directory);
+			const current = state.watchedDirectories.get(directory);
+			if (current && current.identity === identity) {
 				continue;
 			}
-			const unsubscribe = this.#subscribeDirectory(state, directory);
-			if (unsubscribe) state.watchedDirectories.set(directory, unsubscribe);
+			const missing = !state.scannedDirectories.has(directory);
+			const unsubscribe = this.#subscribeDirectory(state, directory, catchUp || missing);
+			if (!unsubscribe) continue;
+			state.watchedDirectories.set(directory, { identity, unsubscribe });
+			if (current) this.#release(directory, current.unsubscribe);
 		}
 	}
 
-	#subscribeDirectory(state: TargetState, directory: string): (() => void) | undefined {
+	#subscribeDirectory(state: TargetState, directory: string, catchUp: boolean): (() => void) | undefined {
 		try {
 			const unsubscribe = this.#subscribe(
 				directory,
@@ -173,6 +194,8 @@ export class ConfigReloadWatchEngine {
 				{
 					recursive: false,
 					entries: directory === state.target.path ? state.target.allowList : undefined,
+					catchUp,
+					statFallback: true,
 				},
 			);
 			this.#unsubscribes.push(unsubscribe);
@@ -196,18 +219,18 @@ export class ConfigReloadWatchEngine {
 	}
 
 	/** Watches each followed link's target directory so a changed target raises the link path. */
-	#reconcileLinks(state: TargetState): void {
+	#reconcileLinks(state: TargetState, catchUp: boolean): void {
 		this.#linkTrackers.get(state.target)?.reconcile(
 			state.links,
-			(directory) => this.#subscribeDirectory(state, directory),
+			(directory) => this.#subscribeDirectory(state, directory, catchUp),
 			(directory, unsubscribe) => this.#release(directory, unsubscribe),
 		);
 	}
 
 	/** Drops subscriptions for directories that left scope (deleted or filtered out). */
-	#detachMissing(state: TargetState, live: ReadonlySet<string>): void {
-		for (const [directory, unsubscribe] of [...state.watchedDirectories]) {
-			if (directory === state.target.path || live.has(directory)) {
+	#detachMissing(state: TargetState): void {
+		for (const [directory, { unsubscribe }] of [...state.watchedDirectories]) {
+			if (directory === state.target.path || state.scannedDirectories.has(directory)) {
 				continue;
 			}
 			state.watchedDirectories.delete(directory);
@@ -254,21 +277,29 @@ export class ConfigReloadWatchEngine {
 		return snapshot;
 	}
 
-	#onEvent(state: TargetState, _eventType: string, filename: string | null, watchedDirectory?: string): void {
+	#onEvent(state: TargetState, eventType: string, filename: string | null, watchedDirectory: string): void {
 		if (this.#closed) {
 			return;
 		}
-		if (filename === null) {
+		const fromRoot = normalizeRelativePath(relative(state.target.path, watchedDirectory));
+		// inotify names the watched directory itself when that directory is removed or moved away.
+		const directoryMoved = eventType === "rename" && filename === basename(watchedDirectory);
+		const directoryItself = filename === null || directoryMoved;
+		const linkTracker = this.#linkTrackers.get(state.target);
+		// A folder behind a linked config file may lie below the target without being in its scope.
+		const behindLink = linkTracker?.watches(watchedDirectory) ?? false;
+		if (directoryMoved) {
+			linkTracker?.drop(watchedDirectory, (directory, unsubscribe) => this.#release(directory, unsubscribe));
+		}
+		if (directoryItself && (fromRoot === undefined || behindLink)) {
 			this.#pending.set(state, null);
 		} else if (this.#pending.get(state) !== null) {
 			const affected = this.#pending.get(state) ?? new Set<string>();
 			// Per-directory subscriptions report names relative to their own directory,
 			// so re-anchor them to the target root before matching.
-			const relPath = normalizeRelativePath(
-				watchedDirectory && watchedDirectory !== state.target.path
-					? join(relative(state.target.path, watchedDirectory), filename)
-					: filename,
-			);
+			const relPath = directoryItself
+				? fromRoot
+				: normalizeRelativePath(join(relative(state.target.path, watchedDirectory), filename));
 			// A name may stand for a file or a directory, and a deleted path can no longer be asked which it was.
 			if (
 				relPath &&
@@ -279,9 +310,7 @@ export class ConfigReloadWatchEngine {
 				affected.add(relPath);
 				this.#pending.set(state, affected);
 			}
-			const linkTracker = this.#linkTrackers.get(state.target);
-			for (const linkPath of linkTracker?.linksTo(state.links, watchedDirectory ?? state.target.path, filename) ??
-				[]) {
+			for (const linkPath of linkTracker?.linksTo(state.links, watchedDirectory, filename ?? "") ?? []) {
 				affected.add(relative(state.target.path, linkPath));
 				this.#pending.set(state, affected);
 			}
@@ -304,10 +333,12 @@ export class ConfigReloadWatchEngine {
 			return;
 		}
 		const changes = new Map<string, { created: boolean; deleted: boolean }>();
-		for (const [state, affected] of this.#pending) {
+		// Taken first: watching a directory again may raise an event at once, for the next evaluation.
+		const pending = [...this.#pending];
+		this.#pending.clear();
+		for (const [state, affected] of pending) {
 			this.#evaluateState(state, affected, changes);
 		}
-		this.#pending.clear();
 		if (changes.size > 0) {
 			const changedPaths = [...changes.keys()].sort();
 			this.#onRealChange({
@@ -341,9 +372,9 @@ export class ConfigReloadWatchEngine {
 				state.allowedDirectories.add(path);
 			}
 			state.scannedDirectories = next.scannedDirectories;
-			this.#detachMissing(state, state.scannedDirectories);
-			this.#attach(state, state.scannedDirectories);
-			this.#reconcileLinks(state);
+			this.#detachMissing(state);
+			this.#attach(state, true);
+			this.#reconcileLinks(state, true);
 			this.#compare(previousHashes, previousDirectories, state.hashes, state.allowedDirectories, changes);
 			return;
 		}
@@ -361,7 +392,7 @@ export class ConfigReloadWatchEngine {
 				state.allowedDirectories.delete(path);
 			}
 		}
-		for (const path of [...state.scannedDirectories]) {
+		for (const path of [...state.scannedDirectories.keys()]) {
 			if (prefixes.some((prefix) => isWithin(path, prefix))) {
 				state.scannedDirectories.delete(path);
 			}
@@ -375,14 +406,14 @@ export class ConfigReloadWatchEngine {
 		for (const path of next.allowedDirectories) {
 			state.allowedDirectories.add(path);
 		}
-		for (const path of next.scannedDirectories) {
-			state.scannedDirectories.add(path);
+		for (const [path, identity] of next.scannedDirectories) {
+			state.scannedDirectories.set(path, identity);
 		}
 		// A partial rescan can both create and remove directories in scope, so the
 		// subscription set is reconciled in both directions here too.
-		this.#detachMissing(state, state.scannedDirectories);
-		this.#attach(state, state.scannedDirectories);
-		this.#reconcileLinks(state);
+		this.#detachMissing(state);
+		this.#attach(state, true);
+		this.#reconcileLinks(state, true);
 		this.#compare(previousHashes, previousDirectories, state.hashes, state.allowedDirectories, changes);
 	}
 
@@ -415,7 +446,8 @@ export class ConfigReloadWatchEngine {
 		}
 		let entry: Stats;
 		try {
-			entry = lstatSync(absolutePath);
+			// The target itself may be a link, such as an agent directory kept in a dotfiles repository.
+			entry = relPath ? lstatSync(absolutePath) : statSync(absolutePath);
 		} catch (error) {
 			if (state && !isMissing(error)) {
 				this.#reportError(error, absolutePath);
@@ -455,7 +487,7 @@ export class ConfigReloadWatchEngine {
 			return;
 		}
 		// Recorded before descending: this is the set the OS watcher subscribes to.
-		result.scannedDirectories.add(absolutePath);
+		result.scannedDirectories.set(absolutePath, directoryIdentity(entry));
 		try {
 			for (const child of readdirSync(absolutePath, { withFileTypes: true })) {
 				if (
@@ -560,7 +592,15 @@ export class ConfigReloadWatchEngine {
 }
 
 function emptyScanResult(): ScanResult {
-	return { hashes: new Map(), links: new Map(), allowedDirectories: new Set(), scannedDirectories: new Set() };
+	return { hashes: new Map(), links: new Map(), allowedDirectories: new Set(), scannedDirectories: new Map() };
+}
+
+/**
+ * Tells a directory from another one now at the same path. The birth time is in it because a file system may give the
+ * next directory the inode number of the removed one. A macOS watch follows the path, so nothing is told apart there.
+ */
+function directoryIdentity(entry: Stats): string | undefined {
+	return process.platform === "darwin" ? undefined : `${entry.dev}:${entry.ino}:${entry.birthtimeMs}`;
 }
 
 function hashFile(path: string): string {

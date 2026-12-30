@@ -1,3 +1,79 @@
+## 2026-12-30 - Select release runners and verify packages on GitHub-hosted Ubuntu (senpi#10065)
+
+### What changed
+
+- `.github/workflows/publish-npm.yml` uses `.github/workflows/release-pool.yml` for preflight, forced tests and registry waits. The default auto selection falls back to hosted after three minutes. The hosted option skips the probe. Rehearsals and probes have independent queues.
+- Release jobs run without Actions caches, including stamping, forced tests, Windows shell builds and shell conformance.
+- `.github/workflows/native-prebuilds.yml` builds all live targets from source without caches. `.github/workflows/build-binaries.yml` builds standalone archives and checksums on hosted Ubuntu and passes the tagged run ID and each native file’s SHA-256 to publication. Hosted jobs stamp releases, check the parent and paths, build and pack the tagged packages, publish with provenance and compare the registry digests after propagation.
+- `.github/workflows/ci.yml`, `.github/workflows/pty-prebuild-refresh.yml`, `.github/workflows/read-summary-binary-parity.yml`, `.github/workflows/shell-conformance.yml`, `.github/workflows/shell-e2e.yml` and `.github/workflows/shell-prebuild.yml` use GitHub-hosted platform labels.
+
+### Why
+
+- Release checks need bounded runner selection and independent rehearsal queues. Package production, publication and verification require GitHub-hosted runners.
+
+### Why an extension could not handle it
+
+- Actions selects runners, concurrency groups and credentials before the program runs.
+
+### Expected merge conflict zones
+
+- Release dependencies, handoff outputs, concurrency groups and platform labels.
+
+## 2026-12-29 - The shell-only build stays package-scoped (senpi#10006)
+
+### What changed
+
+- `.github/workflows/shell-prebuild.yml`, `.github/workflows/shell-notices.yml`: cargo test, build and tree run with `--config 'resolver.feature-unification="package"'`.
+
+### Why
+
+- Upstream v19.8.16 turns on workspace feature unification: another workspace member enables `omp-ast`'s `wasm` feature, so `-p omp-shell` would pull wasmtime and cranelift (and their notices) into the shell-only artifact. The shipped 1.0.0 shell was built without them; package-scoped resolution keeps the artifact and its notices the same.
+
+### Why an extension could not handle it
+
+- The shell bytes are built before any extension runs.
+
+### Expected merge conflict zones
+
+- LOW: the cargo lines in the two shell workflows.
+
+## 2026-12-28 - The Git Bash command tests run on Windows (senpi#9822)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the step "Terminal extension + shell resolution tests" also runs `9822-git-bash-whole-command.test.ts`, on Windows and, as the two steps carry the same command, on macOS.
+
+### Why
+
+- Only a real Git Bash shows whether a long command arrives whole.
+
+### Why an extension could not handle it
+
+- CI configuration only.
+
+### Expected merge conflict zones
+
+- LOW: the `run` line of that step.
+
+## 2026-12-28 - CI and Issue Analysis jobs name their token permissions (senpi#9924)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the workflow grants `contents: read`. Before, 17 of its 19 jobs took the repository's default token rights.
+- `.github/workflows/issue-analysis.yml`: the workflow grants nothing at the top, and its two jobs name the `contents: read` and `issues: write` they already had.
+
+### Why
+
+- A wider repository default, or a job added later, no longer hands out rights that nobody asked for (sisyphuslabs/omo-relay-daemon#31).
+
+### Why an extension could not handle it
+
+- GitHub reads token permissions from the workflow file before any repository code runs.
+
+### Expected merge conflict zones
+
+- LOW: the `permissions` blocks of the two workflows.
+
 ## 2026-12-28 - The skill-location tests of the Claude subscription route run on Windows (senpi#9588)
 
 ### What changed

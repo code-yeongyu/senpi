@@ -6,6 +6,8 @@ export type Rule = {
 	permission: string;
 	pattern: string;
 	action: Action;
+	/** The tool name the person wrote when a rule was mapped to a permission class. */
+	writtenPermission?: string;
 };
 
 /** Ordered list of rules for evaluation (last match wins) */
@@ -36,6 +38,8 @@ export type Request = {
 	id: string;
 	sessionID: string;
 	permission: string;
+	/** The path class this own-name request was copied from, when its parser reported a path class (read, edit, list, grep). */
+	pathClass?: string;
 	patterns: string[];
 	always: string[];
 	/** Lexical path spellings for display and deny checks; allows use only the resolved targets. */

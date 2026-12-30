@@ -5,6 +5,7 @@
  */
 import childProcess, { type ChildProcess } from "node:child_process";
 import { spawnWithPrivateFds } from "../../private-fd-spawn.ts";
+import { startInOwnFolder } from "../../start-folder.ts";
 import { Socket } from "node:net";
 import { extname } from "node:path";
 import { isBunBinary } from "../../config.ts";
@@ -384,6 +385,14 @@ export function spawnHostChild(options: HostChildOptions): ChildProcess {
 	// Property access also preserves OS-level instrumentation on runtimes with captured builtin exports.
 	const keyed = options.internalKey !== undefined;
 	const startupStdio = hostChildStdio(bootstrap, options.reportsStartup === true, keyed);
+	const childEnv = hostChildEnvironment(
+		options,
+		options.reportsStartup ? hostChildStartupHandOff(startupStdio.fillers) : undefined,
+	);
+	const start =
+		launch.childCommand === undefined
+			? startInOwnFolder(childLaunch.command, childLaunch.args, { env: childEnv })
+			: { args: childLaunch.args, options: { env: childEnv } };
 	const child = spawnWithPrivateFds(
 		(command, args, options) => {
 			// Checked on the final stdio, after forwarded descriptors took their slots and before any child exists.
@@ -391,12 +400,9 @@ export function spawnHostChild(options: HostChildOptions): ChildProcess {
 			return childProcess.spawn(command, args, options);
 		},
 		childLaunch.command,
-		childLaunch.args,
+		start.args,
 		{
-			env: hostChildEnvironment(
-				options,
-				options.reportsStartup ? hostChildStartupHandOff(startupStdio.fillers) : undefined,
-			),
+			...start.options,
 			// Slot 3 is the lifetime pipe: "pipe" gives the child a read end it can
 			// wait on and keeps the write end owned by this process alone.
 			shell: childLaunch.shell,

@@ -24,6 +24,7 @@ function entry(index: number): SessionEntry {
 function streamingSession() {
 	const walk = { pulled: 0, closed: false };
 	const sessionManager = {
+		walkHistory: async () => ({ kind: "unavailable" }),
 		entries(): AsyncIterableIterator<SessionEntry> {
 			let next = 0;
 			const iterator: AsyncIterableIterator<SessionEntry> = {

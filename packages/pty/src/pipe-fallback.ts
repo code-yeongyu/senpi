@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { tmpdir } from "node:os";
+import { dirname } from "node:path";
 import { resolve } from "node:path";
 import type { Duplex } from "node:stream";
 import { WINDOWS_STOP_LOOKUP_MS } from "../runtime/windows-process-tree.mjs";
@@ -38,6 +38,8 @@ export interface PipeFallbackSessionOptions {
 	readonly cwd?: string;
 	readonly env?: Readonly<Record<string, string | undefined>>;
 	readonly timeoutMs?: number;
+	/** Output that arrives after the shell's exit holds the exit back until it pauses, so no tail is cut. */
+	readonly drainWhileWriting?: boolean;
 	/** Overrides the Windows job supervisor lookup (tests, embedders); null forces the unowned fallback. */
 	readonly windowsJobSupervisor?: WindowsJobSupervisor | null;
 	/** Overrides the control channel (tests); defaults to a named pipe server. */
@@ -47,6 +49,8 @@ export interface PipeFallbackSessionOptions {
 export interface PipeFallbackSessionError {
 	readonly code: "spawn_error";
 	readonly message: string;
+	/** Node's name for the cause, `ENOENT` for example, when there is one. */
+	readonly errno?: string;
 }
 
 export interface PipeFallbackSessionExit {
@@ -68,7 +72,8 @@ export type PipeFallbackOperationResult =
 	  };
 
 type ChildProcessHandle = ReturnType<typeof spawn>;
-type DataHandler = (chunk: Buffer) => void;
+type OutputStream = "stdout" | "stderr";
+type DataHandler = (chunk: Buffer, stream: OutputStream) => void;
 type ExitHandler = (exit: PipeFallbackSessionExit) => void;
 
 interface WindowsJobState {
@@ -114,10 +119,11 @@ export function shouldUsePipeFallback(
 	return isPipeFallbackForced(env) || nativeLoadResult.native === null;
 }
 
-function normalizeSpawnError(command: string, error: Error): PipeFallbackSessionError {
+function normalizeSpawnError(command: string, error: Error & { code?: unknown }): PipeFallbackSessionError {
 	return {
 		code: "spawn_error",
 		message: `Failed to spawn pipe fallback command "${command}": ${error.message}`,
+		...(typeof error.code === "string" ? { errno: error.code } : {}),
 	};
 }
 
@@ -242,8 +248,8 @@ export class PipeFallbackSession {
 			if (process.platform === "win32" && child.pid !== undefined) {
 				this.windowsRootIdentity = recordWindowsRootIdentity(child, child.pid);
 			}
-			child.stdout?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk)));
-			child.stderr?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk)));
+			child.stdout?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk), "stdout"));
+			child.stderr?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk), "stderr"));
 			child.stdin?.on("error", () => {});
 			child.on("error", (error: Error) => {
 				this.spawnError = normalizeSpawnError(this.options.command, error);
@@ -347,15 +353,15 @@ export class PipeFallbackSession {
 		void control.connected.catch(() => {});
 
 		const child = spawn(supervisor.path, ["--no-env-file", "--no-install", scriptPath, pipeName], {
-			cwd: tmpdir(),
+			cwd: dirname(scriptPath),
 			env: supervisorEnvironment(supervisor, process.env, secret),
 			stdio: ["pipe", "pipe", "pipe"],
 			detached: false,
 			windowsHide: true,
 		});
 		this.child = child;
-		child.stdout?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk)));
-		child.stderr?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk)));
+		child.stdout?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk), "stdout"));
+		child.stderr?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk), "stderr"));
 		child.stdin?.on("error", () => {});
 		child.on("error", (error: Error) => {
 			if (this.windowsJob === state && state.shellPid === undefined && !this.killed)
@@ -457,7 +463,10 @@ export class PipeFallbackSession {
 			} else if (event.event === "error") {
 				state.reportedError = event.message;
 				if (event.stage === "shell") {
-					this.spawnError ??= normalizeSpawnError(this.options.command, new Error(event.message));
+					this.spawnError ??= normalizeSpawnError(
+						this.options.command,
+						Object.assign(new Error(event.message), { code: event.errno }),
+					);
 					this.markStarted();
 				} else if (event.stage === "supervisor") {
 					state.supervisorError = event.message;
@@ -746,8 +755,9 @@ export class PipeFallbackSession {
 		return this.leftover.waitGone(graceMs);
 	}
 
-	private emitData(chunk: Buffer): void {
-		for (const handler of this.dataHandlers) handler(chunk);
+	private emitData(chunk: Buffer, stream: OutputStream): void {
+		if (this.options.drainWhileWriting === true && this.exitResult === null) this.drainHandle?.refresh();
+		for (const handler of this.dataHandlers) handler(chunk, stream);
 	}
 
 	private settleExit(exit: PipeFallbackSessionExit): void {

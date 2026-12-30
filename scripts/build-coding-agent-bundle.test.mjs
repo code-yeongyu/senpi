@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
-import { commonBuildOptions, findContainingOutput, validateExternalImports } from "./build-coding-agent-bundle.mjs";
+import { assertBundleFolder, commonBuildOptions, findContainingOutput, validateExternalImports } from "./build-coding-agent-bundle.mjs";
 import { lazyEntryPoints } from "./bundle-entry-points.mjs";
 import { assertBundleZodCores } from "./bundle-zod-core-guard.mjs";
 
@@ -16,6 +16,22 @@ const permissionSystemSrc = join(repoRoot, "packages", "coding-agent", "src", "c
 const NATIVE_SIDECAR_PACKAGES = ["@earendil-works/pi-pty"];
 
 describe("build-coding-agent-bundle", () => {
+	it("accepts only emitted files in the folder the CLI starts in", () => {
+		const folder = mkdtempSync(join(tmpdir(), "senpi-bundle-folder-"));
+		try {
+			mkdirSync(join(folder, "chunks"));
+			for (const name of ["cli.js", "kill-guard.mjs", "javascript-E2GIHRIZ.wasm", "runtime-manifest.json"]) writeFileSync(join(folder, name), "");
+			assert.doesNotThrow(() => assertBundleFolder(folder));
+			for (const name of [".settings", "settings.toml", "settings.json"]) {
+				writeFileSync(join(folder, name), "");
+				assert.throws(() => assertBundleFolder(folder), new RegExp(`: ${name.replace(".", "\\.")}$`));
+				rmSync(join(folder, name));
+			}
+		} finally {
+			rmSync(folder, { recursive: true, force: true });
+		}
+	});
+
 	it("keeps native-sidecar packages external when coding-agent imports them", async () => {
 		// Given: a coding-agent module importing every native-sidecar package.
 		const contents = NATIVE_SIDECAR_PACKAGES.map((name, index) => `import * as native${index} from "${name}";\nconsole.log(native${index});`).join("\n");

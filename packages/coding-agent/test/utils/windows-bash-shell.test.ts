@@ -49,33 +49,37 @@ afterEach(() => {
 	syncBuiltinESMExports();
 	rmSync(root, { recursive: true, force: true });
 });
-it("Git Bash under ProgramFiles wins", () => {
+it("Git Bash under ProgramFiles wins", async () => {
 	create(first);
 	create(second);
-	expect(getShellConfig()).toEqual({ shell: first, args: ["-c"], kind: "bash" });
+	expect(await getShellConfig()).toMatchObject({
+		shell: first,
+		commandTransport: { env: "SENPI_SHELL_COMMAND" },
+		kind: "bash",
+	});
 });
-it("ProgramFiles(x86) is second", () => {
+it("ProgramFiles(x86) is second", async () => {
 	create(second);
-	expect(getShellConfig().shell).toBe(second);
+	expect((await getShellConfig()).shell).toBe(second);
 });
-it("uses PATH after both Git Bash locations", () => {
-	expect(getShellConfig().shell).toBe(onPath);
+it("uses PATH after both Git Bash locations", async () => {
+	expect((await getShellConfig()).shell).toBe(onPath);
 });
-it("sends commands to System32 bash over stdin", () => {
+it("sends commands to System32 bash over stdin", async () => {
 	match = wsl;
-	expect(getShellConfig()).toEqual({ shell: wsl, args: ["-s"], commandTransport: "stdin", kind: "bash" });
+	expect(await getShellConfig()).toEqual({ shell: wsl, args: ["-s"], commandTransport: "stdin", kind: "bash" });
 });
-it("shellPath wins over SENPI_GIT_BASH_PATH and neither missing path falls through", () => {
+it("shellPath wins over SENPI_GIT_BASH_PATH and neither missing path falls through", async () => {
 	create(first);
 	vi.stubEnv("SENPI_GIT_BASH_PATH", create(second));
-	expect(getShellConfig(onPath).shell).toBe(onPath);
-	expect(getShellConfig().shell).toBe(second);
+	expect((await getShellConfig(onPath)).shell).toBe(onPath);
+	expect((await getShellConfig()).shell).toBe(second);
 	const missing = join(root, "missing");
-	expect(() => getShellConfig(missing)).toThrow(`Custom shell path not found: ${missing}`);
+	await expect(getShellConfig(missing)).rejects.toThrow(`Custom shell path not found: ${missing}`);
 	vi.stubEnv("SENPI_GIT_BASH_PATH", missing);
-	expect(() => getShellConfig()).toThrow(`SENPI_GIT_BASH_PATH points to a missing shell: ${missing}`);
+	await expect(getShellConfig()).rejects.toThrow(`SENPI_GIT_BASH_PATH points to a missing shell: ${missing}`);
 });
-it("off Windows takes /bin/bash, then bash on PATH, then sh", () => {
+it("off Windows takes /bin/bash, then bash on PATH, then sh", async () => {
 	Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
 	create(first);
 	vi.stubEnv("SENPI_WINDOWS_SHELL", "bundled");
@@ -86,28 +90,28 @@ it("off Windows takes /bin/bash, then bash on PATH, then sh", () => {
 		return { pid: 1, status: stdout ? 0 : 1, stdout, stderr: "", signal: null, output: [null, stdout, ""] };
 	});
 	syncBuiltinESMExports();
-	expect(getShellConfig()).toEqual({ shell: "/bin/bash", args: ["-c"], kind: "bash" });
+	expect(await getShellConfig()).toEqual({ shell: "/bin/bash", args: ["-c"], kind: "bash" });
 	system = false;
-	expect(getShellConfig()).toEqual({ shell: onPath, args: ["-c"], kind: "bash" });
+	expect(await getShellConfig()).toEqual({ shell: onPath, args: ["-c"], kind: "bash" });
 	match = "";
-	expect(getShellConfig()).toEqual({ shell: "sh", args: ["-c"] });
+	expect(await getShellConfig()).toEqual({ shell: "sh", args: ["-c"] });
 });
-it("no bash throws the current message", () => {
+it("no bash throws the current message", async () => {
 	match = "";
-	expect(() => getShellConfig()).toThrow(/No bash shell found[\s\S]*Bundled shell is not available/);
+	await expect(getShellConfig()).rejects.toThrow(/No bash shell found[\s\S]*Bundled shell is not available/);
 });
 
-it("forced bundled wins over Git Bash and PATH", () => {
+it("forced bundled wins over Git Bash and PATH", async () => {
 	create(first);
 	vi.stubEnv("SENPI_WINDOWS_SHELL", "bundled");
 	const bundled = join(root, "bundled", "bash.exe");
 	expect(
-		resolveWindowsBashShell(
+		await resolveWindowsBashShell(
 			process.env,
 			(path) => path === first,
 			() => onPath,
 			"tool",
-			() => ({
+			async () => ({
 				kind: "found",
 				dir: dirname(bundled),
 				bash: bundled,
@@ -118,22 +122,22 @@ it("forced bundled wins over Git Bash and PATH", () => {
 	).toEqual({ shell: bundled, args: ["-c"], kind: "bash" });
 });
 
-it("forced bundled reports searched paths when absent", () => {
+it("forced bundled reports searched paths when absent", async () => {
 	vi.stubEnv("SENPI_WINDOWS_SHELL", "bundled");
-	expect(() =>
+	await expect(
 		resolveWindowsBashShell(
 			process.env,
 			() => false,
 			() => onPath,
 			"tool",
-			() => ({ kind: "missing", searched: ["beside", "package"], install: "npm" }),
+			async () => ({ kind: "missing", searched: ["beside", "package"], install: "npm" }),
 		),
-	).toThrow(/SENPI_WINDOWS_SHELL=bundled[\s\S]*beside[\s\S]*package/);
+	).rejects.toThrow(/SENPI_WINDOWS_SHELL=bundled[\s\S]*beside[\s\S]*package/);
 });
 
-it("auto mode uses bundled only after Git Bash and PATH", () => {
+it("takes the bundled shell before Git Bash and PATH, and after them when set to installed (senpi#10005)", async () => {
 	const bundled = join(root, "bundled", "bash.exe");
-	const locate = () =>
+	const locate = async () =>
 		({
 			kind: "found",
 			dir: dirname(bundled),
@@ -141,31 +145,20 @@ it("auto mode uses bundled only after Git Bash and PATH", () => {
 			sh: join(dirname(bundled), "sh.exe"),
 			manifest: { target: "win32-x64", files: {} as never },
 		}) as const;
-	expect(
-		resolveWindowsBashShell(
-			process.env,
-			() => false,
-			() => null,
-			"tool",
-			locate,
-		).shell,
-	).toBe(bundled);
-	expect(
-		resolveWindowsBashShell(
-			process.env,
-			(path) => path === first,
-			() => onPath,
-			"tool",
-			locate,
-		).shell,
-	).toBe(first);
-	expect(
-		resolveWindowsBashShell(
-			process.env,
-			() => false,
-			() => onPath,
-			"tool",
-			locate,
-		).shell,
-	).toBe(onPath);
+	const resolve = async (git: boolean, path: string | null) =>
+		(
+			await resolveWindowsBashShell(
+				process.env,
+				(candidate) => git && candidate === first,
+				() => path,
+				"tool",
+				locate,
+			)
+		).shell;
+	expect(await resolve(true, onPath)).toBe(bundled);
+	expect(await resolve(false, onPath)).toBe(bundled);
+	vi.stubEnv("SENPI_WINDOWS_SHELL", "installed");
+	expect(await resolve(true, onPath)).toBe(first);
+	expect(await resolve(false, onPath)).toBe(onPath);
+	expect(await resolve(false, null)).toBe(bundled);
 });

@@ -1,3 +1,219 @@
+## 2026-12-30 - `/login` checks and replaces the right API key (senpi#10078)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the login's receipt names the saved account it wrote; the check reads that account's key. An account whose key was answered with 401 is passed as `reauthorizeSlot` to the next API-key login while it still holds that key.
+- `packages/coding-agent/src/modes/interactive/login-outcome.ts`: the verdict says when a key was added beside another one.
+
+### Why
+
+- The check read the first saved key, so after one wrong key every right one read as rejected, and the other way round.
+
+### Why an extension could not handle it
+
+- The dialog and its check belong to interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: `showApiKeyLoginDialog`, `reportApiKeyVerification` and `loginProvider` in `packages/coding-agent/src/modes/interactive/interactive-mode.ts`.
+
+## 2026-12-29 - /resume takes back a session held by a multi-session host (senpi#9979)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/host-session-takeover.ts` probes a host-held session over its verified socket (`list_sessions` + `get_state`), attaches and sends `release_session { reason: "takeover", interrupt: true, force: true, expectSessionId }`, waits for the holder record to clear, and builds the exact `senpi --attach <socket> --session <id>` command.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `/resume` offers `Cancel` and `End it there and resume here` (with "stops the running turn" when the host session is streaming) instead of Cancel only; it never signals the host, retakes the start claim after the holder record is gone, switches, and puts `dropped.user_messages` into the editor once after the switch, unsent. Unverified/unreachable hosts and failed or timed-out releases keep the refusal with a next step.
+
+### Why
+
+- A host-held session previously offered no way in `/resume` to end just that session and take it back; the single-process take-over would SIGTERM the host and every other session it runs.
+
+### Why an extension could not handle it
+
+- `/resume` admission, the holder records, and the switch are owned by interactive mode; the take-back needs the same #5988 start-claim order and the host's attachment-gated RPC.
+
+### Expected merge conflict zones
+
+- LOW: the host-held branch of `resumeAdmittedSession` in `packages/coding-agent/src/modes/interactive/interactive-mode.ts`.
+- LOW: import lines in `packages/coding-agent/src/modes/interactive/interactive-mode.ts`.
+
+## 2026-12-29 - Keep two reply lines above the working tip (senpi#10036)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` uses the same working row when a turn starts and when the user toggles tips.
+- `packages/coding-agent/src/modes/interactive/tips/tip-line.ts` measures the wrapped row and leaves out the optional tip and its spacer when they would crowd out either of the last two reply lines in regular mode.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` and `packages/coding-agent/src/modes/interactive/tips/tip-line.ts`: a Markdown table header can reach native scrollback before its delimiter finishes. A multiplexer cannot replace it there, and the rest of the answer can disappear.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` and `packages/coding-agent/src/modes/interactive/tips/tip-line.ts` own the built-in working row and its placement above the editor.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/modes/interactive/interactive-mode.ts` working indicator and settings callback, `packages/coding-agent/src/modes/interactive/tips/tip-line.ts` tip spacing.
+
+## 2026-12-29 - The terminal says that it shows one dialog (senpi#9963)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: sets `singleDialog`.
+
+### Why
+
+- Same as above.
+
+### Why an extension could not handle it
+
+- The terminal draws the dialogs.
+
+### Expected merge conflict zones
+
+- LOW: `createExtensionUIContext`.
+
+## 2026-12-28 - Tool images are kept and sent as previews (senpi#9949)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/image-preview-store.ts` (new), `packages/coding-agent/src/modes/interactive/components/tool-execution-images.ts`, `packages/coding-agent/src/modes/interactive/components/tool-execution.ts`: a tool card keeps each image as a PNG no larger than the cells it is drawn in, stored in one unlinked temporary file of the process and read back when the card is painted. The card's retained result holds no image data, only each image's pixel size (`withoutImageDataKeepingSize` in `packages/coding-agent/src/core/tools/render-utils.ts`), which is what the text of a card says about an image a terminal cannot show. A tool that brings its own `renderResult` keeps its result whole unless it sets `renderResultWithoutImageData` (`isBuiltInResultRenderer` in `packages/coding-agent/src/core/tools/renderers/index.ts` tells the built-in renderers, which read no image data). The `Image` components exist only while the card renders. The rows of an image are laid out for its own pixel size as it is shown (read from its header, with the sides swapped for an EXIF orientation that lays a photo on its side), so a card takes the rows it took before and holds them, under `[Image Loading...]`, until the preview is made. A picture the preview queue cannot handle gets no preview and does not stop the pictures queued behind it.
+- `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts`: a fullscreen child that holds an image stays rendered only on the screen and one screen around it, not in the whole main-screen window. The rows held while a preview is made show `[Image Loading...]`.
+
+### Why
+
+- A card kept the image at the size the model reads (megabytes of base64) for the whole session, and the terminal was sent that size for a box of 60 cells: 10 to 16 MiB decoded for each screenshot. Three of them overflow the 32 MiB image store of a terminal on the WebAssembly Ghostty engine (Doriterm), which then shows blank rows.
+
+### Why an extension could not handle it
+
+- The tool card and the transcript container are built-in interactive components.
+
+### Expected merge conflict zones
+
+- MEDIUM: `ToolExecutionImages` (rewritten), `ToolExecutionComponent.updateResult`, and the retained ranges of `ProgressiveTranscriptContainer`.
+
+## 2026-12-29 - "Do not trust" chosen with `/trust` holds from then on
+
+### What changed
+
+- `interactive-mode.ts`: after the choice is saved, the yes the process remembers for the folder ends, as `set_project_trust` does it, and the status line says that the choice holds from now on.
+
+### Why
+
+- A decision about a project holds for every reader of its settings, from the moment it is saved.
+
+### Why an extension could not handle it
+
+- `/trust` is a built-in command of the terminal screen.
+
+### Expected merge conflict zones
+
+- LOW: `showTrustSelector`.
+
+## 2026-12-29 - The terminal names what an untrusted project holds back
+
+### What changed
+
+- `interactive-mode.ts`: the line about an untrusted project names what did not load; a full-access session shows that line instead of the trust question.
+
+### Why
+
+- A person sees what is off and how to turn it on.
+
+### Why an extension could not handle it
+
+- Trust is decided before a project's extensions load.
+
+### Expected merge conflict zones
+
+- LOW: `renderProjectTrustWarningIfNeeded` and the check after a reload.
+
+## 2026-12-29 - Keep local errors and summary failures distinct (senpi#10011)
+
+### What changed
+
+`packages/coding-agent/src/modes/interactive/interactive-mode.ts` preserves local operation names and closes the retry banner when compaction supplies the notice.
+
+### Why
+
+A socket error during a session move looked like a provider refusal. The retry banner could also replace compaction instructions.
+
+### Why an extension could not handle it
+
+Interactive mode owns the banner and the final error row.
+
+### Expected merge conflict zones
+
+The compaction event and `showError`.
+
+## 2026-12-28 - Theme and appearance repaints use the scrollback-safe TUI path (senpi#9960)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/theme/theme-controller.ts`: color reports and committed theme changes request `ui.requestThemeRepaint()`. The first color report remains a differential render; a fixed theme answered with the same complete colors writes nothing, while partial answers and timeouts still repaint once.
+
+### Why
+
+- Under fixed and auto themes, every report forced a full render into multiplexer scrollback (senpi#9960).
+
+### Why an extension could not handle it
+
+- The theme controller owns the terminal color query, DEC 2031 subscription and committed theme changes.
+
+### Expected merge conflict zones
+
+- LOW: `applyTerminalColors`, `redrawAll`, and the theme setters in `theme-controller.ts`.
+
+## 2026-12-29 - Use one countdown and one final notice for a failed request (senpi#9991)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/provider-error-presentation.ts`, `packages/coding-agent/src/modes/interactive/provider-error-reason.ts` and `packages/coding-agent/src/modes/interactive/components/status-indicator.ts` show the cause beside the retry count.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/provider-error-description.ts` and `packages/coding-agent/src/modes/interactive/components/assistant-render-descriptors.ts` give each failure one owner.
+- `packages/coding-agent/src/modes/interactive/aborted-error-label.ts` and `packages/coding-agent/src/modes/interactive/components/tree-selector.ts` use the same wording for unrun tools, history and copied text.
+
+### Why
+
+Transient rows could expose the runtime's fetch advice or take the place of a later request refusal.
+
+### Why an extension could not handle it
+
+Only the interactive renderer owns message replay, the working indicator and the final transcript row.
+
+### Expected merge conflict zones
+
+Retry and compaction events in `packages/coding-agent/src/modes/interactive/interactive-mode.ts` and error text in `packages/coding-agent/src/modes/interactive/components/tree-selector.ts`.
+
+## 2026-11-12 - Long-session animation has a separate presentation cadence (senpi#6537)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: use cached status content with independent working and hook label animation.
+- `packages/coding-agent/src/modes/interactive/working-status.ts`: export the existing message-frame style type for the presentation helper.
+- `packages/coding-agent/src/modes/interactive/working-status-animation.ts`: cache elapsed/status suffixes at the existing content cadence.
+- `packages/coding-agent/src/modes/interactive/components/animation-frame.ts` and `packages/coding-agent/src/modes/interactive/components/animated-status-text.ts`: request the next frame only while a component is painted.
+- `packages/coding-agent/src/modes/interactive/components/exploration-group.ts` and `packages/coding-agent/src/modes/interactive/components/exploration-transcript-container.ts`: pending groups request frames independently and cancel them on completion, removal, clearing, detachment or disposal.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` previously used the long-session one-second content interval for label animation too; `packages/coding-agent/src/modes/interactive/working-status.ts` keeps that content throttle.
+- `packages/coding-agent/src/modes/interactive/working-status-animation.ts`, `packages/coding-agent/src/modes/interactive/components/animation-frame.ts` and `packages/coding-agent/src/modes/interactive/components/animated-status-text.ts` separate visual frames from status rebuilding.
+- `packages/coding-agent/src/modes/interactive/components/exploration-group.ts` sampled an 80 ms spinner only when rendered; `packages/coding-agent/src/modes/interactive/components/exploration-transcript-container.ts` owns its projected groups' animation lifetime.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` and `packages/coding-agent/src/modes/interactive/working-status.ts` own the default status cadence and styling.
+- `packages/coding-agent/src/modes/interactive/working-status-animation.ts`, `packages/coding-agent/src/modes/interactive/components/animation-frame.ts` and `packages/coding-agent/src/modes/interactive/components/animated-status-text.ts` run inside that core presentation path.
+- `packages/coding-agent/src/modes/interactive/components/exploration-group.ts` and `packages/coding-agent/src/modes/interactive/components/exploration-transcript-container.ts` manage core transcript projections; extensions do not own their redraw or disposal boundaries.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: working indicator construction and hook status row construction.
+- `packages/coding-agent/src/modes/interactive/working-status.ts` and `packages/coding-agent/src/modes/interactive/working-status-animation.ts`: shared style type and status formatting.
+- `packages/coding-agent/src/modes/interactive/components/animation-frame.ts` and `packages/coding-agent/src/modes/interactive/components/animated-status-text.ts`: animation scheduling and disposal.
+- `packages/coding-agent/src/modes/interactive/components/exploration-group.ts` and `packages/coding-agent/src/modes/interactive/components/exploration-transcript-container.ts`: pending-group rendering and projection lifecycle.
+
 ## 2026-12-28 - An attached terminal hides what is meant for the model only (sisyphuslabs/omo-desktop-app#8998)
 
 ### What changed
