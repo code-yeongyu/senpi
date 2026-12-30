@@ -106,6 +106,8 @@ import { admitInputChain } from "./chain-admission.ts";
 import { handleClientInput } from "./client-input-handler.ts";
 import { ConnectionQuestionBridge, degradeQuestion, sessionQuestionBridges } from "./connection-question-bridge.ts";
 import { refusePromptAtMovedLeaf } from "./prompt-expected-leaf.ts";
+import { SessionHeldError, switchToUnheldSession } from "../../core/foreign-session-holders.ts";
+import { heldBy } from "./session-held.ts";
 import { EXPECTED_SESSION_CAPABILITY, identityRefusal } from "./session-identity-guard.ts";
 import { type PromptPreflight, PromptPreflights } from "./prompt-preflights.ts";
 import { remoteOriginDeclaration, remoteOriginField } from "./remote-origin.ts";
@@ -207,6 +209,7 @@ import {
 	RPC_ERROR_INVALID_EVAL_CELL_REQUEST,
 	RPC_ERROR_MEDIA_NOT_FOUND,
 	RPC_ERROR_MODEL_NOT_FOUND,
+	RPC_ERROR_SESSION_HELD,
 	STEER_AS_TEXT_CAPABILITY,
 	STEER_WHEN_IDLE_CAPABILITY,
 	USER_ACTIVITY_CAPABILITY,
@@ -1255,7 +1258,7 @@ export function createRpcConnectionHandler(
 							return { cancelled: result.cancelled, unchanged: result.unchanged, entryId: result.entryId };
 						},
 						switchSession: async (sessionPath, options) => {
-							return runtimeHost.switchSession(sessionPath, options);
+							return switchToUnheldSession(sessionPath, () => runtimeHost.switchSession(sessionPath, options));
 						},
 						reload: async () => {
 							await refreshLoadedSurfacesAfter(async () => {
@@ -1470,6 +1473,10 @@ export function createRpcConnectionHandler(
 		try {
 			return await run();
 		} catch (cause) {
+			if (cause instanceof SessionHeldError)
+				return error(command.id, command.type, RPC_ERROR_SESSION_HELD, RPC_ERROR_SESSION_HELD, {
+					holders: heldBy(cause.holders),
+				});
 			const refusal =
 				cause instanceof ExpectedSessionReplacedError
 					? identityRefusal(command, undefined, "another_session")
@@ -2263,10 +2270,15 @@ export function createRpcConnectionHandler(
 
 			case "switch_session":
 				return replaceSession(command, async () => {
-					const result = await runtimeHost.switchSession(command.sessionPath, {
-						cwdOverride: command.cwdOverride,
-						expectedSessionId: command.expectedDurableSessionId,
-					});
+					const switchTo = () =>
+						runtimeHost.switchSession(command.sessionPath, {
+							cwdOverride: command.cwdOverride,
+							expectedSessionId: command.expectedDurableSessionId,
+						});
+					// A multi-session host has asked already, and knows its own other generations.
+					const result = await (routingSessionId === undefined
+						? switchToUnheldSession(command.sessionPath, switchTo)
+						: switchTo());
 					if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
 						await rebindAfterLocalReplacement();
 					return success(id, "switch_session", result);
