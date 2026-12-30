@@ -70,7 +70,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: release
+  # A newer pending run replaces the previous waiter even with cancellation disabled.
+  group: ${{ inputs.dry_run && format('release-dry-run-{0}', github.run_id) || 'release' }}
   cancel-in-progress: false
 
 jobs:
@@ -115,6 +116,7 @@ jobs:
     with:
       # The native addons ship in the same npm tarball, so they are built from the same tagged commit as the JS.
       ref: refs/tags/v${{ inputs.version }}
+      dry_run: ${{ inputs.dry_run == true }}
       release_pool: ${{ needs.require-version.outputs.pool }}
 
   # senpi#7894: builds, validates and packs the tagged commit. It holds no OIDC grant and no token; the
@@ -365,7 +367,7 @@ jobs:
           export RELEASE_VERSION="${RELEASE_TAG#v}"
           # A Build Binaries run for the tag: a tag push (head_branch is the tag) or a dispatched recovery (titled with it).
           build="$(gh run list --workflow build-binaries.yml --limit 50 --json databaseId,status,conclusion,headBranch,displayTitle \
-            --jq '[.[] | select((.displayTitle | startswith("Build Binaries probe-")) | not) | select(.headBranch == $ENV.RELEASE_TAG or (.displayTitle | split(" ") | any(. == $ENV.RELEASE_TAG)))]
+            --jq '[.[] | select((.displayTitle | startswith("Build Binaries probe-") or endswith(" dry-run")) | not) | select(.headBranch == $ENV.RELEASE_TAG or (.displayTitle | split(" ") | any(. == $ENV.RELEASE_TAG)))]
               | {running: ([.[] | select(.status != "completed") | .databaseId | tostring] | join(" ")),
                  succeeded: ([.[] | select(.conclusion == "success") | .databaseId | tostring] | join(" "))} | "\(.running)|\(.succeeded)"')"
           # Another publish-only run of the version that is not a dry run and not this run.

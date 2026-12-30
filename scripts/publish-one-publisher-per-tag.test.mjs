@@ -71,9 +71,12 @@ describe("one publisher per release tag (senpi#7469)", () => {
 		assert.match(refused.output, /Build Binaries run\(s\) 45678439676 for v2026\.11\.25 are still running/);
 	});
 
-	it("ignores a no-op probe dispatched from the tag without hiding a real build", () => {
+	it("ignores probes and rehearsals dispatched from the tag without hiding a real build", () => {
 		const probe = bb(7, "queued", null, { displayTitle: "Build Binaries probe-42-1" });
+		const dry = bb(9, "queued", null, { displayTitle: "Build Binaries v2026.11.25 dry-run" });
 		assert.equal(runGuard({ build: [probe] }).status, 0);
+		assert.equal(runGuard({ build: [dry] }).status, 0);
+		assert.equal(runGuard({ build: [dry, bb(8, "queued", null)] }).status, 1);
 		assert.equal(runGuard({ build: [probe, bb(8, "queued", null)] }).status, 1);
 	});
 

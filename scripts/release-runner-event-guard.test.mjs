@@ -199,3 +199,44 @@ describe("release runner and event guard", () => {
 		assert.deepEqual(resolved, { "ubuntu-latest": "ubuntu-latest", "macos-latest": "macos-latest", "windows-latest": "windows-latest" });
 	});
 });
+
+// senpi#10065: cancel-in-progress=false still lets a new pending run replace
+// the previous pending run. Exercise the caller and its reusable workflow.
+it("isolates rehearsals and probes without changing the live release queues", () => {
+	const publish = workflow("publish-npm.yml");
+	const binaries = workflow("build-binaries.yml");
+	const native = workflow("native-prebuilds.yml");
+	const tag = "v2026.12.30";
+	const sha = "a".repeat(40);
+	const group = (file, { caller = file, runId = "42", event = "workflow_dispatch", inputs = {} } = {}) => {
+		const github = {
+			event_name: event, workflow: caller.name, run_id: runId, sha,
+			ref_name: tag, ref: event === "pull_request" ? "refs/pull/1/merge" : `refs/tags/${tag}`,
+			event: { inputs: Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, String(v)])) },
+		};
+		if (file === native && caller !== native) {
+			const passed = caller.jobs["native-prebuilds"].with.dry_run;
+			inputs = { dry_run: evaluateExpression(passed.slice(3, -2), { github, inputs }) };
+		}
+		return file.concurrency.group.replace(/\$\{\{ (.*?) \}\}/g, (_, expr) => evaluateExpression(expr, { github, inputs }));
+	};
+	for (const file of [publish, binaries]) assert.equal(file.concurrency["cancel-in-progress"], false);
+	for (const inputs of [{}, { "publish-only": true }, { shell_run_id: "7" }, { hotfix_prs: "10" }]) {
+		assert.equal(group(publish, { inputs }), "release");
+		assert.notEqual(group(publish, { inputs: { ...inputs, dry_run: true } }), "release");
+	}
+	const live = `build-binaries-${tag}`;
+	assert.equal(group(binaries, { event: "push" }), live);
+	assert.equal(group(binaries, { inputs: { tag, dry_run: false } }), live);
+	const dry = { tag, dry_run: true };
+	const probe = { ...dry, probe_only: true };
+	const keys = [live, "release", group(publish, { inputs: dry }), group(binaries, { inputs: dry }),
+		group(binaries, { inputs: probe }), group(binaries, { inputs: probe, runId: "43" })];
+	assert.equal(new Set(keys).size, keys.length);
+	for (const caller of [publish, binaries]) {
+		const queue = `native-prebuilds-${caller.name}-${sha}`;
+		assert.equal(group(native, { caller, inputs: { dry_run: false } }), queue);
+		assert.notEqual(group(native, { caller, inputs: dry }), queue);
+	}
+	assert.equal(group(native, { event: "pull_request" }), "native-prebuilds-Native Prebuilds-refs/pull/1/merge");
+});

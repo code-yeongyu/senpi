@@ -1,6 +1,6 @@
 name: Build Binaries
 # senpi#7469: a dispatched recovery run runs on main, so its title carries the tag for publish-npm.yml's publisher guard.
-run-name: Build Binaries ${{ github.event.inputs.tag || github.ref_name }}
+run-name: Build Binaries ${{ github.event.inputs.tag || github.ref_name }}${{ inputs.dry_run && ' dry-run' || '' }}
 
 on:
   push:
@@ -29,7 +29,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: build-binaries-${{ github.event.inputs.tag || github.ref_name }}
+  # A probe must start independently of its parent, other probes and every rehearsal.
+  group: ${{ inputs.probe_only && format('release-probe-{0}', github.run_id) || inputs.dry_run && format('binary-dry-run-{0}', github.run_id) || format('build-binaries-{0}', github.event.inputs.tag || github.ref_name) }}
   cancel-in-progress: false
 
 jobs:
@@ -57,6 +58,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/native-prebuilds.yml
     with:
+      dry_run: ${{ inputs.dry_run == true }}
       release_pool: ${{ needs.pool.outputs.pool }}
       ref: ${{ github.event.inputs.source_ref || github.event.inputs.tag || github.ref_name }}
 

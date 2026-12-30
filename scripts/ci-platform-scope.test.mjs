@@ -324,18 +324,17 @@ describe("workflows with macOS/Windows legs", () => {
 	});
 
 	describe("concurrency", () => {
-		// Evaluates the concurrency expressions these workflows use, for one run context.
-		const evaluate = (value, run) => typeof value === "boolean" ? value : String(value).replace(/\$\{\{(.*?)\}\}/g, (_, expr) => {
-			const js = expr
-				.replace(/github\.event_name/g, "run.event").replace(/github\.workflow/g, "run.workflow")
-				.replace(/github\.event\.pull_request\.number/g, "run.pr").replace(/github\.ref/g, "run.ref").replace(/github\.sha/g, "run.sha")
-				.replace(/==/g, "===");
-			assert.doesNotMatch(js, /github\./, `unsupported expression: ${expr}`);
-			return String(Function("run", `return (${js});`)(run));
+		const evaluate = (value, github) => typeof value === "boolean" ? value : String(value).replace(/\$\{\{(.*?)\}\}/g, (_, expr) => {
+			// Missing properties normally evaluate to null. Reject fields the fixtures don't model.
+			const known = /github\.(?:event_name|workflow|event\.pull_request\.number|ref|sha|run_id)\b|inputs\.dry_run\b/g;
+			assert.doesNotMatch(expr.replace(known, ""), /(?:github|inputs)\./, `unsupported expression: ${expr}`);
+			return evaluateExpression(expr, { github, inputs: {} });
 		});
 		const files = Object.keys(PLATFORM_WORKFLOWS);
-		const pr = (workflowName, sha = "s1") => ({ event: "pull_request", workflow: workflowName, ref: "refs/pull/7/merge", pr: 7, sha });
-		const push = (workflowName, sha) => ({ event: "push", workflow: workflowName, ref: "refs/heads/main", pr: undefined, sha });
+		const pr = (workflow, sha = "s1") => ({
+			event_name: "pull_request", workflow, ref: "refs/pull/7/merge", event: { pull_request: { number: 7 } }, sha, run_id: `pr-${sha}`,
+		});
+		const push = (workflow, sha) => ({ event_name: "push", workflow, ref: "refs/heads/main", event: {}, sha, run_id: `push-${sha}` });
 		// ci.yml shares one main group, so a newer push replaces a main run still queued (senpi#7910); the others keep a
 		// group per commit. No workflow ever cancels a started main run.
 		it("cancels a superseded PR run but never a started main run", () => {
@@ -345,6 +344,8 @@ describe("workflows with macOS/Windows legs", () => {
 				assert.equal(evaluate(cancel, pr("W")), "true", file);
 				const sameMainGroup = evaluate(group, push("W", "c1")) === evaluate(group, push("W", "c2"));
 				assert.equal(sameMainGroup, file === "ci.yml", file);
+				const main = push("W", "c1");
+				assert.equal(evaluate(group, main), evaluate(group, { ...main, run_id: "another" }), file);
 				assert.equal(evaluate(cancel, push("W", "c1")), "false", file);
 			}
 		});

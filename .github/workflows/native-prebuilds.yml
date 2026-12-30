@@ -3,6 +3,10 @@ name: Native Prebuilds
 on:
   workflow_call:
     inputs:
+      dry_run:
+        description: 'Give a release rehearsal its own native build queue'
+        type: boolean
+        default: false
       release_pool:
         description: 'Release selector result, ignored outside a release call'
         type: string
@@ -63,11 +67,11 @@ on:
 permissions:
   contents: read
 
-# A newer head of a pull request cancels its superseded run. Every other run (a push to main, a release calling this
-# workflow, a dispatch) keys on its own commit and is never cancelled, so each merge keeps its own macOS/Windows build
-# result.
+# A newer head of a pull request cancels its superseded run. Pushes and live releases key on the commit and are never
+# cancelled, so each merge keeps its own macOS/Windows build result.
 concurrency:
-  group: native-prebuilds-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  # A rehearsal can call this workflow on the same SHA as a live release.
+  group: native-prebuilds-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || inputs.dry_run && format('dry-run-{0}', github.run_id) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
