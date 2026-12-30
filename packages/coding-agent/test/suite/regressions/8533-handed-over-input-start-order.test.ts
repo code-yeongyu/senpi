@@ -78,6 +78,28 @@ async function ledgerRestores(h: Harness): Promise<void> {
 }
 
 describe("senpi#8533 the successor starts handed-over input once, after binding", () => {
+	it("a Desktop re-hold overtaking release keeps the drain and late input until the next release", async () => {
+		const { base, file } = await parkedUnderDrain();
+		const { h, turn, bound, entered, release } = await reopenWithSlowStart(base, file);
+		await entered;
+		h.session.setDesktopStartupHeld(true);
+		await ledgerRestores(h);
+		release();
+		await bound;
+		h.session.setDesktopStartupHeld(false);
+		h.session.setDesktopStartupHeld(true);
+		// The first release reaction is ahead of this continuation in the microtask queue.
+		await Promise.resolve();
+		expect(h.session.holds.map(({ key }) => key).sort()).toEqual(["desktop-startup", HOST_DRAIN_HOLD_KEY]);
+		expect(h.faux.state.callCount).toBe(0);
+
+		h.session.setDesktopStartupHeld(false);
+		await within(turn, TURN_MS, "the handed-over turn after the second release");
+		await h.session.waitForIdle();
+		expect(h.faux.state.callCount).toBe(1);
+		expect(h.session.holds).toEqual([]);
+	});
+
 	it("the ledger restores before binding ends: the turn waits for session_start", async () => {
 		const { base, file } = await parkedUnderDrain();
 		const { h, turn, bound, entered, release, startedWhileBinding } = await reopenWithSlowStart(base, file);

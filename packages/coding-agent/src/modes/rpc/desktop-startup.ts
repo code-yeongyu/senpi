@@ -105,14 +105,12 @@ export class DesktopStartup {
 		if (command.type === "close_session" || command.type === "unload_session" || command.type === "retire_session") {
 			this.closing++;
 			try {
-				return await (command.type === "retire_session"
-					? this.router.handleWithoutWake(command)
-					: this.router.handle(command));
+				return await this.router.handle(command, { wake: command.type !== "retire_session" });
 			} finally {
 				this.closing--;
 			}
 		}
-		if (allowedWhileHeld(command)) return this.router.handleWithoutWake(command);
+		if (allowedWhileHeld(command)) return this.router.handle(command, { wake: false });
 		return error(command.id, command.type, "desktop_startup_held", this.view());
 	}
 }

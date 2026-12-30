@@ -35,14 +35,10 @@ export class SessionCommandRouter {
 	validateHostControl(command: RpcCommand) {
 		return invalidCompactAdmission(command) ?? unknownCompactAdmission(this.context, command);
 	}
-	/** Preserve the dispatcher's ordinary authorization, without starting a dormant runtime. */
-	handleWithoutWake(command: RpcCommand): Promise<RpcResponse | undefined> {
-		return withSessionStoreLocks(() => handle(this.context, command));
-	}
 	/** A command that brings work to a dormant session loads it first (senpi#7609). */
-	handle(command: RpcCommand): Promise<RpcResponse | undefined> {
+	handle(command: RpcCommand, options?: { readonly wake: boolean }): Promise<RpcResponse | undefined> {
 		return withSessionStoreLocks(() => {
-			const waking = wakeForCommand(this.context, command);
+			const waking = options?.wake === false ? undefined : wakeForCommand(this.context, command);
 			if (waking === undefined) return handle(this.context, command);
 			return waking.then((result) => {
 				if (result && "type" in result) return result;
@@ -139,9 +135,11 @@ export class SessionCommandRouter {
 				success: false,
 				error: "desktop_startup_held",
 			});
-		if (!this.canReopen) return reopenParked(this.context, entry);
-		this.restoring++;
-		return reopenParked(this.context, entry).finally(() => {
+		const tracked = this.canReopen !== undefined;
+		if (tracked) this.restoring++;
+		const opening = reopenParked(this.context, entry);
+		if (!tracked) return opening;
+		return opening.finally(() => {
 			this.restoring--;
 		});
 	}

@@ -239,6 +239,17 @@ it("holds the Desktop burst across probes, disconnect and restart; only release 
 			expect(await viewer.ask("get_state", target)).toMatchObject({ data: { isStreaming: true } });
 			const rearmed = await viewer.ask("desktop_startup", { ...release, action: "hold" });
 			expect(rearmed).toMatchObject({ success: true, data: { held: true, epoch: desktopStartup.epoch + 1 } });
+			const heldRows = await viewer.ask("list_sessions");
+			expect(heldRows).toMatchObject({
+				data: {
+					sessions: expect.arrayContaining([
+						expect.objectContaining({
+							...target,
+							hold: expect.objectContaining({ kind: "unattended", key: "desktop-startup", queueDepth: 0 }),
+						}),
+					]),
+				},
+			});
 			expect(await viewer.ask("abort", { ...target, keepQueued: true })).toMatchObject({
 				success: false,
 				error: "desktop_startup_held",
