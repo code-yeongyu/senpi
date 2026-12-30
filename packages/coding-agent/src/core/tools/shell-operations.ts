@@ -49,7 +49,7 @@ export interface BashOperations {
 /** What a shell run needs from the host it runs for: the shell, the cwd check, the environment and pid tracking. */
 export interface ShellExecHost {
 	/** The shell the command runs in; undefined lets the machine choose (`/bin/sh -c` on POSIX). */
-	resolveShell(): ExecShell | undefined;
+	resolveShell(): ExecShell | undefined | Promise<ExecShell>;
 	/** Rejects when `cwd` does not exist where the command runs. */
 	checkCwd(cwd: string, signal: AbortSignal | undefined): Promise<void>;
 	/** "exact" runs with the tool's environment alone; "overlay" lays it over the machine's curated base. */
@@ -58,7 +58,7 @@ export interface ShellExecHost {
 	defaultEnv(): NodeJS.ProcessEnv | undefined;
 	/** The number of a terminating signal, for the 128 + n exit code. */
 	signalNumber(signal: string): number | undefined;
-	onSpawn?(pid: number): void;
+	onSpawn?(pid: number, endTree?: () => void): void;
 	onExit?(pid: number): void;
 	/** Attests a shell this process spawned to the calling session; absent where the shell is not our child. */
 	attestSessionSpawn?(sessionId: string, pid: number): { release(): unknown };
@@ -93,12 +93,15 @@ export function createShellOperations(shellName: string, machine: ToolMachine, h
 			if (signal?.aborted) {
 				throw new Error("aborted");
 			}
-			const shell = host.resolveShell();
+			const shell = await host.resolveShell();
 			try {
 				await host.checkCwd(cwd, signal);
 			} catch {
 				throw new Error(`Working directory does not exist: ${cwd}\nCannot execute ${shellName} commands.`);
 			}
+
+			// Finding a new shell takes seconds; a command stopped meanwhile must not start.
+			if (signal?.aborted) throw new Error("aborted");
 
 			let streamCallbackError: unknown;
 			let hasStreamCallbackError = false;
@@ -127,9 +130,9 @@ export function createShellOperations(shellName: string, machine: ToolMachine, h
 			const onSpawn =
 				attest === undefined || sessionId === undefined
 					? host.onSpawn
-					: (pid: number) => {
+					: (pid: number, endTree?: () => void) => {
 							attestation = attest(sessionId, pid);
-							host.onSpawn?.(pid);
+							host.onSpawn?.(pid, endTree);
 						};
 			const onExit =
 				attest === undefined || sessionId === undefined

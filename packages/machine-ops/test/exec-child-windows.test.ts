@@ -83,6 +83,12 @@ it.each([
 	expect(session.received).toEqual(expected);
 });
 
+it("hands the owner of the command a way to end the whole job", async () => {
+	session.started.resolve();
+	const run = runExecChild(request({ onSpawn: (_pid, endTree) => endTree?.() }), openSession);
+	expect(await run).toEqual({ exitCode: 1, signal: null });
+});
+
 it("removes what the request leaves out, and compares names as Windows does", async () => {
 	vi.stubEnv("Senpi_9952_Given", "ours");
 	vi.stubEnv("SENPI_9952_LEFT_OUT", "ours");

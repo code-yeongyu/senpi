@@ -713,6 +713,13 @@ faults["shell-resolve"].push(
 		"resolve",
 	],
 	['  if (withBundled && startUsable()) return "bundled"\n', "", "errorOnlyWithoutAnyShell", "resolve"],
+	['  if (withBundled && mode === "auto" && startUsable()) return "bundled"\n', "", "bundledRunsFirst", "resolve"],
+	[
+		'if (withBundled && mode === "auto" && startUsable()) return "bundled"',
+		'if (withBundled && mode === "auto") return startUsable() ? "bundled" : nothing()',
+		"installedIsTheWayOut",
+		"resolve",
+	],
 );
 
 faults["codemode-idle-park-closed"] = [
@@ -749,7 +756,9 @@ faults["written-files-index"] = [
 ];
 
 faults["terminal-output-end"] = [
-	['  if (!outputEnded && !graceOver) return', '  if (graceOver && shellText === "waiting") return', "shellTextIsNeverLost", "report"],
+	['if (!drained || program', 'if (shell !== "ended" || program', "shellTextIsNeverLost", "report"],
+	['shell !== "ended" || shellText === "waiting" || drained', 'shell !== "ended" || drained', "shellTextIsNeverLost", "report"],
+	['  if (!outputEnded && !waitOver) return\n', "", "shellTextIsNeverLost", "report"],
 	["  open = false\n  exit", "  exit", "nothingArrivesAfterTheExit", "deliver"],
 	['  exit = "reported"\n}\n\n// Keeps', '  exit = "reported"\n  if (program === "holding") program = "ended"\n}\n\n// Keeps', "theOtherProgramKeepsRunning", "report"],
 ];

@@ -8,7 +8,7 @@ const FLAGS = ["yes", "no"] as const;
 const PATH_BASHES = ["none", "real", "wsl", "wsl-empty"] as const;
 export type PathBashState = (typeof PATH_BASHES)[number] | "wsl-broken";
 const BUNDLED = ["absent", "ok", "corrupt"] as const;
-const MODES = ["auto", "bundled"] as const;
+const MODES = ["auto", "installed", "bundled"] as const;
 const PATH_MORE = ["real", "alias", "alias-real"] as const;
 
 export type ModelCaller = "tool" | "harness" | "kernel" | "config";
@@ -102,7 +102,7 @@ export function whereMatchAnswers(caller: ModelCaller): (ModelAnswer & { readonl
 
 /**
  * Whether the resolver reads the WSL distribution from the registry: only a WSL launcher that no earlier shell beats,
- * in auto mode, for a caller that may use the bundled shell. A config command keeps the launcher without asking.
+ * unless only the bundled shell is allowed, for a caller that may use the bundled shell. A config command keeps the launcher without asking.
  */
 export function mayAskWsl(
 	{
@@ -118,7 +118,7 @@ export function mayAskWsl(
 	},
 	caller: ModelCaller,
 ): boolean {
-	if (platform !== "win32" || mode !== "auto" || gitBash === "yes") return false;
+	if (platform !== "win32" || mode === "bundled" || gitBash === "yes") return false;
 	if (pathMore === "real" || pathMore === "alias-real") return false;
 	if (pathBash !== "wsl" && pathBash !== "wsl-empty" && pathBash !== "wsl-broken") return false;
 	if (caller === "config" || caller === "kernel") return false;

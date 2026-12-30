@@ -1,5 +1,44 @@
 # changes — senpi-monorepo root
 
+## 2026-12-29 - The bundled shell candidate moves to omp v19.8.16 (senpi#10006)
+
+### What changed
+
+- `native/shell/pin.json`: `candidate` names commit 83588ff44170f7d425c20e3d09a708fb8ee18a76 (tag v19.8.16), version 1.1.0.
+
+### Why
+
+- Ten patch releases of the upstream shell engine since the published v19.8.6 carry fixes for overlapping-shell jobs, shared pipe/here-doc input on Windows and macOS, nested-script PATH lookup, minimized-chain variables and several builtins.
+
+### Why an extension could not handle it
+
+- The shell bytes are built and shipped before any extension runs.
+
+### Expected merge conflict zones
+
+- LOW: the `candidate` block in `native/shell/pin.json`.
+
+## 2026-12-29 - A plain Windows command runs in a Job Object (senpi#9952)
+
+### What changed
+
+- `packages/machine-ops/src/process/exec-child.ts`: new. Starts one command and waits for it. On Windows it uses the pipe session of `packages/pty`, which owns a Job Object; elsewhere it uses a process group as before.
+- `packages/machine-ops/src/process/exec.ts`: uses it, and stops a command through one abort signal.
+- `packages/pty/src/pipe-fallback.ts`: names the stream of each chunk, and can wait for output that still arrives after the shell's exit.
+- `packages/pty/runtime/windows-job-supervisor.mjs`: says why a program could not start as Node does (`errno`), so a missing shell is still reported as a missing file.
+
+### Why
+
+- Git Bash starts programs whose parent exits at once. The search by parent missed them, so they kept running after a timeout or an abort.
+
+### Why an extension could not handle it
+
+- The operation layer starts and stops the process.
+
+### Expected merge conflict zones
+
+- LOW: `packages/machine-ops` exists only in this fork.
+
 ## 2026-12-29 - node-forge moves to 1.5.0 (senpi#10051)
 
 ### What changed

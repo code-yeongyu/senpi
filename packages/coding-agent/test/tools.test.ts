@@ -649,7 +649,7 @@ describe("Coding Agent Tools", () => {
 		});
 
 		it("should handle process spawn errors", async () => {
-			vi.spyOn(shellModule, "getShellConfig").mockReturnValueOnce({
+			vi.spyOn(shellModule, "getShellConfig").mockResolvedValueOnce({
 				shell: "/nonexistent-shell-path-xyz123",
 				args: ["-c"],
 			});
@@ -683,7 +683,7 @@ describe("Coding Agent Tools", () => {
 		});
 
 		it("should send commands over stdin when shell resolution requires it", async () => {
-			vi.spyOn(shellModule, "getShellConfig").mockReturnValue({
+			vi.spyOn(shellModule, "getShellConfig").mockResolvedValue({
 				shell: process.execPath,
 				args: [
 					"-e",
@@ -706,7 +706,7 @@ describe("Coding Agent Tools", () => {
 			expect(Buffer.concat(chunks).toString("utf-8")).toBe(command);
 		});
 
-		it("should resolve legacy WSL bash.exe to stdin command transport", () => {
+		it("should resolve legacy WSL bash.exe to stdin command transport", async () => {
 			if (process.platform === "win32") return;
 			const originalCwd = process.cwd();
 			const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
@@ -719,7 +719,7 @@ describe("Coding Agent Tools", () => {
 					value: "win32",
 				});
 
-				expect(shellModule.getShellConfig(shellPath)).toEqual({
+				expect(await shellModule.getShellConfig(shellPath)).toEqual({
 					shell: shellPath,
 					args: ["-s"],
 					commandTransport: "stdin",

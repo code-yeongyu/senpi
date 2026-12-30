@@ -129,7 +129,7 @@ describe.runIf(process.platform === "win32")("bundled Windows shell end to end (
 
 	it("reports a missing and a refused bundled shell everywhere, and starts no other shell", async () => {
 		const missing: BundledShellResult = { kind: "missing", searched: ["the shell package"], install: "npm" };
-		const locate = vi.spyOn(bundledShell, "locateBundledWindowsShell").mockReturnValue(missing);
+		const locate = vi.spyOn(bundledShell, "locateBundledWindowsShell").mockResolvedValue(missing);
 		const harness = await openSession();
 		const message = noBashShellMessage({ gitBashSearched: gitBashCandidates(process.env), bundled: missing });
 		expect(await bash(harness, "echo x")).toContain(message);
@@ -143,7 +143,7 @@ describe.runIf(process.platform === "win32")("bundled Windows shell end to end (
 
 		const dir = harness.tempDir;
 		const reason = "refused to start (EACCES)";
-		locate.mockReturnValue({ kind: "invalid", dir, reason, install: "npm", blocked: true });
+		locate.mockResolvedValue({ kind: "invalid", dir, reason, install: "npm", blocked: true });
 		const refused = await bash(harness, "echo x");
 		expect(refused.trimEnd().endsWith(bundledShellBlockedHint(join(dir, "bash.exe")))).toBe(true);
 	});

@@ -1,5 +1,45 @@
 # changes
 
+## 2026-12-29 - A quit on Windows ends a running command through its job (senpi#9483)
+
+### What changed
+
+- `packages/coding-agent/src/utils/shell.ts`: a tracked command can carry a function that ends its whole job. `killTrackedDetachedChildren` calls it first, and lists the processes only for commands without one.
+
+### Why
+
+- The listing starts PowerShell, whose first start took several seconds on hosted machines, and it blocks the quit.
+
+### Why an extension could not handle it
+
+- The engine ends its commands when it quits.
+
+### Expected merge conflict zones
+
+- LOW: `killTrackedDetachedChildren`.
+
+## 2026-12-28 - Display-size image previews from the image worker (senpi#9949)
+
+### What changed
+
+- `packages/coding-agent/src/utils/image-resize-core.ts`: `imagePreviewSize` and `renderImagePreviewInProcess` make a PNG that fits a box of pixels, from any image format Photon reads.
+- `packages/coding-agent/src/utils/image-resize-worker.ts`: the worker answers a `previewBox` request with that preview, and serves more than one request.
+- `packages/coding-agent/src/utils/png-downscale.ts` (new): `downscalePng` scales an 8-bit truecolour PNG down as its rows come out of the decompressor, with two source rows and one result row in memory. The preview queue uses it for screenshots; a picture it does not read (palette, 16 bits, interlaced, rotated by EXIF, animated, wider than 65,535 pixels, any other format) goes to the image worker.
+- `packages/coding-agent/src/utils/exif-orientation.ts`: `getExifOrientation` is exported, and reads a WebP chunk's size as an unsigned number: a damaged size with its top bit set made the walk over the chunks stand still, which would now freeze the interface, since the card calls it on the main thread. A tool card reads it to lay a photo out as it is shown: the preview of a JPEG or WebP whose orientation lays it on its side is made upright, so the card swaps the sides of the header's size for it.
+- `packages/coding-agent/src/utils/image-resize.ts`: `ImagePreviewRenderer` keeps one worker for a run of previews, referenced only while a preview is being made, and falls back to rendering in-process where no worker can be started. A worker that has answered and then fails on one image yields no preview for it; the next image gets a new worker.
+
+### Why
+
+- A tool card keeps and sends its images at display size. Decoding a screenshot in Photon takes 60 MB of WebAssembly memory, which on the main thread never shrinks and in a worker comes with a second JavaScript heap: a turn that read 24 screenshots peaked above `main`. Scaling row by row needs neither.
+
+### Why an extension could not handle it
+
+- The image worker and its entry points are engine code.
+
+### Expected merge conflict zones
+
+- LOW: additions beside the existing resize functions; `image-resize-worker.ts` listens with `on` instead of `once`.
+
 ## 2026-12-29 - Process look-ups start PowerShell by its full path (senpi#9446)
 
 ### What changed

@@ -474,6 +474,11 @@ export class PermissionService {
 		await pendingPromise;
 	}
 
+	/** Ends one pending request without an answer (see {@link PendingRequests.withdraw}). */
+	withdraw(requestID: string): void {
+		this.pendingRequests.withdraw(requestID);
+	}
+
 	/** Reply to a pending permission request; an "Always" answer is remembered for the request's session only. */
 	reply(input: ReplyInput): void {
 		this.replyScope = this.pendingRequests.list().find((request) => request.id === input.requestID)?.sessionID;
