@@ -1,6 +1,6 @@
 import { access, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
@@ -118,6 +118,8 @@ export type ResolvedCodemodeSettings = CodemodeSettings & {
 export interface LoadCodemodeSettingsOptions {
 	readonly cwd?: string;
 	readonly homeDir?: string;
+	/** The session's agent directory; blank where there is no session. */
+	readonly agentDir?: string;
 	/** The session's decided project trust: the project's codemode file is read only when true. */
 	readonly projectTrusted: boolean;
 }
@@ -182,8 +184,12 @@ export const defaultCodemodeSettings: ResolvedCodemodeSettings = {
 export async function loadCodemodeSettings(options: LoadCodemodeSettingsOptions): Promise<LoadedCodemodeSettings> {
 	const cwd = options.cwd ?? process.cwd();
 	const homeDir = options.homeDir ?? homedir();
-	const userFile = join(homeDir, ".senpi", "agent", "codemode.json");
-	const candidates = options.projectTrusted ? [join(cwd, ".senpi", "codemode.json"), userFile] : [userFile];
+	const projectFile = join(cwd, ".senpi", "codemode.json");
+	const agentDir = options.agentDir?.trim() ? resolve(options.agentDir) : undefined;
+	const userDirs = [...(agentDir === undefined ? [] : [agentDir]), join(homeDir, ".senpi", "agent")];
+	const candidates = new Set([projectFile, ...userDirs.map((dir) => join(dir, "codemode.json"))]);
+	// Also when the agent directory is the project's own .senpi folder.
+	if (!options.projectTrusted) candidates.delete(projectFile);
 
 	for (const candidate of candidates) {
 		if (!(await fileExists(candidate))) {

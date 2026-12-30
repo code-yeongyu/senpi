@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolveRetainedImagesBytes, resolveRetainedResultsBytes } from "../src/config/memory-settings.ts";
 import {
 	defaultCodemodeSettings,
@@ -138,6 +138,64 @@ describe("codemode settings", () => {
 		} finally {
 			await rm(root, { recursive: true, force: true });
 		}
+	});
+
+	describe("with an agent directory of its own (senpi#9778)", () => {
+		async function files(which: { project?: string; agent?: string; home?: string }) {
+			const root = await mkdtemp(join(tmpdir(), "senpi-codemode-agent-dir-"));
+			onTestFinished(() => rm(root, { recursive: true, force: true }));
+			const at = {
+				project: join(root, "project", ".senpi"),
+				agent: join(root, "home", ".omo", "agent"),
+				home: join(root, "home", ".senpi", "agent"),
+			};
+			for (const name of ["project", "agent", "home"] as const) {
+				await mkdir(at[name], { recursive: true });
+				const content = which[name];
+				if (content !== undefined) await writeFile(join(at[name], "codemode.json"), content);
+			}
+			const load = (options: { projectTrusted?: boolean; agentDir?: string } = {}) =>
+				loadCodemodeSettings({
+					cwd: join(root, "project"),
+					homeDir: join(root, "home"),
+					agentDir: at.agent,
+					projectTrusted: true,
+					...options,
+				});
+			return { at, load };
+		}
+		const width = (parallelPoolWidth: number) => JSON.stringify({ parallelPoolWidth });
+
+		it("reads the trusted project's file, then the agent directory's, then the one in ~/.senpi/agent", async () => {
+			const all = await files({ project: width(1), agent: width(2), home: width(3) });
+			expect((await all.load()).settings.parallelPoolWidth).toBe(1);
+			expect((await all.load({ projectTrusted: false })).settings.parallelPoolWidth).toBe(2);
+			const legacy = await files({ home: width(3) });
+			expect((await legacy.load()).settings.parallelPoolWidth).toBe(3);
+			expect((await (await files({})).load()).source).toBeNull();
+		});
+
+		it("never takes a blank agent directory for the working directory", async () => {
+			const { load, at } = await files({ home: width(3) });
+			for (const agentDir of ["", "  "])
+				expect((await load({ agentDir })).source).toBe(join(at.home, "codemode.json"));
+		});
+
+		it("doesn't read an untrusted project's file because the agent directory is the project's folder", async () => {
+			const { load, at } = await files({ project: width(1), home: width(3) });
+			expect((await load({ projectTrusted: false, agentDir: at.project })).settings.parallelPoolWidth).toBe(3);
+		});
+
+		it.each([
+			["invalid JSON", "{", "Invalid JSON"],
+			["an invalid value", JSON.stringify({ parallelPoolWidth: "many" }), "Invalid codemode settings"],
+		])("stops at the agent directory's file when it has %s", async (_what, agent, warning) => {
+			const { load, at } = await files({ agent, home: width(3) });
+			const loaded = await load();
+			expect(loaded.source).toBe(join(at.agent, "codemode.json"));
+			expect(loaded.settings).toEqual(defaultCodemodeSettings);
+			expect(loaded.warnings).toEqual([expect.stringContaining(warning)]);
+		});
 	});
 
 	it("uses project config before global config before defaults", async () => {
