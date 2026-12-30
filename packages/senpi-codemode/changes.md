@@ -1,5 +1,62 @@
 # senpi-codemode fork changes
 
+## 2026-12-28 - The eval card keeps its images as previews (senpi#9949)
+
+### What changed
+
+- `packages/senpi-codemode/src/index.ts`, `packages/senpi-codemode/src/tool/eval-tool.ts`, `packages/senpi-codemode/src/tool/eval-tool-options.ts`: the eval tool sets `renderResultWithoutImageData`.
+
+### Why
+
+- `renderEvalResult` names an image by its type only. Without the flag an eval card, which has its own result renderer, would keep every screenshot of a cell whole for the life of the card: in three real sessions 42, 88 and 149 of the images came from eval.
+
+### Why an extension could not handle it
+
+- The flag is part of the tool's own definition.
+
+### Expected merge conflict zones
+
+- LOW: one property where the renderers are attached.
+
+## 2026-12-29 - A background cell its process left running is named at the next opening (senpi#10052)
+
+### What changed
+
+- `src/extension/detached-cell-ledger.ts` (new): the detached cells whose end is still owed to the session, in `<session>-artifacts/kernels/detached-cells.json`. A cell enters it when it detaches and leaves it when its notice went out, or when it ended with none to give (a full stop).
+- `src/tool/run-eval-cell.ts`: the "detached" result is returned once that file is written.
+- `src/index.ts`: at `session_start`, cells an earlier process left in the file get one message: the result is unknown, part of the work may be done, a program they started may still be running.
+- `src/extension/eval-notifier.ts`: `notifyLost` sends it. It wakes the session as a completion does; a print or JSON run reads it with its own prompt.
+
+### Why
+
+- A process that is killed can't say what became of its cells. After a normal end the session was told; after a crash nobody was, and the person who asked got no answer.
+
+### Why an extension could not handle it
+
+- This is the bundled codemode extension.
+
+### Expected merge conflict zones
+
+- LOW: `startSession` in `src/index.ts`; `detach` and `#settle` in `src/tool/detached-cell-manager.ts`.
+
+## 2026-12-29 - The kernel's path rules take either separator on Windows
+
+### What changed
+
+- `src/kernels/shared/path-identity.mjs`: the same rule form as its twin in the engine.
+
+### Why
+
+- Both sides give one answer for a path.
+
+### Why an extension could not handle it
+
+- The kernel's own path code.
+
+### Expected merge conflict zones
+
+- LOW: `canonicalRule`.
+
 ## 2026-12-25 - Cell messages declare the output they carry (senpi#9713)
 
 ### What changed

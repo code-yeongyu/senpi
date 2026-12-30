@@ -1,3 +1,39 @@
+## 2026-12-29 - The shell-only build stays package-scoped (senpi#10006)
+
+### What changed
+
+- `.github/workflows/shell-prebuild.yml`, `.github/workflows/shell-notices.yml`: cargo test, build and tree run with `--config 'resolver.feature-unification="package"'`.
+
+### Why
+
+- Upstream v19.8.16 turns on workspace feature unification: another workspace member enables `omp-ast`'s `wasm` feature, so `-p omp-shell` would pull wasmtime and cranelift (and their notices) into the shell-only artifact. The shipped 1.0.0 shell was built without them; package-scoped resolution keeps the artifact and its notices the same.
+
+### Why an extension could not handle it
+
+- The shell bytes are built before any extension runs.
+
+### Expected merge conflict zones
+
+- LOW: the cargo lines in the two shell workflows.
+
+## 2026-12-28 - The Git Bash command tests run on Windows (senpi#9822)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the step "Terminal extension + shell resolution tests" also runs `9822-git-bash-whole-command.test.ts`, on Windows and, as the two steps carry the same command, on macOS.
+
+### Why
+
+- Only a real Git Bash shows whether a long command arrives whole.
+
+### Why an extension could not handle it
+
+- CI configuration only.
+
+### Expected merge conflict zones
+
+- LOW: the `run` line of that step.
+
 ## 2026-12-28 - CI and Issue Analysis jobs name their token permissions (senpi#9924)
 
 ### What changed

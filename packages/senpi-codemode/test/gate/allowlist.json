@@ -8711,7 +8711,7 @@
 		},
 		"senpi#9395": {
 			"additions": [
-				"legacyContracts/test/kernel-path-env.test.ts/answers as the shell-resolve model for all 864 kernel machines (senpi#9395)",
+				"legacyContracts/test/kernel-path-env.test.ts/answers as the shell-resolve model for all 1296 kernel machines (senpi#9395)",
 				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) does not promote a bundled shell directory without sh.exe",
 				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) in bundled mode throws the searched paths, or the hint for a refused start",
 				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) in auto mode names nothing for a refused start and logs the hint once",
@@ -8968,6 +8968,23 @@
 			"reason": "senpi#9700: the written-files scanner copies the user's index into its scratch directory and refreshes it there; five new extension and first-kernel imports and eighteen contracts cover the private index.",
 			"changes": []
 		},
+		"senpi#10052": {
+			"additions": [
+				"imports/extension/packages/senpi-codemode/src/extension/detached-cell-ledger.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/extension/detached-cell-ledger.ts",
+				"legacyContracts/test/detached-cell-ledger.test.ts/the next opening says once what became of a cell its process left running, and wakes the session",
+				"legacyContracts/test/detached-cell-ledger.test.ts/says nothing about a cell that finished",
+				"legacyContracts/test/detached-cell-ledger.test.ts/says nothing about a cell that was ended by a full stop",
+				"legacyContracts/test/detached-cell-ledger.test.ts/says nothing about a cell that was cancelled when its session closed",
+				"legacyContracts/test/detached-cell-ledger.test.ts/says nothing about a cell that was cancelled by a reload",
+				"legacyContracts/test/detached-cell-ledger.test.ts/is on disk before the model hears that the cell is in the background",
+				"legacyContracts/test/detached-cell-ledger.test.ts/names every cell left running in one message, beside a cell that detaches meanwhile",
+				"legacyContracts/test/detached-cell-ledger.test.ts/a print run reads it with its own prompt",
+				"legacyContracts/test/detached-cell-ledger.test.ts/a session of another file, a fork among them, isn't told"
+			],
+			"reason": "senpi#10052: a background cell that a killed process left running is named at the next opening. One small module remembers the detached cells on disk, loaded with the extension and the first kernel; nine contracts cover when the session is told and when it isn't.",
+			"changes": []
+		},
 		"senpi#9980": {
 			"additions": [
 				"legacyContracts/test/js-process-kernel-start-folder.test.ts/starts beside the kernel's own program",
@@ -8975,6 +8992,22 @@
 				"legacyContracts/test/js-process-kernel-start-folder.test.ts/runs its cells in the session's folder under node"
 			],
 			"reason": "senpi#9980: a JavaScript kernel in a process of its own starts beside its program and runs its cells in the session's folder.",
+			"changes": []
+		},
+		"senpi#10005": {
+			"additions": [
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) skips the Store's WSL alias on PATH"
+			],
+			"reason": "senpi#10005: the kernel's PATH scan skips the Store's WSL alias, as the bash tool does; one new contract.",
+			"changes": []
+		},
+		"omo#10894 trust": {
+			"additions": [
+				"legacyContracts/test/kernel-path-env.test.ts/sessionShellPath (omo#10894) keeps the session's agent-dir setting for a trust nobody decided",
+				"legacyContracts/test/kernel-path-env.test.ts/sessionShellPath (omo#10894) on Windows names the bash tool's shell to the kernel, with a saved trust",
+				"legacyContracts/test/kernel-path-env.test.ts/sessionShellPath (omo#10894) on Windows names the bash tool's shell to the kernel, with a trust nobody decided"
+			],
+			"reason": "A kernel uses the project's shell under the same condition as the bash tool: the person trusts the project. Three contracts cover a trust nobody decided and, on Windows, that both name the same shell.",
 			"changes": []
 		}
 	}

@@ -1,3 +1,236 @@
+## 2026-12-28 - Session reads can leave image payloads on disk (senpi#9949)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-line-payloads.ts` (new), `session-page-reader.ts`, `session-file-pages.ts`, `session-body-reader.ts`: a session line is parsed from its bytes. Long `"data":"..."` payloads without an escape are cut out before the line is decoded and put back as one-byte strings, so one non-ASCII character in a line no longer makes a megabyte of base64 cost two bytes a character. With `withoutImages` the payload of an image part is never read: the part comes back in place with an empty `data`.
+- `packages/coding-agent/src/core/session-entry-file.ts`, `session-file-pages.ts`, `session-line-payloads.ts`: the loader reads a file as lines of bytes (`SessionLineBytes`, which reads a long line into place in a buffer of its own) and parses a line around its long payloads. What the index keeps of an entry gets its payloads back (`LinePayloads.restore`); the entry handed to the load folds reads a payload from the line's bytes only if a fold reads the field (`LinePayloads.defer`). A line that does not parse around its payloads is parsed whole as before, with its recovery of a torn line. `LoadReducer.mayMatchLine` is given the line's text without those payloads.
+- `packages/coding-agent/src/core/session-manager.ts`, `session-history-reduce.ts`: `ReadOptions.withoutImages` on every awaited read and on `entries()`, and `HistoryReducer.withoutImages` for a fold that keeps no image.
+- `packages/coding-agent/src/core/string-token-weight.ts`: a base64 string is measured without building its JSON form.
+- `packages/coding-agent/src/core/session-resident-store.ts`: a string that needs no escaping is written between the two ends of its blob envelope and read back as the slice between them, instead of being serialized and parsed. The blob file is byte for byte what it was.
+
+### Why
+
+- Opening a session ran thirteen whole-history reads, most of them looking for a marker or a count, and each one decoded every screenshot of the session. A 42 MB session peaked at 988 MB while it opened, a 266 MB one at 2.7 GB.
+- The loader itself decoded and parsed every line whole to keep an index entry of it, and a whole-history read loads the file again: one open of the 266 MB session parsed 730 MB of line text.
+
+### Why an extension could not handle it
+
+- The session manager owns the file reads; an extension only receives what a read returns.
+
+### Expected merge conflict zones
+
+- MEDIUM: `SessionPageReader.readLines`, `SessionBodyReader`, the `ReadOptions` plumbing in `session-manager.ts`, and `countEntry` with both loaders in `session-entry-file.ts`.
+
+## 2026-12-29 - One answer to "did the person trust this folder?"
+
+### What changed
+
+- `session-project-trust.ts`: `personTrustsFolder` answers for every reader, in this order: `--no-approve`, `--approve` for the start folder, what is saved for the folder, the yes this process remembers. `settlePersonTrust` ends a remembered yes when a "Do not trust" or `no_inherit` was just read or written. "Trust, this session only" given while `no_inherit` was already saved still holds for the process. After a save that may decide against a remembered yes, the next reader holds it against the store once.
+- `settings-manager.ts`: the settings that name a program or choose built-in extensions, and `isProjectTrustedByPerson`, use that answer, and `isProjectTrusted` for a reader without a decision follows `--no-approve`. One field holds what is saved for the folder, as last learned; a reload takes it from the look at the store it just made.
+- `trust-manager.ts`, `project-executable-settings.ts`, `linked-worktree-checkout.ts`: the readers of a session's settings look a folder up the way the opener does: the nearest entry of its own, else, in a linked worktree, its main checkout's. The main checkout is learned when a session opens and at each new look at the store, so a reader that may not wait knows it.
+- `trust-store-write-log.ts`, `project-trust-folder.ts`: a `no_inherit` saved after a session opened withdraws the trust there as a "Do not trust" does, whichever process saved it. Either one saved for the main checkout withdraws it in the worktrees that inherit it, from their next look; a decision saved for the worktree itself stands.
+- `project-trust.ts`: "Trust this project" and "Trust parent folder" in the terminal dialog count as the person's trust in that session at once. A saved answer counts for every reader.
+- `cursor-cli-oauth/settings.ts`: the settings read outside a session follow what is saved now.
+
+### Why
+
+- A decision about a project holds for every session and every reader of its settings, from the moment it is saved.
+
+### Why an extension could not handle it
+
+- Trust is decided and read before a project's extensions load.
+
+### Expected merge conflict zones
+
+- MEDIUM: `dropUntrustedProjectKeys` and `withdrawStaleTrust` in `settings-manager.ts`.
+- LOW: `ProjectTrustFolder`, `resolveProjectTrusted`.
+
+## 2026-12-29 - A project's program settings count once you have trusted it
+
+### What changed
+
+- `packages/coding-agent/src/core/project-executable-settings.ts`: `npmCommand`, `shellPath`, `shellCommandPrefix`, `externalEditor`, `sessionDir`, the two `cursorCliOauthProvider` settings, `enabledBuiltinExtensions` and `disabledBuiltinExtensions` count only for a project you trust.
+- `packages/coding-agent/src/core/settings-manager.ts`: one decision decides it: a saved yes, `--approve` for the folder senpi was started in, or the terminal dialog's "Trust, this session only". A default or a trust passed on without the person's decision does not count. A saved "do not trust" withdraws the settings at once. A linked worktree follows its main checkout unless it has its own decision; opening a session there reads that once and every reader in the process uses it.
+- An ignored setting is recorded as a notice, not a failed load, and is reported in one sentence listing every ignored key:
+  `project settings npmCommand and shellPath in .senpi/settings.json are ignored because you haven't trusted this project. Type /trust and restart, or start with --approve for this run.`
+- A malformed or unreadable settings file refuses every tool call.
+- The notice is shown once per start: in the terminal, on stderr in print and JSON modes (stdout is unchanged), and as an RPC notify with a client-readable `code`. Other notices are sent separately.
+- The rules are read from the files each time they load; the session's own settings manager only supplies the notice.
+- A project you haven't trusted can't choose which built-in extensions load.
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/index.ts`, `settings.ts`: a project's permission rules and preset loosen the person's only once the person trusted the project (saved, `--approve`, or "this session only"); a permission mode or `defaultProjectTrust` doesn't decide that. Until then they only tighten, and a notice names what was ignored.
+- `packages/coding-agent/src/core/session-project-trust.ts`, `packages/coding-agent/src/main.ts`, `packages/coding-agent/src/modes/rpc/loopless-runtime-settings.ts`, `loopless-worker.ts`, `session-worker.ts`: `--approve` trusts the project in the folder senpi was started in, also when it is opened through a link. A session in another folder is decided as if the flag weren't there, and only the start folder reports `locked`. `--no-approve` refuses every folder.
+- `packages/coding-agent/src/engine/command-settings.ts`: `--approve` on a package or resource command, and `trust: true` given to its engine function, count as the person's approval for that command.
+
+- `packages/coding-agent/src/main.ts`: with `defaultProjectTrust` set to `"always"`, one line on stderr at each start says that the extensions, hooks and MCP servers of every project you open run. `docs/security.md` lists what `"always"` covers and which project settings still need your own decision.
+
+- `packages/coding-agent/src/main.ts`, `packages/coding-agent/src/modes/rpc/loopless-runtime-settings.ts`: `full-access` decides about tool calls: it asks nothing and trusts no project. Without a saved decision, `--approve`, or another decision that trusts the project, the project opens untrusted, and one notice names what did not load. In `packages/coding-agent/src/core/agent-session-runtime.ts` and `settings-manager.ts` a change of the preset changes no trust.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the terminal's line about an untrusted project names what did not load. After a reload a full-access session shows that line and not the trust question.
+
+### Why
+
+- Which programs run for a project is the person's decision. A person who trusted it, or named the approval for this run in that folder, keeps the settings they chose. Ignoring a setting must not close every tool (senpi#2624, senpi#6556).
+
+### Why an extension could not handle it
+
+- The trust decision and the notice belong where settings are loaded and where the guard decides whether a load failure closes the tools.
+
+### Expected merge conflict zones
+
+- LOW: the settings manager trust decision, the settings diagnostics drain, and the rules load guard.
+
+## 2026-12-29 - Where the person's trust decision is read
+
+### What changed
+
+- `agent-session.ts`: each session registers its settings manager, so that a decision made or taken back reaches every open session of the project.
+- `project-trust.ts`: `isFullAccessChosen` replaces `presetTrustsProject`; `untrustedProjectNotice` names what an untrusted project holds back; the terminal dialog reports "Trust, this session only" as the person's own choice.
+- `trust-manager.ts`: `readSavedProjectTrust` reads the saved decision for a known folder without blocking.
+- `settings-diagnostics.ts`: a report of settings that failed to load doesn't take the notices with it.
+
+### Why
+
+- One decision, read in one way wherever a project's content counts.
+
+### Why an extension could not handle it
+
+- Trust is decided before a project's extensions load.
+
+### Expected merge conflict zones
+
+- LOW: `project-trust.ts` and the imports of `agent-session.ts`.
+
+## 2026-12-29 - Joined session reads keep the entries written before the call (senpi#9988)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-manager.ts`: if a shared read and any usable in-memory tail still fall short of the caller's entry count, read the original file once more. The retry uses the same serialized loader. A fork cannot supply entries from the new branch to a reader of the old file.
+
+### Why
+
+- A reader could join after an append but before an earlier read returned. A reload or fork then replaced the in-memory history, so the reader missed the append even though it was already on disk.
+
+### Why an extension could not handle it
+
+- Only the session manager knows which file, history generation and entry count the caller requested.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/session-manager.ts`, in `_historySnapshot`.
+
+## 2026-12-29 - A session that was cut in a turn opens with one walk over its last part (senpi#10024)
+
+### What changed
+
+- `packages/coding-agent/src/core/interrupted-calls.ts` (new): `openCallsAfter` finds the tool calls without a result after any of the given entries in one walk from the end of the history back to the earliest of them. A history that can only be read from its start, or in which an entry id stands twice, is read once as a whole.
+- `packages/coding-agent/src/core/session-manager.ts`: `repeatsEntryIds()` answers whether an entry id stands more than once; the page reader asked the same privately before.
+- `packages/coding-agent/src/core/lifecycle-session-binding.ts`: `recover()` looks the consumed deliveries up in the fold it already has instead of reading each entry from the file, checks earlier interruption records in a set, and `recordInterruptedTools` writes the missing results of all cut deliveries after that one walk.
+
+### Why
+
+- For every delivery a cut run had consumed, the restore read the whole session file twice. A 289 MB session with 156 of them stood at "Startup is still in progress" for more than a quarter of an hour.
+
+### Why an extension could not handle it
+
+- The restore runs in the session core before input is accepted; an extension can't change how it reads the history.
+
+### Expected merge conflict zones
+
+- LOW: `recover` and `recordInterruptedTools` in `lifecycle-session-binding.ts`; `_readsOlderByLine` in `session-manager.ts`.
+
+## 2026-12-29 - Keep the recovery action selected by compaction (senpi#10011)
+
+### What changed
+
+`packages/coding-agent/src/core/compaction-failure-text.ts` pairs the transport explanation with the selected action without rewriting the event.
+
+### Why
+
+Manual compaction and overflow recovery require different actions.
+
+### Why an extension could not handle it
+
+The session owns the diagnostic and its display copy.
+
+### Expected merge conflict zones
+
+Compaction recovery text and the display helper.
+
+## 2026-12-29 - Separate transport diagnostics from user messages (senpi#9991)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` logs failed provider timeouts that ended as aborts and checks the replay barrier before request repair or fallback.
+- `packages/coding-agent/src/core/turn-retry-eligibility.ts` checks whether a tool call prevents replay.
+- `packages/coding-agent/src/core/retry-fallback/transient-network.ts` and `packages/coding-agent/src/core/retry-wait.ts` use the shared transport reason.
+- `packages/coding-agent/src/core/compaction-failure-text.ts`, `packages/coding-agent/src/core/retry-fallback/exhaustion.ts` and `packages/coding-agent/src/core/export-html/index.ts` format display copies without changing the original error.
+
+### Why
+
+The engine needs the original error to decide what to retry. A person reading a transcript needs the cause and the next step.
+
+### Why an extension could not handle it
+
+The session, fallback controller and HTML exporter operate independently of the interactive extension host.
+
+### Expected merge conflict zones
+
+The provider log in `packages/coding-agent/src/core/agent-session.ts` and the session data in `packages/coding-agent/src/core/export-html/index.ts`.
+
+## 2026-12-28 - Say in an interrupted call's result that its command still runs (#9977)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-spawn-attestation.ts` records the short command and the exact kernel start of the shell and of its engine for foreground shells, and finds the ones that outlived their engine.
+- `packages/coding-agent/src/core/lifecycle-session-binding.ts` writes that into the result of the interrupted call when a session is opened again whose last answer had called a tool. The results of calls that several interrupted deliveries left open are now written after all of their `interrupted-run` entries.
+
+### Why
+
+- The spawner can die before its exit listener runs. Its child may still run under another parent, and the model could start the same deployment a second time.
+
+### Why an extension could not handle it
+
+- The core owns the spawn record and writes the results of interrupted calls while it restores a session.
+
+### Expected merge conflict zones
+
+- LOW: `writeRecord` in `packages/coding-agent/src/core/session-spawn-attestation.ts`; `recover` and `recordInterruptedTools` in `packages/coding-agent/src/core/lifecycle-session-binding.ts`.
+
+## 2026-12-28 - Config commands reach Git Bash whole (senpi#9822)
+
+### What changed
+
+- `packages/coding-agent/src/core/resolve-config-command.ts`: starts the shell with `shellInvocation`.
+
+### Why
+
+- Git Bash parses its command line again: it cut a command over about 8 KB, exited with 0, and turned `\\` into `\`.
+
+### Why an extension could not handle it
+
+- The engine starts the shell; an extension sees the command only before that.
+
+### Expected merge conflict zones
+
+- LOW: `executeWithConfiguredShell`.
+
+## 2026-12-26 - A repeated-text declaration names its content block (senpi#9750)
+
+### What changed
+
+- `packages/coding-agent/src/core/repeated-text.ts` and `environment-context.ts`: a declaration names its content block, so it still holds when an environment message is folded in front.
+
+### Why
+
+- The first goal wake of a session or of a new day is sent behind an environment message. The declaration then named the wrong block, and the next wake went out whole again.
+
+### Why an extension could not handle it
+
+- The conversion of stored messages is core.
+
+### Expected merge conflict zones
+
+- LOW: `foldEnvironmentContextIntoNextUserMessage` in `environment-context.ts`, `projectMessage` in `repeated-text.ts`.
+
 ## 2026-12-29 - A read of a session costs what it asks for, not the session file (senpi#9978)
 
 ### What changed

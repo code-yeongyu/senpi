@@ -66,7 +66,7 @@ describe("permission-system cli", () => {
 			expect(result).toEqual([
 				createRule("bash", "*", "allow"),
 				createRule("edit", "src/*", "deny"),
-				createRule("write", "*", "ask"),
+				{ permission: "edit", pattern: "*", action: "ask", writtenPermission: "write" },
 			]);
 		});
 
@@ -114,8 +114,20 @@ describe("permission-system cli", () => {
 			expect(result).toEqual([
 				createRule("bash", "*", "allow"),
 				createRule("edit", "*", "deny"),
-				createRule("write", "*", "ask"),
+				{ ...createRule("edit", "*", "ask"), writtenPermission: "write" },
 			]);
+		});
+
+		it("keeps last-match order for repeated same-class rules on the command line", () => {
+			const result = parsePermissionFlag("bash=deny,bash=allow");
+
+			expect(result).toEqual([createRule("bash", "*", "deny"), createRule("bash", "*", "allow")]);
+		});
+
+		it("does not expand ~ patterns from the command line", () => {
+			const result = parsePermissionFlag("read:~/secret=deny");
+
+			expect(result).toEqual([createRule("read", "~/secret", "deny")]);
 		});
 
 		it("preserves pattern with spaces when using colon format", () => {

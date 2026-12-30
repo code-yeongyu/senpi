@@ -83,7 +83,7 @@ async function withFakeWslLauncher(
 	try {
 		process.chdir(root);
 		process.env.PATH = `${bin}${delimiter}${root}${delimiter}${originalPath ?? ""}`;
-		delete process.env.SENPI_WINDOWS_SHELL;
+		process.env.SENPI_WINDOWS_SHELL = "installed";
 		delete process.env.SENPI_GIT_BASH_PATH;
 		Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
 		await run(env, root);

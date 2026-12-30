@@ -11,6 +11,7 @@ import {
 	resolveMaxDetachedCells,
 	resolveRunBudgetSeconds,
 } from "./config/settings.ts";
+import { DetachedCellLedger, lostCellNotification } from "./extension/detached-cell-ledger.ts";
 import { registerEvalCellsRpc } from "./extension/eval-cells-rpc.ts";
 import { type EvalNotificationContent, EvalNotifier } from "./extension/eval-notifier.ts";
 import { EVAL_CELLS_STATUS_KEY } from "./extension/eval-status.ts";
@@ -136,6 +137,8 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		renderCall: renderEvalCall,
 		renderResult: (...[result, options, theme, context]: Parameters<typeof renderEvalResult>) =>
 			renderEvalResult(result, options, theme, context, registeredRenderers(pi)),
+		// It names an image by its type only, and a cell's screenshots are megabytes each.
+		renderResultWithoutImageData: true,
 	};
 	const bunSkillPath = activeBunSkillPath();
 	let activeRuntime: SessionRuntime | undefined;
@@ -339,9 +342,13 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		);
 		notifier.reset();
 		activeContext = ctx;
+		const ledger = await DetachedCellLedger.open(
+			ctx.sessionManager.getSessionFile() === undefined ? undefined : runtime.artifactsDir,
+		);
 		const cellManager = new EvalDetachedCellManager({
 			artifactsDir: runtime.artifactsDir,
 			notifier,
+			ledger,
 			maxDetachedCells: resolveMaxDetachedCells(runtime.settings),
 			retainedResultsBytes: resolveRetainedResultsBytes(runtime.settings),
 			retainedImagesBytes: resolveRetainedImagesBytes(runtime.settings),
@@ -359,6 +366,8 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		activeRuntime = runtime;
 		activeModelId = ctx.model?.id;
 		registerEvalForRuntime(runtime, activeModelId, cellManager, handles);
+		if (ledger.inherited.length > 0 && notifier.notifyLost(ledger.inherited.map(lostCellNotification)))
+			ledger.settleInherited();
 	};
 	pi.on("session_start", async (event, ctx) => await recovery.runStart(event, ctx));
 	// A reload disposes every kernel, so it would cut a running cell between two of its side effects.

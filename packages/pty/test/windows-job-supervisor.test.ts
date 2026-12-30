@@ -212,8 +212,13 @@ describe("Windows job supervisor: control pipe protocol", () => {
 		expect(reader.push('it","code":0}\nnot json\n{"event":"emptied"}\n{"event":"error","message":"boom"}\n')).toEqual(
 			[{ event: "exit", code: 0 }, { event: "emptied" }, { event: "error", message: "boom", stage: "launched" }],
 		);
-		expect(reader.push('{"event":"error","stage":"shell","message":"no process"}\n')).toEqual([
+		expect(
+			reader.push(
+				'{"event":"error","stage":"shell","message":"no process"}\n{"event":"error","stage":"shell","message":"no file","errno":"ENOENT"}\n',
+			),
+		).toEqual([
 			{ event: "error", message: "no process", stage: "shell" },
+			{ event: "error", message: "no file", stage: "shell", errno: "ENOENT" },
 		]);
 		expect(reader.push("")).toEqual([]);
 	});

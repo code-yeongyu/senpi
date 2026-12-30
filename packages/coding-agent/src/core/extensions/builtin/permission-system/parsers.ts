@@ -14,6 +14,8 @@ import {
 	resolveExternalPath,
 	toParentDirectoryPattern,
 } from "../permission-system/external-dir.ts";
+import { PATH_PERMISSIONS } from "./identity-decision.ts";
+import { INTERNAL_PERMISSION_TOOLS } from "./internal-tools.ts";
 import type { Request } from "../permission-system/types.ts";
 import { setApprovedMonitorParent } from "../terminal/monitor-permission.ts";
 import { urlOriginAlias, widerAlwaysScope } from "./always-scope.ts";
@@ -30,6 +32,8 @@ export type PermissionRequest = Pick<
 	readonly ruleAliases?: readonly string[];
 	/** The strings the tool opens for its path-class request, matched literally and by file identity (design 6.2). */
 	readonly executed?: readonly string[];
+	/** The path class this own-name request was copied from, when the tool's parser reported one. */
+	readonly pathClass?: string;
 };
 
 /** Parser function that extracts permission requests from tool input */
@@ -212,7 +216,7 @@ export const UNPARSED_BASH_PREFIX = "(unparsed) ";
  * target only a `*` rule (a preset, a blanket setting) can decide, so no grant for one command can
  * allow it; its plain words are still checked against deny rules.
  */
-function bashCommandRequests(command: string): PermissionRequest[] {
+export function bashCommandRequests(command: string): PermissionRequest[] {
 	const analysis = analyzeBashCommand(command);
 	if (analysis.kind === "unparsed") {
 		const target = `${UNPARSED_BASH_PREFIX}${command}`;
@@ -265,6 +269,7 @@ export function permissionRequestsFor(
 	input: Record<string, unknown>,
 	cwd: string,
 	facts: PathFacts,
+	hasToolNameRule?: (toolName: string) => boolean,
 ): PermissionRequest[] {
 	// Path probes in the parsers read the call's facts, never the filesystem (senpi#4565).
 	const requests = withPathFacts(facts, () =>
@@ -272,10 +277,32 @@ export function permissionRequestsFor(
 			? registry.parse(toolName, input, cwd)
 			: (toolOwnedPermissionRequests(getTools(), toolName, input, cwd) ?? registry.parse(toolName, input, cwd)),
 	);
+	let allRequests = requests;
 	if (toolName === "eval" && !requests.some((request) => request.permission === "eval")) {
-		return [...requests, fallbackEvalPermissionRequest()];
+		allRequests = [...requests, fallbackEvalPermissionRequest()];
 	}
-	return requests;
+	// A rule written under the tool's own name asks for this tool too, at every call site; a call that names no
+	// permission of its own (todo, bash_output) is asked about as a whole.
+	// Only a rule that names the tool counts there: the preset has decided about the call already, or asks nothing for a
+	// state tool.
+	if (hasToolNameRule?.(toolName) === true && INTERNAL_PERMISSION_TOOLS.has(toolName)) {
+		allRequests = allRequests.map((request) =>
+			request.permission === toolName ? { ...request, autoApproveAsk: true as const } : request,
+		);
+	}
+	if (hasToolNameRule?.(toolName) === true && !allRequests.some((request) => request.permission === toolName)) {
+		const named = allRequests.length > 0 ? allRequests : [{ permission: toolName, patterns: ["*"], always: ["*"] }];
+		allRequests = [
+			...allRequests,
+			...named.map((request) => ({
+				...request,
+				permission: toolName,
+				autoApproveAsk: true as const,
+				...(PATH_PERMISSIONS.has(request.permission) ? { pathClass: request.permission } : {}),
+			})),
+		];
+	}
+	return allRequests;
 }
 
 /** The requests a tool's own `permissionParser` derives from this call, or undefined when the tool declares none. */

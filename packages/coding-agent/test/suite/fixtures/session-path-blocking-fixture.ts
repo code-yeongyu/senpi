@@ -8,6 +8,7 @@
  */
 import { spawnSync as runProcessSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { fixtureDefaultRead } from "./session-path-default-fixture.ts";
 
 export function fixtureBlockingProbe(): string {
 	const result = runProcessSync("git", ["--version"], { encoding: "utf-8" });
@@ -21,4 +22,9 @@ export function fixtureSyncRead(path: string): string {
 /** A caller the walk must follow to find the blocking call one level down. */
 export function fixtureIndirectProbe(): string {
 	return fixtureBlockingProbe();
+}
+
+/** The read hides in a parameter's default: no call names it. */
+export function fixtureReadByDefault(path: string, read: (path: string) => string = fixtureDefaultRead): string {
+	return read(path);
 }

@@ -175,15 +175,16 @@ describe("no blocking work on the RPC session path", () => {
 		expect(stale).toEqual([]);
 	});
 
-	it("fails when a blocking call is introduced on the path, including behind an import alias", () => {
+	it("fails when a blocking call is introduced on the path, including behind an import alias or a parameter's default", () => {
 		// Given a module that calls `spawnSync` through an alias, and a caller one level above it
 		const fixture = resolve(import.meta.dirname, "fixtures/session-path-blocking-fixture.ts");
 		// When it is seeded as a session-path root
 		const withFixture = auditSessionPath({ packageRoot, extraRoots: [fixture] });
-		const found = withFixture.filter((finding) => finding.file.endsWith("session-path-blocking-fixture.ts"));
-		// Then the audit reports it as blocking, resolved back to the aliased primitive, plus its sync read
+		const found = withFixture.filter((finding) => /session-path-(blocking|default)-fixture\.ts$/.test(finding.file));
+		// Then the audit reports it as blocking, resolved back to the aliased primitive, plus its sync read and the default's
 		expect(found.map((finding) => `${finding.kind} ${finding.api} in ${finding.symbol}`).sort()).toEqual([
 			"blocking runProcessSync in fixtureBlockingProbe",
+			"sync-fs readFileSync in fixtureDefaultRead",
 			"sync-fs readFileSync in fixtureSyncRead",
 		]);
 		expect(unledgered(withFixture, "blocking", ledger.blocking)).toEqual(

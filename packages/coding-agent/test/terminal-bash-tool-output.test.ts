@@ -138,7 +138,7 @@ describe.skipIf(process.platform === "win32")("PTY bash tool model-facing output
 		const hint = "The WSL launcher failed. Set SENPI_WINDOWS_SHELL=bundled to use the bundled shell.";
 		const spy = vi.spyOn(shellModule, "getShellConfig");
 		try {
-			spy.mockReturnValue({
+			spy.mockResolvedValue({
 				shell: "/bin/sh",
 				args: ["-c", "printf 'Error code: Wsl/Service/WSL_E_DISTRO_NOT_FOUND\\n' >&2; exit 1"],
 				failureHint: hint,
@@ -152,7 +152,7 @@ describe.skipIf(process.platform === "win32")("PTY bash tool model-facing output
 			);
 			expect(resultText(failed)).toContain("Command exited with code 1");
 			expect(resultText(failed)).toContain("SENPI_WINDOWS_SHELL=bundled");
-			spy.mockReturnValue({
+			spy.mockResolvedValue({
 				shell: "/bin/sh",
 				args: ["-c", "printf 'no match\\n' >&2; exit 1"],
 				failureHint: hint,
@@ -181,7 +181,7 @@ describe.skipIf(process.platform === "win32")("PTY bash tool model-facing output
 		const hint = "The WSL launcher failed. Set SENPI_WINDOWS_SHELL=bundled to use the bundled shell.";
 		const spy = vi
 			.spyOn(shellModule, "getShellConfig")
-			.mockReturnValue({ shell: launcher, args: ["-c"], failureHint: hint, kind: "bash" });
+			.mockResolvedValue({ shell: launcher, args: ["-c"], failureHint: hint, kind: "bash" });
 		try {
 			const { runtime } = await spawnCommandSession(ctx, { command: "echo x", cols: 80, rows: 24 });
 			await withTimeout(runtime.session.waitExit(), 30000, "launcher exit");
@@ -199,7 +199,7 @@ describe.skipIf(process.platform === "win32")("PTY bash tool model-facing output
 
 	it("names the bundled shell in the spawn error when the WSL launcher cannot start", async () => {
 		const hint = "The WSL launcher failed. Set SENPI_WINDOWS_SHELL=bundled to use the bundled shell.";
-		const spy = vi.spyOn(shellModule, "getShellConfig").mockReturnValue({
+		const spy = vi.spyOn(shellModule, "getShellConfig").mockResolvedValue({
 			shell: "C:\\Windows\\System32\\bash.exe",
 			args: ["-s"],
 			commandTransport: "stdin",

@@ -18,6 +18,7 @@ import {
 	LoadedBaseHash,
 	loadedFileIdentities,
 } from "./session-file-identity.ts";
+import { type LinePayloads, longPayloads, parseLineAroundPayloads } from "./session-line-payloads.ts";
 import type { FileEntry } from "./session-manager.ts";
 import { entryAfterTornPrefix } from "./session-torn-line.ts";
 import { backupTornBytes, type SessionRecovery, type SessionRecoveryCause } from "./session-write-recovery.ts";
@@ -39,7 +40,11 @@ export function parseSessionEntryLine(line: string): FileEntry | null {
  * asynchronously when a reader awaits it (senpi#3968, senpi#7775). A load hands it every parsed line in file order.
  */
 export interface SessionEntryPager {
-	page(entry: FileEntry, offset: number, length: number, line: string): FileEntry;
+	/**
+	 * `line` is the text the entry was parsed from. An entry parsed around long payloads comes with `payloads`: its
+	 * `data` fields still hold placeholders, and whatever is kept of it must have them put back.
+	 */
+	page(entry: FileEntry, offset: number, length: number, line: string, payloads?: LinePayloads): FileEntry;
 	/** How many lines the load indexed. */
 	readonly count: number;
 }
@@ -102,26 +107,110 @@ export class SessionLineSplitter {
 	}
 }
 
+/** One line of a file as bytes: a view of the memory it was read into. */
+interface LineBytes {
+	readonly bytes: Buffer;
+	readonly offset: number;
+	/** Whether `bytes` stays as it is. A line in the reused read buffer is valid until the next read. */
+	readonly owned: boolean;
+}
+
+/**
+ * Room for a line that does not fit the read buffer: most screenshots' lines fit, and a longer one doubles it. Each of
+ * these buffers is filled once and then waits for the collector, so they are no larger than they have to be.
+ */
+const LONG_LINE_BUFFER_SIZE = 4 * 1024 * 1024;
+
+/**
+ * Reads a session file as its lines without decoding them: the lines `SessionLineSplitter` returns for the same
+ * bytes, with the offsets `LineByteRanges` counts. A loader decodes a line only around its long payloads, so megabytes
+ * of base64 are not turned into text just to be indexed.
+ *
+ * The reader owns the memory the file is read into. Short lines pass through one reused buffer. A line that outgrows
+ * it continues in a long-line buffer that is filled once and never reused, so a screenshot's line is read into place:
+ * it is neither collected in pieces nor joined.
+ */
+export class SessionLineBytes {
+	private readonly short = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
+	private buffer = this.short;
+	/** The unfinished line is `buffer[start, end)`, and starts at `offset` in the file. */
+	private start = 0;
+	private end = 0;
+	private offset = 0;
+
+	/** Where the next read goes. */
+	target(): { readonly buffer: Buffer; readonly offset: number; readonly length: number } {
+		if (this.end === this.buffer.length) this.makeRoom();
+		const length = Math.min(SESSION_READ_BUFFER_SIZE, this.buffer.length - this.end);
+		return { buffer: this.buffer, offset: this.end, length };
+	}
+
+	/** The lines the last read completed, after it put `bytesRead` bytes at `target()`. */
+	push(bytesRead: number): LineBytes[] {
+		const lines: LineBytes[] = [];
+		const read = this.buffer.subarray(0, this.end + bytesRead);
+		for (let at = read.indexOf(10, this.end); at !== -1; at = read.indexOf(10, this.start)) {
+			lines.push(this.line(at));
+			this.offset += at + 1 - this.start;
+			this.start = at + 1;
+		}
+		this.end = read.length;
+		return lines;
+	}
+
+	/** The final line, after the last newline. */
+	finish(): LineBytes {
+		return this.line(this.end);
+	}
+
+	private line(end: number): LineBytes {
+		return { bytes: this.buffer.subarray(this.start, end), offset: this.offset, owned: this.buffer !== this.short };
+	}
+
+	/** The buffer is full: the unfinished line moves to the start of one with room for more of it. */
+	private makeRoom(): void {
+		const pending = this.buffer.subarray(this.start, this.end);
+		const next =
+			pending.length <= this.short.length / 2
+				? this.short
+				: Buffer.allocUnsafe(Math.max(LONG_LINE_BUFFER_SIZE, 2 * pending.length));
+		// Within the short buffer this moves bytes towards its start, which `copy` does in place.
+		pending.copy(next);
+		this.buffer = next;
+		this.start = 0;
+		this.end = pending.length;
+	}
+}
+
+/** Decodes one line, or a part of one that starts and ends at ASCII, as the stream decoder decodes it in place. */
+function lineDecoder(): (bytes: Buffer) => string {
+	const decoder = new StringDecoder("utf8");
+	return (bytes) => decoder.write(bytes) + decoder.end();
+}
+
 /** A parsed line becomes an entry; a capturing load fingerprints its stored id and original line (RULING-72). */
 function countEntry(
 	entries: FileEntry[],
-	line: string,
+	line: LineBytes,
+	decode: (bytes: Buffer) => string,
 	base: LoadedBaseHash | undefined,
 	pager?: SessionEntryPager,
-	offset = 0,
-	length = 0,
-	source?: { readonly bytes: Buffer; readonly start: number },
 ): void {
-	const entry = parseSessionEntryLine(line);
+	const { bytes, offset } = line;
+	const ranges = longPayloads(bytes);
+	// Payloads read later are read from the line's bytes, which then have to outlive this read.
+	const around =
+		ranges.length > 0 ? parseLineAroundPayloads(line.owned ? bytes : Buffer.from(bytes), ranges, decode) : undefined;
+	const text = around ? around.text : decode(bytes);
+	const entry = around ? around.entry : parseSessionEntryLine(text);
 	if (!entry) return;
-	const stored = pager ? pager.page(entry, offset, length, line) : entry;
+	if (!pager) around?.payloads.restore(entry);
+	const stored = pager ? pager.page(entry, offset, bytes.length, text, around?.payloads) : entry;
 	entries.push(stored);
 	if (!base) return;
-	// Only a complete, valid UTF-8 line in this read is byte-identical to the decoded text. Split, malformed
-	// and unterminated lines still use the splitter's text, including its replacement characters.
-	const start = source ? offset - source.start : -1;
-	const bytes = start >= 0 ? source?.bytes.subarray(start, start + length) : undefined;
-	base.add(bytes && isUtf8(bytes) ? bytes : line, stored);
+	// Valid UTF-8 is byte-identical to its decoded text. A malformed line is fingerprinted as that text, with its
+	// replacement characters.
+	base.add(isUtf8(bytes) ? bytes : decode(bytes), stored);
 }
 
 function acceptSessionEntries(entries: FileEntry[]): FileEntry[] {
@@ -182,25 +271,20 @@ function readRawEntriesFromFile(filePath: string, captureIdentity = false, pager
 	if (!existsSync(resolvedFilePath)) return [];
 
 	const entries: FileEntry[] = [];
-	const splitter = new SessionLineSplitter();
-	const ranges = pager ? new LineByteRanges() : undefined;
+	const splitter = new SessionLineBytes();
+	const decode = lineDecoder();
 	const base = captureIdentity ? new LoadedBaseHash() : undefined;
 	const fd = openSync(resolvedFilePath, "r");
 	let size = 0;
 	try {
-		const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
 		while (true) {
-			const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
+			const target = splitter.target();
+			const bytesRead = readSync(fd, target.buffer, target.offset, target.length, null);
 			if (bytesRead === 0) break;
 			size += bytesRead;
-			const chunk = buffer.subarray(0, bytesRead);
-			const bounds = ranges?.push(chunk);
-			const source = base && bounds ? { bytes: chunk, start: size - bytesRead } : undefined;
-			for (const [index, line] of splitter.push(chunk).entries())
-				countEntry(entries, line, base, pager, bounds?.[2 * index], bounds?.[2 * index + 1], source);
+			for (const line of splitter.push(bytesRead)) countEntry(entries, line, decode, base, pager);
 		}
-		const [lastOffset, lastLength] = ranges?.finish() ?? [0, 0];
-		countEntry(entries, splitter.finish(), base, pager, lastOffset, lastLength);
+		countEntry(entries, splitter.finish(), decode, base, pager);
 	} finally {
 		if (captureIdentity) loadedFileIdentities.set(entries, captureAndCloseFileIdentity(fd, resolvedFilePath));
 		else closeSync(fd);
@@ -224,27 +308,23 @@ export async function loadEntriesFromFileAsync(
 	if (!existsSync(resolvedFilePath)) return [];
 
 	const entries: FileEntry[] = [];
-	const splitter = new SessionLineSplitter();
-	const ranges = pager ? new LineByteRanges() : undefined;
+	const splitter = new SessionLineBytes();
+	const decode = lineDecoder();
 	const base = captureIdentity ? new LoadedBaseHash() : undefined;
 	const handle = await open(resolvedFilePath, "r");
 	let size = 0;
 	try {
-		const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
 		while (true) {
-			const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+			const target = splitter.target();
+			const { bytesRead } = await handle.read(target.buffer, target.offset, target.length, null);
 			if (bytesRead === 0) break;
 			size += bytesRead;
-			const chunk = buffer.subarray(0, bytesRead);
-			const bounds = ranges?.push(chunk);
-			const source = base && bounds ? { bytes: chunk, start: size - bytesRead } : undefined;
-			for (const [index, line] of splitter.push(chunk).entries()) {
-				countEntry(entries, line, base, pager, bounds?.[2 * index], bounds?.[2 * index + 1], source);
+			for (const line of splitter.push(bytesRead)) {
+				countEntry(entries, line, decode, base, pager);
 				if (slicer.due) await slicer.yield();
 			}
 		}
-		const [lastOffset, lastLength] = ranges?.finish() ?? [0, 0];
-		countEntry(entries, splitter.finish(), base, pager, lastOffset, lastLength);
+		countEntry(entries, splitter.finish(), decode, base, pager);
 		base?.finish(entries);
 	} finally {
 		if (captureIdentity) {

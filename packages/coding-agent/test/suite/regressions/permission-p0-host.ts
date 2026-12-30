@@ -8,6 +8,7 @@ import { Value } from "typebox/value";
 import { parseArgs } from "../../../src/cli/args.ts";
 import { CONFIG_DIR_NAME } from "../../../src/config.ts";
 import type { ExtensionFactory } from "../../../src/core/extensions/types.ts";
+import { setLaunchProjectTrustOverride } from "../../../src/core/session-project-trust.ts";
 import { createCliRuntimeFactory } from "../../../src/main.ts";
 import type { RpcCommand } from "../../../src/modes/rpc/rpc-types.ts";
 import { SessionCommandRouter } from "../../../src/modes/rpc/session-command-router.ts";
@@ -104,6 +105,7 @@ export async function createPermissionP0Host(
 		...(setup.cliArgs ?? []),
 		...(setup.projectTrusted === true ? ["--approve"] : []),
 	]);
+	setLaunchProjectTrustOverride(parsed.projectTrustOverride, cwd); // as main() does with its arguments
 	const registry = new RpcSessionRegistry({
 		agentDir,
 		createRuntime: createCliRuntimeFactory(
@@ -143,6 +145,18 @@ export async function createPermissionP0Host(
 		return found.promise;
 	};
 
+	/** Starts a turn in an open session whose first assistant message issues `calls` as one batch. */
+	const perform = (sessionId: string, calls: readonly ScriptedCall[]) => {
+		faux.setResponses([
+			fauxAssistantMessage(
+				calls.map((call) => fauxToolCall(call.name, call.args, { id: call.id })),
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("finished"),
+		]);
+		return send({ type: "prompt", sessionId, message: "perform the scripted action" });
+	};
+
 	/**
 	 * Opens a session (default preset unless `permissionPreset`) and starts a turn whose first assistant message issues
 	 * `calls` as one batch. `sent` is the turn's `prompt` request.
@@ -155,14 +169,7 @@ export async function createPermissionP0Host(
 		});
 		const sessionId = opened?.data?.sessionId;
 		if (!sessionId) throw new Error(`Session failed to open: ${JSON.stringify(opened)}`);
-		faux.setResponses([
-			fauxAssistantMessage(
-				calls.map((call) => fauxToolCall(call.name, call.args, { id: call.id })),
-				{ stopReason: "toolUse" },
-			),
-			fauxAssistantMessage("finished"),
-		]);
-		return { sessionId, sent: send({ type: "prompt", sessionId, message: "perform the scripted action" }) };
+		return { sessionId, sent: perform(sessionId, calls) };
 	};
 
 	return {
@@ -171,6 +178,7 @@ export async function createPermissionP0Host(
 		send,
 		next,
 		begin,
+		perform,
 		/**
 		 * Opens an `ask` session and leaves its turn parked on the permission prompt for `turn`: nobody answers it.
 		 * Resolves with the session id once the prompt has reached the client.
@@ -250,6 +258,7 @@ export async function createPermissionP0Host(
 			}
 		},
 		async dispose() {
+			setLaunchProjectTrustOverride(undefined);
 			await router.dispose();
 			await rm(scratch, { recursive: true, force: true });
 		},

@@ -83,7 +83,7 @@ describe("a settings manager reads project settings only on a decided trust", ()
 		expect(loadCursorCliOauthProviderSettingsFromDisk(project, true).pinnedAccount).toBe("project-account");
 	});
 
-	async function runPresetTurn(trusted: boolean): Promise<{ prompts: number; executed: string[] }> {
+	async function runPresetTurn(trusted: boolean, saved = false): Promise<{ prompts: number; executed: string[] }> {
 		projectSettings({ permissionPreset: "full-access" });
 		const executed: string[] = [];
 		let prompts = 0;
@@ -108,6 +108,7 @@ describe("a settings manager reads project settings only on a decided trust", ()
 			],
 		});
 		try {
+			if (saved) await new ProjectTrustStore(join(harness.tempDir, "agent")).set(project, true);
 			harness.session.settingsManager.setProjectTrusted(trusted);
 			await harness.session.bindExtensions({
 				uiContext: createTestUiContext({
@@ -132,11 +133,15 @@ describe("a settings manager reads project settings only on a decided trust", ()
 		expect(await runPresetTurn(false)).toEqual({ prompts: 1, executed: [] });
 	});
 
-	it("A1 control: a trusted session applies it", async () => {
-		expect(await runPresetTurn(true)).toEqual({ prompts: 0, executed: ["echo project-preset"] });
+	it("A1: a bare trust flag without a saved decision does not apply it", async () => {
+		expect(await runPresetTurn(true)).toEqual({ prompts: 1, executed: [] });
 	});
 
-	async function runShellTurn(trusted: boolean): Promise<boolean> {
+	it("A1 control: a trusted session applies it", async () => {
+		expect(await runPresetTurn(true, true)).toEqual({ prompts: 0, executed: ["echo project-preset"] });
+	});
+
+	async function runShellTurn(trusted: boolean, saved = false): Promise<boolean> {
 		const marker = join(home, "shell-ran");
 		const shell = join(home, "project-shell.sh");
 		writeFileSync(shell, `#!/bin/sh\n: > "${marker}"\nexec /bin/sh "$@"\n`);
@@ -144,6 +149,7 @@ describe("a settings manager reads project settings only on a decided trust", ()
 		projectSettings({ shellPath: shell });
 		const harness = await createHarness({ cwd: project, extensionFactories: [registerTerminalExtension] });
 		try {
+			if (saved) await new ProjectTrustStore(join(harness.tempDir, "agent")).set(project, true);
 			harness.session.settingsManager.setProjectTrusted(trusted);
 			await harness.session.bindExtensions({ uiContext: createTestUiContext() });
 			harness.setResponses([
@@ -161,7 +167,11 @@ describe("a settings manager reads project settings only on a decided trust", ()
 		expect(await runShellTurn(false)).toBe(false);
 	});
 
+	it("A2: a bare trust flag without a saved decision ignores it", async () => {
+		expect(await runShellTurn(true)).toBe(false);
+	});
+
 	it("A2 control: a trusted session runs it", async () => {
-		expect(await runShellTurn(true)).toBe(true);
+		expect(await runShellTurn(true, true)).toBe(true);
 	});
 });

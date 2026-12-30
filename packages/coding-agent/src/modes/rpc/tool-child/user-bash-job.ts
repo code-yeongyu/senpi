@@ -78,12 +78,14 @@ async function runUserBash(args: UserBashJobArgs, job: ToolChildJobContext): Pro
 			`Working directory does not exist: ${args.cwd}\nCannot execute bash commands.`,
 		);
 	});
-	const shell = getShellConfig(args.shellPath);
-	const command = commandForShell(
+	const shell = await getShellConfig(args.shellPath);
+	const command = await commandForShell(
 		args.command,
 		() => process.platform,
 		() => shell,
 	);
+	// The first look at a new shell takes seconds; a command stopped meanwhile must not start.
+	if (job.signal.aborted) throw new ToolChildJobError("user_bash_aborted", "aborted");
 	const { args: shellArgs, env: commandEnv, stdin } = shellInvocation(shell, command);
 	const launched = await launchOwnGroup({
 		gate: job.gate,
@@ -132,7 +134,8 @@ async function runUserBash(args: UserBashJobArgs, job: ToolChildJobContext): Pro
 	const stop = () => {
 		if (pid !== undefined) killGroup(pid);
 	};
-	job.signal.addEventListener("abort", stop, { once: true });
+	if (job.signal.aborted) stop();
+	else job.signal.addEventListener("abort", stop, { once: true });
 	const timer = args.timeoutSeconds === undefined ? undefined : setTimeout(stop, args.timeoutSeconds * 1000);
 	try {
 		const { exitCode, signal } = await launched.exited;
