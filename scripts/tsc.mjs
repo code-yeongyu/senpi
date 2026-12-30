@@ -7,14 +7,10 @@
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 const packagePath = createRequire(import.meta.url).resolve("typescript/package.json");
 
-export const compilerPath = join(dirname(packagePath), "bin", "tsc");
-
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-	const { status, error } = spawnSync(process.execPath, [compilerPath, ...process.argv.slice(2)], { stdio: "inherit" });
-	if (error) throw error;
-	process.exitCode = status ?? 1;
-}
+const compiler = join(dirname(packagePath), "bin", "tsc");
+const { status, error } = spawnSync(process.execPath, [compiler, ...process.argv.slice(2)], { stdio: "inherit" });
+if (error) throw error;
+process.exitCode = status ?? 1;
