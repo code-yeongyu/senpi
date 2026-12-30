@@ -1,3 +1,23 @@
+## 2026-12-30 - The goal records an extension's pause (senpi#10098)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/types.ts`, `store.ts`, `transitions.ts`: `pausedBy` stands while an extension's pause does; an extension resumes no other pause.
+- `packages/coding-agent/src/core/extensions/types.ts`: the comment of `setStatus`.
+- `packages/coding-agent/src/core/extensions/builtin/goal/index.ts`: a continuation whose session closed meanwhile ends quietly; the error had stayed unhandled.
+
+### Why
+
+- A person's pause was lifted by any extension that asked for a resume.
+
+### Why an extension could not handle it
+
+- The goal store and its transitions belong to the engine.
+
+### Expected merge conflict zones
+
+- LOW: `store.ts`, the status update.
+
 ## 2026-12-30 - `ctx.goal`: read, pause and resume the session's goal (oh-my-openagent#17988)
 
 ### What changed

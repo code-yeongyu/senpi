@@ -133,6 +133,11 @@ export async function updateGoal(
 			update.reason,
 			now,
 		);
+		if (next.status !== "paused") delete next.pausedBy;
+		else if (update.status === "paused") {
+			if (source === "user") delete next.pausedBy;
+			else if (source === "extension" && current.status !== "paused") next.pausedBy = "extension";
+		}
 		if (next.status !== current.status) {
 			next.consecutiveContinuations = 0;
 			next.unattendedContinuations = 0;

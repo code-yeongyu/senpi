@@ -12,6 +12,32 @@
 
 ### Removed
 
+## [2026.12.30-6] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.30-5] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Classify Anthropic account, workspace, and tier spend-limit errors (`enforced_spend_limit_reached`) as non-retryable quota exhaustion ([#9689](https://github.com/code-yeongyu/senpi/pull/9689))
+
+### Removed
+
 ## [2026.12.30-4] - 2026-12-30
 
 ### Breaking Changes
