@@ -126,6 +126,28 @@ describe("ctx.goal", () => {
 		expect(harness.faux.state.callCount).toBe(0);
 	});
 
+	it("leaves no error behind when the session closes right after a resume", async () => {
+		const { harness, goal, ref } = await sessionWithGoalUser();
+		await createGoal(ref, "Write the report");
+		await goal.setStatus("paused");
+		const unhandled: unknown[] = [];
+		const note = (reason: unknown) => unhandled.push(reason);
+		const before = process.listeners("unhandledRejection");
+		process.removeAllListeners("unhandledRejection");
+		process.on("unhandledRejection", note);
+		try {
+			await goal.setStatus("active");
+			harness.cleanup();
+			// The continuation takes the goal's lock once at most; after twenty turns at the same lock it has met the end.
+			for (let turn = 1; turn <= 20; turn++) await updateGoal(ref, { tokenBudget: 1_000 + turn }, "user");
+			await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+			expect(unhandled).toEqual([]);
+		} finally {
+			process.off("unhandledRejection", note);
+			for (const listener of before) process.on("unhandledRejection", listener);
+		}
+	});
+
 	it("keeps an extension's pause its own while the person changes something else (#10098)", async () => {
 		const { goal, ref } = await sessionWithGoalUser();
 		await createGoal(ref, "Write the report");
