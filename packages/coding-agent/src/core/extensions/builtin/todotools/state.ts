@@ -24,6 +24,7 @@ export {
 	GPT_HANDOFF_CUES,
 	GPT_HANDOFF_LABELS,
 	HANDOFF_CUES,
+	PROGRESS_BLOCK_CLOSING_CUE,
 	type HandoffMoment,
 	handoffMomentOf,
 	isIncompleteTodo,

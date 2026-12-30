@@ -10,7 +10,7 @@
 // Protocol (private to packages/pty):
 //   named pipe `\\.\pipe\senpi-job-<token>` (server on the Node side):
 //     Node -> supervisor: 4-byte little-endian length + UTF-8 JSON {command,args,cwd,env,parentPid}
-//     supervisor -> Node: one JSON event per LF line: started{pid}, exit{code}, emptied{}, error{message}
+//     supervisor -> Node: one JSON event per LF line: started{pid}, exit{code}, emptied{}, error{message, errno?}
 // stdin/stdout/stderr are the shell's own and carry nothing else.
 
 export const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x0000_2000;
@@ -241,7 +241,7 @@ function parseEventText(text) {
 				parsed.stage === "supervisor" || parsed.stage === "shell" || parsed.stage === "launched"
 					? parsed.stage
 					: "launched";
-			return { event: "error", message: parsed.message, stage };
+			return { event: "error", message: parsed.message, stage, ...(typeof parsed.errno === "string" ? { errno: parsed.errno } : {}) };
 		}
 	} catch {}
 	return undefined;
@@ -281,6 +281,13 @@ function emit(call, pipe, event) {
 		offset += count;
 	}
 	return true;
+}
+
+/** What Node reports when CreateProcessW fails with these: no such file, path or folder, and no permission. */
+const CREATE_PROCESS_ERRNO = { 2: "ENOENT", 3: "ENOENT", 5: "EPERM", 267: "ENOENT", 740: "EACCES" };
+
+function startError(message, errno) {
+	return Object.assign(new Error(message), { errno });
 }
 
 function sleep(ms) {
@@ -432,13 +439,15 @@ async function main() {
 			fallbackEnv: process.env,
 			isFile,
 		});
-		if (resolvedCommand === undefined) throw new Error("spawn " + config.command + " ENOENT");
+		if (resolvedCommand === undefined) throw startError("spawn " + config.command + " ENOENT", "ENOENT");
 		if (isWindowsBatchFile(resolvedCommand)) throw new Error("spawn EINVAL");
 		const application = utf16z(resolvedCommand);
 		if (
 			call("CreateProcessW", application, commandLine, null, null, 1, flags, envBlock, cwd, startupInfo, processInfo) === 0
-		)
-			throw new Error("CreateProcessW failed (win32 error " + call("GetLastError") + ")");
+		) {
+			const error = call("GetLastError");
+			throw startError("CreateProcessW failed (win32 error " + error + ")", CREATE_PROCESS_ERRNO[error]);
+		}
 		const processView = new DataView(processInfo.buffer);
 		const processHandle = processView.getBigUint64(0, true);
 		const threadHandle = processView.getBigUint64(8, true);
@@ -543,7 +552,7 @@ async function main() {
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		if (pipe !== 0n) {
-			if (emit(call, pipe, { event: "error", stage, message })) process.exit(70);
+			if (emit(call, pipe, { event: "error", stage, message, errno: error?.errno })) process.exit(70);
 		}
 		try {
 			const stdErr = call("GetStdHandle", -12);

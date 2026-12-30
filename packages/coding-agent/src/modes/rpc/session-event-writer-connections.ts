@@ -9,7 +9,7 @@ import type { AsyncMediaPersister } from "./media-placeholders.ts";
 import type { SessionAcceptanceLane } from "./session-acceptance-lane.ts";
 import type { SessionEventWriterConnection } from "./session-event-connection.ts";
 import type { RpcRecord } from "./session-event-writer-compaction.ts";
-import { acceptActors, SessionEventWriterLanes, settleActors } from "./session-event-writer-lanes.ts";
+import { acceptActors, SessionEventWriterLanes } from "./session-event-writer-lanes.ts";
 import { closeSocket, type SocketClosingCode } from "./socket-closing.ts";
 import type { SocketEventSinkActor } from "./socket-event-fanout.ts";
 
@@ -216,7 +216,8 @@ export abstract class SessionEventWriterConnections extends SessionEventWriterLa
 	/** Drain just this connection before closing it after its last handoff park. */
 	async flushConnection(id: string): Promise<void> {
 		const target = this.fanout.get(id);
-		if (target) await settleActors([target.actor]);
+		// A peer that fails here was cut already, as in settleActors.
+		await target?.actor.finish().catch(() => undefined);
 	}
 
 	/**

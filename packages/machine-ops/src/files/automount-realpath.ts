@@ -1,4 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { isAbsolute, sep } from "node:path";
+import { RUNTIME_CHILD_ENV, runtimeChildFolder } from "./runtime-child.ts";
 
 /** How long a path under an automount trigger may take to mount and resolve before it counts as unanswered. */
 const AUTOMOUNT_RESOLUTION_DEADLINE_MS = 5000;
@@ -176,11 +178,16 @@ function parseAnswer(text: string): AutomountRealpath {
  * share, so the answer is where the following I/O will really land.
  */
 export function realpathOutOfProcess(path: string, options: AutomountRealpathOptions = {}): Promise<AutomountRealpath> {
-	const { command, args } = (options.command ?? resolverCommand)(path);
+	// The child has a working folder of its own, so a relative path gets this process's. Joined, not normalized: only the
+	// kernel knows where `..` behind a symlink leads.
+	const { command, args } = (options.command ?? resolverCommand)(
+		isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`,
+	);
 	return new Promise((settle) => {
 		const child = spawn(command, args, {
+			cwd: runtimeChildFolder(),
 			stdio: ["ignore", "pipe", "ignore"],
-			env: { BUN_BE_BUN: "1", ELECTRON_RUN_AS_NODE: "1" },
+			env: RUNTIME_CHILD_ENV,
 			windowsHide: true,
 		});
 		options.onSpawn?.(child);

@@ -6,9 +6,10 @@ import type { SettingsError, SettingsManager } from "../../../settings-manager.t
  * rule it declares, deny rules included. Throwing here fails closed (senpi#2624, senpi#6556): the caller
  * records it as the setup error that refuses every tool call until the file loads.
  */
-export function assertPermissionSettingsLoaded(settingsManager: SettingsManager): void {
-	const failures = settingsManager.drainErrors();
+export function assertPermissionSettingsLoaded(settingsManager: SettingsManager): string[] {
+	const failures = settingsManager.getLoadFailures();
 	if (failures.length > 0) throw new Error(failures.map(describeLoadFailure).join("\n"));
+	return settingsManager.drainNotices().map((entry) => entry.error.message);
 }
 
 function describeLoadFailure({ scope, path, error }: SettingsError): string {

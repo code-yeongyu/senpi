@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { mkdirSync } from "node:fs";
 import { chmod, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { getAgentDir } from "../../src/config.ts";
 import { RpcClient } from "../../src/modes/rpc/rpc-client.ts";
 import {
@@ -23,11 +23,11 @@ afterEach(async () => {
 	vi.unstubAllEnvs();
 });
 
-async function host(path: "bare" | "direct" | "ensured", strict = true) {
+async function host(path: "bare" | "direct" | "ensured", strict = true, cleanup = cleanups) {
 	const qa = await sandbox();
-	cleanups.push(() => teardown(qa.root));
-	const running = await launchHost(qa, path, strict);
-	cleanups.push(() => teardown(qa.root, running.child));
+	let running: Awaited<ReturnType<typeof launchHost>> | undefined;
+	cleanup.push(() => teardown(qa.root, running?.child));
+	running = await launchHost(qa, path, strict);
 	return { ...qa, ...running };
 }
 async function peer(path: string) {
@@ -42,60 +42,70 @@ async function peer(path: string) {
 // #3795: authentication must guard the actual public listener, not only a helper.
 describe.skipIf(process.platform === "win32")("public POSIX authentication", { timeout: HOST_TEST_TIMEOUT_MS }, () => {
 	for (const path of ["bare", "direct", "ensured"] as const) {
-		it(`${path}: refuses keyless commands under enforcement`, async () => {
-			const qa = await host(path);
-			const client = await peer(qa.socket);
-			const reply = await client.request({ id: "list", type: "list_sessions" });
-			expect(reply).toMatchObject({ success: false, errorCode: "auth_required" });
-			await client.closed;
-		});
-
-		it(`${path}: emits auth_failed before close and never executes a later frame`, async () => {
-			const qa = await host(path);
-			const client = await peer(qa.socket);
-			await challenge(client);
-			const refused = client.waitFor((record) => record.id === "bad");
-			client.socket.write(
-				`${JSON.stringify({ id: "bad", type: "authenticate", client_proof: "00".repeat(32) })}\n` +
-					`${JSON.stringify({ id: "later", type: "open_session", cwd: qa.root, retain_on_disconnect: true })}\n`,
-			);
-			expect(await refused).toMatchObject({ success: false, errorCode: "auth_failed" });
-			await client.closed;
-			expect(client.records.some((record) => record.id === "later")).toBe(false);
-			const verifier = await peer(qa.socket);
-			await authenticate(verifier, qa.agentDir);
-			expect(await verifier.request({ id: "verify", type: "list_sessions" })).toMatchObject({
-				success: true,
-				data: { sessions: [] },
+		// These checks change only the connection. Keep the launch and its key for this path,
+		// but give each check fresh peers and close them before the next handshake.
+		describe(`${path}:`, () => {
+			const hostCleanups: typeof cleanups = [];
+			let listener: Awaited<ReturnType<typeof host>> | undefined;
+			afterAll(async () => {
+				for (const cleanup of hostCleanups.reverse()) await cleanup();
 			});
-		});
 
-		it(`${path}: publishes a private per-launch record and admits an authenticated client`, async () => {
-			const qa = await host(path);
-			const client = await peer(qa.socket);
-			expect(await authenticate(client, qa.agentDir)).toMatchObject({ success: true });
-			expect(await client.request({ id: "list", type: "list_sessions" })).toMatchObject({ success: true });
-			const keys = join(qa.agentDir, "rpc", "keys");
-			expect((await stat(keys)).mode & 0o777).toBe(0o700);
-			// A supervised generation also publishes its private route endpoint's record (senpi#7098).
-			const records = await Promise.all(
-				(await readdir(keys)).map(async (name) => {
-					const file = join(keys, name);
-					expect((await stat(file)).mode & 0o777).toBe(0o600);
-					return { name, record: JSON.parse(await readFile(file, "utf8")) as { endpoint?: unknown } };
-				}),
-			);
-			const published = records.filter(({ record }) => record.endpoint === qa.socket);
-			expect(published).toHaveLength(1);
-			const [{ name, record }] = published;
-			expect(record).toMatchObject({
-				key: expect.stringMatching(/^[a-f0-9]{64}$/),
-				pid: expect.any(Number),
-				version: 1,
-				launch_id: name,
-				process_start: expect.any(String),
-				endpoint: qa.socket,
-				created_at: expect.any(String),
+			it("refuses keyless commands under enforcement", async () => {
+				const qa = (listener ??= await host(path, true, hostCleanups));
+				const client = await peer(qa.socket);
+				const reply = await client.request({ id: "list", type: "list_sessions" });
+				expect(reply).toMatchObject({ success: false, errorCode: "auth_required" });
+				await client.closed;
+			});
+
+			it("emits auth_failed before close and never executes a later frame", async () => {
+				const qa = (listener ??= await host(path, true, hostCleanups));
+				const client = await peer(qa.socket);
+				await challenge(client);
+				const refused = client.waitFor((record) => record.id === "bad");
+				client.socket.write(
+					`${JSON.stringify({ id: "bad", type: "authenticate", client_proof: "00".repeat(32) })}\n` +
+						`${JSON.stringify({ id: "later", type: "open_session", cwd: qa.root, retain_on_disconnect: true })}\n`,
+				);
+				expect(await refused).toMatchObject({ success: false, errorCode: "auth_failed" });
+				await client.closed;
+				expect(client.records.some((record) => record.id === "later")).toBe(false);
+				const verifier = await peer(qa.socket);
+				await authenticate(verifier, qa.agentDir);
+				expect(await verifier.request({ id: "verify", type: "list_sessions" })).toMatchObject({
+					success: true,
+					data: { sessions: [] },
+				});
+			});
+
+			it("publishes a private per-launch record and admits an authenticated client", async () => {
+				const qa = (listener ??= await host(path, true, hostCleanups));
+				const client = await peer(qa.socket);
+				expect(await authenticate(client, qa.agentDir)).toMatchObject({ success: true });
+				expect(await client.request({ id: "list", type: "list_sessions" })).toMatchObject({ success: true });
+				const keys = join(qa.agentDir, "rpc", "keys");
+				expect((await stat(keys)).mode & 0o777).toBe(0o700);
+				// A supervised generation also publishes its private route endpoint's record (senpi#7098).
+				const records = await Promise.all(
+					(await readdir(keys)).map(async (name) => {
+						const file = join(keys, name);
+						expect((await stat(file)).mode & 0o777).toBe(0o600);
+						return { name, record: JSON.parse(await readFile(file, "utf8")) as { endpoint?: unknown } };
+					}),
+				);
+				const published = records.filter(({ record }) => record.endpoint === qa.socket);
+				expect(published).toHaveLength(1);
+				const [{ name, record }] = published;
+				expect(record).toMatchObject({
+					key: expect.stringMatching(/^[a-f0-9]{64}$/),
+					pid: expect.any(Number),
+					version: 1,
+					launch_id: name,
+					process_start: expect.any(String),
+					endpoint: qa.socket,
+					created_at: expect.any(String),
+				});
 			});
 		});
 	}

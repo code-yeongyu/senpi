@@ -1,4 +1,5 @@
 import type { QuestionRequest } from "../../types.ts";
+import { ANSWER_REQUIRED } from "./params.ts";
 
 export type { QuestionRequest, QuestionResponse } from "../../types.ts";
 export { CLAUDE_PARAMS, CODEX_PARAMS } from "./params.ts";
@@ -41,6 +42,19 @@ function readWaitFlag(variant: AskUserVariant, args: Record<string, unknown>): b
 		throw new AskUserSchemaError(WAIT_FLAG_STEER_TEXT);
 	}
 	return value;
+}
+
+/**
+ * A call's arguments under the tool's present parameter names. Calls recorded before senpi#9850, and a model that
+ * copies one, say `required`; that keeps its meaning.
+ */
+export function withPresentNames(variant: AskUserVariant, args: Record<string, unknown>): Record<string, unknown> {
+	if (args.required === undefined) return args;
+	const { required, ...rest } = args;
+	// Whichever name says that an action depends on the answer, it does.
+	return required === true
+		? { ...rest, [ANSWER_REQUIRED[variant]]: true }
+		: { [ANSWER_REQUIRED[variant]]: required, ...rest };
 }
 
 function parseOptions(
@@ -111,8 +125,9 @@ function parseQuestion(variant: AskUserVariant, raw: unknown, index: number): Qu
 export function toCanonical(variant: AskUserVariant, args: unknown, options?: ToCanonicalOptions): QuestionRequest {
 	if (!isRecord(args)) throw new AskUserSchemaError(WAIT_FLAG_STEER_TEXT);
 	const waitForAnswer = readWaitFlag(variant, args);
-	if (args.required !== undefined && typeof args.required !== "boolean") {
-		throw new AskUserSchemaError("required must be a boolean when present");
+	const requiredFlag = withPresentNames(variant, args)[ANSWER_REQUIRED[variant]];
+	if (requiredFlag !== undefined && typeof requiredFlag !== "boolean") {
+		throw new AskUserSchemaError(`${ANSWER_REQUIRED[variant]} must be a boolean when present`);
 	}
 	const limits = LIMITS[variant];
 	if (!Array.isArray(args.questions) || args.questions.length < 1 || args.questions.length > limits.maxQuestions) {
@@ -123,6 +138,6 @@ export function toCanonical(variant: AskUserVariant, args: unknown, options?: To
 		questions: args.questions.map((question, index) => parseQuestion(variant, question, index)),
 		waitForAnswer,
 		timeoutMs: options?.timeoutMs ?? DEFAULT_ASK_USER_TIMEOUT_MS,
-		...(args.required === true ? { required: true } : {}),
+		...(requiredFlag === true ? { required: true } : {}),
 	};
 }

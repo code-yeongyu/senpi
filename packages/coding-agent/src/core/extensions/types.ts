@@ -89,6 +89,7 @@ import type { EventBus } from "../event-bus.ts";
 import type { ExecOptions, ExecResult } from "../exec.ts";
 import type { ReadonlyFooterDataProvider } from "../footer-data-provider.ts";
 import type { KeybindingsManager } from "../keybindings.ts";
+import type { ConversationForkQuestion } from "../conversation-fork.ts";
 import type { CustomMessage } from "../messages.ts";
 import type { ModelChangeOrigin } from "../model-change-origin.ts";
 import type { ModelRegistry } from "../model-registry.ts";
@@ -329,6 +330,8 @@ export interface ExtensionUIContext {
 		 * now would wait for nobody; read it at ask time. Absent or `"present"` otherwise.
 		 */
 		readonly answerer?: "present" | "absent";
+		/** This UI shows one dialog: a second one dismisses the first, which then settles without an answer. */
+		readonly singleDialog?: true;
 	};
 	/** Show a selector and return the user's choice. */
 	select(title: string, options: string[], opts?: ExtensionUIDialogOptions): Promise<string | undefined>;
@@ -356,7 +359,7 @@ export interface ExtensionUIContext {
 	): Promise<QuestionResponse>;
 
 	/** Show a notification to the user. */
-	notify(message: string, type?: "info" | "warning" | "error"): void;
+	notify(message: string, type?: "info" | "warning" | "error", code?: string): void;
 
 	/** Listen to raw terminal input (interactive mode only). Returns an unsubscribe function. */
 	onTerminalInput(handler: TerminalInputHandler): () => void;
@@ -810,8 +813,8 @@ export interface ExtensionContext {
 	 * LIVE current model, so callers must not snapshot the value.
 	 */
 	getPromptCacheSafeWaitSeconds?(): number | undefined;
-	/** Maximum Goal monitor continuation backstop configured for prompt-cache waits. */
-	getPromptCacheGoalBackstopMaxSeconds?(): number;
+	/** Goal monitor continuation backstop the user configured for prompt-cache waits; `undefined` when unset. */
+	getPromptCacheGoalBackstopMaxSeconds?(): number | undefined;
 	/** Subscribe to host-authenticated activity; extensions cannot publish it. */
 	onUserActivity?(listener: (kind: UserActivityKind) => void): () => void;
 	/** Resolved opt-in prompt-cache keep-alive policy. */
@@ -859,6 +862,16 @@ export interface ExtensionContext {
 	 * before the prefix is built.
 	 */
 	getPromptCachePrefixRequest?(options?: PromptCachePrefixRequestOptions): Promise<PromptCachePrefixResult>;
+	/**
+	 * Ask a question on top of the conversation, sent exactly as the next turn would send it: same system prompt, tools,
+	 * reasoning level and messages, with `question` last. A function writes the question from the messages as they are sent. The request reads the turn's prompt cache. Neither the question
+	 * nor the answer joins the conversation, and senpi runs no tool the answer calls. It fails, before anything is sent, when
+	 * the provider keeps the conversation in a session of its own that it cannot fork.
+	 */
+	streamConversationFork?(
+		question: ConversationForkQuestion,
+		options?: { signal?: AbortSignal },
+	): Promise<AssistantMessageEventStream>;
 	/** Start user-visible compaction feedback before an extension has a precomputed summary to apply. */
 	beginCompaction?(options: BeginCompactionOptions): AbortSignal | undefined;
 	/** Stream user-visible compaction content while an extension-generated summary is available. */
@@ -1370,6 +1383,13 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	constrainedSampling?: false | ConstrainedSamplingConfig;
 	/** Controls whether ToolExecutionComponent renders the standard colored shell or the tool renders its own framing. */
 	renderShell?: "default" | "self";
+	/**
+	 * Set when `renderResult` reads no image data. The interactive card shows a result's images itself, in rows of its
+	 * own. With this set it keeps them as display-size previews and hands `renderResult` every image part with an empty
+	 * `data` (its type, mime type and place in `content` stay). Without it, a tool that has its own `renderResult` is
+	 * handed the images whole and its card keeps them whole: megabytes per screenshot for as long as the card lives.
+	 */
+	renderResultWithoutImageData?: boolean;
 
 	/** Optional compatibility shim to prepare raw tool call arguments before schema validation. Must return an object conforming to TParams. */
 	prepareArguments?: (args: unknown) => Static<TParams>;
@@ -1670,6 +1690,17 @@ export interface SessionBeforeSwitchEvent {
 	targetSessionFile?: string;
 }
 
+/** Closes an announced switch that did not happen: the session that got `session_before_switch` stays open. */
+export interface SessionSwitchFailedEvent {
+	type: "session_switch_failed";
+	reason: "new" | "resume";
+	targetSessionFile?: string;
+	/** True when an extension or the host refused the switch, false when it failed. */
+	cancelled: boolean;
+	/** Error text when the switch failed. */
+	errorMessage?: string;
+}
+
 /** Fired before forking a session (can be cancelled) */
 export interface SessionBeforeForkEvent {
 	type: "session_before_fork";
@@ -1939,6 +1970,7 @@ export type SessionEvent =
 	| SessionParkedEvent
 	| SessionResumedEvent
 	| SessionBeforeSwitchEvent
+	| SessionSwitchFailedEvent
 	| SessionBeforeForkEvent
 	| SessionBeforeReloadEvent
 	| SessionBeforeCompactEvent
@@ -3082,6 +3114,11 @@ export interface ExtensionAPI {
 	on(
 		event: "session_before_switch",
 		handler: ExtensionHandler<SessionBeforeSwitchEvent, SessionBeforeSwitchResult>,
+		options?: HandlerRegistrationOptions,
+	): () => void;
+	on(
+		event: "session_switch_failed",
+		handler: ExtensionHandler<SessionSwitchFailedEvent>,
 		options?: HandlerRegistrationOptions,
 	): () => void;
 	on(
@@ -4365,7 +4402,7 @@ export interface ExtensionContextActions {
 	getCompactionSettings: () => CompactionPreparation["settings"];
 	getCompactionModel?: () => Model<Api> | undefined;
 	getPromptCacheSafeWaitSeconds?: () => number | undefined;
-	getPromptCacheGoalBackstopMaxSeconds?: () => number;
+	getPromptCacheGoalBackstopMaxSeconds?: () => number | undefined;
 	onUserActivity?: (listener: (kind: UserActivityKind) => void) => () => void;
 	getPromptCacheKeepAliveSettings?: () => {
 		enabled: boolean;
@@ -4394,6 +4431,7 @@ export interface ExtensionContextActions {
 	getLoadedHookSources: () => LoadedHookSources;
 	getSystemPromptOptions?: () => BuildSystemPromptOptions;
 	getPromptCachePrefixRequest?: (options?: PromptCachePrefixRequestOptions) => Promise<PromptCachePrefixResult>;
+	streamConversationFork?: ExtensionContext["streamConversationFork"];
 	/** Backs `ExtensionToolContext.executeTool()`. Without it, nested calls fail. */
 	executeTool?: (
 		callerId: string,

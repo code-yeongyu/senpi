@@ -6,6 +6,7 @@
  * for as long as the helper runs.
  */
 
+import { shellInvocation } from "@earendil-works/pi-agent-core/node";
 import { spawn } from "child_process";
 import { getAgentDir } from "../config.ts";
 import { shellFailureLogFields } from "../utils/bundled-shell.ts";
@@ -92,12 +93,12 @@ function runCommandProcess(
  */
 async function executeWithConfiguredShell(command: string, env?: Record<string, string>): Promise<CommandOutcome> {
 	try {
-		const { shell, args, commandTransport } = getShellConfig(undefined, { caller: "config" });
-		const commandFromStdin = commandTransport === "stdin";
-		return await runCommandProcess(shell, commandFromStdin ? args : [...args, command], {
+		const config = await getShellConfig(undefined, { caller: "config" });
+		const { args, env: commandEnv, stdin } = shellInvocation(config, command);
+		return await runCommandProcess(config.shell, args, {
 			shell: false,
-			...(commandFromStdin ? { stdin: command } : {}),
-			...(env === undefined ? {} : { env }),
+			...(stdin === undefined ? {} : { stdin }),
+			...(env === undefined && commandEnv === undefined ? {} : { env: { ...env, ...commandEnv } }),
 		});
 	} catch (error) {
 		if (error instanceof BundledShellUnavailableError) throw error;

@@ -108,6 +108,8 @@ export type RpcExtensionUIRequest =
 			method: "notify";
 			message: string;
 			notifyType?: "info" | "warning" | "error";
+			/** Stable client-readable code for notices a client may word itself. */
+			code?: string;
 	  }
 	| {
 			type: "extension_ui_request";

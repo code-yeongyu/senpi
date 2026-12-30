@@ -1,3 +1,112 @@
+## 2026-12-29 - Preserve the caller's recovery step (senpi#10011)
+
+### What changed
+
+`packages/ai/src/utils/provider-failure-description.ts` cleans up the socket diagnostic in place and accepts a caller's next step.
+
+### Why
+
+An interrupted summary needs different advice from an interrupted reply.
+
+### Why an extension could not handle it
+
+The shared formatter supplies text to several modes before extensions see it.
+
+### Expected merge conflict zones
+
+The transport description and display-only cleanup.
+
+## 2026-12-29 - Explain lost connections and check whether a request is safe to repeat (senpi#9991)
+
+### What changed
+
+- `packages/ai/src/utils/retry.ts` classifies connection, DNS, timeout and incomplete stream errors. A replay marker or a tool call on a dropped request stops automatic replay.
+- `packages/ai/src/utils/provider-failure-description.ts` turns the cause into a short explanation and removes runtime advice from display copies.
+
+### Why
+
+A wrapped reset printed debugging instructions, while a broken pipe went unrecognized. The retry helper could repeat a request after a tool call.
+
+### Why an extension could not handle it
+
+Provider retries happen before an extension receives the final response.
+
+### Expected merge conflict zones
+
+The error patterns and assistant retry predicate in `packages/ai/src/utils/retry.ts`.
+
+## 2026-12-28 - Request bodies are gzip-compressed in slices (senpi#9957)
+
+### What changed
+
+- `packages/ai/src/utils/gzip-request-body.ts`: `withGzipRequestBodies` feeds the body to an asynchronous gzip stream one megabyte at a time (never between the two halves of a surrogate pair), ends it with the length padding, and collects the output into one array. The bytes are those of `gzipSync(body + padding)`. A compressor that fails, while a slice waits for room or just before, rejects the request.
+
+### Why
+
+- A request with images is tens of megabytes. The single synchronous call joined the body with its padding, encoded all of it as UTF-8, copied the compressed result again and held the event loop: 25 requests of 32 MB peaked at 443 MB, and at 371 MB with the stream.
+
+### Why an extension could not handle it
+
+- The wrapper is the provider transport's own fetch.
+
+### Expected merge conflict zones
+
+- LOW: one call site in `withGzipRequestBodies` and a new helper above it.
+
+## 2026-12-25 - Devin's catch-all invalid_argument is retryable (senpi#9660)
+
+### What changed
+
+- `packages/ai/src/utils/retry.ts`: the assistant retry classifier treats Devin's exact catch-all sentence, `There is an issue with this request, please try a different model.`, as transient while leaving concrete validation causes non-retryable.
+
+### Why
+
+- Production Connect end-stream trailers carried that exact catch-all while neighbouring identical requests in the same conversations succeeded minutes later, so the backend uses a validation-flavoured envelope for transient server-side incidents. Without this classification, one transient burst terminated the turn instead of using the bounded same-model retry policy.
+
+### Why an extension could not handle it
+
+- Retry classification is decided in the shared provider-neutral assistant error policy before session or extension recovery logic can choose another attempt.
+
+### Expected merge conflict zones
+
+- LOW: the retryable provider error pattern list in `packages/ai/src/utils/retry.ts` and its classifier tests.
+
+## 2026-12-27 - The error of an ended empty reply is retryable (oh-my-openagent#18035)
+
+### What changed
+
+- `packages/ai/src/utils/retry.ts`, `packages/ai/src/utils/empty-response-errors.ts`: `MAX_EMPTY_THINKING_BLOCKS` and `EMPTY_THINKING_RUN_ERROR`; the classifier retries it.
+
+### Why
+
+- A second attempt usually answers.
+
+### Why an extension could not handle it
+
+- The classifier is shared by every retry path.
+
+### Expected merge conflict zones
+
+- LOW: the list of retryable texts.
+
+## 2026-12-27 - A refused forced tool choice is recognised with an article (senpi#9834)
+
+### What changed
+
+- `tool-choice-fallback.ts`: `isForcedToolChoiceUnsupportedError` also matches "does not support a forced tool_choice".
+
+### Why
+
+- A proxy words its refusal that way, so the request was never retried without `tool_choice`.
+
+### Why an extension could not handle it
+
+- The refusal is read and retried inside the provider.
+
+### Expected merge conflict zones
+
+- LOW: the patterns in `isForcedToolChoiceUnsupportedError`.
+
 ## 2026-11-30 - Preserve the Chat Completions Google signature in assistant frames
 
 ### What changed

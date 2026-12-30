@@ -329,6 +329,17 @@ export function isGemini4ArgonModel(model: ModelWithPromptPresetMetadata): boole
 	return hasGemini4ArgonSignal(model.id) || (model.name !== undefined && hasGemini4ArgonSignal(model.name));
 }
 
+// Neon id shapes in the generated catalogs (2026-12-29): gemini-4-neon with its -fast and :batch rows, the
+// google/ and chat: prefixed forms, their display names, and OpenRouter's rolling gemini-neon-latest,
+// which serves Gemini 4 Neon.
+function hasGemini4NeonSignal(value: string): boolean {
+	return /(?:^|[/@:._-])gemini[._-]?(?:4[._-]neon|neon[._-]latest)(?:$|[/@:._-])/.test(normalizeModelId(value));
+}
+
+export function isGemini4NeonModel(model: ModelWithPromptPresetMetadata): boolean {
+	return hasGemini4NeonSignal(model.id) || (model.name !== undefined && hasGemini4NeonSignal(model.name));
+}
+
 export type ClaudeOpusVersion = "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6" | "claude-opus-4-5";
 
 export function extractClaudeOpusVersion(modelId: string): ClaudeOpusVersion | undefined {

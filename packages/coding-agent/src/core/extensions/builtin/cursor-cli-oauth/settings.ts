@@ -1,4 +1,5 @@
 import { projectTrustFilePath } from "../../../project-executable-settings.ts";
+import { isLaunchApprovedFolder, isLaunchTrustRefused, isPersonTrustedFolder } from "../../../session-project-trust.ts";
 import { getAgentDir } from "../../../../config.ts";
 import { getFileContentRevision } from "../../../../utils/paths.ts";
 import {
@@ -239,7 +240,8 @@ export function loadCursorCliOauthProviderSettingsFromDisk(
 	// SettingsManager per call drove locked disk reads hundreds of times per provider
 	// error. Cache the manager by (cwd, settings content revision) and re-apply env live.
 	const agentDir = getAgentDir();
-	const key = `${cwd}|${projectTrusted ? "trusted" : "untrusted"}|${settingsFingerprint(getSettingsPath(cwd, agentDir, "global"))}|${settingsFingerprint(
+	const decision = `${isLaunchTrustRefused() ? "refused" : isLaunchApprovedFolder(cwd) ? "approved" : "undecided"}|${isPersonTrustedFolder(cwd, agentDir) ? "trusted" : "not-trusted"}`;
+	const key = `${cwd}|${projectTrusted ? "trusted" : "untrusted"}|${decision}|${settingsFingerprint(getSettingsPath(cwd, agentDir, "global"))}|${settingsFingerprint(
 		getSettingsPath(cwd, agentDir, "project"),
 	)}|${settingsFingerprint(projectTrustFilePath(agentDir))}`;
 	let settingsManager =
@@ -247,7 +249,8 @@ export function loadCursorCliOauthProviderSettingsFromDisk(
 			? cachedCursorCliOauthManager.manager
 			: undefined;
 	if (!settingsManager) {
-		settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
+		// No session stands behind this reader, so a trusted one follows what is saved now.
+		settingsManager = SettingsManager.create(cwd, agentDir, projectTrusted ? {} : { projectTrusted });
 		cachedCursorCliOauthManager = { cwd, key, manager: settingsManager };
 	}
 	const global = settingsManager.getGlobalSettings() as SettingsWithCursorCliOauthProvider;

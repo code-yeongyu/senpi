@@ -36,7 +36,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { computeNextVersion } from "./calver.mjs";
 import {
 	runClaudeCodeModelSupportReport,
@@ -219,6 +219,9 @@ async function main() {
 					log,
 				});
 	if (hotfix !== null) {
+		if (!args.dryRun && process.env.SENPI_DEFER_RELEASE_PUSH === "1") {
+			appendFileSync(process.env.GITHUB_OUTPUT, `hotfix_parent=${capture("git", ["rev-parse", "HEAD"]).trim()}\n`);
+		}
 		log(`hotfix: skipping main's branch and CI evidence checks (${hotfix.base} is already released)`);
 	} else if (args.shardResults !== null) {
 		// The forced-suite matrix jobs tested --sha and the release job checked it out (senpi#6642).

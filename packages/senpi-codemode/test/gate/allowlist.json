@@ -8711,7 +8711,7 @@
 		},
 		"senpi#9395": {
 			"additions": [
-				"legacyContracts/test/kernel-path-env.test.ts/answers as the shell-resolve model for all 864 kernel machines (senpi#9395)",
+				"legacyContracts/test/kernel-path-env.test.ts/answers as the shell-resolve model for all 1296 kernel machines (senpi#9395)",
 				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) does not promote a bundled shell directory without sh.exe",
 				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) in bundled mode throws the searched paths, or the hint for a refused start",
 				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) in auto mode names nothing for a refused start and logs the hint once",
@@ -8923,6 +8923,91 @@
 				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime returns the outcome a binding settled while its call was being aborted (turn)"
 			],
 			"reason": "senpi#9693: a cell gets the outcome that a binding settled in the same turn of the event loop as the abort. Two contracts cover an abort from the transport and one from the end of the turn.",
+			"changes": []
+		},
+		"senpi#9713": {
+			"additions": [
+				"imports/extension/packages/senpi-codemode/src/tool/repeatable-cell-output.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/tool/repeatable-cell-output.ts",
+				"legacyContracts/test/eval-notifier.test.ts/EvalNotifier declares each cell's output in a joined notice under the source a peek of that cell declares"
+			],
+			"reason": "senpi#9713: a finished cell's output is declared by its source, so that one request does not carry it twice. One small module builds that declaration, and one contract covers a notice that joins several cells. No prompt, schema or helper changes.",
+			"changes": []
+		},
+		"senpi#9700": {
+			"additions": [
+				"imports/extension/packages/senpi-codemode/src/written-files/index-copy.ts",
+				"imports/extension/packages/senpi-codemode/src/written-files/private-index.ts",
+				"imports/extension/packages/senpi-codemode/src/written-files/scan-command.ts",
+				"imports/extension/packages/senpi-codemode/src/written-files/scan-mode.ts",
+				"imports/extension/packages/senpi-codemode/src/written-files/scan-signatures.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/written-files/index-copy.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/written-files/private-index.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/written-files/scan-command.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/written-files/scan-mode.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/written-files/scan-signatures.ts",
+				"legacyContracts/test/written-files-index-lifecycle.test.ts/written-files index refresh lifecycle waits for a long refresh without a strike or a saved over_budget verdict",
+				"legacyContracts/test/written-files-index-lifecycle.test.ts/written-files index refresh lifecycle ends the refresh process when the session closes",
+				"legacyContracts/test/written-files-index-lifecycle.test.ts/written-files index refresh lifecycle does not keep the process alive once its scan's budget ends",
+				"legacyContracts/test/written-files-index-workspace.test.ts/written files with a private index lists and hooks written files in the second cell of a fresh clone and a fresh worktree",
+				"legacyContracts/test/written-files-index-workspace.test.ts/written files with a private index reports the committed and modified files after a branch switch inside a cell",
+				"legacyContracts/test/written-files-index-workspace.test.ts/written files with a private index lists a file written in a linked worktree without touching its index",
+				"legacyContracts/test/written-files-index-workspace.test.ts/written files with a private index lists only the files inside a subfolder workspace",
+				"legacyContracts/test/written-files-index-workspace.test.ts/written files with a private index leaves out excluded folders at the repository root",
+				"legacyContracts/test/written-files-index-workspace.test.ts/written files with a private index keeps reporting the right files when the user's index changes between and during cells",
+				"legacyContracts/test/written-files-index.test.ts/written-files private index does not read file contents on a later scan of a racily clean checkout",
+				"legacyContracts/test/written-files-index.test.ts/written-files private index clears a leftover lock between two scans so the refreshed copy keeps working",
+				"legacyContracts/test/written-files-index.test.ts/written-files private index clears a leftover lock before the first scan of a resumed session",
+				"legacyContracts/test/written-files-index.test.ts/written-files private index keeps a same-size edit in the index's own second visible after copying the index",
+				"legacyContracts/test/written-files-index.test.ts/written-files private index leaves the user's index bytes and mtime untouched with no lock beside it",
+				"legacyContracts/test/written-files-index.test.ts/written-files private index works with a split index and an fsmonitor extension without touching the user's index files",
+				"legacyContracts/test/written-files-index.test.ts/written-files private index does not create a shared index in a repository configured to split its index",
+				"legacyContracts/test/written-files-index.test.ts/written-files private index does not start a configured fsmonitor hook",
+				"legacyContracts/test/written-files-index.test.ts/written-files private index drops the status pathspec at the repository root only without exclusions and keeps it in a subfolder"
+			],
+			"reason": "senpi#9700: the written-files scanner copies the user's index into its scratch directory and refreshes it there; five new extension and first-kernel imports and eighteen contracts cover the private index.",
+			"changes": []
+		},
+		"senpi#10052": {
+			"additions": [
+				"imports/extension/packages/senpi-codemode/src/extension/detached-cell-ledger.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/extension/detached-cell-ledger.ts",
+				"legacyContracts/test/detached-cell-ledger.test.ts/the next opening says once what became of a cell its process left running, and wakes the session",
+				"legacyContracts/test/detached-cell-ledger.test.ts/says nothing about a cell that finished",
+				"legacyContracts/test/detached-cell-ledger.test.ts/says nothing about a cell that was ended by a full stop",
+				"legacyContracts/test/detached-cell-ledger.test.ts/says nothing about a cell that was cancelled when its session closed",
+				"legacyContracts/test/detached-cell-ledger.test.ts/says nothing about a cell that was cancelled by a reload",
+				"legacyContracts/test/detached-cell-ledger.test.ts/is on disk before the model hears that the cell is in the background",
+				"legacyContracts/test/detached-cell-ledger.test.ts/names every cell left running in one message, beside a cell that detaches meanwhile",
+				"legacyContracts/test/detached-cell-ledger.test.ts/a print run reads it with its own prompt",
+				"legacyContracts/test/detached-cell-ledger.test.ts/a session of another file, a fork among them, isn't told"
+			],
+			"reason": "senpi#10052: a background cell that a killed process left running is named at the next opening. One small module remembers the detached cells on disk, loaded with the extension and the first kernel; nine contracts cover when the session is told and when it isn't.",
+			"changes": []
+		},
+		"senpi#9980": {
+			"additions": [
+				"legacyContracts/test/js-process-kernel-start-folder.test.ts/starts beside the kernel's own program",
+				"legacyContracts/test/js-process-kernel-start-folder.test.ts/runs its cells in the session's folder under bun",
+				"legacyContracts/test/js-process-kernel-start-folder.test.ts/runs its cells in the session's folder under node"
+			],
+			"reason": "senpi#9980: a JavaScript kernel in a process of its own starts beside its program and runs its cells in the session's folder.",
+			"changes": []
+		},
+		"senpi#10005": {
+			"additions": [
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) skips the Store's WSL alias on PATH"
+			],
+			"reason": "senpi#10005: the kernel's PATH scan skips the Store's WSL alias, as the bash tool does; one new contract.",
+			"changes": []
+		},
+		"omo#10894 trust": {
+			"additions": [
+				"legacyContracts/test/kernel-path-env.test.ts/sessionShellPath (omo#10894) keeps the session's agent-dir setting for a trust nobody decided",
+				"legacyContracts/test/kernel-path-env.test.ts/sessionShellPath (omo#10894) on Windows names the bash tool's shell to the kernel, with a saved trust",
+				"legacyContracts/test/kernel-path-env.test.ts/sessionShellPath (omo#10894) on Windows names the bash tool's shell to the kernel, with a trust nobody decided"
+			],
+			"reason": "A kernel uses the project's shell under the same condition as the bash tool: the person trusts the project. Three contracts cover a trust nobody decided and, on Windows, that both name the same shell.",
 			"changes": []
 		}
 	}

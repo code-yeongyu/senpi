@@ -4,7 +4,7 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { readSocketSecret, resolveSocketTransportAddress, sendSocketHandshake } from "../socket-transport.ts";
 import {
 	channelEnvPresent,
@@ -116,6 +116,71 @@ describe("tool-child channel", () => {
 		expect(seen.map((message) => message.type)).toEqual(["hello", "pong"]);
 		child.close();
 		await listener.close();
+	});
+
+	// senpi#9742: a throwing listener must not close the channel or hide frames from later listeners.
+	it("keeps the channel open and delivers frames to other listeners when one throws", async () => {
+		const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		try {
+			const listener = await openChannelListener({ dir: await scratch(), generation: 6 });
+			const child = await connectChannel(listener.env);
+			const server = await listener.accepted;
+			const seen: ToolChildMessage[] = [];
+			server.onMessage(() => {
+				throw new Error("live listener boom");
+			});
+			const receivedBoth = new Promise<void>((resolve) =>
+				server.onMessage((message) => {
+					seen.push(message);
+					if (seen.length === 2) resolve();
+				}),
+			);
+			child.send({ type: "pong", seq: 1 });
+			child.send({ type: "pong", seq: 2 });
+			await receivedBoth;
+			expect(seen).toEqual([
+				{ type: "pong", seq: 1 },
+				{ type: "pong", seq: 2 },
+			]);
+			expect(stderr).toHaveBeenCalledWith(expect.stringContaining("live listener boom"));
+
+			// Also verify early replayed frames go through the same contained dispatch.
+			const earlySeen: ToolChildMessage[] = [];
+			const earlyChild = await openChannelListener({ dir: await scratch(), generation: 7 });
+			const earlyPeer = await connectChannel(earlyChild.env);
+			earlyPeer.send({ type: "pong", seq: 3 });
+			const earlyServer = await earlyChild.accepted;
+			await new Promise((resolve) => setImmediate(resolve));
+			earlyServer.onMessage((message) => {
+				earlySeen.push(message);
+				if (earlySeen.length === 1) {
+					earlyServer.onMessage((next) => earlySeen.push(next));
+					throw new Error("early listener boom");
+				}
+			});
+			expect(earlySeen).toEqual([{ type: "pong", seq: 3 }]);
+			expect(stderr).toHaveBeenCalledWith(expect.stringContaining("early listener boom"));
+			earlyPeer.send({ type: "pong", seq: 4 });
+			await new Promise<void>((resolve) =>
+				earlyServer.onMessage((message) => {
+					if (message.type === "pong" && message.seq === 4) resolve();
+				}),
+			);
+			expect(earlySeen).toEqual([
+				{ type: "pong", seq: 3 },
+				{ type: "pong", seq: 4 },
+				{ type: "pong", seq: 4 },
+			]);
+
+			child.close();
+			earlyPeer.close();
+			expect(await server.closed).toEqual({ kind: "eof" });
+			expect(await earlyServer.closed).toEqual({ kind: "eof" });
+			await listener.close();
+			await earlyChild.close();
+		} finally {
+			stderr.mockRestore();
+		}
 	});
 
 	it("reports whether the environment names a channel", () => {

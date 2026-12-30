@@ -12,6 +12,534 @@
 
 ### Removed
 
+## [2026.12.30-3] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- On Windows, commands run in the bundled shell first, also when Git Bash is installed. Git Bash or another Bash is used when the bundled shell cannot run. To put your own Bash first, set `SENPI_WINDOWS_SHELL` to `installed`, or name it in `shellPath` or `SENPI_GIT_BASH_PATH` ([#10005](https://github.com/code-yeongyu/senpi/issues/10005))
+
+### Fixed
+
+- `/resume` on a session held by a multi-session host now offers to end only that session and resume it, puts messages that were still waiting there into the editor, keeps other host sessions running, and never signals the host process ([#9984](https://github.com/code-yeongyu/senpi/pull/9984)).
+- `/login` checks the API key you have just entered, and a key that was answered with 401 is replaced by the next one you enter. A further key is still added beside the ones you have, and `/login` now says so ([#10078](https://github.com/code-yeongyu/senpi/issues/10078))
+- A terminal command that leaves a detached program behind, for example through `setsid`, reports its exit on Linux ([#10005](https://github.com/code-yeongyu/senpi/issues/10005))
+
+### Removed
+
+## [2026.12.30-2] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Short terminal panes keep the table and the rest of the answer when a working tip would push a half-written header into scrollback ([#10042](https://github.com/code-yeongyu/senpi/pull/10042)).
+- Stopping one tool call while its permission prompt is open, or while it waits for one, no longer refuses the other waiting calls ([#9963](https://github.com/code-yeongyu/senpi/issues/9963))
+- On Windows, quitting while a command runs no longer waits for a PowerShell process list ([#9483](https://github.com/code-yeongyu/senpi/issues/9483))
+
+### Removed
+
+## [2026.12.30] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+- `withoutImages` option for session reads and history reducers ([#9949](https://github.com/code-yeongyu/senpi/pull/9949))
+- `renderResultWithoutImageData` on a tool definition: a tool whose own `renderResult` reads no image data lets its card keep display-size previews instead of whole images ([#9949](https://github.com/code-yeongyu/senpi/pull/9949))
+
+### Changed
+
+### Fixed
+
+- Images in fullscreen no longer turn into blank rows after a resize or in a terminal with a small image store such as Doriterm ([#9949](https://github.com/code-yeongyu/senpi/pull/9949))
+- A session with many screenshots no longer keeps them in memory: tool cards keep display-size previews on disk, and marker-only session reads leave image payloads in the session file ([#9949](https://github.com/code-yeongyu/senpi/pull/9949))
+- On Windows, a timeout or an abort of the plain `bash` tool now ends every program the command started. Programs a finished command left in the background end with senpi, as in terminal sessions ([#9952](https://github.com/code-yeongyu/senpi/issues/9952))
+- Several commands of one eval cell that need permission are asked for one after another in the terminal; before, one prompt appeared and the other commands were refused ([#9963](https://github.com/code-yeongyu/senpi/issues/9963))
+- On Windows, a stopped terminal reports its exit and leaves no program and no `conhost.exe` behind ([#9956](https://github.com/code-yeongyu/senpi/issues/9956))
+
+### Removed
+
+## [2026.12.29-6] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Claude CLI accounts can resume on the next turn after a verified new login without waiting for the previous authentication block to expire ([#8797](https://github.com/code-yeongyu/senpi/pull/8797)).
+
+### Removed
+
+## [2026.12.29-5] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.29-4] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+- Gemini 4 Neon has its own system prompt: a short opening line in your language, handoff blocks only while work is open, and a plain final message without internal ids. Select it by hand with `promptPreset: "gemini-4-neon"` ([#10014](https://github.com/code-yeongyu/senpi/pull/10014))
+- A bash permission rule that names more than the command itself gets a notice at the start with the spelling that senpi compares.
+
+### Changed
+
+- On the Claude subscription, a goal's instructions are sent whole once per request and as a short pointer in later wakes; they are sent whole again after a change of the goal or the todo list, a compaction, or a restart ([#9750](https://github.com/code-yeongyu/senpi/pull/9750))
+- Full access decides about tool calls only; trusting a project is a separate decision (`/trust` or `--approve`).
+- Permission rules may use the tools' names; an allow rule written under a tool's name is ignored with a notice that names the permission class.
+
+### Fixed
+
+- Keep the tool-child RPC channel open and deliver frames to remaining listeners when a message listener throws ([#9753](https://github.com/code-yeongyu/senpi/pull/9753))
+- Windows with Git Bash: a command over about 8 KB runs whole instead of being cut without an error, and `\\` stays `\\` ([#9822](https://github.com/code-yeongyu/senpi/issues/9822))
+- An image a tool returns is no longer decoded and re-encoded when it is already within the inline limits ([#9958](https://github.com/code-yeongyu/senpi/pull/9958))
+- After an update on a busy computer, a session no longer disappears from the list ([#9959](https://github.com/code-yeongyu/senpi/pull/9959))
+- On Linux, edits in a skill, extension or config folder are picked up again after the folder was replaced ([#9975](https://github.com/code-yeongyu/senpi/pull/9975))
+- Config files are checked once a second, with one notice, when the system has no file watch left ([#9975](https://github.com/code-yeongyu/senpi/pull/9975))
+- On Linux and macOS, a session opened again after its engine was killed tells the model which foreground bash command still runs, without stopping it ([#9977](https://github.com/code-yeongyu/senpi/pull/9977))
+- The working area now shows why a request is retrying and what to do if it fails, without printing runtime debugging instructions ([#9991](https://github.com/code-yeongyu/senpi/pull/9991)).
+- A switch between light and dark, or of the theme, no longer prints the whole conversation again in a multiplexer and on Windows ([#9960](https://github.com/code-yeongyu/senpi/issues/9960))
+- Local errors keep the failed operation, compaction tells you when to resend, and print mode saves connection diagnostics in the session log ([#10011](https://github.com/code-yeongyu/senpi/pull/10011)).
+- After switching a session from another model to Gemini, the first replies no longer imitate a tool call in text ([#10018](https://github.com/code-yeongyu/senpi/pull/10018))
+- On Windows, senpi finds its own background processes again when PATH lacks the PowerShell folder ([#9446](https://github.com/code-yeongyu/senpi/issues/9446))
+- A long session that was ended in the middle of a turn opens again in seconds instead of minutes ([#10028](https://github.com/code-yeongyu/senpi/pull/10028))
+- Readers that join a session read after an append now see that entry even if the session reloads or forks before the read returns ([#10030](https://github.com/code-yeongyu/senpi/pull/10030)).
+- A session the shared host has loaded can be attached while its first open is unfinished, instead of answering `retirement_store_unavailable` ([#10039](https://github.com/code-yeongyu/senpi/pull/10039))
+- Settings of a project that name a program count once you have trusted the project: with `/trust`, or with `--approve` for one start. Settings that choose built-in extensions count only for a project you trust. senpi names the setting it ignores and how to change that.
+- A project's permission rules and preset can loosen yours only once you have trusted the project, whichever permission mode you use. Until then they can only make them stricter.
+- `--approve` trusts the project in the folder senpi starts in. A session opened in another folder follows its own decision. `--no-approve` trusts no project.
+- With `defaultProjectTrust` set to `"always"`, senpi says at each start that the extensions, hooks and MCP servers of every project you open run.
+- An ignored project setting is shown as a notice and stops no tool; only a malformed or unreadable settings file blocks tools.
+- A project's legacy approvals file counts only for a project you trust.
+- On Windows, a permission rule for a path may be written with `/` or `\`. This holds for `allow` rules as well: one written with `/` and a wildcard applies now.
+- "Do not trust" and `no_inherit` for a project hold for every open session from its next use of project content, and for every reader of its settings, linked worktrees that inherit it included. What the project already started in another session runs until that session is reloaded or restarted. `--approve` and `--no-approve` decide for their own run: `--no-approve` holds for every setting that names a program ([#10057](https://github.com/code-yeongyu/senpi/pull/10057))
+- "Trust this project" in the terminal dialog counts in the session you are in, the project's permission preset included ([#10057](https://github.com/code-yeongyu/senpi/pull/10057))
+
+### Removed
+
+## [2026.12.29-2] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Reading a long session from another session or a client costs what is read, not the size of the session file. Reads of large compacted sessions no longer pile up and use gigabytes of memory ([#9978](https://github.com/code-yeongyu/senpi/issues/9978)).
+
+### Removed
+
+## [2026.12.29] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- senpi names its runtime config file explicitly when it starts its own programs on Bun, and its helper processes work in the runtime's own folder. ([#9980](https://github.com/code-yeongyu/senpi/pull/9980))
+
+### Fixed
+
+- `models.json` now requires a boolean for `compat.supportsGzipRequestBody`. The models guide explains how to compress large requests through a compatible Anthropic proxy ([#9892](https://github.com/code-yeongyu/senpi/pull/9892)).
+
+### Removed
+
+## [2026.12.28-5] - 2026-12-28
+
+### Breaking Changes
+
+### Added
+
+- RPC `steer` and `follow_up` accept `expandPromptTemplates` and `unknownCommandAsText`, as `prompt` does (capability `steer_as_text`), so a message passed on from someone else is never run as a command ([#9926](https://github.com/code-yeongyu/senpi/pull/9926))
+
+### Changed
+
+### Fixed
+
+- A blocked or paused goal says so once, also while todos are open ([#9922](https://github.com/code-yeongyu/senpi/pull/9922))
+- A background host no longer keeps running when the process that starts it is killed before the host is registered ([#9925](https://github.com/code-yeongyu/senpi/pull/9925))
+
+### Removed
+
+## [2026.12.28-4] - 2026-12-28
+
+### Breaking Changes
+
+### Added
+
+- `websearch.json` accepts `searchapi` as a `web_search` provider: it needs an `apiKey` and sends GET requests to SearchApi's Google endpoint, reading a second page when more than ten results are asked for (capped at 20) ([#8750](https://github.com/code-yeongyu/senpi/pull/8750))
+
+### Changed
+
+- A goal that only waits for monitors or background commands looks again after 270 seconds, 1, 2 and 4 hours, then every 4 hours, instead of every 270 seconds, and adds one short line each time ([#9919](https://github.com/code-yeongyu/senpi/pull/9919))
+
+### Fixed
+
+- Keep working, hook and Exploring animations moving in long restored sessions while retaining slower status-content updates and cached history rendering ([#6537](https://github.com/code-yeongyu/senpi/pull/6537) by [@LarmaxHarkerX](https://github.com/LarmaxHarkerX)).
+- A lazy MCP server whose saved tool list is empty connects again at the next session start instead of staying without tools for up to a week ([#7992](https://github.com/code-yeongyu/senpi/pull/7992) by [@Burakceliks](https://github.com/Burakceliks))
+- A usage poll the Anthropic usage route refuses for the `CLAUDE_CODE_OAUTH_TOKEN` env slot now reads "limits unavailable for this token" instead of "auth stale - run /login", which `/login` cannot fix ([#9054](https://github.com/code-yeongyu/senpi/pull/9054))
+- The tools of an extension's local MCP server are in the first request also when the session starts in a new folder, so the second request no longer rewrites the cached prompt ([#9915](https://github.com/code-yeongyu/senpi/pull/9915))
+
+### Removed
+
+## [2026.12.28-3] - 2026-12-28
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.28-2] - 2026-12-28
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- An idle monitor wake can use an available fallback again if the primary model fails after being restored ([#9519](https://github.com/code-yeongyu/senpi/pull/9519) by [@sleegme](https://github.com/sleegme)).
+
+### Removed
+
+## [2026.12.28] - 2026-12-28
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A turn blocked by a content filter no longer moves to a fallback model, and it leaves the conversation, also in sessions recorded earlier ([#9907](https://github.com/code-yeongyu/senpi/pull/9907))
+- `senpi host stop` also stops a host that another sandboxed launch of the same app started on macOS, and names the reason when it cannot ([#9908](https://github.com/code-yeongyu/senpi/pull/9908))
+- A question that must be answered stays so when the engine restarts while it is open: it is shown again with its remaining time, the run waits for it, and no answer counts as no ([#9910](https://github.com/code-yeongyu/senpi/pull/9910))
+
+### Removed
+
+## [2026.12.27-19] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `--listen` works before `--mode rpc`, `--hand` or `--headless` as well as after it ([#9697](https://github.com/code-yeongyu/senpi/issues/9697))
+- With the Cursor CLI provider, the notice that forced execution is off appears once per session instead of in every reply ([#9901](https://github.com/code-yeongyu/senpi/pull/9901))
+
+### Removed
+
+## [2026.12.27-18] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `senpi auth check --model` names the problem when the model does not exist, instead of answering `invalid` ([#9902](https://github.com/code-yeongyu/senpi/pull/9902))
+
+### Removed
+
+## [2026.12.27-17] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A host needs far less memory while a long reply streams, and sends clients the whole message only now and then once it is large ([#9883](https://github.com/code-yeongyu/senpi/pull/9883))
+- `/import` of a session whose folder no longer exists leaves no copy behind when it is declined, and stores the session once when it is continued in the current folder ([#9896](https://github.com/code-yeongyu/senpi/pull/9896))
+
+### Removed
+
+## [2026.12.27-16] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- The reply-language note no longer reads every user message and tool result again on each request. ([#9895](https://github.com/code-yeongyu/senpi/pull/9895))
+
+### Removed
+
+## [2026.12.27-15] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-14] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+- Extensions are told with `session_switch_failed` when an announced session switch is refused or fails and the session stays open ([#9890](https://github.com/code-yeongyu/senpi/pull/9890)) ([#9890](https://github.com/code-yeongyu/senpi/pull/9890))
+
+### Changed
+
+### Fixed
+
+- Requests in long sessions no longer slow down with every message: a token estimate is kept with its message instead of being checked against the full text. ([#9886](https://github.com/code-yeongyu/senpi/pull/9886))
+
+### Removed
+
+## [2026.12.27-13] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The compiled binary starts faster: the AWS SDK, the Cursor and Devin transports and the sign-in flows load with their first use ([#PR](https://github.com/code-yeongyu/senpi/pull/PR)) ([#9887](https://github.com/code-yeongyu/senpi/pull/9887))
+
+### Fixed
+
+- A terminal attached to a running host no longer shows messages that are meant for the model only, such as the wake of a finished background command, and shows visible extension messages in full ([#9889](https://github.com/code-yeongyu/senpi/pull/9889))
+
+### Removed
+
+## [2026.12.27-12] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Keys typed while a config reload runs are no longer lost; the composer gets them when the reload ends. ([#9882](https://github.com/code-yeongyu/senpi/pull/9882))
+
+### Removed
+
+## [2026.12.27-11] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-10] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Setting the system clock on Linux no longer lets a second process open a session that is still in use ([#9868](https://github.com/code-yeongyu/senpi/pull/9868))
+- Taking over a session signals only a process that provably holds it, and refuses otherwise ([#9868](https://github.com/code-yeongyu/senpi/pull/9868))
+
+### Removed
+
+## [2026.12.27-9] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- RPC replay lines for a late client are built when it reads them, so a streamed update no longer serializes the growing message twice ([#9866](https://github.com/code-yeongyu/senpi/pull/9866))
+- RPC record normalization skips the change bookkeeping the event writer ignores, so each streamed update walks the record once without per-key descriptor and prototype checks ([#9867](https://github.com/code-yeongyu/senpi/pull/9867))
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-8] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- With many sessions on one MCP server, a refresh of its tool list sends one request instead of one per session ([#9862](https://github.com/code-yeongyu/senpi/pull/9862))
+
+### Removed
+
+## [2026.12.27-7] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- With compact updates switched on, the connection stays open when Claude thinks and then calls a tool, now also in real turns ([#9858](https://github.com/code-yeongyu/senpi/pull/9858))
+
+### Removed
+
+## [2026.12.27-6] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `host stop`, also with `--force`, signals only a process that is provably the host its registration names, and refuses otherwise. It can't end a terminal that an older version started, or, on macOS under Node, any terminal ([#9856](https://github.com/code-yeongyu/senpi/pull/9856))
+
+### Removed
+
+## [2026.12.27-5] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The question tool's parameter `required` is now `answerRequired` (`answer_required` for GPT models). Calls and stored questions with the old name keep their meaning ([#9852](https://github.com/code-yeongyu/senpi/pull/9852))
+
+### Fixed
+
+- Kimi K3 no longer calls the question tool with empty arguments because of a parameter's name ([#9852](https://github.com/code-yeongyu/senpi/pull/9852))
+- RPC connections with compact updates no longer close after a Claude turn that thinks and then calls a tool ([#9854](https://github.com/code-yeongyu/senpi/pull/9854))
+
+### Removed
+
+## [2026.12.27-4] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A message that a model's safety rules refused no longer goes out again after a compaction, or when a finished job or another automatic wake started the turn, and the task before it stays ([#9848](https://github.com/code-yeongyu/senpi/pull/9848))
+
+### Removed
+
+## [2026.12.27-3] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-2] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The `persistent` thinking level for GPT-6.3 Astra runs as `max` and says so once per session, until OpenAI's persistent mode is supported ([#9839](https://github.com/code-yeongyu/senpi/pull/9839))
+
+### Fixed
+
+- `senpi host gc`, and the cleanup every `host ensure` starts, keep the unfinished sessions of a crashed host for the next host on its socket, for up to 7 days ([#9754](https://github.com/code-yeongyu/senpi/pull/9754))
+- A request goes out again without `tool_choice` when a server answers "does not support a forced tool_choice", so job widgets work with such a server ([#9836](https://github.com/code-yeongyu/senpi/pull/9836))
+
+### Removed
+
+## [2026.12.27] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+- `ctx.streamConversationFork(question)` lets an extension ask a question on top of the conversation at the prompt-cache price of a turn, without adding to the conversation ([#9600](https://github.com/code-yeongyu/senpi/issues/9600))
+
+### Changed
+
+### Fixed
+
+- On the Claude subscription, the output of a finished eval cell is sent to the model once per request, not again in the completion notice after a peek ([#9713](https://github.com/code-yeongyu/senpi/pull/9713))
+- A compaction summary reads the conversation from the prompt cache instead of paying for all of it again, on Claude subscriptions, and on the Anthropic API and Chat Completions providers while the conversation still holds its old tool output ([#9600](https://github.com/code-yeongyu/senpi/issues/9600))
+- Sandboxed memory reflection can resolve `$file` references when the trusted launcher attests the host-owned directory ancestors that Linux reports with the overflow UID ([#9823](https://github.com/code-yeongyu/senpi/issues/9823), [#9827](https://github.com/code-yeongyu/senpi/pull/9827)).
+- A file that changes inside a skill's folder, such as a log, no longer reloads the open sessions. `SKILL.md`, Markdown skills directly in the skills folder and ignore files still do ([#9838](https://github.com/code-yeongyu/senpi/pull/9838))
+
+### Removed
+
+## [2026.12.26-12] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- An RPC host no longer grows to many gigabytes while a model streams a reply of very many blocks, such as thinking blocks without text ([#9833](https://github.com/code-yeongyu/senpi/pull/9833))
+
+### Removed
+
 ## [2026.12.26-11] - 2026-12-26
 
 ### Breaking Changes

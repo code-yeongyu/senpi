@@ -13,6 +13,7 @@ export {
 	type NativePtyRuntime,
 	NativePtySentinelMismatchError,
 } from "./native-loader.ts";
+export { createPipeFallbackSession, type PipeFallbackSession } from "./pipe-fallback.ts";
 export { isQuarantinedNativeFile, QUARANTINE_ATTRIBUTE } from "./quarantine.ts";
 export {
 	type InitialSessionRegistryEntry,

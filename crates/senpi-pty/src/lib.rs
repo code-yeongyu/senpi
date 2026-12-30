@@ -1,7 +1,13 @@
 mod session;
 mod session_input;
+#[cfg(unix)]
+mod session_reader_unix;
+#[cfg(windows)]
+mod session_reader_windows;
 mod session_threads;
 mod signals;
+#[cfg(windows)]
+mod windows_job;
 
 pub use session::{PtyError, PtyExit, PtyResult, PtySession, PtySessionOptions};
 
@@ -180,6 +186,8 @@ pub fn senpi_pty_abi_sentinel() -> String {
 mod session_input_pty_tests;
 #[cfg(test)]
 mod session_input_tests;
+#[cfg(all(test, unix))]
+mod session_reader_unix_tests;
 #[cfg(test)]
 mod session_tests;
 #[cfg(all(test, unix))]

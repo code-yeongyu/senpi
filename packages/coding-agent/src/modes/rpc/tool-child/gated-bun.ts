@@ -11,7 +11,7 @@
  */
 import { writeSync } from "node:fs";
 import { controlFd, goShimScript, withControlPipe } from "./go-shim.ts";
-import { prepareJobShim, type ShimConfig, ShimLaunchError } from "./shim-launch.ts";
+import { folderPath, prepareJobShim, type ShimConfig, ShimLaunchError } from "./shim-launch.ts";
 import { windowsCommandLine } from "./windows-command-line.ts";
 import type { WorkerLaunchClient } from "./worker-launch.ts";
 
@@ -191,9 +191,15 @@ function jobShimSpawnSync(
 	opts: BunSpawnOptions,
 ): { readonly exitCode: number | null } {
 	const env: NodeJS.ProcessEnv = opts.env === undefined ? process.env : { ...Object(opts.env) };
-	const launch = prepareJobShim(shim, windowsCommandLine(cmd), env);
+	const folder = typeof opts.cwd === "string" || opts.cwd instanceof URL ? folderPath(opts.cwd) : undefined;
+	const launch = prepareJobShim(shim, windowsCommandLine(cmd), env, folder);
 	try {
-		const result = spawnSync([launch.command, ...launch.args], { ...opts, env: launch.env, windowsHide: true });
+		const result = spawnSync([launch.command, ...launch.args], {
+			...opts,
+			cwd: launch.cwd,
+			env: launch.env,
+			windowsHide: true,
+		});
 		const report = launch.report();
 		if (report !== undefined && !("pid" in report)) {
 			if (report.code === "ENOENT") throw bunEnoentError(cmd[0] ?? "");

@@ -53,7 +53,8 @@ Sort the step before you write the cell: independent reads, searches, probes, an
 const GEMINI_4_ARGON_ERROR_RULE =
 	'Never silently swallow errors. Retry a transient failure (timeout, rate limit, "try again") as is; on any other failure change the strategy or the arguments - never repeat the same failed call, and never shotgun-debug with unrelated edits.';
 
-const GEMINI_4_ARGON_SEARCH_GROUNDING = `## Search Grounding
+/** Also rendered by the Neon preset. */
+export const GEMINI_4_SEARCH_GROUNDING = `## Search Grounding
 
 Today's date is in the environment context and your training data ends before it: when a query is time-sensitive, form search queries from that date, and search before answering about anything "latest"; facts that cannot change need no search.`;
 
@@ -90,7 +91,7 @@ export function buildGemini4ArgonPrompt(options: BuildDynamicSystemPromptOptions
 	return buildDynamicSystemPrompt({
 		...options,
 		corePrompt: buildGemini4ArgonCore,
-		...(options.selectedTools.includes("web_search") ? { tuningSection: GEMINI_4_ARGON_SEARCH_GROUNDING } : {}),
+		...(options.selectedTools.includes("web_search") ? { tuningSection: GEMINI_4_SEARCH_GROUNDING } : {}),
 		workstationDialect: "gemini",
 	});
 }

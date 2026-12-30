@@ -1,14 +1,19 @@
 import type { Settings, SettingsManager } from "../../../settings-manager.ts";
+import { bashRuleNotice } from "./bash-rule-notice.ts";
 import { PERMISSION_PRESET_NAMES, parsePermissionPresetName } from "./cli.ts";
 import {
+	aliasAllowIgnoredNotice,
 	DEFAULT_PERMISSION_PRESET,
 	fromConfig,
 	merge,
 	narrowOnly,
 	presetWithin,
 	rulesForPreset,
+	pathPatternIgnoredNotice,
 	type UnknownAction,
+	unknownRuleNameNotice,
 } from "./config.ts";
+import { noticeText } from "./notice-text.ts";
 import { loadApproved } from "./storage.ts";
 import type { PermissionConfig, PermissionPresetLayer, PermissionPresetName, Ruleset } from "./types.ts";
 
@@ -26,17 +31,23 @@ type PermissionSettings = {
  *   3. Project preset and rules (.senpi/settings.json)
  *   4. CLI preset and rules
  *
- * Runtime approvals are stored separately in .senpi/permissions-approved.jsonl
+ * Runtime approvals are stored apart from settings, in the agent folder,
  * and loaded via loadApproved() from storage.ts.
  */
+export interface PermissionSettingsLoadOptions {
+	readonly knownPermissionNames?: ReadonlySet<string>;
+	readonly extraNotices?: readonly string[];
+}
+
 export function loadPermissionSettings(
 	settingsManager: SettingsManager,
 	cliOverride: Ruleset,
 	projectDir: string,
 	cliPresetOverride?: PermissionPresetName,
 	agentDir?: string,
-	/** The session's trust decision for the project; defaults to the decision `settingsManager` holds (senpi#8324). */
-	projectTrusted = settingsManager.isProjectTrusted(),
+	/** Whether the session trusts the project by the person's decision; defaults to what `settingsManager` holds (senpi#8324). */
+	projectTrusted = settingsManager.isProjectTrusted() && settingsManager.isProjectTrustedByPerson(),
+	options: PermissionSettingsLoadOptions = {},
 ): {
 	staticRuleset: Ruleset;
 	approved: Ruleset;
@@ -48,11 +59,28 @@ export function loadPermissionSettings(
 	const globalPreset = parseSettingsPreset(globalSettings.permissionPreset, "global");
 	const globalPresetRuleset = globalPreset ? rulesForPreset(globalPreset) : [];
 	const unknownActions: string[] = [];
+	const ruleNotices: string[] = [...(options.extraNotices ?? [])];
 	const noteUnknown = (layer: string) => (entry: UnknownAction) =>
 		unknownActions.push(
-			`${layer} ${entry.permission}: ${JSON.stringify(entry.pattern)} = ${JSON.stringify(entry.value) ?? String(entry.value)}`,
+			`${layer} ${noticeText(entry.permission)}: ${noticeText(JSON.stringify(entry.pattern))} = ${noticeText(JSON.stringify(entry.value) ?? String(entry.value))}`,
 		);
-	const globalRuleset = globalSettings.permission ? fromConfig(globalSettings.permission, noteUnknown("global")) : [];
+	const diagnostics = {
+		knownPermissionNames: options.knownPermissionNames,
+		onPathPatternIgnored: (toolName: string) => ruleNotices.push(pathPatternIgnoredNotice(toolName)),
+		onAliasAllowIgnored: (entry: {
+			readonly permission: string;
+			readonly target: string;
+			readonly pattern: string;
+		}) => ruleNotices.push(aliasAllowIgnoredNotice(entry)),
+		onUnknownName: (entry: {
+			readonly permission: string;
+			readonly pattern: string;
+			readonly action: "allow" | "ask" | "deny";
+		}) => ruleNotices.push(unknownRuleNameNotice(entry, options.knownPermissionNames)),
+	};
+	const globalRuleset = globalSettings.permission
+		? fromConfig(globalSettings.permission, noteUnknown("global"), diagnostics)
+		: [];
 
 	const projectSettings = settingsManager.getProjectSettings() as Settings & PermissionSettings;
 	const { preset: projectPreset, notice: presetNotice } = honouredProjectPreset(
@@ -63,14 +91,17 @@ export function loadPermissionSettings(
 	const projectPresetRuleset = projectPreset ? rulesForPreset(projectPreset) : [];
 	const { rules: projectRuleset, notice: rulesNotice } = honouredProjectRules(
 		projectTrusted,
-		projectSettings.permission ? fromConfig(projectSettings.permission, noteUnknown("project")) : [],
+		projectSettings.permission ? fromConfig(projectSettings.permission, noteUnknown("project"), diagnostics) : [],
 	);
 	const unknownNotice =
 		unknownActions.length > 0
 			? `Permission rules with an unknown action were treated as "ask" (expected allow, ask or deny): ${unknownActions.join(", ")}.`
 			: undefined;
-	const notices = [presetNotice, rulesNotice, unknownNotice].filter((notice) => notice !== undefined);
-	const notice = notices.length > 0 ? notices.join("\n") : undefined;
+	const bashNotices = [...globalRuleset, ...projectRuleset, ...cliOverride].map(bashRuleNotice);
+	const notices = [presetNotice, rulesNotice, ...ruleNotices, ...bashNotices, unknownNotice].filter(
+		(notice) => notice !== undefined,
+	);
+	const notice = notices.length > 0 ? [...new Set(notices)].join("\n") : undefined;
 
 	// The default already opens with full-access's wildcard allow, so a CLI full-access preset is
 	// redundant; re-appending it would only mask a user's explicit settings/CLI deny (senpi#2465).
@@ -85,7 +116,7 @@ export function loadPermissionSettings(
 		cliPresetRuleset,
 		cliOverride,
 	);
-	const approved = agentDir === undefined ? [] : loadApproved(agentDir, projectDir);
+	const approved = agentDir === undefined ? [] : loadApproved(agentDir, projectDir, projectTrusted);
 
 	const { preset, layer } = pickPermissionPreset(cliPresetOverride, projectPreset, globalPreset);
 	return { staticRuleset, approved, preset, presetLayer: layer, notice };
@@ -106,7 +137,7 @@ function honouredProjectPreset(
 	}
 	return {
 		preset: undefined,
-		notice: `Project permission preset "${projectPreset}" ignored: the project is not trusted, and that preset allows more than your preset "${ownPreset}".`,
+		notice: `Project permission preset "${projectPreset}" ignored because you haven't trusted this project, and that preset allows more than your preset "${ownPreset}".`,
 	};
 }
 
@@ -120,10 +151,12 @@ function honouredProjectRules(projectTrusted: boolean, rules: Ruleset): { rules:
 	const narrowing = narrowOnly(rules.filter((rule) => rule.action !== "allow"));
 	const ignored = rules.filter((rule) => rule.action === "allow");
 	if (ignored.length === 0) return { rules: narrowing, notice: undefined };
-	const names = ignored.map((rule) => `${rule.permission}: ${JSON.stringify(rule.pattern)}`).join(", ");
+	const names = ignored
+		.map((rule) => `${noticeText(rule.permission)}: ${noticeText(JSON.stringify(rule.pattern))}`)
+		.join(", ");
 	return {
 		rules: narrowing,
-		notice: `Project permission rules ignored: the project is not trusted, so its allow rules (${names}) cannot run anything without a prompt.`,
+		notice: `Project permission rules ignored because you haven't trusted this project: its allow rules (${names}) can't loosen yours.`,
 	};
 }
 
@@ -147,7 +180,11 @@ export function resolvePermissionPreset(
 	const globalPreset = parseSettingsPreset(settingsManager.getRawPermissionPreset("global"), "global");
 	return pickPermissionPreset(
 		cliPresetOverride,
-		honouredProjectPreset(settingsManager.isProjectTrusted(), projectPreset, globalPreset).preset,
+		honouredProjectPreset(
+			settingsManager.isProjectTrusted() && settingsManager.isProjectTrustedByPerson(),
+			projectPreset,
+			globalPreset,
+		).preset,
 		globalPreset,
 	).preset;
 }
@@ -157,13 +194,15 @@ function parseSettingsPreset(value: unknown, scope: "global" | "project"): Permi
 		return undefined;
 	}
 	if (typeof value !== "string") {
-		throw new Error(`Invalid ${scope} permissionPreset ${JSON.stringify(value)}. Expected a string.`);
+		throw new Error(
+			`Invalid ${scope} permissionPreset ${noticeText(JSON.stringify(value) ?? String(value))}. Expected a string.`,
+		);
 	}
 
 	const preset = parsePermissionPresetName(value);
 	if (!preset) {
 		throw new Error(
-			`Invalid ${scope} permissionPreset "${value}". Expected one of: ${PERMISSION_PRESET_NAMES.join(", ")}.`,
+			`Invalid ${scope} permissionPreset "${noticeText(value)}". Expected one of: ${PERMISSION_PRESET_NAMES.join(", ")}.`,
 		);
 	}
 	return preset;

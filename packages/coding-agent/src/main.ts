@@ -98,7 +98,8 @@ import { restoreStdout, takeOverStdout } from "./core/output-guard.ts";
 import { recordProcessLifetime } from "./core/process-crash-record.ts";
 import {
 	type AppMode,
-	presetTrustsProject,
+	isFullAccessChosen,
+	untrustedProjectNotice,
 	projectTrustBasisOf,
 	resolveProjectTrusted,
 	startupProjectTrusted,
@@ -148,7 +149,13 @@ import { normalizePath, resolvePath } from "./utils/paths.ts";
 import { readPipedStdin } from "./utils/piped-stdin.ts";
 import { ensureAgentDir } from "./utils/ensure-agent-dir.ts";
 import { cleanupWindowsSelfUpdateQuarantine } from "./utils/windows-self-update.ts";
-import { setLaunchProjectTrustOverride } from "./core/session-project-trust.ts";
+import {
+	clearPersonTrustedFolder,
+	launchTrustFor,
+	learnProjectFolder,
+	markPersonTrustedFolder,
+	setLaunchProjectTrustOverride,
+} from "./core/session-project-trust.ts";
 
 const EXTENSION_LOAD_FAILURE_HINT = `Hint: Start without extensions using "${APP_NAME} -ne".`;
 
@@ -919,6 +926,7 @@ export function createCliRuntimeFactory(
 		local.startupSettingsManager ??
 		SettingsManager.create(cwd, agentDir, {
 			projectTrusted: startupProjectTrusted(parsed.projectTrustOverride, cwd, agentDir),
+			projectTrustLocked: parsed.projectTrustOverride !== undefined,
 		});
 	const startupLoadingIndicator =
 		local.startupLoadingIndicator ??
@@ -932,7 +940,12 @@ export function createCliRuntimeFactory(
 	// lives until the store is next written, by anyone, for any folder (#6823 review M1).
 	const projectTrustByCwd = new Map<
 		string,
-		{ readonly savedState: null | "no_inherit"; readonly revision: string; readonly trusted: boolean }
+		{
+			readonly savedState: null | "no_inherit";
+			readonly revision: string;
+			readonly trusted: boolean;
+			readonly sessionOnly?: boolean;
+		}
 	>();
 	const trustPromptMode: AppMode =
 		parsed.help || parsed.listModels !== undefined || parsed.listTips ? "print" : appMode;
@@ -954,6 +967,8 @@ export function createCliRuntimeFactory(
 	}) => {
 		const timer = startOpenTimer("runtime-services");
 		const projectTrustDiagnostics: AgentSessionRuntimeDiagnostic[] = [];
+		await Promise.all([learnProjectFolder(configuration.cwd), learnProjectFolder(cwd)]);
+		const launchTrust = launchTrustFor(parsed.projectTrustOverride, configuration.cwd, cwd);
 		const hasTrustRequiringResources = hasTrustRequiringProjectResources(cwd, agentDir);
 		// The saved decision, including the one a linked git worktree inherits from its main checkout (senpi#4388).
 		const savedState = await getSavedProjectTrustState(trustStore, cwd);
@@ -971,24 +986,32 @@ export function createCliRuntimeFactory(
 			(savedState === null || remembered.revision === trustRevision)
 				? remembered.trusted
 				: undefined;
+		if (
+			launchTrust !== false &&
+			(savedProjectTrust === true || (remembered?.sessionOnly === true && cachedProjectTrust === true))
+		) {
+			markPersonTrustedFolder(cwd, agentDir, savedState === "no_inherit");
+		} else {
+			clearPersonTrustedFolder(cwd, agentDir);
+		}
 		timer.mark("project_trust");
-		// A full-access session trusts its project without asking, for that session only: nothing is
-		// cached here or saved to the trust store, and a saved "do not trust" still wins (#2465).
-		const fullAccessTrust =
-			presetTrustsProject(
-				sessionExtensionFlagValues(parsed.unknownFlags, launchProfile).get("permission-preset"),
-				(startupSettingsManager.getGlobalSettings() as { readonly permissionPreset?: unknown }).permissionPreset,
-			) && savedProjectTrust !== false;
+		// Full access asks nothing (#2465) and trusts nothing: only the saved decision, this run's flag, an earlier answer,
+		// `defaultProjectTrust` or a `project_trust` handler loads project content. A saved yes needs no further question.
+		const fullAccess = isFullAccessChosen(
+			sessionExtensionFlagValues(parsed.unknownFlags, launchProfile).get("permission-preset"),
+			startupSettingsManager.getRawPermissionPreset("global"),
+		);
+		const trustUi = fullAccess ? undefined : projectTrustContext;
 		const shouldResolveProjectTrust =
-			parsed.projectTrustOverride === undefined &&
+			launchTrust === undefined &&
 			cachedProjectTrust === undefined &&
-			!fullAccessTrust &&
+			!(fullAccess && savedProjectTrust === true) &&
 			hasTrustRequiringResources;
 		// Only a decision trusts a project; a folder with nothing gated is "vacuous": nothing is asked and nothing
 		// project-scoped is read, and a saved "do not trust" always wins.
 		const projectTrusted = shouldResolveProjectTrust
 			? false
-			: (cachedProjectTrust ?? parsed.projectTrustOverride ?? (fullAccessTrust || savedProjectTrust === true));
+			: (cachedProjectTrust ?? launchTrust ?? savedProjectTrust === true);
 		// Nothing gated at open, so nothing was asked and nothing project-scoped is read: gated content that appears later
 		// asks for a decision at the next load.
 		const trustIsVacuous =
@@ -996,20 +1019,13 @@ export function createCliRuntimeFactory(
 				trusted: projectTrusted,
 				nothingGated: !hasTrustRequiringResources,
 				savedProjectTrust,
-				explicit: parsed.projectTrustOverride !== undefined || cachedProjectTrust !== undefined,
+				explicit: launchTrust !== undefined || cachedProjectTrust !== undefined,
 			}) === "vacuous";
-		// Trusted only because of Full access (nothing else granted it): leaving Full access withdraws it (#3420 T5).
-		const trustFromFullAccess =
-			fullAccessTrust &&
-			cachedProjectTrust === undefined &&
-			parsed.projectTrustOverride === undefined &&
-			savedProjectTrust !== true;
 		const runtimeSettingsManager = SettingsManager.create(cwd, agentDir, {
 			projectTrusted,
 			projectTrustVacuous: trustIsVacuous,
-			trustFromFullAccess,
-			projectTrustLocked: parsed.projectTrustOverride !== undefined,
-			projectTrustBasis: savedProjectTrust,
+			projectTrustLocked: launchTrust !== undefined,
+			projectTrustBasis: savedState,
 		});
 		// The opener's per-session fallback policy is an in-memory override: never saved, never shared.
 		if (launchProfile?.retryFallback) applyRetryFallbackProfile(runtimeSettingsManager, launchProfile.retryFallback);
@@ -1024,28 +1040,34 @@ export function createCliRuntimeFactory(
 			resourceLoaderReloadOptions: shouldResolveProjectTrust
 				? {
 						resolveProjectTrust: async ({ extensionsResult }) => {
+							let sessionOnly = false;
 							const trusted = await resolveProjectTrusted({
 								cwd,
 								agentDir,
 								trustStore,
-								trustOverride: parsed.projectTrustOverride,
+								trustOverride: launchTrust,
+								onPersonSessionTrust: (answer) => {
+									sessionOnly = answer.sessionOnly;
+									markPersonTrustedFolder(cwd, agentDir, answer.overNoInherit);
+								},
 								defaultProjectTrust: startupSettingsManager.getDefaultProjectTrust(),
 								extensionsResult,
 								projectTrustContext:
-									projectTrustContext ??
+									trustUi ??
 									pauseIndicatorDuringPrompts(
 										createProjectTrustContext({
 											cwd,
 											mode: isInitialRuntime ? trustPromptMode : appMode,
 											settingsManager: startupSettingsManager,
-											hasUI: isInitialRuntime && trustPromptMode === "interactive",
+											hasUI: !fullAccess && isInitialRuntime && trustPromptMode === "interactive",
 										}),
 										startupLoadingIndicator,
 									),
 								onExtensionError: (message) => projectTrustDiagnostics.push({ type: "warning", message }),
 							});
-							if (savedState === null || savedState === "no_inherit")
-								projectTrustByCwd.set(cwd, { savedState, revision: trustRevision, trusted });
+							// Nobody was asked under full access, so a later session that may ask still asks.
+							if (!fullAccess && (savedState === null || savedState === "no_inherit"))
+								projectTrustByCwd.set(cwd, { savedState, revision: trustRevision, trusted, sessionOnly });
 							return trusted;
 						},
 					}
@@ -1058,10 +1080,12 @@ export function createCliRuntimeFactory(
 									cwd,
 									agentDir,
 									trustStore,
+									onPersonSessionTrust: ({ overNoInherit }) =>
+										markPersonTrustedFolder(cwd, agentDir, overNoInherit),
 									defaultProjectTrust: startupSettingsManager.getDefaultProjectTrust(),
 									extensionsResult,
 									projectTrustContext:
-										projectTrustContext ??
+										trustUi ??
 										createProjectTrustContext({
 											cwd,
 											mode: appMode,
@@ -1097,6 +1121,15 @@ export function createCliRuntimeFactory(
 			},
 		});
 		timer.mark("services");
+		// The terminal shows the same line itself (`renderProjectTrustWarningIfNeeded`).
+		if (
+			fullAccess &&
+			appMode !== "interactive" &&
+			shouldResolveProjectTrust &&
+			savedProjectTrust === null &&
+			!runtimeSettingsManager.isProjectTrusted()
+		)
+			runtimeSettingsManager.addProjectNotice(untrustedProjectNotice(cwd, agentDir));
 		return { services, projectTrustDiagnostics };
 	};
 	const createRuntime: CreateAgentSessionRuntimeFactory = async ({
@@ -1265,8 +1298,8 @@ async function prepareRuntimeAndExit(args: string[], extensionFactories: InlineE
 	setTimeout(() => process.exit(1), PREPARE_CHILD_TIMEOUT_MS).unref();
 	const parsed = parseArgs(args);
 	if (parsed.diagnostics.some((diagnostic) => diagnostic.type === "error")) process.exit(1);
-	setLaunchProjectTrustOverride(parsed.projectTrustOverride);
 	const cwd = process.cwd();
+	setLaunchProjectTrustOverride(parsed.projectTrustOverride, cwd);
 	const agentDir = getAgentDir();
 	ensureAgentDir(agentDir);
 	const createRuntime = createCliRuntimeFactory({ parsed, cwd, agentDir, appMode: "print" }, { extensionFactories });
@@ -1419,7 +1452,7 @@ export async function main(args: string[], options?: MainOptions) {
 	}
 
 	const parsed = parseArgs(args);
-	setLaunchProjectTrustOverride(parsed.projectTrustOverride);
+	setLaunchProjectTrustOverride(parsed.projectTrustOverride, cwd);
 	if (parsed.diagnostics.length > 0) {
 		for (const d of parsed.diagnostics) {
 			const color = d.type === "error" ? chalk.red : chalk.yellow;
@@ -1530,6 +1563,7 @@ export async function main(args: string[], options?: MainOptions) {
 
 	const startupSettingsManager = SettingsManager.create(cwd, agentDir, {
 		projectTrusted: startupProjectTrusted(parsed.projectTrustOverride, cwd, agentDir),
+		projectTrustLocked: parsed.projectTrustOverride !== undefined,
 	});
 	reportDiagnostics(collectSettingsDiagnosticsWithContext(startupSettingsManager, "startup session lookup"));
 
@@ -1594,6 +1628,17 @@ export async function main(args: string[], options?: MainOptions) {
 			configuration: { parsed, cwd, agentDir, appMode, toolRuntime },
 			...(options?.extensionFactories ? { extensionFactories: options.extensionFactories } : {}),
 		});
+	}
+
+	// `--approve` names the start folder only: any other folder still follows the default.
+	if (parsed.projectTrustOverride !== false && startupSettingsManager.getDefaultProjectTrust() === "always") {
+		reportDiagnostics([
+			{
+				type: "warning",
+				message:
+					'defaultProjectTrust is "always": extensions, hooks and MCP servers of every project you open run without asking.',
+			},
+		]);
 	}
 
 	if (appMode === "rpc" && parsed.multiSession) {

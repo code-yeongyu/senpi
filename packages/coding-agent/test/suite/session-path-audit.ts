@@ -174,8 +174,12 @@ export function reachableNodes(program: ts.Program, checker: ts.TypeChecker, roo
 	while (queue.length > 0) {
 		const current = queue.shift();
 		if (current === undefined) continue;
-		for (const call of callsIn(current)) {
-			for (const declaration of declarationsOf(checker, call.expression)) {
+		// A parameter's default runs when the caller leaves it out, though no call names it.
+		const defaults = isFunctionLike(current)
+			? current.parameters.flatMap(({ initializer }) => initializer ?? [])
+			: [];
+		for (const callee of [...callsIn(current).map(({ expression }) => expression), ...defaults]) {
+			for (const declaration of declarationsOf(checker, callee)) {
 				if (!sources.has(resolve(declaration.getSourceFile().fileName))) continue;
 				for (const target of targetsOf(declaration)) {
 					if (reachable.has(target)) continue;

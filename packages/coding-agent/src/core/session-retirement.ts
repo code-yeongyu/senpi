@@ -181,13 +181,15 @@ interface HostOpens {
 	readonly pending: Map<string, Set<() => void>>;
 	readonly graceMs: number;
 	readonly signal?: AbortSignal;
+	/** What an open refused behind another open of this host is told: the store is not at fault then (senpi#10023). */
+	readonly busy: () => Error;
 }
 
 /**
  * A restored session can be listed before its host has finished opening it. Queue that host's
  * next open behind this one, then let it take its own lock and read the marker again (senpi#9003).
  */
-async function queueOpen(host: HostOpens, id: string, unavailable: () => Error): Promise<() => void> {
+async function queueOpen(host: HostOpens, id: string): Promise<() => void> {
 	host.signal?.throwIfAborted();
 	const current = host.pending.get(id);
 	const waiters = current ?? new Set<() => void>();
@@ -206,7 +208,7 @@ async function queueOpen(host: HostOpens, id: string, unavailable: () => Error):
 	}
 	const { promise, resolve, reject } = Promise.withResolvers<void>();
 	waiters.add(resolve);
-	const timer = setTimeout(() => reject(unavailable()), host.graceMs);
+	const timer = setTimeout(() => reject(host.busy()), host.graceMs);
 	try {
 		await raceWithAbortSignal(promise, host.signal);
 		host.signal?.throwIfAborted();
@@ -224,9 +226,10 @@ async function queueOpen(host: HostOpens, id: string, unavailable: () => Error):
  * Waits for the open of `id` this host is running, whoever started it, and changes nothing (senpi#9599). It returns at
  * once when none runs, and also when the open fails or outlasts `graceMs`: the caller looks at what is loaded then.
  */
-export async function afterRunningOpen(host: HostOpens, id: string): Promise<void> {
+export async function afterRunningOpen(host: Omit<HostOpens, "busy">, id: string): Promise<void> {
 	if (!host.pending.has(id)) return;
-	const leave = await queueOpen(host, id, () => new Error("the open is still running")).catch(() => undefined);
+	const busy = () => new Error("the open is still running");
+	const leave = await queueOpen({ ...host, busy }, id).catch(() => undefined);
 	leave?.();
 }
 
@@ -239,7 +242,7 @@ async function lockRetirement(agentDir: string, id: string, host?: HostOpens) {
 			{ store: STORE, action: "check_retirement_store_and_retry" },
 			store,
 		);
-	const leave = host && (await queueOpen(host, id, unavailable));
+	const leave = host && (await queueOpen(host, id));
 	try {
 		if (await mkdir(store, { mode: 0o700, recursive: true })) await syncPath(agentDir, "directory");
 		const path = `${marker}.lock`;
@@ -304,7 +307,19 @@ export async function retireSession(options: {
 	return recordRetirement(options.agentDir, id, options.reason);
 }
 
-/** Hold the identity across physical admission and consume its marker only at the successful reply. */
+/** Puts back the marker of a reopen that failed after it had given the identity on; a newer record is kept. */
+async function restoreRetirement(agentDir: string, id: string, recorded: SessionRetirement, host?: HostOpens) {
+	// The failed open may have been cancelled; its marker is restored all the same.
+	const queue = host && { pending: host.pending, graceMs: host.graceMs, busy: host.busy };
+	const lock = await lockRetirement(agentDir, id, queue);
+	try {
+		if (!(await lock.read())) await lock.persist(recorded);
+	} finally {
+		await lock.release();
+	}
+}
+
+/** Hold the identity across physical admission; a loaded session consumes its marker, a failed open restores it. */
 export async function admitRetirement(
 	agentDir: string | undefined,
 	target: { readonly sessionPath?: string; readonly durableSessionId?: string },
@@ -336,6 +351,11 @@ export async function admitRetirement(
 		const recorded = await lock.read();
 		if (recorded && !explicit) throw new RetirementFault("session_retired", { ...recorded });
 		let consuming = false;
+		let released = false;
+		const release = () => {
+			released = true;
+			return lock.release();
+		};
 		return {
 			id,
 			async check(actualId: string | undefined) {
@@ -348,14 +368,17 @@ export async function admitRetirement(
 				consuming = true;
 				await lock.clear();
 			},
-			async rollback() {
+			/** `sessionSurvives`: others hold the session this open reopened, so it stays reopened. */
+			async rollback(sessionSurvives = false) {
 				try {
-					if (consuming && recorded) await lock.persist(recorded);
+					if (!consuming || !recorded || sessionSurvives) return;
+					if (released) await restoreRetirement(agentDir, id, recorded, host);
+					else await lock.persist(recorded);
 				} finally {
-					await lock.release();
+					await release();
 				}
 			},
-			release: lock.release,
+			release,
 		};
 	} catch (cause) {
 		await lock.release();

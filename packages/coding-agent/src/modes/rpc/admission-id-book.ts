@@ -22,7 +22,7 @@ import {
 	SESSION_CONTROL_DELIVERY_TYPE,
 } from "../../core/extensions/session-control-types.ts";
 import { heldNoticePeerDeliveries } from "../../core/engine-turn-hold-notices.ts";
-import type { HistoryReducer } from "../../core/session-history-reduce.ts";
+import { foldAtLoad, type HistoryReducer } from "../../core/session-history-reduce.ts";
 import { CLIENT_ADMISSION_ENTRY, clientAdmissionRecordSchema } from "./client-admission-record.ts";
 
 type DigestImage = { readonly type: string; readonly data: string; readonly mimeType: string };
@@ -65,7 +65,7 @@ function writtenAdmission(
  * Every delivery the transcript holds, by raw id: what answers for the in-process book after a restart. A delivery held
  * while paused is written only as its held notice (senpi#7588) and stays queued until a turn writes its own entry.
  */
-const writtenDeliveries: HistoryReducer<Map<string, DeliveryAdmission>> = {
+export const writtenDeliveries: HistoryReducer<Map<string, DeliveryAdmission>> = {
 	initial: () => new Map(),
 	add: (book, entry) => {
 		if (entry.type === "custom" && entry.customType === "session-notice") {
@@ -95,32 +95,41 @@ export interface WrittenPrompt {
 	readonly turnId?: string;
 }
 
-/**
- * The prompts the transcript records, by client id, newest record first: what answers for a prompt when no ledger of
- * this process holds it (a session no RPC connection bound, or one whose ledger is still loading).
- */
-function writtenPromptsFor(durableSessionId: string): HistoryReducer<Map<string, WrittenPrompt>> {
-	return {
-		initial: () => new Map(),
-		add: (book, entry) => {
-			if (entry.type !== "custom" || entry.customType !== CLIENT_ADMISSION_ENTRY) return book;
-			const parsed = clientAdmissionRecordSchema.safeParse(entry.data);
-			if (!parsed.success || parsed.data.durableSessionId !== durableSessionId || parsed.data.hostMinted === true)
-				return book;
-			const { clientMessageId, messageDigest, turnId } = parsed.data;
-			book.set(clientMessageId, {
-				...(messageDigest === undefined ? {} : { messageDigest }),
-				...(turnId === undefined ? {} : { turnId }),
-			});
-			return book;
-		},
-	};
-}
+const EMPTY_WRITTEN_PROMPTS: ReadonlyMap<string, WrittenPrompt> = new Map();
 
-export function writtenPromptsOf(
+/**
+ * The prompts the transcript records, keyed by durable session id then client id, newest record winning: what answers
+ * for a prompt when no ledger of this process holds it (a session no RPC connection bound, or one whose ledger is still
+ * loading). Kept as one module-level `foldAtLoad` reducer (senpi#9978) so `reduceHistory` reuses its memo instead of
+ * re-reading the entire session file on every admission check.
+ */
+export const writtenPrompts: HistoryReducer<Map<string, Map<string, WrittenPrompt>>> = {
+	initial: () => new Map(),
+	add: (bySession, entry) => {
+		if (entry.type !== "custom" || entry.customType !== CLIENT_ADMISSION_ENTRY) return bySession;
+		const parsed = clientAdmissionRecordSchema.safeParse(entry.data);
+		if (!parsed.success || parsed.data.hostMinted === true) return bySession;
+		const { durableSessionId, clientMessageId, messageDigest, turnId } = parsed.data;
+		let book = bySession.get(durableSessionId);
+		if (book === undefined) {
+			book = new Map();
+			bySession.set(durableSessionId, book);
+		}
+		book.set(clientMessageId, {
+			...(messageDigest === undefined ? {} : { messageDigest }),
+			...(turnId === undefined ? {} : { turnId }),
+		});
+		return bySession;
+	},
+};
+
+foldAtLoad(writtenDeliveries, writtenPrompts);
+
+export async function writtenPromptsOf(
 	session: Pick<AgentSession, "sessionManager">,
 ): Promise<ReadonlyMap<string, WrittenPrompt>> {
-	return session.sessionManager.reduceHistory(writtenPromptsFor(session.sessionManager.getSessionId()));
+	const bySession = await session.sessionManager.reduceHistory(writtenPrompts);
+	return bySession.get(session.sessionManager.getSessionId()) ?? EMPTY_WRITTEN_PROMPTS;
 }
 
 type BookSession = Pick<AgentSession, "sessionManager" | "externalAdmission">;

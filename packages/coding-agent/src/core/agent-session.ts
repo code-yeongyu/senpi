@@ -97,7 +97,7 @@ import {
 import { getCursorContextLimit } from "@earendil-works/pi-ai/utils/cursor-context-limit";
 import { isOAuthRefreshUnavailableError } from "@earendil-works/pi-ai/utils/oauth-refresh-error";
 import { isNonRecoverableFixedOverheadOverflow } from "@earendil-works/pi-ai/utils/overflow";
-import { retryTransientCall } from "@earendil-works/pi-ai/utils/retry";
+import { isProviderReplaySuppressed, retryTransientCall } from "@earendil-works/pi-ai/utils/retry";
 import { extract429RetryAfterMs, parseRetryAfterMsMarker } from "@earendil-works/pi-ai/utils/retry-hint";
 import { retryBackoffDelayMs } from "@earendil-works/pi-ai/utils/retry-profile/backoff";
 import type { ToolRuntimeKind } from "../cli/tool-runtime.ts";
@@ -234,7 +234,7 @@ import { ANTHROPIC_SUBSCRIPTION_PROVIDER_ID } from "./extensions/builtin/anthrop
 import { TOOL_CALL_WORK_SETTLE_MS, type ToolCallWork } from "./extensions/tool-call-work.ts";
 import { isSignInAgainError } from "./extensions/builtin/anthropic-subscription/sign-in-again.ts";
 import { askUserAnswerDisplayText } from "./extensions/builtin/ask-user/format.ts";
-import { hasBlockingQuestion } from "./extensions/builtin/ask-user/registry.ts";
+import { hasBlockingQuestion, restoredAnswer } from "./extensions/builtin/ask-user/registry.ts";
 import { getPromptCachePrewarmUsage } from "./extensions/builtin/cache-keepalive/prewarm-entry.ts";
 import {
 	type ModelUsabilityAdmission,
@@ -406,6 +406,7 @@ import {
 import type { PendingInputProjection } from "./pending-input-projection.ts";
 import { recordedClientPreset } from "./permission-mode.ts";
 import { PROMPT_CACHE_SAFE_WAIT_ENV, resolvePromptCacheSafeWaitSeconds } from "./prompt-cache-budget.ts";
+import { streamConversationFork } from "./conversation-fork.ts";
 import { PromptCachePrefixBuilds } from "./prompt-cache-prefix-request.ts";
 import { requestThinkingLevel, withLiveConfigurationUpdate } from "./reasoning-baseline.ts";
 import type { PromptSizeInventory } from "./prompt-size-startup.ts";
@@ -417,7 +418,7 @@ import {
 	type SelectedModel,
 	selectedModelOf,
 } from "./provider-failure.ts";
-import { refusedExchangeEdits } from "./policy-refusal-exchange.ts";
+import { newestTurnInput, refusedExchangeEdits } from "./policy-refusal-exchange.ts";
 import { type BlockedByHistory, BLOCKED_BY_HISTORY_HOLD_KEY, PolicyRefusalStreak } from "./policy-refusal-streak.ts";
 import { rejectedImageSources } from "./provider-rejected-images.ts";
 import { createProviderTimeoutRetryPlan, runBoundedRetryContinuation } from "./provider-timeout-retry.ts";
@@ -509,8 +510,10 @@ import type { ChildLifecycleReport, LifecycleApi, SessionLifecycleEvent } from "
 import { createSessionLogger, type SessionLogger } from "./session-log.ts";
 import { compactionReplyLanguageFields } from "./compaction-reply-language.ts";
 import type { BranchSummaryEntry, CompactionEntry, SessionEntry, SessionProjection } from "./session-manager.ts";
+import { messageEdited } from "./message-facts.ts";
 import { withoutResidentTokens } from "./session-resident-tokens.ts";
 import {
+	copyContextMessage,
 	buildSessionContext,
 	buildSessionProjection,
 	CURRENT_SESSION_VERSION,
@@ -624,6 +627,7 @@ import {
 import { CustodyViolation, DeliveryTicketRefused, ENGINE_DELIVERY_KEY_PREFIX } from "./work-obligations.ts";
 import { projectHooksFallbackPath } from "./trust-gated-content.ts";
 import { registerSessionProjectTrust } from "./session-project-trust.ts";
+import { registerSessionSettingsManager } from "./session-settings-registry.ts";
 
 /** Sample eval-cell call for an eval-only tool, using the argument name that tool actually takes. */
 function evalHelperCall(name: string): string {
@@ -1464,6 +1468,10 @@ export interface QueuedInputOptions extends ClientMessageIdentity {
 	expectedTurnId?: string;
 	/** Queue ahead of the input already waiting, as an answer the agent asked for is (senpi#3785). */
 	ahead?: boolean;
+	/** `false` queues the text as it is: no command, skill or template is looked up (senpi#9594). Default: true. */
+	expandPromptTemplates?: boolean;
+	/** As on `prompt()`, which takes this input while a hold keeps the queue. The queue never refuses an unknown command. */
+	unknownCommandAsText?: boolean;
 }
 
 /** Internal: the id of the `input` event a queued input passed, so its delivery can report `started`. */
@@ -1600,6 +1608,22 @@ export function bindInvocationSignals(
 	}
 	Object.defineProperty(context, "steeringSignal", { value: controller.signal, enumerable: true });
 	return { context, dispose };
+}
+
+/** Every message `event` carries. */
+function messagesOfEvent(event: AgentEvent): readonly AgentMessage[] {
+	switch (event.type) {
+		case "agent_end":
+			return event.messages;
+		case "turn_end":
+			return [event.message, ...event.toolResults];
+		case "message_start":
+		case "message_update":
+		case "message_end":
+			return [event.message];
+		default:
+			return [];
+	}
 }
 
 function estimateMessagesTokens(messages: AgentMessage[]): number {
@@ -2314,6 +2338,7 @@ export class AgentSession {
 			},
 		};
 		this.settingsManager = config.settingsManager;
+		registerSessionSettingsManager(this.sessionManager, this.settingsManager);
 		this._unsubscribeSettingsSource = this.settingsManager.subscribeToSourceSelection((source) => {
 			this._emit({ type: "settings_source_selected", ...source });
 		});
@@ -3247,6 +3272,24 @@ export class AgentSession {
 		this._sessionLogger.info("cursor_context_window_observed", { modelId: model.id, previous, observed });
 	}
 
+	/** The messages a provider request carries, with `transform` as the extensions' `context` pass. */
+	private async _requestMessages(
+		messages: AgentMessage[],
+		transform: (messages: AgentMessage[]) => Promise<AgentMessage[]>,
+	): Promise<AgentMessage[]> {
+		// The idle path tokenizes agent.state.messages in place; every provider
+		// request re-hydrates here so tokens can never reach a model.
+		const missing = this.sessionManager
+			.getResidentStore()
+			.materializeInPlace(messages, (message) => this.sessionManager.noteMessageEdited(message));
+		const readable = missing.size === 0 ? messages : await this._restoreForRequest(messages, missing);
+		const shaped = this._requestShapeRecovery.apply(await transform(readable));
+		const model = this.model;
+		return model !== undefined && supportsConfigurationUpdate(model)
+			? withLiveConfigurationUpdate(shaped, this.agent.state.thinkingLevel, Date.now())
+			: shaped;
+	}
+
 	private _installAgentNextTurnRefresh(): void {
 		const previousPrepareNextTurnWithContext =
 			this.agent.prepareNextTurnWithContext ??
@@ -3260,18 +3303,10 @@ export class AgentSession {
 		};
 		const previousTransformContext = this.agent.transformContext;
 		this.agent.transformContext = async (messages, signal) => {
-			// The idle path tokenizes agent.state.messages in place; every provider
-			// request re-hydrates here so tokens can never reach a model.
-			const missing = this.sessionManager.getResidentStore().materializeInPlace(messages);
-			const readable = missing.size === 0 ? messages : await this._restoreForRequest(messages, missing);
-			const model = this.model;
-			const shaped = this._requestShapeRecovery.apply(
+			const transformed = await this._requestMessages(messages, async (readable) =>
 				previousTransformContext ? await previousTransformContext(readable, signal) : readable,
 			);
-			const transformed =
-				model !== undefined && supportsConfigurationUpdate(model)
-					? withLiveConfigurationUpdate(shaped, this.agent.state.thinkingLevel, Date.now())
-					: shaped;
+			const model = this.model;
 			if (model?.provider !== "cursor" && model?.provider !== "cursor-cli-oauth") return transformed;
 			this._applyObservedCursorContextWindow(model);
 			const budgetBytes = cursorAdmissionBudgetBytes(model.contextWindow);
@@ -3545,8 +3580,12 @@ export class AgentSession {
 
 	private async _commitBoundaryDrafts(drafts: SessionBoundaryDraft[]): Promise<void> {
 		if (drafts.length === 0) return;
-		const appended = await this._applyBoundaryDrafts(this.sessionManager, drafts);
-		await this._refreshFinalizedContext();
+		let appended: SessionEntry[] = [];
+		try {
+			appended = await this._applyBoundaryDrafts(this.sessionManager, drafts);
+		} finally {
+			await this._refreshFinalizedContext();
+		}
 		for (const entry of appended) this._emitEntryAppended(entry.id);
 	}
 
@@ -3789,7 +3828,7 @@ export class AgentSession {
 		}
 		if (event.type === "message_end" && event.message.role === "assistant") {
 			const message = event.message as AssistantMessage;
-			if (message.stopReason !== "error") return;
+			if (message.stopReason !== "error" && !isProviderTimeoutError(message)) return;
 			const kind = isProviderStreamStallError(message)
 				? "stall"
 				: isProviderTimeoutError(message)
@@ -3944,7 +3983,11 @@ export class AgentSession {
 	private _runtimeMessages(): AgentMessage[] {
 		if (this._runtimeMessagesTokenized) {
 			// What could not be read stays marked: the next provider request restores it (senpi#1631).
-			const missing = this.sessionManager.getResidentStore().materializeInPlace(this.agent.state.messages);
+			const missing = this.sessionManager
+				.getResidentStore()
+				.materializeInPlace(this.agent.state.messages, (message) =>
+					this.sessionManager.noteMessageEdited(message),
+				);
 			this._runtimeMessagesTokenized = missing.size > 0;
 		}
 		return this.agent.state.messages;
@@ -3972,7 +4015,7 @@ export class AgentSession {
 				error = cause;
 			}
 		}
-		const lost = store.hydrateFromMemory(messages);
+		const lost = store.hydrateFromMemory(messages, (message) => this.sessionManager.noteMessageEdited(message));
 		this._sessionLogger.warn("resident_strings_restored", {
 			missing: missing.size,
 			lost: lost.size,
@@ -4344,6 +4387,7 @@ export class AgentSession {
 				this.sessionManager.adoptReleasedValue(message, key, current, next, release);
 				if (cloneOnWrite && target === message) target = { ...message };
 				Reflect.set(target, key, next);
+				messageEdited(target);
 				released = true;
 			}
 			if (target !== message) messages[index] = target;
@@ -4510,7 +4554,9 @@ export class AgentSession {
 	private _handleAgentEvent = (event: AgentEvent, signal: AbortSignal): void => {
 		redactAssistantErrorText(event);
 		// Before any listener, the transcript or agent state reads it: the event's message is the state's own object.
-		this._secretScrub.inPlace(event);
+		if (this._secretScrub.inPlace(event)) {
+			for (const message of messagesOfEvent(event)) this.sessionManager.noteMessageEdited(message);
+		}
 		let queuedEvent: AgentEvent = event;
 		let pendingMessage: AgentMessage | undefined;
 		// Lifecycle events this event raises are delivered just before it, in the same queue (LifecycleEventSequencer).
@@ -4662,6 +4708,7 @@ export class AgentSession {
 		if (
 			!lastAssistant ||
 			this._isLocalFailure(lastAssistant) ||
+			lastAssistant.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX) ||
 			(this._forcedToolChoiceRecovery.decide(lastAssistant, this.model, this._manualSwitchAwaitingRequest) !==
 				"recover" &&
 				!this._isRetryableError(lastAssistant) &&
@@ -4914,7 +4961,11 @@ export class AgentSession {
 		}
 		const lastAssistant = this._lastAssistantMessage ?? this._findLastAssistantInMessages(messages);
 		// The predictor agrees with the agent_end handler: a local failure never retries (senpi#3890).
-		if (!lastAssistant || this._isLocalFailure(lastAssistant)) {
+		if (
+			!lastAssistant ||
+			this._isLocalFailure(lastAssistant) ||
+			lastAssistant.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX)
+		) {
 			return false;
 		}
 		if (
@@ -5247,9 +5298,10 @@ export class AgentSession {
 			const retryAfterRequiredCompaction =
 				requiredAutoCompaction !== undefined && this._isRequiredCompactionError(msg);
 
-			const requestShape = localFailure
-				? "not-request-shape"
-				: this._requestShapeRecovery.decide(msg, this.model?.contextWindow ?? 0);
+			const mayReplay = !localFailure && !isProviderReplaySuppressed(msg);
+			const requestShape = mayReplay
+				? this._requestShapeRecovery.decide(msg, this.model?.contextWindow ?? 0)
+				: "not-request-shape";
 			if (requestShape === "not-request-shape") this._requestShapeRecovery.endStreak();
 			if (
 				requestShape !== "not-request-shape" &&
@@ -5273,9 +5325,12 @@ export class AgentSession {
 			// Retry transient failures normally and eligible hard errors only through a fallback.
 			const retryableError = requestShape === "not-request-shape" && this._isRetryableError(msg);
 			const hardErrorFallbackEligible = this._isHardErrorFallbackEligible(msg);
-			const cursorZeroTokenRe = !localFailure && isCursorZeroTokenResourceExhausted(msg);
-			const cursorQuotaRe = !localFailure && isCursorQuotaResourceExhausted(msg, this.model?.contextWindow ?? 0);
-			const claudeSdkSameModelRemint = !localFailure && this._isClaudeSdkSameModelRemintError(msg);
+			// Cursor quota recovery retires unpaired partial calls. An explicit
+			// provider replay barrier still takes precedence over that recovery.
+			const mayRecoverCursor = !localFailure && !msg.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX);
+			const cursorZeroTokenRe = mayRecoverCursor && isCursorZeroTokenResourceExhausted(msg);
+			const cursorQuotaRe = mayRecoverCursor && isCursorQuotaResourceExhausted(msg, this.model?.contextWindow ?? 0);
+			const claudeSdkSameModelRemint = mayReplay && this._isClaudeSdkSameModelRemintError(msg);
 			const retryCanAdmitProvider =
 				!userAbortSuppressedQueuedContinuation &&
 				this.settingsManager.getRetrySettings().enabled &&
@@ -5392,9 +5447,11 @@ export class AgentSession {
 			}
 			if (retryOutcome === "not-handled" && !userAbortSuppressedQueuedContinuation && isClassifierRefusal(msg)) {
 				this._notePolicyRefusal(msg, this.agent.state.messages);
-				await this._commitBoundaryDrafts(
-					refusedExchangeEdits(this.agent.state.messages, (message) => this._entryIdsByMessage.get(message)),
-				);
+				const edits = refusedExchangeEdits(this.agent.state.messages, (message) => this._entryIdsByMessage.get(message));
+				// The rebuilt context leaves the refused turn out by itself, so an edit that cannot be recorded ends no turn.
+				await this._commitBoundaryDrafts(edits).catch((error: unknown) => {
+					this._sessionLogger.warn("refused_turn_edit_failed", { error: String(error) });
+				});
 			}
 			if (retryOutcome === "not-handled" && this._retryAttempt > 0 && msg.errorMessage) {
 				// A user abort cancelled the pending retry, as an abort during backoff does.
@@ -5851,6 +5908,7 @@ export class AgentSession {
 			Reflect.deleteProperty(target, key);
 		}
 		Object.assign(target, replacement);
+		messageEdited(target);
 	}
 
 	/** Emit extension events based on agent events */
@@ -8370,8 +8428,9 @@ export class AgentSession {
 		options?: QueuedInputOptions,
 	): Promise<QueuedInputDisposition> {
 		if (originOf(options) === "person") this._beginPersonInput();
+		const expands = options?.expandPromptTemplates ?? true;
 		// Check for extension commands (cannot be queued)
-		if (text.startsWith("/")) {
+		if (expands && text.startsWith("/")) {
 			this._throwIfExtensionCommand(text);
 		}
 
@@ -8386,10 +8445,10 @@ export class AgentSession {
 		if (!processedInput) return "handled";
 
 		// Expand skill commands and prompt templates
-		const skillExpansion = this._expandSkillCommand(processedInput.text);
-		let expandedText = typeof skillExpansion === "string" ? skillExpansion : await skillExpansion;
-		const templateExpansion = expandPromptTemplateWithMetadata(expandedText, [...this.promptTemplates]);
-		expandedText = templateExpansion.text;
+		const skillExpansion = expands ? this._expandSkillCommand(processedInput.text) : processedInput.text;
+		const skillText = typeof skillExpansion === "string" ? skillExpansion : await skillExpansion;
+		const templateExpansion = expandPromptTemplateWithMetadata(skillText, expands ? [...this.promptTemplates] : []);
+		const expandedText = templateExpansion.text;
 
 		const queuedOptions = { ...options, inputId: processedInput.inputId };
 		if (behavior === "steer") {
@@ -8428,7 +8487,7 @@ export class AgentSession {
 	 * Delivered after the current assistant turn finishes executing its tool calls,
 	 * before the next LLM call.
 	 * Runs `input` extension handlers, then expands skill commands and prompt templates.
-	 * Errors on extension commands.
+	 * Errors on extension commands. `expandPromptTemplates: false` skips both and takes the text as it is.
 	 * @param images Optional image attachments to include with the message
 	 * @param options Recovery enqueue order and input source; source defaults to interactive
 	 * @throws Error if text is an extension command
@@ -8443,7 +8502,7 @@ export class AgentSession {
 	 * Queue a follow-up message to be processed after the agent finishes.
 	 * Delivered only when agent has no more tool calls or steering messages.
 	 * Runs `input` extension handlers, then expands skill commands and prompt templates.
-	 * Errors on extension commands.
+	 * Errors on extension commands. `expandPromptTemplates: false` skips both and takes the text as it is.
 	 * @param images Optional image attachments to include with the message
 	 * @param options Recovery enqueue order and input source; source defaults to interactive
 	 * @throws Error if text is an extension command
@@ -9320,6 +9379,12 @@ export class AgentSession {
 								return;
 							}
 						}
+						// A wake starting on the head has no user message to reset the previous walk.
+						// A wake still on a fallback continues it, including the network-blip hold (#3709).
+						if (!this._retryFallback.activeState) {
+							this._retryFallback.resetTurn();
+							this._fallbackTurnFailures = [];
+						}
 						await this._assertModelReadyForTurn();
 						await deliveryGate(delivery, "pre_prompt", () =>
 							this._enforceCompactionBeforeProvider(this._findLastAssistantMessage(), false, "pre_prompt"),
@@ -9902,6 +9967,14 @@ export class AgentSession {
 	 */
 	private _continueAfterHostRestart(): void {
 		if (this._sessionStartEvent.continued !== true || this._restartContinued) return;
+		// The run stood still on a question that gates an action: it goes on only once that question is settled again.
+		const answer = restoredAnswer(this.sessionManager.getSessionId());
+		if (answer !== undefined) {
+			void answer.then((ended) => {
+				if (ended && !this._disposed) this._continueAfterHostRestart();
+			});
+			return;
+		}
 		this._restartContinued = true;
 		const release = restartRelease(
 			this._engineTurnHold.holds,
@@ -10173,16 +10246,9 @@ export class AgentSession {
 	 * does not send the same refused history again by itself; a person's input, Stop and a model switch stay open.
 	 */
 	private _notePolicyRefusal(message: AssistantMessage, messages: readonly AgentMessage[]): void {
-		const input = messages.findLast((entry) => entry.role === "user");
-		const text =
-			input === undefined || input.role !== "user"
-				? ""
-				: typeof input.content === "string"
-					? input.content
-					: input.content.map((part) => (part.type === "text" ? part.text : "")).join("");
 		const scope = this._policyRefusals.refused({
 			model: `${message.provider}/${message.model}`,
-			input: text,
+			input: newestTurnInput(messages),
 			at: new Date().toISOString(),
 		});
 		if (scope === "context")
@@ -15353,6 +15419,23 @@ export class AgentSession {
 						runtimeHookSourcePaths: [],
 					},
 				getSystemPromptOptions: () => this._baseSystemPromptOptions,
+				streamConversationFork: async (question, options) =>
+					await streamConversationFork(
+						{
+							agent: this.agent,
+							sessionId: this.sessionId,
+							systemPrompt: this.systemPrompt,
+							systemPromptStablePrefix: this.systemPromptStablePrefix,
+							// A projection: extensions must not take this pass for a turn of the conversation.
+							messages: await this._requestMessages(
+								// Copies: when the session goes idle it swaps long strings out of its own message objects.
+								this.agent.state.messages.map(copyContextMessage),
+								async (messages) => await this._extensionRunner.emitContext(messages, undefined, "projection"),
+							),
+						},
+						question,
+						options?.signal,
+					),
 				getPromptCachePrefixRequest: (options) =>
 					this._promptCachePrefixBuilds.build(
 						{
@@ -15592,8 +15675,8 @@ export class AgentSession {
 	}
 
 	/**
-	 * Loads or unloads the project's code after the session's project trust changed (Full access left or
-	 * re-entered, senpi#3420): rebuilds the runtime exactly like reload(), but nothing can cancel it. No
+	 * Loads or unloads the project's code after the session's project trust changed (senpi#3420):
+	 * rebuilds the runtime exactly like reload(), but nothing can cancel it. No
 	 * `session_before_reload` handler runs (a project extension must not keep itself loaded); a prompt
 	 * that is being admitted, or a session start in dispatch, is waited out instead of cancelling, and
 	 * prompts admitted after that wait for the rebuilt runtime. A reload already in flight sees the trust
@@ -15933,7 +16016,7 @@ export class AgentSession {
 	/** A model configuration error hops only when `retry.modelConfigFallback` allows it (senpi#4282, omo#10832). */
 	private _isHardErrorFallbackEligible(message: AssistantMessage): boolean {
 		return (
-			!message.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX) &&
+			!isProviderReplaySuppressed(message) &&
 			!this._isLocalFailure(message) &&
 			!this._isRequiredCompactionError(message) &&
 			(!isModelConfigFailure(message) ||
@@ -15947,7 +16030,6 @@ export class AgentSession {
 			!isCursorZeroTokenResourceExhausted(message) &&
 			!isClassifierRefusal(message) &&
 			!isToolCallRecoveryStreamFailure(message) &&
-			!message.content.some((content) => content.type === "toolCall") &&
 			this._retryFallback.canTryFallback(refusesProvider(message) ? message.provider : undefined)
 		);
 	}
@@ -17313,7 +17395,8 @@ export class AgentSession {
 		let toolCalls = 0;
 		const usageTotals = createUsageTotals();
 
-		for (const entry of await this.sessionManager.getEntries()) {
+		const entries = await this.sessionManager.getEntries();
+		for (const entry of entries) {
 			if (entry.type === "usage") {
 				addUsageToTotals(usageTotals, entry.usage);
 			} else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
@@ -17359,7 +17442,7 @@ export class AgentSession {
 			cost: usageTotals.cost,
 			...(usageTotals.costUnknown ? { costUnknown: true as const } : {}),
 			contextUsage: this.getContextUsage(),
-			failures: computeSessionFailureReport(await this.sessionManager.getEntries()),
+			failures: computeSessionFailureReport(entries),
 		};
 	}
 

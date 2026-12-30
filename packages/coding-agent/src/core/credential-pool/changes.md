@@ -1,3 +1,22 @@
+## 2026-12-29 - Keep the replay barrier when rotating credentials (senpi#9991)
+
+### What changed
+
+- `packages/coding-agent/src/core/credential-pool/rotation-events.ts` preserves abort and tool-call evidence when projecting an error event onto an exception.
+- `packages/coding-agent/src/core/credential-pool/classify.ts` checks the marker before considering a network retry.
+
+### Why
+
+The terminal event can contain a tool call even if no earlier delta reached the pool. A cancelled stream can also report an early close, which must not restart the request.
+
+### Why an extension could not handle it
+
+The pool decides whether to start another request before forwarding the event.
+
+### Expected merge conflict zones
+
+Credential classification and the terminal event conversion.
+
 ## 2026-11-18 - New Claude sessions can spend weekly capacity that resets soon (#6970)
 
 ### What changed

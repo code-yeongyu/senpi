@@ -1,4 +1,5 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai/compat";
+import { transportErrorText } from "@earendil-works/pi-ai/utils/provider-failure-description";
 import type { AgentAbortSource } from "../../core/agent-abort-provenance.ts";
 
 const PERSISTED_SOURCE_LABELS = new Set(["Operation aborted", "System operation aborted"]);
@@ -33,7 +34,9 @@ const UNRUN_AFTER_COMPACTION_PAUSE = "Not run: paused to compact the conversatio
  */
 export function unrunToolCallText(rendered: AssistantMessage): string {
 	if (isCompactionPause(rendered)) return UNRUN_AFTER_COMPACTION_PAUSE;
-	return rendered.stopReason === "aborted" ? rendered.errorMessage || "Provider request failed" : UNRUN_AFTER_ERROR;
+	return rendered.stopReason === "aborted"
+		? transportErrorText(rendered.errorMessage || "Provider request failed")
+		: UNRUN_AFTER_ERROR;
 }
 
 export function abortedErrorLabel(

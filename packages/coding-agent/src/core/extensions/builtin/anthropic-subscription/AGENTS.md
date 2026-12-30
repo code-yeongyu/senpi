@@ -20,6 +20,7 @@ Provider that runs turns through the `@anthropic-ai/claude-agent-sdk` subprocess
 | Rotation and block windows | `failover.ts`, `usage-limit-block.ts` |
 | Continuity decision (`delta`, `reattach`, `fork`, `flatten`, `bootstrap`) | `session-continuity.ts` |
 | Resident sessions | `session-stream.ts`, `session-registry.ts`, `session-registry-pump.ts`, `session-registry-state.ts`, `session-registry-wiring.ts` |
+| Questions asked on a fork of the resident session | `session-fork.ts` |
 | Restart bindings | `session-binding.ts`, `session-binding-store.ts`, `session-restored-admission.ts` |
 | Divergence at `message_end` | `session-commit-boundary.ts`, `session-commit-divergence.ts` |
 | Continuity observations | `session-observability.ts` |

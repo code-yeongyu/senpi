@@ -39,7 +39,7 @@ import {
 import { OutputCapture } from "../utils/output-capture.ts";
 import { type BundledShellLocator, getShellConfig, getShellEnv } from "./shell-config.ts";
 import { listWindowsProcessRowsSync, type WindowsProcessRow, windowsTreeKillArgs } from "./windows-process-tree.ts";
-import { wslLauncherFailed } from "./windows-bash.ts";
+import { shellInvocation, wslLauncherFailed } from "./windows-bash.ts";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const MAX_TIMEOUT_SECONDS = MAX_TIMEOUT_MS / 1000;
@@ -609,22 +609,18 @@ export class NodeExecutionEnv implements ExecutionEnv {
 			};
 
 			try {
-				const commandFromStdin = shellConfig.value.commandTransport === "stdin";
-				child = spawn(
-					shellConfig.value.shell,
-					commandFromStdin ? shellConfig.value.args : [...shellConfig.value.args, command],
-					{
-						cwd,
-						detached: process.platform !== "win32",
-						env: getShellEnv(this.shellEnv, options?.env, options?.inheritEnv),
-						stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],
-						windowsHide: true,
-					},
-				);
+				const { args, env: commandEnv, stdin } = shellInvocation(shellConfig.value, command);
+				child = spawn(shellConfig.value.shell, args, {
+					cwd,
+					detached: process.platform !== "win32",
+					env: { ...getShellEnv(this.shellEnv, options?.env, options?.inheritEnv), ...commandEnv },
+					stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+					windowsHide: true,
+				});
 				if (child.pid) this.activeChildPids.add(child.pid);
-				if (commandFromStdin) {
+				if (stdin !== undefined) {
 					child.stdin?.on("error", () => {});
-					child.stdin?.end(command);
+					child.stdin?.end(stdin);
 				}
 			} catch (error) {
 				const cause = toError(error);

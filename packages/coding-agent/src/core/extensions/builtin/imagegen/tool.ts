@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { parseOpenAIImageOutputOptions, parseOpenAIImageSize } from "@earendil-works/pi-ai/compat";
+import { transportErrorText } from "@earendil-works/pi-ai/utils/provider-failure-description";
 import { defineTool, type ExtensionContext } from "../../types.ts";
 import {
 	type ImageGenAuthResolution,
@@ -150,7 +151,7 @@ export const generateImageTool = defineTool<typeof Params, GenerateImageDetails>
 		context.model = usedModel;
 		if (images.stopReason !== "stop") {
 			const message = images.errorMessage ?? `Image generation ${images.stopReason}.`;
-			return failure(`Error: ${message}`, "provider_error", { ...context, source });
+			return failure(`Error: ${transportErrorText(message)}`, "provider_error", { ...context, source });
 		}
 
 		const generated = collectImages(images);

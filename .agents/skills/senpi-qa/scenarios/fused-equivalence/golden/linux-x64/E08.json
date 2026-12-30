@@ -486,7 +486,7 @@
               "type": "function",
               "function": {
                 "name": "ask_user_question",
-                "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set required true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
+                "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set answerRequired true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
                 "parameters": {
                   "type": "object",
                   "required": [
@@ -551,7 +551,7 @@
                       "type": "boolean",
                       "description": "Set true to pause here until the user answers; set false to keep working and receive the answer later as a user message."
                     },
-                    "required": {
+                    "answerRequired": {
                       "type": "boolean",
                       "description": "Set true when the answer decides whether you take an action (for example, which of two irreversible paths to take, or whether to proceed): with no answer, that action is not taken."
                     }
@@ -1101,7 +1101,7 @@
               "type": "function",
               "function": {
                 "name": "ask_user_question",
-                "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set required true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
+                "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set answerRequired true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
                 "parameters": {
                   "type": "object",
                   "required": [
@@ -1166,7 +1166,7 @@
                       "type": "boolean",
                       "description": "Set true to pause here until the user answers; set false to keep working and receive the answer later as a user message."
                     },
-                    "required": {
+                    "answerRequired": {
                       "type": "boolean",
                       "description": "Set true when the answer decides whether you take an action (for example, which of two irreversible paths to take, or whether to proceed): with no answer, that action is not taken."
                     }
@@ -1729,7 +1729,7 @@
               "type": "function",
               "function": {
                 "name": "ask_user_question",
-                "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set required true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
+                "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set answerRequired true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
                 "parameters": {
                   "type": "object",
                   "required": [
@@ -1794,7 +1794,7 @@
                       "type": "boolean",
                       "description": "Set true to pause here until the user answers; set false to keep working and receive the answer later as a user message."
                     },
-                    "required": {
+                    "answerRequired": {
                       "type": "boolean",
                       "description": "Set true when the answer decides whether you take an action (for example, which of two irreversible paths to take, or whether to proceed): with no answer, that action is not taken."
                     }
@@ -2398,7 +2398,7 @@
               "type": "function",
               "function": {
                 "name": "ask_user_question",
-                "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set required true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
+                "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set answerRequired true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
                 "parameters": {
                   "type": "object",
                   "required": [
@@ -2463,7 +2463,7 @@
                       "type": "boolean",
                       "description": "Set true to pause here until the user answers; set false to keep working and receive the answer later as a user message."
                     },
-                    "required": {
+                    "answerRequired": {
                       "type": "boolean",
                       "description": "Set true when the answer decides whether you take an action (for example, which of two irreversible paths to take, or whether to proceed): with no answer, that action is not taken."
                     }
@@ -2983,7 +2983,7 @@
           "type": "function",
           "function": {
             "name": "ask_user_question",
-            "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set required true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
+            "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set answerRequired true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
             "parameters": {
               "type": "object",
               "required": [
@@ -3048,7 +3048,7 @@
                   "type": "boolean",
                   "description": "Set true to pause here until the user answers; set false to keep working and receive the answer later as a user message."
                 },
-                "required": {
+                "answerRequired": {
                   "type": "boolean",
                   "description": "Set true when the answer decides whether you take an action (for example, which of two irreversible paths to take, or whether to proceed): with no answer, that action is not taken."
                 }
@@ -3537,7 +3537,7 @@
           "type": "function",
           "function": {
             "name": "ask_user_question",
-            "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set required true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
+            "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set answerRequired true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
             "parameters": {
               "type": "object",
               "required": [
@@ -3602,7 +3602,7 @@
                   "type": "boolean",
                   "description": "Set true to pause here until the user answers; set false to keep working and receive the answer later as a user message."
                 },
-                "required": {
+                "answerRequired": {
                   "type": "boolean",
                   "description": "Set true when the answer decides whether you take an action (for example, which of two irreversible paths to take, or whether to proceed): with no answer, that action is not taken."
                 }
@@ -4091,7 +4091,7 @@
           "type": "function",
           "function": {
             "name": "ask_user_question",
-            "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set required true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
+            "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set answerRequired true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
             "parameters": {
               "type": "object",
               "required": [
@@ -4156,7 +4156,7 @@
                   "type": "boolean",
                   "description": "Set true to pause here until the user answers; set false to keep working and receive the answer later as a user message."
                 },
-                "required": {
+                "answerRequired": {
                   "type": "boolean",
                   "description": "Set true when the answer decides whether you take an action (for example, which of two irreversible paths to take, or whether to proceed): with no answer, that action is not taken."
                 }
@@ -4646,7 +4646,7 @@
           "type": "function",
           "function": {
             "name": "ask_user_question",
-            "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set required true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
+            "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set answerRequired true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
             "parameters": {
               "type": "object",
               "required": [
@@ -4711,7 +4711,7 @@
                   "type": "boolean",
                   "description": "Set true to pause here until the user answers; set false to keep working and receive the answer later as a user message."
                 },
-                "required": {
+                "answerRequired": {
                   "type": "boolean",
                   "description": "Set true when the answer decides whether you take an action (for example, which of two irreversible paths to take, or whether to proceed): with no answer, that action is not taken."
                 }
@@ -8783,7 +8783,16 @@
                   "message": {
                     "customType": "senpi-codemode:notification",
                     "content": "<system-reminder>Detached eval cell <id:11> (js) completed.\nNote: `handle` shadows a kernel or platform global in your later cells; the kernel and imported libraries keep the original. `delete handle` restores it.\n{\"reply\":\"E08-COMPLETION-REPLY\",\"answer\":\"TASK_RESULT:G4 agent prompt\",\"handle\":\"TASK_RESULT:[object Object]\"}\nKernel state updated - variables are available to the next eval cell.</system-reminder>",
-                    "display": false
+                    "display": false,
+                    "details": {
+                      "repeatableText": [
+                        {
+                          "source": "eval cell <id:11>",
+                          "start": 60,
+                          "length": 264
+                        }
+                      ]
+                    }
                   },
                   "deliverAs": "steer"
                 },
@@ -9014,6 +9023,13 @@
               "content": "<system-reminder>Detached eval cell <id:11> (js) completed.\nNote: `handle` shadows a kernel or platform global in your later cells; the kernel and imported libraries keep the original. `delete handle` restores it.\n{\"reply\":\"E08-COMPLETION-REPLY\",\"answer\":\"TASK_RESULT:G4 agent prompt\",\"handle\":\"TASK_RESULT:[object Object]\"}\nKernel state updated - variables are available to the next eval cell.</system-reminder>",
               "display": false,
               "details": {
+                "repeatableText": [
+                  {
+                    "source": "eval cell <id:11>",
+                    "start": 60,
+                    "length": 264
+                  }
+                ],
                 "ticketId": "<uuid:26>"
               },
               "id": "<id:29>",
@@ -9036,6 +9052,13 @@
               "content": "<system-reminder>Detached eval cell <id:11> (js) completed.\nNote: `handle` shadows a kernel or platform global in your later cells; the kernel and imported libraries keep the original. `delete handle` restores it.\n{\"reply\":\"E08-COMPLETION-REPLY\",\"answer\":\"TASK_RESULT:G4 agent prompt\",\"handle\":\"TASK_RESULT:[object Object]\"}\nKernel state updated - variables are available to the next eval cell.</system-reminder>",
               "display": false,
               "details": {
+                "repeatableText": [
+                  {
+                    "source": "eval cell <id:11>",
+                    "start": 60,
+                    "length": 264
+                  }
+                ],
                 "ticketId": "<uuid:26>"
               },
               "timestamp": "<ts:message.timestamp:26>"
@@ -9049,6 +9072,13 @@
               "content": "<system-reminder>Detached eval cell <id:11> (js) completed.\nNote: `handle` shadows a kernel or platform global in your later cells; the kernel and imported libraries keep the original. `delete handle` restores it.\n{\"reply\":\"E08-COMPLETION-REPLY\",\"answer\":\"TASK_RESULT:G4 agent prompt\",\"handle\":\"TASK_RESULT:[object Object]\"}\nKernel state updated - variables are available to the next eval cell.</system-reminder>",
               "display": false,
               "details": {
+                "repeatableText": [
+                  {
+                    "source": "eval cell <id:11>",
+                    "start": 60,
+                    "length": 264
+                  }
+                ],
                 "ticketId": "<uuid:26>"
               },
               "timestamp": "<ts:message.timestamp:27>"
@@ -9366,6 +9396,13 @@
                 "content": "<system-reminder>Detached eval cell <id:11> (js) completed.\nNote: `handle` shadows a kernel or platform global in your later cells; the kernel and imported libraries keep the original. `delete handle` restores it.\n{\"reply\":\"E08-COMPLETION-REPLY\",\"answer\":\"TASK_RESULT:G4 agent prompt\",\"handle\":\"TASK_RESULT:[object Object]\"}\nKernel state updated - variables are available to the next eval cell.</system-reminder>",
                 "display": false,
                 "details": {
+                  "repeatableText": [
+                    {
+                      "source": "eval cell <id:11>",
+                      "start": 60,
+                      "length": 264
+                    }
+                  ],
                   "ticketId": "<uuid:26>"
                 },
                 "timestamp": "<ts:messages.timestamp:9>"
@@ -10169,7 +10206,16 @@
               "message": {
                 "customType": "senpi-codemode:notification",
                 "content": "<system-reminder>Detached eval cell <id:13> (js) completed.\nNote: `handle` shadows a kernel or platform global in your later cells; the kernel and imported libraries keep the original. `delete handle` restores it.\n{\"reply\":\"E08-COMPLETION-REPLY\",\"answer\":\"TASK_RESULT:G4 agent prompt\",\"handle\":\"TASK_RESULT:[object Object]\"}\nKernel state updated - variables are available to the next eval cell.</system-reminder>",
-                "display": false
+                "display": false,
+                "details": {
+                  "repeatableText": [
+                    {
+                      "source": "eval cell <id:13>",
+                      "start": 60,
+                      "length": 264
+                    }
+                  ]
+                }
               },
               "deliverAs": "steer"
             },
@@ -10296,6 +10342,13 @@
           "content": "<system-reminder>Detached eval cell <id:13> (js) completed.\nNote: `handle` shadows a kernel or platform global in your later cells; the kernel and imported libraries keep the original. `delete handle` restores it.\n{\"reply\":\"E08-COMPLETION-REPLY\",\"answer\":\"TASK_RESULT:G4 agent prompt\",\"handle\":\"TASK_RESULT:[object Object]\"}\nKernel state updated - variables are available to the next eval cell.</system-reminder>",
           "display": false,
           "details": {
+            "repeatableText": [
+              {
+                "source": "eval cell <id:13>",
+                "start": 60,
+                "length": 264
+              }
+            ],
             "ticketId": "<uuid:8>"
           },
           "id": "<id:27>",

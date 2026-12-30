@@ -69,6 +69,7 @@ import {
 } from "./session-entry-file.ts";
 import { removeSessionArtifacts } from "./session-artifacts.ts";
 import { SessionBodyReader } from "./session-body-reader.ts";
+import { type LineRange, OlderSessionEntries } from "./session-older-entries.ts";
 import { findSessionBrief, type SessionBrief } from "./session-brief.ts";
 import { EntryIdSet } from "./session-entry-id-set.ts";
 import { isSkeleton, overlaySkeleton, skeletonLine } from "./session-entry-skeleton.ts";
@@ -104,6 +105,7 @@ import { branchFlow, compactionFlow, contextEditFlow, ownedFlowMessage } from ".
 import { TranscriptFile } from "./session-transcript-file.ts";
 import type { SessionOwnership } from "./session-move/ownership.ts";
 import { SessionWriteGuard } from "./session-move/write-guard.ts";
+import { messageEdited } from "./message-facts.ts";
 import { type ResidentStoreStats, ResidentStringStore } from "./session-resident-store.ts";
 import { OwnedAppend, prepareAdoption } from "./session-owned-append.ts";
 import { discardUnchangedTranscript } from "./session-discard.ts";
@@ -205,6 +207,12 @@ export const SESSION_CONTEXT_ENTRY_ID = "__piSessionContextEntryId";
 function withContextEntryId<T extends AgentMessage>(entryId: string, message: T): T {
 	contextMessageEntryIds.set(message, entryId);
 	return message;
+}
+
+/** A message object of its own that keeps the entry identity of `message`. */
+export function copyContextMessage<T extends AgentMessage>(message: T): T {
+	const entryId = contextMessageEntryIds.get(message);
+	return entryId === undefined ? { ...message } : withContextEntryId(entryId, { ...message });
 }
 
 /** Entry identity for a transient message projected from session history. */
@@ -499,7 +507,28 @@ type TokenHistory = {
 export interface ReadOptions {
 	/** Aborts the read: it rejects with the signal's reason and releases its file handle. */
 	readonly signal?: AbortSignal;
+	/**
+	 * Leaves picture payloads of 32 KiB and more on disk: their image parts come back in place with an empty `data`. For
+	 * readers that look for a marker, a count or text. Never build a model request or a new session file from such a read.
+	 */
+	readonly withoutImages?: boolean;
 }
+
+/** Lines of trimmed entries a session remembers: the ends of the pages its askers last read. */
+const REMEMBERED_OLDER_LINES = 256;
+
+/** One range of the history and the end it is walked from: the entries after `since` and before `before`. */
+export interface HistoryWalk extends ReadOptions {
+	readonly from: "newest" | "oldest";
+	readonly since?: string;
+	readonly before?: string;
+}
+
+/** `unavailable`: this history can only be read whole (`entries()`), or the file was replaced during the walk. */
+export type HistoryWalkResult =
+	| { readonly kind: "walked" }
+	| { readonly kind: "missing"; readonly id: string }
+	| { readonly kind: "unavailable" };
 
 /** Options of `SessionManager.entries()`. */
 export interface EntriesOptions extends ReadOptions {
@@ -1374,7 +1403,7 @@ export class SessionManager {
 		has: (id: string): boolean => this.entryOrdersById.has(id),
 		values: (): SessionEntry[] => [...this.entryOrdersById.keys()].flatMap((id) => this.byId.get(id) ?? []),
 	};
-	private messageEntryPositions = new WeakMap<AgentMessage, { entryId: string; order: number }>();
+	private messageEntryPositions = new WeakMap<object, { entryId: string; order: number }>();
 	private labelsById: Map<string, string> = new Map();
 	private labelTimestampsById: Map<string, string> = new Map();
 	private leafId: string | null = null;
@@ -1412,11 +1441,11 @@ export class SessionManager {
 		generation: () => this.historyGeneration,
 		count: () => this.fullEntryCount,
 		appendedSince: (count) => this._appendedSince(count),
-		readAll: (count, signal, scope) => {
+		readAll: (count, signal, scope, withoutImages) => {
 			const snapshot =
 				scope && "entries" in scope ? async () => scope.entries : this._historySnapshot(scope?.branch, count, false);
 			// Only a complete reduction owns its progress through the file. Public iterators and selections stay exact.
-			return this._streamEntries(snapshot, signal, scope === undefined);
+			return this._streamEntries(snapshot, { signal, withoutImages }, scope === undefined);
 		},
 	});
 	// The mirror's entries without its header, token-bearing; rebuilt after a mutation.
@@ -1425,6 +1454,26 @@ export class SessionManager {
 	// of the file. Full-history reads extend it with the mirror's tail instead of parsing the file again; it holds no body
 	// of a paged file and goes when the session settles idle.
 	private pagedHistory: TokenHistory | null = null;
+	// Single-flight whole-file reads of this session's own file (senpi#9978): at most one `sessionEntryLoader` read runs
+	// at a time on a session; concurrent callers share it and extend with entries appended to the mirror tail.
+	private inFlightHistoryLoad: {
+		readonly sessionFile: string;
+		readonly generation: number;
+		keepAtDropGen: number | undefined;
+		readonly promise: Promise<{ readonly entries: SessionEntry[]; readonly pages: SessionFilePages }>;
+	} | null = null;
+	private inFlightBodyLoad: {
+		readonly sessionFile: string;
+		readonly generation: number;
+		/** The history's length when the load began to read; undefined while it waits for its turn. */
+		count: number | undefined;
+		readonly promise: Promise<readonly FileEntry[]>;
+	} | null = null;
+	private wholeFileReadTail: Promise<void> = Promise.resolve();
+	/** What `walkHistory` learnt about the trimmed part of the file: lines by entry id, and whether an id repeats. */
+	private olderLines = { generation: -1, byId: new Map<string, Promise<LineRange | undefined>>() };
+	private repeatedIds = { generation: -1, count: -1, found: false };
+	private cacheDropGeneration = 0;
 	// Monotonic counter bumped by every mutator; the token-bearing entry list is keyed on it.
 	private mutationCount = 0;
 	/** An awaited branch can supply a compaction only on the manager and revision it came from. No body is held. */
@@ -2124,7 +2173,7 @@ export class SessionManager {
 		const wanted = new Set(ids);
 		if (this.sessionFile === undefined) return wanted;
 		const slicer = new EventLoopSlicer();
-		for (const entry of await sessionEntryLoader(this.sessionFile, slicer)) {
+		for (const entry of await this._loadWholeBodies(this.sessionFile, this.historyGeneration, this.disposal.signal)) {
 			if (wanted.size === 0) break;
 			this.disposal.signal.throwIfAborted();
 			if (slicer.due) await slicer.yield();
@@ -2881,8 +2930,17 @@ export class SessionManager {
 			const next = own === current ? released : release(own);
 			if (next === own) return;
 			Reflect.set(stored, key, next);
+			messageEdited(stored);
 		}
 		this.residentStore.forgetTokenFree(entry);
+	}
+
+	/** `message` was edited in place, and with it the mirror's copy, which shares its content (senpi#2537). */
+	noteMessageEdited(message: object): void {
+		messageEdited(message);
+		const position = this.messageEntryPositions.get(message);
+		const entry = position === undefined ? undefined : this.byId.get(position.entryId);
+		if (entry?.type === "message") messageEdited(entry.message);
 	}
 
 	/** The mirror's size for the memory report: entries it holds and ids its index maps to them. */
@@ -3051,6 +3109,8 @@ export class SessionManager {
 	dispose(): void {
 		const disposal = this.disposal;
 		this.disposal = new AbortController();
+		this.inFlightHistoryLoad = null;
+		this.inFlightBodyLoad = null;
 		disposal.abort(new SessionDisposedError());
 		for (const reader of this.liveReaders) void reader.close();
 		this.liveReaders.clear();
@@ -3624,7 +3684,7 @@ export class SessionManager {
 	 * `SessionDisposedError`.
 	 */
 	entries(options: EntriesOptions = {}): AsyncIterableIterator<SessionEntry> {
-		const { branch, signal, tail } = options;
+		const { branch, tail } = options;
 		if (tail !== undefined && (!Number.isInteger(tail) || tail < 1)) throw new RangeError("Invalid entry tail");
 		let snapshot: EntrySnapshot | undefined;
 		// Only the verbatim suffix is guaranteed to match file order after compaction.
@@ -3641,8 +3701,149 @@ export class SessionManager {
 			// A trimmed mirror may need to reload the index. Slice before materializing bodies.
 			const history = this._historySnapshot(branch, this.fullEntryCount);
 			snapshot = tail === undefined ? history : async (reader) => (await history(reader)).slice(-tail);
+			if (tail !== undefined && branch === undefined) {
+				const whole = snapshot;
+				snapshot = async (reader) => {
+					const newest: SessionEntry[] = [];
+					const { kind } = await this.walkHistory({ from: "newest", signal: options.signal }, (entry) => newest.push(entry) < tail);
+					return kind === "walked" ? newest.reverse() : whole(reader);
+				};
+			}
 		}
-		return this._streamEntries(snapshot, signal);
+		return this._streamEntries(snapshot, options);
+	}
+
+	/**
+	 * Hands `take` the entries of one range of the history as of the call, with their bodies, one at a time from the
+	 * end `walk` names, until the range ends or `take` returns false (senpi#9978). What the mirror holds is found by its
+	 * structure; what a compaction trimmed is read from the file line by line. So a page costs the page, not the session.
+	 */
+	async walkHistory(walk: HistoryWalk, take: (entry: SessionEntry) => boolean): Promise<HistoryWalkResult> {
+		const { from, since, before, signal } = walk;
+		for (const id of [before, since]) {
+			if (id !== undefined && !this.idsInUse.has(id)) return { kind: "missing", id };
+		}
+		const whole = this._heldHistory();
+		if (whole === undefined && !this._readsOlderByLine()) return { kind: "unavailable" };
+		const generation = this.historyGeneration;
+		const window =
+			whole ?? this._tokenEntries().slice(this.verbatimFromCount - this.fullEntryCount);
+		// A trim links the window's first entry to what the mirror kept before it, so that entry is read from its line.
+		const windowStart = whole === undefined ? window[0] : undefined;
+		const held = windowStart === undefined ? window : window.slice(1);
+		const olderFile = windowStart === undefined ? undefined : this.sessionFile;
+		const sinceAt = since === undefined ? -1 : held.findIndex((entry) => entry.id === since);
+		const beforeAt = before === undefined ? held.length : held.findIndex((entry) => entry.id === before);
+		const heldRange = beforeAt === -1 ? [] : held.slice(sinceAt + 1, beforeAt);
+		if (from === "newest") heldRange.reverse();
+		const reader = this._openReader({ signal });
+		let older: OlderSessionEntries | undefined;
+		try {
+			for (const part of from === "newest" ? (["held", "older"] as const) : (["older", "held"] as const)) {
+				if (part === "held") {
+					for (const entry of heldRange) {
+						const [materialized] = await reader.materialize([entry]);
+						if (materialized !== undefined && !take(materialized)) return { kind: "walked" };
+					}
+					continue;
+				}
+				if (olderFile === undefined || windowStart === undefined || sinceAt !== -1) continue;
+				const windowLine = await reader.guard(this._olderLine(olderFile, windowStart.id));
+				if (windowLine === undefined) return { kind: "unavailable" };
+				const sinceLine =
+					since === undefined ? undefined : await reader.guard(this._olderLine(olderFile, since, windowLine.end));
+				const beforeLine =
+					before !== undefined && beforeAt === -1
+						? await reader.guard(this._olderLine(olderFile, before, windowLine.end))
+						: { offset: windowLine.end };
+				if (before !== undefined && beforeLine === undefined) return { kind: "missing", id: before };
+				if (since !== undefined && sinceLine === undefined) return { kind: "missing", id: since };
+				const start = sinceLine?.end ?? 0;
+				const end = beforeLine?.offset ?? windowLine.end;
+				older = await reader.guard(OlderSessionEntries.open(olderFile));
+				let edge: { readonly id: string; readonly line: LineRange } | undefined;
+				let full = false;
+				for await (const line of from === "newest" ? older.before(end, start) : older.between(start, end)) {
+					reader.guardSync();
+					const entry = this.callKeys.strip(line.entry) as SessionEntry;
+					this._bindMessagePositions([entry]);
+					full = !take(entry);
+					if (full) break;
+					edge = { id: entry.id, line: { offset: line.offset, end: line.end } };
+				}
+				// A client that walks pages names the last entry it got in its next request. Only the place of it is kept.
+				if (edge !== undefined) this._noteOlderLine(generation, edge.id, Promise.resolve(edge.line));
+				if (this.historyGeneration !== generation) return { kind: "unavailable" };
+				if (full) return { kind: "walked" };
+			}
+			return { kind: "walked" };
+		} finally {
+			this._closeReader(reader);
+			await older?.close();
+		}
+	}
+
+	/** Whether the entries a compaction trimmed can be read by line: the file holds them as the history does, each id once. */
+	private _readsOlderByLine(): boolean {
+		// A file below the current version is migrated in memory: its lines are not its entries.
+		if (!this.sessionFile || !this.flushed || this.pages?.paging === false) return false;
+		if (this.fullEntryCount === this.verbatimFromCount) return false;
+		return !this.repeatsEntryIds();
+	}
+
+	/** Whether an entry id stands more than once in this history (#1247). Such an id means the first of its entries. */
+	repeatsEntryIds(): boolean {
+		const { generation, count } = this.repeatedIds;
+		if (generation !== this.historyGeneration || count !== this.verbatimFromCount) {
+			const mirror = this._tokenEntries();
+			this.repeatedIds = {
+				generation: this.historyGeneration,
+				count: this.verbatimFromCount,
+				// Duplicated ids (#1247) are named by their first line, which only a walk from the start can tell.
+				found:
+					this.trimmedIds.hasRepeats() ||
+					this.entryOrdersById.size !== mirror.length ||
+					mirror.some((entry) => this.trimmedIds.has(entry.id)),
+			};
+		}
+		return this.repeatedIds.found;
+	}
+
+	/**
+	 * The line of the entry `id` before the offset `end` (default: the end of the file). Looked for once: callers share a
+	 * search, one runs at a time, and what was found is remembered, so an asker that comes again finds it done.
+	 */
+	private _olderLine(sessionFile: string, id: string, end?: number): Promise<LineRange | undefined> {
+		const generation = this.historyGeneration;
+		const known = this.olderLines.generation === generation ? this.olderLines.byId.get(id) : undefined;
+		if (known !== undefined) return known;
+		const { signal } = this.disposal;
+		const found = this._runExclusiveWholeFileRead(async () => {
+			const older = await OlderSessionEntries.open(sessionFile);
+			try {
+				return await older.find(id, end ?? (await older.size()), signal);
+			} finally {
+				await older.close();
+			}
+		});
+		this._noteOlderLine(generation, id, found);
+		return found;
+	}
+
+	private _noteOlderLine(generation: number, id: string, line: Promise<LineRange | undefined>): void {
+		if (this.olderLines.generation !== generation) this.olderLines = { generation, byId: new Map() };
+		const { byId } = this.olderLines;
+		byId.delete(id);
+		byId.set(id, line);
+		const [oldest] = byId.keys();
+		if (byId.size > REMEMBERED_OLDER_LINES && oldest !== undefined) byId.delete(oldest);
+		// Only a line that was found is remembered: a failed search, or one for an entry the file doesn't hold yet, is made again.
+		const forget = (): void => {
+			if (byId.get(id) === line) byId.delete(id);
+		};
+		line.then((found) => {
+			if (found === undefined) forget();
+		}, forget);
 	}
 
 	/**
@@ -3722,10 +3923,157 @@ export class SessionManager {
 		return appended;
 	}
 
+	private _runExclusiveWholeFileRead<T>(run: () => Promise<T>): Promise<T> {
+		const prev = this.wholeFileReadTail;
+		const next = prev.then(run, run);
+		this.wholeFileReadTail = next.then(
+			() => undefined,
+			() => undefined,
+		);
+		return next;
+	}
+
+	/**
+	 * Shares one whole-file paged/stub load per `(sessionFile, generation)` and serializes it against body recovery
+	 * loads so at most one `sessionEntryLoader` read of this session's file runs at a time (senpi#9978).
+	 */
+	private _loadWholeHistory(
+		sessionFile: string,
+		generation: number,
+		keep: boolean,
+	): {
+		readonly sessionFile: string;
+		readonly generation: number;
+		keepAtDropGen: number | undefined;
+		readonly promise: Promise<{ readonly entries: SessionEntry[]; readonly pages: SessionFilePages }>;
+	} {
+		const active = this.inFlightHistoryLoad;
+		if (active !== null && active.sessionFile === sessionFile && active.generation === generation) {
+			if (keep) active.keepAtDropGen = this.cacheDropGeneration;
+			return active;
+		}
+		const flight: {
+			readonly sessionFile: string;
+			readonly generation: number;
+			keepAtDropGen: number | undefined;
+			promise: Promise<{ readonly entries: SessionEntry[]; readonly pages: SessionFilePages }>;
+		} = {
+			sessionFile,
+			generation,
+			keepAtDropGen: keep ? this.cacheDropGeneration : undefined,
+			promise: Promise.resolve({ entries: [], pages: pagerFor(sessionFile, { fold: false, form: "stub" }) }),
+		};
+		flight.promise = this._runExclusiveWholeFileRead(async () => {
+			// A reload for a read, not a load of the session: the synchronous folds already hold this history.
+			const pages = pagerFor(sessionFile, { fold: false, form: "stub" });
+			const loaded = await sessionEntryLoader(sessionFile, new EventLoopSlicer(), false, pages);
+			// Read only to answer this and later whole-history reads, which fill every entry from its line: stubs suffice.
+			const entries = loaded
+				.filter((entry): entry is SessionEntry => entry.type !== "session")
+				.map((entry) => (isSkeleton(entry) ? entry : this.callKeys.strip(entry)));
+			return { entries, pages };
+		}).finally(() => {
+			if (this.inFlightHistoryLoad === flight) this.inFlightHistoryLoad = null;
+		});
+		// Prevent unhandled rejections if every caller aborts before the shared read settles.
+		flight.promise.catch(() => undefined);
+		this.inFlightHistoryLoad = flight;
+		return flight;
+	}
+
+	/**
+	 * Shares one whole-file full-body recovery load per `(sessionFile, generation)` and serializes it against paged
+	 * history loads so recovery never overlaps another whole-file read of this session's file (senpi#9978).
+	 */
+	private _loadWholeBodies(
+		sessionFile: string,
+		generation: number,
+		signal?: AbortSignal,
+	): Promise<readonly FileEntry[]> {
+		signal?.throwIfAborted();
+		let flight = this.inFlightBodyLoad;
+		// A load that began before an append may have passed the end of the file: it can't answer for that entry.
+		const current = flight?.count === undefined || flight.count === this.fullEntryCount;
+		if (flight === null || flight.sessionFile !== sessionFile || flight.generation !== generation || !current) {
+			const created: {
+				readonly sessionFile: string;
+				readonly generation: number;
+				count: number | undefined;
+				promise: Promise<readonly FileEntry[]>;
+			} = {
+				sessionFile,
+				generation,
+				count: undefined,
+				promise: Promise.resolve([]),
+			};
+			created.promise = this._runExclusiveWholeFileRead(() => {
+				created.count = this.fullEntryCount;
+				return sessionEntryLoader(sessionFile, new EventLoopSlicer());
+			}).finally(() => {
+				if (this.inFlightBodyLoad === created) this.inFlightBodyLoad = null;
+			});
+			created.promise.catch(() => undefined);
+			this.inFlightBodyLoad = created;
+			flight = created;
+		}
+		if (signal === undefined) return flight.promise;
+		return new Promise<readonly FileEntry[]>((resolve, reject) => {
+			if (signal.aborted) {
+				reject(signal.reason);
+				return;
+			}
+			const onAbort = () => reject(signal.reason);
+			signal.addEventListener("abort", onAbort, { once: true });
+			flight.promise.then(
+				(entries) => {
+					signal.removeEventListener("abort", onAbort);
+					resolve(entries);
+				},
+				(error) => {
+					signal.removeEventListener("abort", onAbort);
+					reject(error);
+				},
+			);
+		});
+	}
+
+	/**
+	 * Slices entries appended to the live mirror beyond what a whole-file disk load read, returning `undefined` only
+	 * when the mirror has moved past `diskEntries.length` (for example after a mid-read compaction) or failed boundary
+	 * alignment.
+	 */
+	private _tailBeyondDiskCount(diskEntries: readonly SessionEntry[]): {
+		readonly tail: readonly SessionEntry[];
+		readonly mirror: FileEntry[];
+		readonly coveredLength: number;
+	} | undefined {
+		const diskCount = diskEntries.length;
+		if (diskCount > this.fullEntryCount || diskCount < this.verbatimFromCount) return undefined;
+		const missing = this.fullEntryCount - diskCount;
+		const mirror = this.fileEntries;
+		const coveredLength = mirror.length - missing;
+		if (coveredLength < 0) return undefined;
+		if (diskCount > this.verbatimFromCount) {
+			const boundary = mirror[coveredLength - 1];
+			if (boundary === undefined || boundary.type === "session" || boundary.id !== diskEntries[diskCount - 1]?.id) {
+				return undefined;
+			}
+		}
+		const tail = mirror
+			.slice(coveredLength)
+			.filter((entry): entry is SessionEntry => entry.type !== "session");
+		if (tail.length !== missing) return undefined;
+		if (diskCount === this.verbatimFromCount && diskCount > 0 && tail.length > 0) {
+			if (tail[0]?.id === diskEntries[diskCount - 1]?.id) return undefined;
+		}
+		return { tail, mirror, coveredLength };
+	}
+
 	/**
 	 * The token-bearing entries a read answers with, taken as of the call: the whole history (its first `count` entries)
 	 * or the path from the root to `branch` over it. Resolving it reads the file only when a trimmed mirror's whole history
-	 * is not held; every page index it may meet is handed to the reader first.
+	 * is not held; concurrent callers share one single-flight read and extend it from the live mirror tail instead of
+	 * launching overlapping whole-file reads (senpi#9978). Every page index it may meet is handed to the reader first.
 	 */
 	private _historySnapshot(
 		branch: string | undefined,
@@ -3734,8 +4082,7 @@ export class SessionManager {
 	): EntrySnapshot {
 		const held = this._heldHistory();
 		const sessionFile = this.sessionFile;
-		const source = this.fileEntries;
-		const length = source.length;
+		const generation = this.historyGeneration;
 		const pick = (history: readonly SessionEntry[]): readonly SessionEntry[] => {
 			const asOfCall = history.length > count ? history.slice(0, count) : history;
 			if (branch === undefined) return asOfCall;
@@ -3748,21 +4095,46 @@ export class SessionManager {
 			return async () => pick(history);
 		}
 		return async (reader) => {
-			// A reload for a read, not a load of the session: the synchronous folds already hold this history.
-			const pages = pagerFor(sessionFile, { fold: false, form: "stub" });
-			reader.include(pages);
-			const loaded = await reader.guard(sessionEntryLoader(sessionFile, new EventLoopSlicer(), false, pages));
-			// Read only to answer this and later whole-history reads, which fill every entry from its line: stubs suffice.
-			const history = loaded
-				.filter((entry): entry is SessionEntry => entry.type !== "session")
-				.map((entry) => (isSkeleton(entry) ? entry : this.callKeys.strip(entry)));
-			// Kept for the next full-history read only when it is the history of the mirror as it still is, and holds no
-			// body (a file below the current version is parsed whole). A fold keeps nothing (senpi#2537): its later calls
-			// fold only the appended entries.
-			if (keep && pages.paging && this.fileEntries === source && source.length === length && this.mirrorTrimmed) {
-				this.pagedHistory = { source, length, entries: history, pages };
+			for (let attempt = 0; attempt < 2; attempt++) {
+				// Another caller may have populated `pagedHistory` while we were waiting to run.
+				if (this.historyGeneration === generation && this.sessionFile === sessionFile) {
+					const cached = this._heldHistory();
+					if (cached !== undefined) {
+						if (this.pagedHistory?.pages !== undefined) reader.include(this.pagedHistory.pages);
+						return pick(cached);
+					}
+				}
+				const flight = this._loadWholeHistory(sessionFile, generation, keep);
+				const { entries: diskEntries, pages } = await reader.guard(flight.promise);
+				reader.include(pages);
+				let combined: readonly SessionEntry[] = diskEntries;
+				if (this.historyGeneration === generation && this.sessionFile === sessionFile) {
+					const aligned = this._tailBeyondDiskCount(diskEntries);
+					if (aligned !== undefined) {
+						// Kept for subsequent full-history reads even when entries appended during the read (extending via
+						// `coveredLength`), unless `dropMaterializedCaches()` ran after the last `keep = true` request.
+						// A fold (`keep = false`) keeps nothing (senpi#2537): its later calls fold only appended entries.
+						if (
+							flight.keepAtDropGen === this.cacheDropGeneration &&
+							pages.paging &&
+							this.mirrorTrimmed
+						) {
+							this.pagedHistory = {
+								source: aligned.mirror,
+								length: aligned.coveredLength,
+								entries: diskEntries,
+								pages,
+							};
+						}
+						combined = aligned.tail.length > 0 ? [...diskEntries, ...aligned.tail] : diskEntries;
+					}
+				}
+				// The shared read may have reached EOF before this caller's last write. A trim can hide the tail,
+				// and a reload or fork makes the live mirror unsafe to use. Retry once against the captured file.
+				if (combined.length < count && attempt === 0) continue;
+				return pick(combined);
 			}
-			return pick(history);
+			return pick([]);
 		};
 	}
 
@@ -3778,10 +4150,10 @@ export class SessionManager {
 	/** The snapshot's entries with their bodies, one at a time, through one reader (senpi#3968). */
 	private async *_streamEntries(
 		snapshot: EntrySnapshot,
-		signal: AbortSignal | undefined,
+		options: ReadOptions,
 		sequential = false,
 	): AsyncGenerator<SessionEntry, void, undefined> {
-		const reader = this._openReader(signal, sequential);
+		const reader = this._openReader(options, sequential);
 		// Several rows can now resolve without a trip through the filesystem. Keep sockets and timers running.
 		const slicer = sequential ? new EventLoopSlicer() : undefined;
 		try {
@@ -3798,7 +4170,7 @@ export class SessionManager {
 
 	/** One awaited read: a reader over the indexes the session's entries may name, closed when `read` settles. */
 	private async _read<T>(options: ReadOptions | undefined, read: (reader: SessionBodyReader) => Promise<T>): Promise<T> {
-		const reader = this._openReader(options?.signal);
+		const reader = this._openReader(options);
 		try {
 			return await read(reader);
 		} finally {
@@ -3806,18 +4178,21 @@ export class SessionManager {
 		}
 	}
 
-	private _openReader(signal: AbortSignal | undefined, sequential = false): SessionBodyReader {
+	private _openReader(options: ReadOptions | undefined, sequential = false): SessionBodyReader {
+		const { signal, withoutImages } = options ?? {};
 		const sessionFile = this.sessionFile;
+		const generation = this.historyGeneration;
 		const pagers = [this.pages, this.pagedHistory?.pages].filter((pages) => pages !== undefined);
 		const reader = new SessionBodyReader(
 			{
 				residentStore: this.residentStore,
 				pagers,
 				sequential,
+				withoutImages,
 				recover: async (ids, readSignal) => {
 					const found = new Map<string, SessionEntry>();
 					if (sessionFile === undefined) return found;
-					for (const entry of await sessionEntryLoader(sessionFile, new EventLoopSlicer())) {
+					for (const entry of await this._loadWholeBodies(sessionFile, generation, readSignal)) {
 						readSignal.throwIfAborted();
 						if (entry.type !== "session" && ids.has(entry.id)) found.set(entry.id, this.callKeys.strip(entry));
 					}
@@ -3845,6 +4220,7 @@ export class SessionManager {
 	dropMaterializedCaches(): void {
 		this.compactEntriesCache = null;
 		this.pagedHistory = null;
+		this.cacheDropGeneration++;
 	}
 
 	/** Whether a trimmed mirror's whole history is held. */

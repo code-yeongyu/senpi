@@ -54,14 +54,26 @@ export interface FsAccess {
 export type GitOutcome =
 	| { readonly kind: "ok"; readonly stdout: string }
 	| { readonly kind: "exit"; readonly code: number }
-	/** Killed at the deadline, or its output outgrew the cap. */
+	/** Killed at the deadline, aborted, or its output outgrew the cap. */
 	| { readonly kind: "over_budget" }
 	| { readonly kind: "unavailable" };
 
-export type RunGit = (
-	args: readonly string[],
-	options: { readonly cwd: string; readonly timeoutMs: number },
-) => Promise<GitOutcome>;
+export interface GitRunOptions {
+	readonly cwd: string;
+	readonly timeoutMs: number;
+	/** The index file git reads and may write, in place of the repository's own index. */
+	readonly indexFile?: string;
+	/** Whether git may take its optional lock on the index. Off by default: a scan never writes the user's index. */
+	readonly allowLocks?: boolean;
+	/** Discard git's output instead of capturing it, for a run whose result nothing reads. */
+	readonly discardOutput?: boolean;
+	/** Keep the child out of the event loop's live handles, so only an explicit abort or exit ends it. */
+	readonly unref?: boolean;
+	/** Aborting ends the child at once. */
+	readonly signal?: AbortSignal;
+}
+
+export type RunGit = (args: readonly string[], options: GitRunOptions) => Promise<GitOutcome>;
 
 export type ScheduleTimeout = (ms: number, onTimeout: () => void) => () => void;
 
@@ -161,7 +173,7 @@ export function createGitRunner(
 	const killGraceMs = runnerOptions.killGraceMs ?? GIT_SIGKILL_GRACE_MS;
 	const scheduleTimeout = runnerOptions.scheduleTimeout ?? defaultScheduleTimeout;
 	return (args, options) => {
-		if (options.timeoutMs <= 0) return Promise.resolve({ kind: "over_budget" });
+		if (options.timeoutMs <= 0 || options.signal?.aborted === true) return Promise.resolve({ kind: "over_budget" });
 		return new Promise((resolve) => {
 			const {
 				GIT_DIR: _gitDir,
@@ -170,11 +182,18 @@ export function createGitRunner(
 				GIT_PREFIX: _prefix,
 				...inherited
 			} = inheritedEnv();
+			const env: Record<string, string | undefined> = { ...inherited, GIT_TERMINAL_PROMPT: "0" };
+			if (options.allowLocks === true) delete env.GIT_OPTIONAL_LOCKS;
+			else env.GIT_OPTIONAL_LOCKS = "0";
+			if (options.indexFile !== undefined) env.GIT_INDEX_FILE = options.indexFile;
 			const detached = process.platform !== "win32";
 			let settled = false;
 			let terminating = false;
 			let timedOut = false;
 			let outputExceeded = false;
+			let aborted = false;
+			let abortListener: (() => void) | undefined;
+			let exitListener: (() => void) | undefined;
 			let totalBytes = 0;
 			const chunks: Buffer[] = [];
 			let cancelDeadline: (() => void) | undefined;
@@ -184,6 +203,8 @@ export function createGitRunner(
 			const finish = (outcome: GitOutcome) => {
 				if (settled) return;
 				settled = true;
+				if (abortListener !== undefined) options.signal?.removeEventListener("abort", abortListener);
+				if (exitListener !== undefined) process.off("exit", exitListener);
 				cancelDeadline?.();
 				cancelKillGrace?.();
 				cancelPostKill?.();
@@ -193,9 +214,9 @@ export function createGitRunner(
 			const child = spawn("git", [...args], {
 				cwd: options.cwd,
 				detached,
-				stdio: ["ignore", "pipe", "ignore"],
+				stdio: ["ignore", options.discardOutput === true ? "ignore" : "pipe", "ignore"],
 				windowsHide: true,
-				env: { ...inherited, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
+				env,
 			});
 
 			const terminateAndSettle = () => {
@@ -211,6 +232,17 @@ export function createGitRunner(
 					cancelPostKill = scheduleTimeout(GIT_POST_SIGKILL_SETTLE_MS, () => finish({ kind: "over_budget" }));
 				});
 			};
+
+			if (options.unref === true) {
+				child.unref();
+				exitListener = () => signalChildTree(child, "SIGKILL", detached);
+				process.once("exit", exitListener);
+			}
+			abortListener = () => {
+				aborted = true;
+				terminateAndSettle();
+			};
+			options.signal?.addEventListener("abort", abortListener, { once: true });
 
 			cancelDeadline = scheduleTimeout(options.timeoutMs, () => {
 				timedOut = true;
@@ -230,16 +262,16 @@ export function createGitRunner(
 
 			child.on("error", (error: NodeJS.ErrnoException) => {
 				if (error.code === "ENOENT") finish({ kind: "unavailable" });
-				else if (timedOut || outputExceeded) finish({ kind: "over_budget" });
+				else if (timedOut || outputExceeded || aborted) finish({ kind: "over_budget" });
 				else finish({ kind: "exit", code: -1 });
 			});
 
 			child.on("exit", () => {
-				if (timedOut || outputExceeded) finish({ kind: "over_budget" });
+				if (timedOut || outputExceeded || aborted) finish({ kind: "over_budget" });
 			});
 
 			child.on("close", (code) => {
-				if (timedOut || outputExceeded) return;
+				if (timedOut || outputExceeded || aborted) return;
 				if (code === 0) finish({ kind: "ok", stdout: Buffer.concat(chunks).toString("utf8") });
 				else finish({ kind: "exit", code: code ?? -1 });
 			});

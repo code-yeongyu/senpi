@@ -37,13 +37,12 @@ it("two overlapping reloads retire each runner exactly once, and an attach betwe
 	expect(await firstReload).toMatchObject({ success: true, data: { cancelled: false } });
 	expect(await secondReload).toMatchObject({ success: true, data: { cancelled: false } });
 
-	// The attach moved the project trust after the first reload had loaded its runner, so that one was dropped before it
-	// started and loaded again (senpi#9485). Every runner that did start was retired once, except the live one.
+	// Each reload loaded one runner and retired the one before it; the attach moved the preset and loaded none.
 	const current = opened.loaded - 1;
 	expect(host.runnerGenerations()).toEqual({
-		loaded: opened.loaded + 3,
-		started: [...opened.started, current + 2, current + 3],
-		retiredByReload: [current, current + 2],
+		loaded: opened.loaded + 2,
+		started: [...opened.started, current + 1, current + 2],
+		retiredByReload: [current, current + 1],
 	});
 	expect(await host.runBash(sessionId)).toMatchObject({ asked: 1, ran: false });
 });

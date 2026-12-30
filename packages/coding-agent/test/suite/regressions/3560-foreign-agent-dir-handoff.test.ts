@@ -6,7 +6,7 @@
 // Each host here is a REAL supervisor + host started through the production ensure for agent dir A on
 // A's default socket. A handoff from agent dir B is refused `foreign_agent_dir` and the host keeps
 // serving, unsignalled; a handoff from A itself (even through a symlinked path) still happens.
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { cp, mkdir, rm, symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createHostDaemonPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
@@ -115,7 +115,15 @@ describe.skipIf(process.platform === "win32")("a handoff from another agent dire
 		const theirs = createHostDaemonPaths({ socket, agentDir: qa.agentDir }).dir;
 		const ours = createHostDaemonPaths({ socket, agentDir: foreign.agentDir }).dir;
 		await mkdir(dirname(ours), { recursive: true });
-		await cp(theirs, ours, { recursive: true });
+		// A running host keeps its internal hop socket and lifetime pipe in its generation directory when the path
+		// fits. A foreign caller can copy the registration files, never the live special files, so leave them out.
+		await cp(theirs, ours, {
+			recursive: true,
+			filter: (source) => {
+				const stat = lstatSync(source);
+				return stat.isFile() || stat.isDirectory() || stat.isSymbolicLink();
+			},
+		});
 		const signals = watchSignals();
 
 		const result = await handoffFrom(foreign.agentDir, live);
