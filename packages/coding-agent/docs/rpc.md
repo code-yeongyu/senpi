@@ -4829,7 +4829,7 @@ A move hands a session to another host under the same id (capability `move_sessi
 |---|---|---|---|
 | `prepare` | receiver | `moveId`, `cwd?` (absolute), `repository?`, `session?` (`{ id, fileName }`), `sessionDir?` (absolute) | `{ state: "ready", expires_at }` (or `receiving` / `accepted` if it already is); the move must see its bundle within 10 minutes. With `cwd` it first checks that folder's repository and then holds the move to it; capability `move_session_prepare_repository`. With `session` it also refuses a landing file that is already taken (`move_target_occupied`); capability `move_session_prepare_occupied` |
 | `cancel` | receiver | `moveId` | the record: `declined` with reason `cancelled`, unless already `receiving` or `accepted` |
-| `export` | sender | `sessionPath`, `moveId`, `target`, `droppedUserMessages?`, `inline?`, `inlineMaxBytes?` | `{ move_id, session_id, bundle_dir, files }`; `bundle_dir` is the folder to send, kept until `finish`. With `inline`, also `inline_files` when the bundle is small: see "Moving without a bundle folder" |
+| `export` | sender | `sessionPath`, `moveId`, `target`, `droppedUserMessages?`, `forkSessionId?`, `inline?`, `inlineMaxBytes?` | `{ move_id, session_id, bundle_dir, files }`; `bundle_dir` is the folder to send, kept until `finish`. With `inline`, also `inline_files` when the bundle is small: see "Moving without a bundle folder" |
 | `import` | receiver | `cwd` (absolute), `bundleDir` (absolute) or `files`, `from?`, `sessionDir?` (absolute), `open?` | `{ session_id, session_path }`; the session lands in this host's session folder for `cwd`, or in `sessionDir`. With `open`, the opened session's data sits beside it. A move lands in one file only: see below |
 | `status` | receiver | `moveId`, `sessionPath?` or `landing?` | the answer for the sender: `receiving`, `accepted`, or `declined` / `failed` with `reason`; an unknown move is recorded `declined` (`no_record`) before the answer. `accepted` carries `revoked: true` once the import was revoked, with or without `sessionPath`; `revoked: true` wins over `accepted` for writability: that copy refuses every write (`session_moved_away`). A `sessionPath` whose file is not this move's import is refused with `move_mismatch`. Beside `accepted` it says where the move landed (`session_path`, `session_id`, `cwd`, or `landed_file: "gone"`): see below; capability `move_session_status_landed_path`. With the path it says whether that copy can still be written (`writable`, and `sealed_by` when it cannot); capability `move_session_status_writable`. With `landing` the answer comes from the file at the place the move would have landed, before the record: see below; capability `move_session_status_landing` |
 | `finish` | sender | `sessionPath`, `moveId`, `answer` (the `status` data, `revoked` included; the fields that say where the move landed are not read) | `{ ownership: "moved" \| "writable" \| "moving" }`, plus `held_this_move` when `writable`: `false` means the file never held this move and nothing was changed (a move's bundle and staged state are kept per host and folder, so a finish for another file must not remove them); an answer with `revoked: true` takes the session back (`writable`), and is refused with `move_already_moved` if the file was already marked moved |
@@ -4908,6 +4908,19 @@ What this check does not settle:
 - It looks only at the file the caller named. A caller that names one session file and then imports a bundle that carries another gets no early refusal for that other file; the import still refuses it.
 
 A host without `move_session_prepare_occupied` readies the move and ignores `session` and `sessionDir`; its import refuses an occupied landing file as it always did. Read the capability to know whether the early check happened.
+
+#### Forking a session onto another device
+
+With `forkSessionId` (a plain id; capability `move_session_export_fork`) an `export` makes a copy for the other device instead of moving the session. The original may be open; it is only read, and it stays writable where it is. No `release_session` goes before it.
+
+1. Receiver: `prepare`, as for a move.
+2. Sender: `export` with `forkSessionId`. The bundle holds the conversation up to that moment under the new id. `inline` works as for a move. The same request again answers the same bundle, also when the original has gone on since.
+3. Receiver: `import` and `status`, as for a move, with the same checks. The session it lands is new, writable, and names no parent file.
+4. Sender: `finish` with the same `forkSessionId` and the receiver's answer. It removes the bundle, unless the answer is `receiving`, and changes nothing else; `ownership` is the original's.
+
+A fork carries the conversation, not running work: queued input, an active goal, extension state and the approval mode stay with the original. `droppedUserMessages` is refused with `invalid_move_request`, and so is an id the session has or had. A file outside this host's session folder is refused with `fork_source_not_local`, and a `moveId` whose kept bundle holds another session with `move_mismatch`. After a refused or failed export the original and its folder are as they were.
+
+**Check the capability first.** An older host ignores `forkSessionId`: it refuses the export of a session that is not released (`session_open_here` or `move_not_released`), and exports a real move of one that is.
 
 #### Moving without a bundle folder
 

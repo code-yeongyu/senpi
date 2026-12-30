@@ -41,6 +41,7 @@ export type MoveRequest =
 			readonly moveId: MoveId;
 			readonly target: string;
 			readonly dropped: readonly string[];
+			readonly forkSessionId: string | undefined;
 			/** The most bytes the bundle may hold to be answered inline; `undefined` when the caller did not ask. */
 			readonly inlineMaxBytes: number | undefined;
 	  }
@@ -51,7 +52,13 @@ export type MoveRequest =
 			readonly from: string;
 			readonly sessionDir: string | undefined;
 	  }
-	| { readonly op: "finish"; readonly sessionPath: string; readonly moveId: MoveId; readonly answer: MoveAnswer }
+	| {
+			readonly op: "finish";
+			readonly sessionPath: string;
+			readonly moveId: MoveId;
+			readonly answer: MoveAnswer;
+			readonly forkSessionId: string | undefined;
+	  }
 	| { readonly op: "revoke"; readonly sessionPath: string; readonly moveId: MoveId }
 	| { readonly op: "ownership"; readonly sessionPath: string; readonly moveId: MoveId }
 	| {
@@ -254,18 +261,32 @@ export function parseMoveRequest(raw: Record<string, unknown>): MoveRequest | st
 			if (!text(raw.sessionPath) || !text(raw.target)) return "export needs sessionPath and target.";
 			if (!Array.isArray(dropped) || !dropped.every((item): item is string => typeof item === "string"))
 				return "droppedUserMessages must be the dropped.user_messages strings release_session returned.";
+			if (raw.forkSessionId !== undefined && !isPlainId(raw.forkSessionId))
+				return `forkSessionId must be a plain id (${PLAIN_ID_RULE}).`;
+			if (raw.forkSessionId !== undefined && dropped.length > 0)
+				return "A fork takes no droppedUserMessages: queued input stays with the original.";
 			if (raw.inline !== undefined && raw.inline !== true) return "inline must be true or omitted.";
 			const cap = raw.inlineMaxBytes ?? MOVE_INLINE_MAX_BYTES;
 			if (typeof cap !== "number" || !Number.isSafeInteger(cap) || cap < 0)
 				return "inlineMaxBytes must be a non-negative integer.";
 			const inlineMaxBytes = raw.inline === true ? Math.min(cap, MOVE_INLINE_MAX_BYTES) : undefined;
-			return { op, sessionPath: raw.sessionPath, moveId: id, target: raw.target, dropped, inlineMaxBytes };
+			return {
+				op,
+				sessionPath: raw.sessionPath,
+				moveId: id,
+				target: raw.target,
+				dropped,
+				forkSessionId: raw.forkSessionId,
+				inlineMaxBytes,
+			};
 		}
 		case "finish": {
 			const answer = parseMoveStatus(raw.answer);
 			if (!text(raw.sessionPath) || answer === undefined)
 				return "finish needs sessionPath and the receiver's answer from status (receiving, accepted, declined or failed).";
-			return { op, sessionPath: raw.sessionPath, moveId: id, answer };
+			if (raw.forkSessionId !== undefined && !isPlainId(raw.forkSessionId))
+				return `forkSessionId must be a plain id (${PLAIN_ID_RULE}).`;
+			return { op, sessionPath: raw.sessionPath, moveId: id, answer, forkSessionId: raw.forkSessionId };
 		}
 		case "revoke":
 			if (!text(raw.sessionPath)) return "revoke needs sessionPath, the copy this host imported for the move.";

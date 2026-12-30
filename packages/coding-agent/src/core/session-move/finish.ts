@@ -29,7 +29,7 @@ export interface FinishMoveOptions {
 	readonly guard?: () => void | Promise<void>;
 }
 
-class MoveMismatchError extends Error {
+export class MoveMismatchError extends Error {
 	readonly code = "move_mismatch";
 
 	constructor(expected: MoveId, found: string, what: string) {

@@ -22,7 +22,7 @@ import type { RouterContext } from "./session-router-context.ts";
 import { error } from "./session-router-errors.ts";
 
 const FORK_SOURCE_NOT_FOUND = "fork_source_not_found";
-const FORK_SOURCE_NOT_LOCAL = "fork_source_not_local";
+export const FORK_SOURCE_NOT_LOCAL = "fork_source_not_local";
 
 type OpenSessionCommand = Extract<RpcCommand, { type: "open_session" }>;
 
@@ -84,7 +84,7 @@ async function confined(file: string, agentDir: string, cwd: string | undefined)
 	return { path: resolved, cwd, identity };
 }
 
-function within(root: string, path: string): boolean {
+export function within(root: string, path: string): boolean {
 	const inside = relative(root, path);
 	return inside !== "" && inside !== ".." && !inside.startsWith(`..${sep}`) && !isAbsolute(inside);
 }
