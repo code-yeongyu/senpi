@@ -74,6 +74,8 @@ const WORLD_WRITABLE = 0o002;
 function* projectSettingsDirectory(cwd: string, home: string, stopAt: string | undefined): Walk<string, FolderProbe> {
 	const startDir = resolvePath(cwd);
 	const canWriteCheck = process.platform !== "win32";
+	const rawTestStopAt = process.env.SENPI_TEST_SETTINGS_STOP_AT?.trim();
+	const testStopAt = rawTestStopAt ? instructionKeyOf(yield* realPath(resolvePath(rawTestStopAt))) : undefined;
 	let currentDir = startDir;
 	for (let depth = 0; depth <= MAX_PARENT_CONFIG_SEARCH_DEPTH; depth += 1) {
 		const realDir = yield* realPath(currentDir);
@@ -87,7 +89,13 @@ function* projectSettingsDirectory(cwd: string, home: string, stopAt: string | u
 		}
 		const parentDir = dirname(currentDir);
 		// omo#15455: `stopAt` is the last folder the walk reads (inclusive, canonical); nothing above it is a project.
-		if (parentDir === currentDir || (stopAt !== undefined && realDir === stopAt)) break;
+		// senpi#10097: `SENPI_TEST_SETTINGS_STOP_AT` is an outer test-root ceiling that never overrides `stopAt`.
+		if (
+			parentDir === currentDir ||
+			(stopAt !== undefined && realDir === stopAt) ||
+			(testStopAt !== undefined && instructionKeyOf(realDir) === testStopAt)
+		)
+			break;
 		currentDir = parentDir;
 	}
 	return join(startDir, CONFIG_DIR_NAME);

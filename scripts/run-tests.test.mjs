@@ -178,33 +178,48 @@ for (const signal of ["SIGINT", "SIGKILL"]) {
 
 test("a run below a parent .senpi leaves that settings file unchanged (#10097)", async () => {
 	const { mkdirSync } = await import("node:fs");
-	const parent = mkdtempSync(join(tmpdir(), "senpi-settings-parent-"));
+	const baseParent =
+		process.platform !== "win32" &&
+		Buffer.byteLength(join(tmpdir(), "sp-XXXXXX", "st-XXXXXX", "senpi-rpc-00000000", "t-0000000000000000.sock")) > 103
+			? "/tmp"
+			: tmpdir();
+	const parent = mkdtempSync(join(baseParent, "sp-"));
 	const settingsPath = join(parent, ".senpi", "settings.json");
 	const original = '{"modelFallback":false,"fallbackRevertPolicy":"never"}\n';
+	const trustGatedContent = fileURLToPath(
+		new URL("../packages/coding-agent/src/core/trust-gated-content.ts", import.meta.url),
+	);
 	try {
 		mkdirSync(join(parent, ".senpi"));
 		writeFileSync(settingsPath, original);
 		const fixture = join(parent, "write-settings.mjs");
 		writeFileSync(fixture, `
+			import assert from "node:assert/strict";
 			import { mkdirSync, writeFileSync } from "node:fs";
-			import { dirname, join, resolve } from "node:path";
-			const stop = resolve(process.env.SENPI_CONTEXT_FILES_STOP_AT);
-			const root = resolve(process.env.TMPDIR);
-			if (stop !== root) throw new Error("settings walk is not bounded by the owned root: " + stop);
+			import { createRequire } from "node:module";
+			import { dirname, join } from "node:path";
+			const require = createRequire(import.meta.url);
+			const { createJiti } = require(${JSON.stringify(require.resolve("jiti"))});
+			const { resolveProjectSettingsDirectory } = await createJiti(import.meta.url).import(${JSON.stringify(trustGatedContent)});
+			const root = process.env.TMPDIR;
+			const fakeHome = join(root, "fake-home");
 			const project = join(root, "project");
+			mkdirSync(fakeHome, { recursive: true });
 			mkdirSync(project, { recursive: true });
-			let current = project;
-			while (resolve(current) !== stop) {
-				const parentDir = dirname(current);
-				if (parentDir === current) throw new Error("owned root is not an ancestor of the project");
-				current = parentDir;
-			}
-			const path = join(project, ".senpi", "settings.json");
+			const resolvedDir = resolveProjectSettingsDirectory(project, fakeHome);
+			assert.equal(resolvedDir, join(project, ".senpi"));
+			const path = join(resolvedDir, "settings.json");
 			mkdirSync(dirname(path), { recursive: true });
 			writeFileSync(path, '{"written":true}\\n');
 		`);
 		const child = spawn(process.execPath, [runner, process.execPath, fixture], {
-			env: { ...process.env, TMPDIR: parent, TEMP: parent, TMP: parent },
+			env: {
+				...process.env,
+				HOME: join(parent, "redirected-home"),
+				TMPDIR: parent,
+				TEMP: parent,
+				TMP: parent,
+			},
 			stdio: "pipe",
 		});
 		let output = "";

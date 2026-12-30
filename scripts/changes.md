@@ -2,9 +2,10 @@
 
 ### What changed
 
-- `scripts/run-tests.mjs`: the child environment sets `SENPI_CONTEXT_FILES_STOP_AT` to the owned temp root, so the project-settings walk reads that root and nothing above it.
-- `scripts/run-tests.test.mjs`: a run started below a parent `.senpi/settings.json` leaves that file byte for byte as it was.
-- `packages/coding-agent/test/nearest-parent-config.test.ts`: with the same boundary, a project write lands in the owned root and the parent settings file is unchanged.
+- `scripts/run-tests.mjs`: the child environment sets `SENPI_TEST_SETTINGS_STOP_AT` to the owned temp root, so the project-settings walk stops at that root without overriding `contextFiles.stopAt` / `SENPI_CONTEXT_FILES_STOP_AT`.
+- `packages/coding-agent/src/core/trust-gated-content.ts`: `projectSettingsDirectory` enforces `SENPI_TEST_SETTINGS_STOP_AT` as an outer ceiling in addition to `stopAt`.
+- `scripts/run-tests.test.mjs`: drives `resolveProjectSettingsDirectory` inside a short parent directory with a redirected `HOME` below a parent `.senpi/settings.json` and checks that file is unchanged.
+- `packages/coding-agent/test/nearest-parent-config.test.ts`: uses a separate `fakeHome` below the owned root, restores the previous `SENPI_TEST_SETTINGS_STOP_AT` in `finally`, and verifies a project write lands in the owned root while the parent settings file is unchanged.
 
 ### Why
 
