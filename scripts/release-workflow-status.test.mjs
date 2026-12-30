@@ -22,8 +22,9 @@ function ancestorsOf(jobs, name, seen = new Set()) {
 /**
  * Models the job-level default success() rule. With no status function in `if`, GitHub applies success()
  * to every transitive ancestor, rather than only the direct `needs` entries.
+ * `runCancelled` is a person cancelling the whole run. One job with the result "cancelled" leaves it false.
  */
-export function runStatuses({ inputs, github = { ref: "refs/heads/main" }, workflowData = workflow, forcedResults = {} }) {
+export function runStatuses({ inputs, github = { ref: "refs/heads/main" }, workflowData = workflow, forcedResults = {}, runCancelled = false }) {
 	const jobs = workflowData.jobs;
 	const statuses = new Map();
 	const outputs = new Map();
@@ -44,7 +45,7 @@ export function runStatuses({ inputs, github = { ref: "refs/heads/main" }, workf
 		}
 		const needs = Object.fromEntries(list(job.needs).map(need => [need, { result: statuses.get(need), outputs: outputs.get(need) ?? {} }]));
 		const source = typeof job.if === "string" ? job.if.slice(3, -2) : "true";
-		const context = { inputs, github, needs, cancelled: false, failure: false };
+		const context = { inputs, github, needs, cancelled: runCancelled, failure: false };
 		const implicitSuccess = statusFunction.test(source) || [...ancestorsOf(jobs, name)].every(ancestor => ancestor === name || statuses.get(ancestor) === "success");
 		const starts = implicitSuccess && isTruthy(evaluateExpression(source, context));
 		const result = starts ? "success" : "skipped";
@@ -113,6 +114,18 @@ describe("publish workflow job status model", () => {
 		const poolFailed = runStatuses({ ...cases[0], forcedResults: { pool: "failure" } });
 		assert.equal(poolFailed.pool, "failure");
 		assert.equal(poolFailed["wait-npm-propagation"], "success");
+	});
+
+	it("starts no readback and opens no release after the whole run was cancelled", () => {
+		const uploaded = { pool: "success", pack: "success", release: "success", "wait-npm-propagation": "cancelled" };
+		for (const [scenario, forcedResults, job] of [
+			[cases[0], uploaded, "finalize-github-release"],
+			[cases[1], uploaded, "verify-npm-readback"],
+			[cases[4], { "shell-release": "success", "shell-wait": "cancelled" }, "shell-verify"],
+		]) {
+			assert.equal(runStatuses({ ...scenario, forcedResults })[job], "success", job + " without a cancelled run");
+			assert.equal(runStatuses({ ...scenario, forcedResults, runCancelled: true })[job], "skipped", job);
+		}
 	});
 
 	it("refuses a skipped waiter only on the first attempt", () => {
