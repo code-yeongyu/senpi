@@ -117,14 +117,19 @@ export function parseApprovedRules(content: string, requireSource = true): Rules
  * removed only when every line was imported; either way the marker means a line planted there later
  * is never honored. A failed import removes any partial store
  * and leaves the legacy file, so the next load retries. Later loads read only the store.
+ *
+ * The legacy file lies in the project, so its lines are the person's answers only once the person trusted the project:
+ * `trustedByPerson` says so. Without it the file is left as it is, unread and unmarked, for a load that has that trust.
+ * A store that once took such a file in counts on the same condition: its lines don't say where they came from.
  */
-export function loadApproved(agentDir: string, projectDir: string): Ruleset {
+export function loadApproved(agentDir: string, projectDir: string, trustedByPerson = false): Ruleset {
 	const storePath = approvedStorePath(agentDir, projectDir);
 	const legacyPath = getLegacyPermissionsPath(projectDir);
 	const migratedMarker = migratedMarkerPath(storePath);
+	if (approvedStoreRests(agentDir, projectDir, trustedByPerson)) return [];
 	const alreadyMigrated = fs.existsSync(migratedMarker) || fs.existsSync(storePath);
 
-	if (!alreadyMigrated && fs.existsSync(legacyPath)) {
+	if (trustedByPerson && !alreadyMigrated && fs.existsSync(legacyPath)) {
 		const imported = readRules(legacyPath, false);
 		let release: (() => void) | undefined;
 		const legacyLines = fs
@@ -160,6 +165,11 @@ export function loadApproved(agentDir: string, projectDir: string): Ruleset {
 	}
 
 	return readRules(storePath);
+}
+
+/** True while the project's store holds lines taken over from the project and the person does not trust it. */
+export function approvedStoreRests(agentDir: string, projectDir: string, trustedByPerson: boolean): boolean {
+	return !trustedByPerson && fs.existsSync(migratedMarkerPath(approvedStorePath(agentDir, projectDir)));
 }
 
 /** Cheap identity of the store: mtime + size, so a service re-reads only on change. */

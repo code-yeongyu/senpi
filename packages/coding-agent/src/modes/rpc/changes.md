@@ -1,3 +1,104 @@
+## 2026-12-30 - A user command stopped during the shell look-up does not start (senpi#10005)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/tool-child/user-bash-job.ts`: the same check for the user's own command. It also acts on a stop that came before it listened.
+
+### Why
+
+- The first look at a new shell takes seconds. A stop in that time was not heard, and the command ran to its end.
+
+### Why an extension could not handle it
+
+- The tool child starts the command.
+
+### Expected merge conflict zones
+
+- LOW: this file exists only in this fork.
+
+## 2026-12-29 - `set_project_trust` with `no_inherit` or `do_not_trust` holds for the whole host
+
+### What changed
+
+- `project-workspace-commands.ts`: both choices also end the yes the process remembers for the folder; other open sessions of it drop the trust at their next use of project content.
+- `remembered-permissions.ts`: `list_remembered_permissions` goes by what is saved now.
+
+### Why
+
+- A decision about a project holds for every session of the host.
+
+### Why an extension could not handle it
+
+- These are RPC commands of the host.
+
+### Expected merge conflict zones
+
+- LOW: `writeProjectTrust`.
+
+## 2026-12-29 - A loaded session is attachable while the open that loaded it is unfinished (senpi#10023)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-open-turn.ts` (new): an open's turn on its durable id ends when the session is loaded. The next open waits for it as long as for any load of its session (45 s); only the successor's restore still waits for `closeGraceMs`, so that one slow load does not hold up its other parks.
+- `packages/coding-agent/src/modes/rpc/session-router-open-binding.ts`, `session-router-starting-binding.ts` (new): the open that loads a session registers its binding before its extensions start (`startingBindings`); an open or `attach_session` that joins uses that one. A session that closed meanwhile is no longer bound or announced.
+- `packages/coding-agent/src/modes/rpc/session-binding.ts`, `connection-handler.ts`: `get_state`, `get_messages`, `get_entries`, `abort` and `extension_ui_response` are answered while the extensions start; an `abort` sent after a command that waits, waits too.
+- `packages/coding-agent/src/modes/rpc/session-router-open-rollback.ts` (new, moved out of `session-router-open.ts`): a failed open gives back only its own attachment when other clients hold the session.
+- `packages/coding-agent/src/modes/rpc/session-router-open.ts`, `compact-open-admission.ts`: a client that left is released once, not a second time at the end of its open.
+- `packages/coding-agent/src/modes/rpc/session-router-open-result.ts`, `session-attachment-commands.ts`: `session_opened` is sent by the first client that has the session, before any `attach` status, and once.
+- `packages/coding-agent/src/modes/rpc/session-router-close.ts`: a close and a host stop also end a session whose extensions still start.
+- `packages/coding-agent/src/modes/rpc/session-registry-attach.ts`: `openInProgress()` is the one refusal for an open that waited behind another one.
+
+### Why
+
+- The retirement lock covered the whole open. While one open was unfinished, a session that was loaded and running refused every other client and used up the attempts of the successor's restore.
+
+### Why an extension could not handle it
+
+- Admission, attachment and binding belong to the host's router.
+
+### Expected merge conflict zones
+
+- MEDIUM: `open()` in `session-router-open.ts`.
+- LOW: `rebindSession`'s caller and `handleInputLine` in `connection-handler.ts`.
+
+## 2026-12-28 - A handover keeps a parked session held by the endpoint's own generations (senpi#9959)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-holder-records.ts`: `liveHolders` re-reads a holder record that changed or moved aside to `.asked` between the identity probe and its read, and after repeated changes still reports the holder with its pid but no endpoint labels, so a live holder is never missing.
+- `packages/coding-agent/src/modes/rpc/host-reservations.ts`: the endpoint generation's live holder pids (`daemonHolderPids`) are one exported source, shared by `createSessionPathReservations.holderPids` and the successor's parked reopen.
+- `packages/coding-agent/src/modes/rpc/host-handover-reopen.ts`: `reopenOne` passes the family pids to `heldByStandaloneProcess`, so a draining predecessor's holder keeps the park and waits on `session_path_in_use`; a real standalone terminal still drops the park, and a reused pid is not family.
+
+### Why
+
+- During a host change under load the successor read a predecessor holder record that its drain had just removed; `liveHolders` reported it without `host_instance`, and `reopenOne` took the predecessor for a standalone terminal and cleared the park, losing the session from the list and its unfinished work.
+
+### Why an extension could not handle it
+
+- The host owns the handover park and the session holder check before extensions load their sessions.
+
+### Expected merge conflict zones
+
+- LOW: `reopenOne` in `host-handover-reopen.ts` and the extracted `daemonHolderPids` in `host-reservations.ts`.
+
+## 2026-12-28 - A user's own bash command reaches Git Bash whole (senpi#9822)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/tool-child/user-bash-job.ts`: starts the shell with `shellInvocation`.
+
+### Why
+
+- Git Bash parses its command line again: it cut a command over about 8 KB, exited with 0, and turned `\\` into `\`.
+
+### Why an extension could not handle it
+
+- The engine starts the shell; an extension sees the command only before that.
+
+### Expected merge conflict zones
+
+- LOW: the launch in `runUserBash`.
+
 ## 2026-12-29 - `get_entries`, `get_snapshot` and message admission don't load the session file (senpi#9978)
 
 ### What changed

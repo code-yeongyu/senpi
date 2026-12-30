@@ -20,6 +20,7 @@ import {
 	SettingsManager,
 	wasSelfWrite,
 } from "../src/core/settings-manager.ts";
+import { ProjectTrustStore } from "../src/core/trust-manager.ts";
 
 describe("SettingsManager", () => {
 	it("isolates changelog seen versions by source and persists them", async () => {
@@ -1173,14 +1174,25 @@ describe("SettingsManager", () => {
 			expect(manager.getSessionDir()).toBe("/tmp/sessions");
 		});
 
-		it("should return project sessionDir, overriding global", () => {
+		it("should return project sessionDir, overriding global", async () => {
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ sessionDir: "/global/sessions" }));
+			writeFileSync(
+				join(projectDir, CONFIG_DIR_NAME, "settings.json"),
+				JSON.stringify({ sessionDir: "./sessions" }),
+			);
+			await new ProjectTrustStore(agentDir).set(projectDir, true);
+			const manager = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
+			expect(manager.getSessionDir()).toBe("./sessions");
+		});
+
+		it("should keep global sessionDir for a bare trust flag without a saved decision", () => {
 			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ sessionDir: "/global/sessions" }));
 			writeFileSync(
 				join(projectDir, CONFIG_DIR_NAME, "settings.json"),
 				JSON.stringify({ sessionDir: "./sessions" }),
 			);
 			const manager = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
-			expect(manager.getSessionDir()).toBe("./sessions");
+			expect(manager.getSessionDir()).toBe("/global/sessions");
 		});
 
 		it("should expand ~ in sessionDir", () => {

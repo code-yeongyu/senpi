@@ -1,24 +1,30 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { publishTarballs } from "./publish-tarballs.mjs";
+import { registryPackageNames } from "./registry-packages.mjs";
 
+const names = [...registryPackageNames.values()];
 const VERSION = "2026.12.14";
 // senpi#9326: a live publish runs on its release tag, so npm provenance records the tag commit as gitCommit.
 const LIVE_ENV = { GITHUB_ACTIONS: "true", GITHUB_REF: `refs/tags/v${VERSION}` };
 const sha = (text) => createHash("sha256").update(text).digest("hex");
 
-// A pack-dir as `publish.mjs --pack-dir` writes it: two tarballs and their manifest, in publish order.
-function packDir(t, { tamper } = {}) {
+// A pack-dir as `publish.mjs --pack-dir` writes it: the lockstep tarballs and their manifest, in publish order.
+function packDir(t, { tamper, changeLast = {} } = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "publish-tarballs-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
-	const packages = ["@code-yeongyu/senpi-ai", "@code-yeongyu/senpi"].map((name, index) => {
+	mkdirSync(join(dir, "package"));
+	const packages = names.map((name, index) => {
 		const tarball = `pkg-${index}-${VERSION}.tgz`;
-		const bytes = `tarball ${name}`;
-		writeFileSync(join(dir, tarball), bytes);
+		const manifest = { name, version: VERSION, publishConfig: { access: "public" }, ...(index === names.length - 1 && changeLast) };
+		writeFileSync(join(dir, "package/package.json"), JSON.stringify(manifest));
+		execFileSync("tar", ["-czf", tarball, "package/package.json"], { cwd: dir });
+		const bytes = readFileSync(join(dir, tarball));
 		return { name, version: VERSION, published: false, tarball, sha256: sha(bytes) };
 	});
 	const manifest = `${JSON.stringify({ version: VERSION, packages: tamper?.(packages) ?? packages }, null, "\t")}\n`;
@@ -44,24 +50,24 @@ function fakes(published = new Set(), { conflictOn } = {}) {
 describe("publish-tarballs (senpi#7894)", () => {
 	it("publishes each unpublished tarball in manifest order with provenance and skips published ones", (t) => {
 		const { dir, manifestSha256 } = packDir(t);
-		const { calls, npm, view } = fakes(new Set([`@code-yeongyu/senpi-ai@${VERSION}`]));
+		const { calls, npm, view } = fakes(new Set(names.slice(0, -1).map(name => `${name}@${VERSION}`)));
 		const outcomes = publishTarballs({ dir, version: VERSION, manifestSha256, dryRun: false, env: LIVE_ENV, npm, view, log: () => {} });
-		assert.deepEqual(outcomes, [[`@code-yeongyu/senpi-ai@${VERSION}`, "already-published"], [`@code-yeongyu/senpi@${VERSION}`, "published"]]);
-		assert.deepEqual(calls, [["publish", "--access", "public", "--tag", "latest", "--provenance", "--ignore-scripts", join(dir, `pkg-1-${VERSION}.tgz`)]]);
+		assert.deepEqual(outcomes, names.map(name => [`${name}@${VERSION}`, name === names.at(-1) ? "published" : "already-published"]));
+		assert.deepEqual(calls, [["publish", "--access", "public", "--tag", "latest", "--provenance", "--ignore-scripts", join(dir, `pkg-${names.length - 1}-${VERSION}.tgz`)]]);
 	});
 
 	it("dry-runs every tarball without provenance", (t) => {
 		const { dir, manifestSha256 } = packDir(t);
 		const { calls, npm, view } = fakes();
 		publishTarballs({ dir, version: VERSION, manifestSha256, dryRun: true, env: { GITHUB_ACTIONS: "true", GITHUB_REF: "refs/heads/topic" }, npm, view, log: () => {} });
-		assert.equal(calls.length, 2);
+		assert.equal(calls.length, names.length);
 		for (const call of calls) assert.deepEqual(call.slice(0, 2), ["publish", "--dry-run"]);
 		assert.ok(calls.every((call) => !call.includes("--provenance")));
 	});
 
 	it("reads a duplicate-version conflict whose version is visible as already published", (t) => {
 		const { dir, manifestSha256 } = packDir(t);
-		const { npm, view } = fakes(new Set(), { conflictOn: `pkg-1-${VERSION}.tgz` });
+		const { npm, view } = fakes(new Set(), { conflictOn: `pkg-${names.length - 1}-${VERSION}.tgz` });
 		const outcomes = publishTarballs({ dir, version: VERSION, manifestSha256, dryRun: false, env: LIVE_ENV, npm, view, log: () => {} });
 		assert.deepEqual(outcomes.at(-1), [`@code-yeongyu/senpi@${VERSION}`, "already-published"]);
 	});
@@ -95,4 +101,45 @@ describe("publish-tarballs (senpi#7894)", () => {
 			assert.deepEqual(calls, []);
 		}
 	});
+});
+
+// senpi#10065: the last package must pass before the first upload, even with valid checksums.
+for (const [label, mutation, reason] of [
+	["another name", { changeLast: { name: names[0] } }, /name/],
+	["another version", { changeLast: { version: "0.0.1" } }, /version/],
+	["a missing package", { tamper: rows => rows.slice(1) }, /missing/i],
+	["an extra package", { tamper: rows => [...rows, { ...rows[0], name: "@example/extra" }] }, /unexpected/i],
+	["a duplicate", { tamper: rows => [...rows, rows[0]] }, /duplicate/i],
+	["a publishConfig override", { changeLast: { publishConfig: { access: "public", tag: "other" } } }, /publishConfig/],
+]) {
+	it(`rejects ${label} before any upload`, (t) => {
+		const fake = fakes();
+		assert.throws(() => publishTarballs({ ...packDir(t, mutation), ...fake, version: VERSION, env: LIVE_ENV }), reason);
+		assert.deepEqual(fake.calls, []);
+	});
+}
+
+it("requires every registry name before the first upload", (t) => {
+	const fake = fakes();
+	const view = (spec) => spec === names.at(-1) ? null : fake.view(spec);
+	assert.throws(() => publishTarballs({ ...packDir(t), ...fake, view, version: VERSION, env: LIVE_ENV }), /does not know/);
+	assert.deepEqual(fake.calls, []);
+});
+
+it("checks the exact set, uses fresh registry state on every attempt and reports all packed digests", (t) => {
+	const packed = packDir(t, { tamper: (rows) => rows.map((pkg, i) => ({ ...pkg, published: i === 0 })) });
+	for (const attempt of ["1", "2"]) {
+		const events = [];
+		const env = { ...LIVE_ENV, GITHUB_RUN_ATTEMPT: attempt, GITHUB_OUTPUT: join(packed.dir, "output-" + attempt) };
+		const view = (spec) => {
+			events.push(spec);
+			return spec === `${names[0]}@${VERSION}` ? null : VERSION;
+		};
+		publishTarballs({ ...packed, version: VERSION, dryRun: false, env, view, npm: args => events.push(args.at(-1)), log: () => {} });
+		const versions = names.map(name => `${name}@${VERSION}`);
+		assert.deepEqual(events, [...names, versions[0], join(packed.dir, packed.packages[0].tarball), ...versions.slice(1)]);
+		const expected = Object.fromEntries(packed.packages.map(({ name, tarball }) =>
+			[name, "sha512-" + createHash("sha512").update(readFileSync(join(packed.dir, tarball))).digest("base64")]));
+		assert.equal(readFileSync(env.GITHUB_OUTPUT, "utf8"), `integrities=${JSON.stringify(expected)}\n`);
+	}
 });

@@ -12,6 +12,136 @@
 
 ### Removed
 
+## [2026.12.30-7] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.30-6] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.30-5] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.30-4] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+- `imagesStayOff()`: whether the terminal draws no images for the rest of the run ([#10000](https://github.com/code-yeongyu/senpi/pull/10000))
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.30-3] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.30-2] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.30] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Fullscreen sends an image once the view has rested after a scroll and shows `[Image Loading...]` in its rows until then; `TuiAltScreenOptions.imageSettleMs` sets the delay ([#9949](https://github.com/code-yeongyu/senpi/pull/9949))
+
+### Fixed
+
+- Fullscreen keeps uploaded Kitty images through a full redraw and sends an image again when the terminal answers that it is gone ([#9949](https://github.com/code-yeongyu/senpi/pull/9949))
+
+### Removed
+
+## [2026.12.29-6] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.29-5] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.29-4] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- When a short conversation grows past the bottom of the terminal, the editor and footer no longer appear twice in scrollback ([#9989](https://github.com/code-yeongyu/senpi/pull/9989)).
+- In a multiplexer and on Windows, a switch between light and dark repaints only the visible screen, so scrolling back shows the conversation once. Lines that arrive while you come back to the window are kept ([#9960](https://github.com/code-yeongyu/senpi/issues/9960))
+- Lines that arrive in the very moment the window gets smaller are kept in the scrollback ([#9898](https://github.com/code-yeongyu/senpi/issues/9898))
+
+### Removed
+
 ## [2026.12.29-2] - 2026-12-29
 
 ### Breaking Changes

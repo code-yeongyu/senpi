@@ -99,6 +99,9 @@ const faults = {
 	"mcp-reconnect-combined": [["attempts === 5", "attempts === 6", "breakerBound", "automatic"]],
 	"mcp-catalog-combined": [['promoted ? "active" : "stub"', '"stub"', "promotionSurvivesRefresh", "finishList"]],
 	"rpc-retirement": [["if (!marked)", "if (true)", "oneMarker", "lockedRecord"]],
+	"rpc-open-lock": [
+		['const design: Design = "fixed"', 'const design: Design = "shipped"', "loadedSessionIsReachable", "laterOpenTimesOut"],
+	],
 	"rpc-identity-queue": [["failed || conflict", "failed", "oneLiveFile", "resolvePath"]],
 	"rpc-stdout-deltas": [
 		["writtenUsage = frozenUsage", "writtenUsage = liveUsage", "snapshotAtEnqueue", "flush"],
@@ -191,6 +194,14 @@ const faults = {
 		['if (!timer || buffer === "waiting") return', "if (!timer) return", "reserveHeld", "tick"],
 		["timer = paced < total", "timer = shown < total", "timerTracksBacklog", "append"],
 		['if (boundary === "end") syncTrailingText()', 'if (boundary === "end") return', "completeAtBoundary", "flush"],
+	],
+	"session-client-attach": [
+		["const SubscribeFirst = true", "const SubscribeFirst = false", "Converged", "recvB"],
+		["const FilterByMarker = true", "const FilterByMarker = false", "Contiguous", "recvB"],
+		["const AtomicClaim = true", "const AtomicClaim = false", "AnsweredOnce", "hostApplyB"],
+		["const ResyncOnReconnect = true", "const ResyncOnReconnect = false", "Converged", "connectB"],
+		["const DedupPrompt = true", "const DedupPrompt = false", "PromptOnce", "hostPromptB"],
+		["const BroadcastSettle = true", "const BroadcastSettle = false", "NoGhostDialog", "recvB"],
 	],
 	"session-order": [
 		['if (phase !== "first-ready" || crashed) return;\n\tflushPending();', 'if (phase !== "first-ready" || crashed) return;\n\t// skipped flush', "providerOrderMatchesReplay", "consumeSecondTicket"],
@@ -367,6 +378,13 @@ faults["shell-install"] = [
 	['row = onDisk === "new" ? "passed" : "failed"', 'row = "passed"', "passedUpgradeIsInstalled", "observe"],
 	['  else if (aliveAfterFirst === "no") row = "failed"\n', "", "failedInstallKeptShell", "retry"],
 	['  if (shell !== "ended") return\n', "", "retryNeedsNoShell", "retry"],
+];
+
+faults["windows-plain-command"] = [
+	["  if (!started()) return\n  input = attempt", "  input = attempt", "inputReachesTheCommandThatRuns", "decide"],
+	['  if (program === "running") program = "ended"\n', "", "stoppedLeavesNoProgram", "report"],
+	["  if (killSent) return\n", "", "nothingStartsAfterAStop", "decide"],
+	['  if (command !== "running") return\n  command = "ended"', '  if (command !== "running") return\n  command = "ended"\n  program = "ended"', "backgroundStays", "commandExits"],
 ];
 
 faults["shell-timeout"] = [
@@ -558,6 +576,81 @@ faults["host-handover-parked-reopen"] = [
 	],
 ];
 
+faults["resume-host-takeback"] = [
+	[
+		'if (phase !== "waiting" || hostHolder) return',
+		'if (phase !== "waiting") return',
+		"holderGoneBeforeSwitch",
+		"tSwitch",
+	],
+	[
+		'  hostOwns = false\n  phase = "waiting"',
+		'  phase = "waiting"',
+		"neverTwoWriters",
+		"tSwitch",
+	],
+	[
+		'  admission = "closed"\n  if (turn === "running")',
+		'  if (turn === "running")',
+		"acceptedMessageOnce",
+		"cSend",
+	],
+	[
+		'  if (message === "queued") message = "handed"\n',
+		'',
+		"noHandedTextLeftOnResume",
+		"tSwitch",
+	],
+	[
+		'  if (message === "handed") {\n    message = "restored"\n    givenBack++\n  }',
+		'  if (message === "handed") {\n  }',
+		"noHandedTextLeftOnResume",
+		"tSwitch",
+	],
+	[
+		'  if (message === "handed") {\n    message = "restored"\n    givenBack++\n  }',
+		'  if (message === "handed") {\n    message = "restored"\n    givenBack += 2\n  }',
+		"acceptedMessageOnce",
+		"tSwitch",
+	],
+	[
+		'export function tCancel() {\n  if (phase !== "choosing") return\n  phase = "cancelled"\n  claim = "none"\n}',
+		'export function tCancel() {\n  if (phase !== "choosing") return\n  phase = "cancelled"\n}',
+		"claimOwnedOrReleased",
+		"tCancel",
+	],
+	[
+		'  if (host !== "alive" || !hostOwns || !hostHolder) {\n    phase = "refused"\n    claim = "none"\n    return\n  }',
+		'  if (host !== "alive" || !hostOwns || !hostHolder) {\n    phase = "refused"\n    return\n  }',
+		"claimOwnedOrReleased",
+		"tProbe",
+	],
+	[
+		'  hostOwns = false\n  phase = "waiting"',
+		'  hostOwns = false\n  otherAlive = false\n  phase = "waiting"',
+		"otherSessionsSurvive",
+		"hostRelease",
+	],
+	[
+		'  hostOwns = false\n  phase = "waiting"',
+		'  hostOwns = false\n  hostSignalled = true\n  phase = "waiting"',
+		"neverSignalsHost",
+		"hostRelease",
+	],
+	[
+		'  if (message === "handed") message = "returned"\n  phase = "refused"\n  claim = "none"',
+		'  if (message === "handed") message = "returned"\n  tLocal = true\n  phase = "resumed"',
+		"neverTwoWriters",
+		"tTimeout",
+	],
+	[
+		'  if (claim !== "none") {\n    t2 = "refused"\n    return\n  }',
+		'  if (false) {\n    t2 = "refused"\n    return\n  }',
+		"claimOwnedOrReleased",
+		"t2Attempt",
+	],
+];
+
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");
 faults["turn-start-open-circuit"] = [
@@ -695,6 +788,13 @@ faults["shell-resolve"].push(
 		"resolve",
 	],
 	['  if (withBundled && startUsable()) return "bundled"\n', "", "errorOnlyWithoutAnyShell", "resolve"],
+	['  if (withBundled && mode === "auto" && startUsable()) return "bundled"\n', "", "bundledRunsFirst", "resolve"],
+	[
+		'if (withBundled && mode === "auto" && startUsable()) return "bundled"',
+		'if (withBundled && mode === "auto") return startUsable() ? "bundled" : nothing()',
+		"installedIsTheWayOut",
+		"resolve",
+	],
 );
 
 faults["codemode-idle-park-closed"] = [
@@ -728,6 +828,14 @@ faults["written-files-index"] = [
 		"refreshedCopyIsSaved",
 		"refreshCompletes",
 	],
+];
+
+faults["terminal-output-end"] = [
+	['if (!drained || program', 'if (shell !== "ended" || program', "shellTextIsNeverLost", "report"],
+	['shell !== "ended" || shellText === "waiting" || drained', 'shell !== "ended" || drained', "shellTextIsNeverLost", "report"],
+	['  if (!outputEnded && !waitOver) return\n', "", "shellTextIsNeverLost", "report"],
+	["  open = false\n  exit", "  exit", "nothingArrivesAfterTheExit", "deliver"],
+	['  exit = "reported"\n}\n\n// Keeps', '  exit = "reported"\n  if (program === "holding") program = "ended"\n}\n\n// Keeps', "theOtherProgramKeepsRunning", "report"],
 ];
 
 faults["openai-ws-cache"] = [

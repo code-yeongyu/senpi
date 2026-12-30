@@ -1,3 +1,21 @@
+## 2026-12-29 - Explain a failed connection during image generation (senpi#9991)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/imagegen/tool.ts` formats the provider error after model selection.
+
+### Why
+
+The tool returned a runtime hint as its result.
+
+### Why an extension could not handle it
+
+Only this built-in tool constructs the final image error.
+
+### Expected merge conflict zones
+
+The provider error result in the image tool.
+
 ## 2026-12-08 - Image generation gateway auth authenticates as the session's account (senpi#2210)
 
 ### What changed

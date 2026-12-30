@@ -1,12 +1,13 @@
 import { MANUAL_CONTINUE_CUSTOM_TYPE } from "../../../manual-continue.ts";
 import { buildDeadlineStopNotice, type DeadlineStopData, TURN_DEADLINE_ENTRY_TYPE } from "../../../turn-deadline.ts";
 import { noticeEntryRenderer } from "../../notice/index.ts";
-import type { AgentEndEvent, ExtensionAPI, ExtensionContext } from "../../types.ts";
+import type { AgentEndEvent, ExtensionAPI, ExtensionContext, ExtensionGoalStatus } from "../../types.ts";
 import { continueGoalAfterAgentEnd } from "./agent-end-continuation.ts";
 import { forgetGoalBranchFacts, readGoalBranchFacts } from "./branch-facts.ts";
 import { GOAL_CACHE_WARMUP_ENTRY_TYPE } from "./cache-warm.ts";
 import { isSameGoalCacheWarmCard, renderGoalCacheWarmupEntry } from "./cache-warm-renderer.ts";
-import { registerGoalCommand } from "./command-registration.ts";
+import { type GoalCommandRegistrationDeps, registerGoalCommand, setGoalStatus } from "./command-registration.ts";
+import { registerGoalStatusSetter } from "./goal-control.ts";
 import { GOAL_CONTINUATION_CAP } from "./continuation.ts";
 import { registerGoalWakeCommand } from "./goal-wake-command.ts";
 import { GOAL_WAKE_MODE_ENTRY_TYPE, goalWakeModeEntryData, type GoalWakeMode, readGoalWakeMode } from "./goal-wake.ts";
@@ -76,6 +77,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 	let pendingReport: TurnEndLivenessState | undefined;
 	let lastTodoOutcome: TodoOwedOutcome | undefined;
 	let retireLifecycleCollector: (() => void) | undefined;
+	let retireStatusSetter: (() => void) | undefined;
 	const turnUsage = new TurnUsageTracker();
 	// No stale-ctx swallow here: GoalWaitTicker retires itself on a stale render
 	// (a ticker that keeps ticking against a retired ctx freezes the footer
@@ -138,17 +140,21 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		markGoalCompletedThisTurn,
 		refreshGoalUi,
 	});
-	registerGoalCommand(pi, {
+	const goalCommandDeps: GoalCommandRegistrationDeps = {
 		goalStoreRef: (ctx) => buildGoalStoreRef(ctx.sessionManager, ctx.cwd),
 		accountCurrentAgentTurn,
 		beginAgentGoalAccounting,
 		stopAgentGoalAccounting,
 		clearAgentGoalAccounting,
 		queueGoalContinuation: (extensionApi, commandCtx, goal) => {
-			void queueGoalContinuationForCurrentSession(extensionApi, commandCtx, goal);
+			void queueGoalContinuationForCurrentSession(extensionApi, commandCtx, goal).catch((error: unknown) => {
+				// The session was closed or replaced meanwhile; the goal goes on when it is opened again.
+				if (!isStaleExtensionContextError(error)) throw error;
+			});
 		},
 		refreshGoalUi,
-	});
+	};
+	registerGoalCommand(pi, goalCommandDeps);
 	registerGoalWakeCommand(pi, {
 		syncMode: syncGoalWakeMode,
 		setMode: setGoalWakeMode,
@@ -206,6 +212,10 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		// A reset or session switch replaces the UI surface; clear a footer this generation showed.
 		clearGoalWakeFooter(ctx);
 		activeContext = ctx;
+		retireStatusSetter?.();
+		retireStatusSetter = registerGoalStatusSetter(ctx.sessionManager, (status, reason) =>
+			setStatusForExtension(ctx, status, reason),
+		);
 		monitorContinuation.start(ctx);
 		await syncGoalWakeMode(ctx);
 		unsubscribeWaitInterrupt?.();
@@ -294,14 +304,17 @@ export default function goalExtension(pi: ExtensionAPI): void {
 				ctx,
 				goal,
 				monitor: monitorContinuation,
-				readTrailingContinuations: async () => readTrailingGoalContinuations(await ctx.sessionManager.getBranch()),
+				readTrailingContinuations: async () =>
+					readTrailingGoalContinuations(await ctx.sessionManager.getBranch(undefined, { withoutImages: true })),
 				queueContinuation: (limitWait) => queueGoalContinuationForCurrentSession(pi, ctx, goal, limitWait),
 			});
 		} else if (goal) {
 			// Migration-lite admission: a resumed session carrying a trailing flood of
 			// historical continuations must not reignite on load. Skip the auto-queue,
 			// leave the goal active (no status rewrite), and tell the user how to resume.
-			const trailing = readTrailingGoalContinuations(await ctx.sessionManager.getBranch());
+			const trailing = readTrailingGoalContinuations(
+				await ctx.sessionManager.getBranch(undefined, { withoutImages: true }),
+			);
 			// A session a host restart interrupted is not a cold resume (senpi#7020): its streak goes on.
 			if (trailing.counted >= GOAL_CONTINUATION_CAP && event.continued !== true) {
 				// The load-time flood suppression parks the goal without rewriting its
@@ -320,7 +333,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 				// Held engine turns ask nothing anyway; they keep the held wake the queue path records (senpi#3853).
 				const providerFailure =
 					(event.reason === "startup" || event.reason === "resume") && ctx.engineTurnsHeld?.() !== true
-						? readTrailingProviderFailure(await ctx.sessionManager.getBranch())
+						? readTrailingProviderFailure(await ctx.sessionManager.getBranch(undefined, { withoutImages: true }))
 						: undefined;
 				if (providerFailure !== undefined) {
 					monitorContinuation.resumeProviderRetryAfterRestart(ctx, goal, providerFailure);
@@ -349,7 +362,9 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		const goal = await readGoal(goalStoreRef(ctx));
 		if (goal?.status !== "active") return;
 		monitorContinuation.noteContinuationStarted();
-		const trailing = readTrailingGoalContinuations(await ctx.sessionManager.getBranch());
+		const trailing = readTrailingGoalContinuations(
+			await ctx.sessionManager.getBranch(undefined, { withoutImages: true }),
+		);
 		await queueGoalContinuationForCurrentSession(pi, ctx, goal, trailing.waitingOutLimit);
 	});
 
@@ -516,6 +531,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 	pi.on("session_shutdown", async (event, ctx) => {
 		pendingReport = undefined;
 		retireLifecycleCollector?.();
+		retireStatusSetter?.();
 		clearGoalWakeFooter(ctx);
 		activeContext = undefined;
 		unsubscribeWaitInterrupt?.();
@@ -531,6 +547,23 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		goalTicker.stop();
 		monitorContinuation.dispose();
 	});
+
+	async function setStatusForExtension(
+		ctx: ExtensionContext,
+		status: ExtensionGoalStatus,
+		reason: string | undefined,
+	): Promise<Goal> {
+		const current = await readGoal(goalStoreRef(ctx));
+		if (current?.status === status) return current;
+		if (status === "active" && stopHoldLive(ctx))
+			throw new Error("cannot resume the goal: the session is stopped, and only a person ends that");
+		return setGoalStatus(
+			pi,
+			ctx,
+			{ status, source: "extension", ...(reason === undefined ? {} : { reason }) },
+			goalCommandDeps,
+		);
+	}
 
 	async function syncGoalWakeMode(ctx: ExtensionContext): Promise<GoalWakeMode> {
 		const mode = await readGoalWakeMode(ctx.sessionManager);
@@ -604,8 +637,10 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		goal: Goal,
 		limitWait = false,
 	): Promise<void> {
+		const repeatableText = await monitorContinuation.repeatableInstructions(ctx, goal);
 		const continuedGoal = await queueGoalContinuation(extensionApi, ctx, goal, {
 			continuationPending,
+			repeatableText,
 			idleReplyStreak: monitorContinuation.idleReplyStreak(),
 			markContinuationPending: () => {
 				continuationPending = true;

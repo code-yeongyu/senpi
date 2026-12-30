@@ -119,9 +119,17 @@ describe("eval list and busy-kernel reset refusal", () => {
 			},
 		]);
 		expect(listing.details.cells).toEqual([
-			{ cellId: "A", language: "js", state: "detached", startedAtMs: 1000, summary: "summary A" },
-			{ cellId: "B", language: "js", state: "queued", startedAtMs: 2000, queuedBehind: ["A"], summary: "summary B" },
-			{ cellId: "C", language: "py", state: "completed", startedAtMs: 2000, summary: "summary C" },
+			{ mayWrite: false, cellId: "A", language: "js", state: "detached", startedAtMs: 1000, summary: "summary A" },
+			{
+				mayWrite: false,
+				cellId: "B",
+				language: "js",
+				state: "queued",
+				startedAtMs: 2000,
+				queuedBehind: ["A"],
+				summary: "summary B",
+			},
+			{ mayWrite: false, cellId: "C", language: "py", state: "completed", startedAtMs: 2000, summary: "summary C" },
 		]);
 		expect(f.manager.list()).toEqual(before);
 		expect(await f.list()).toEqual(listing);

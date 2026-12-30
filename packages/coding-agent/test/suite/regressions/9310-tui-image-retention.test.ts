@@ -2,8 +2,8 @@ import { boundedCacheTotals, getCapabilities, setCapabilities } from "@earendil-
 import { afterEach, describe, expect, it } from "vitest";
 import { ToolExecutionImages } from "../../../src/modes/interactive/components/tool-execution-images.ts";
 
-// senpi#9310: ToolExecutionImages must not bypass the 8 MiB convertedImages BoundedCache with an unbounded
-// per-card shownConversions map, and dispose() must release its result and child Image components.
+// senpi#9310: a card's images must not stay in memory past the card. The Image components and their cached lines exist
+// only while the card renders.
 
 describe("senpi#9310 ToolExecutionImages bounded retention and dispose cleanup", () => {
 	const previousCaps = getCapabilities();
@@ -21,9 +21,8 @@ describe("senpi#9310 ToolExecutionImages bounded retention and dispose cleanup",
 			details: undefined,
 			isError: false,
 		});
-		expect(card.children.length).toBeGreaterThan(0);
 		const lines = card.render(100);
-		expect(lines.length).toBeGreaterThan(0);
+		expect(lines.join("")).toContain("\x1b_G");
 
 		card.dispose();
 		expect(card.children.length).toBe(0);

@@ -34,7 +34,7 @@ describe.each(kinds)("the way out for a shell installed as $kind", ({ kind, opti
 		["a wrong size", "bash.exe: 10 bytes, manifest.json expects 11"],
 		["a blocked start", "refused to start (EACCES)"],
 		["nothing found", undefined],
-	])("%s", (fault, reason) => {
+	])("%s", async (fault, reason) => {
 		const { beside, pkg, options } = fixture();
 		const dir = kind === "npm" ? pkg : beside;
 		const bash = join(dir, "bash.exe");
@@ -42,7 +42,7 @@ describe.each(kinds)("the way out for a shell installed as $kind", ({ kind, opti
 		if (fault === "a missing file") rmSync(bash);
 		if (fault === "a wrong size") writeFileSync(bash, Buffer.alloc(10));
 		const canStart = () => ({ ok: false, code: "EACCES" }) as const;
-		const bundled = locateBundledShell({ ...options, install: kind, canStart });
+		const bundled = await locateBundledShell({ ...options, install: kind, canStart });
 		if (bundled.kind === "found") throw new Error("expected a failure");
 		const message = noBashShellMessage({ gitBashSearched: ["git-bash"], bundled });
 		const cause = reason ? `invalid at ${dir}: ${reason}` : missing(beside, pkg);
@@ -55,8 +55,8 @@ describe.each(kinds)("the way out for a shell installed as $kind", ({ kind, opti
 	});
 });
 
-it("reports a broken package as npm, whatever runs it", () => {
+it("reports a broken package as npm, whatever runs it", async () => {
 	const { pkg, options } = fixture();
 	install(pkg, "win32-arm64");
-	expect(locateBundledShell({ ...options, install: "archive" })).toMatchObject({ dir: pkg, install: "npm" });
+	expect(await locateBundledShell({ ...options, install: "archive" })).toMatchObject({ dir: pkg, install: "npm" });
 });

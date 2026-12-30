@@ -1,3 +1,59 @@
+## 2026-12-30 - Check release inputs and registry integrity on every publish (senpi#10065)
+
+### What changed
+
+- `scripts/release-pool.mjs` handles the runner choice and fallback. `scripts/release-hotfix.mjs` includes the selector in hotfix tooling. `scripts/release.mjs` records the prepared hotfix parent and `scripts/release-stamp-guard.mjs` checks the release parent and file scope before push.
+- `scripts/release-native.mjs` validates the source run and all native files. `scripts/publish.mjs` packs the release set. `scripts/publish-tarballs.mjs` checks every archive, reads current registry state and reports SHA-512 values. `scripts/shell-release-guard.mjs` accepts both runner choices.
+- `scripts/verify-npm-publish.mjs` compares each registry integrity with the uploaded bytes. `scripts/release-finalize.mjs` requires a successful hosted readback. Automatic publication compares and finalizes in the same hosted job after a successful upload, including when the registry wait fails. Registry reads in both verifiers, including `scripts/shell-availability.mjs`, use fresh URLs and bounded retries.
+
+### Why
+
+- Every attempt needs the current registry state and a comparison of all packages before the GitHub release is finalized.
+
+### Why an extension could not handle it
+
+- Release scripts run independently of the product and its extensions.
+
+### Expected merge conflict zones
+
+- Release preflight, hotfix tooling, package manifests, registry queries and finalization.
+
+## 2026-12-29 - TLA-ts take-back model and planted faults (senpi#9979)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: registers the `resume-host-takeback` fault rows (holder-record wait, host ownership, admission close, queued-text handoff/restore, claim release, other-session survival, host signalling, timeout switch, T2 claim theft).
+
+### Why
+
+- The controller/UI take-back protocol needs planted-fault coverage for its five invariants alongside the bounded model.
+
+### Why an extension could not handle it
+
+- The mutation checker is the repository's CI control for every model in `specs/tla/manifest.json`.
+
+### Expected merge conflict zones
+
+- LOW: the `faults` object in `scripts/check-tla-mutations.mjs`.
+
+## 2026-12-29 - TLA-ts model for the footer-below-scrollback transition (senpi#9989)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: registers the `tui-footer-scroll` planted fault (removing the viewport-advance guard) with the expected `noContentBelowFooter` violation via `queueBatch`.
+
+### Why
+
+- The short-frame growth path needs planted-fault coverage alongside its TLA-ts invariants.
+
+### Why an extension could not handle it
+
+- The mutation checker is the repository's CI control for every model in `specs/tla/manifest.json`.
+
+### Expected merge conflict zones
+
+- LOW: the `tui-footer-scroll` row in the `faults` object of `scripts/check-tla-mutations.mjs`.
+
 ## 2026-12-29 - The bundle ships its runtime config file
 
 ### What changed

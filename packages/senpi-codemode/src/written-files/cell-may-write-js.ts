@@ -9,7 +9,7 @@ import {
 
 type AstNode = Record<string, unknown>;
 
-export function jsMayWrite(code: string, isolated: boolean): boolean {
+export function jsMayWrite(code: string, isolated: boolean, onToolWrite?: () => void): boolean {
 	let ast: ParseResult;
 	try {
 		ast = parse(code, {
@@ -21,7 +21,7 @@ export function jsMayWrite(code: string, isolated: boolean): boolean {
 	} catch {
 		return true;
 	}
-	return walkJsNode(ast, collectDeclaredFunctions(ast), isolated);
+	return walkJsNode(ast, collectDeclaredFunctions(ast), isolated, onToolWrite);
 }
 
 function collectDeclaredFunctions(root: unknown): Set<string> {
@@ -48,9 +48,22 @@ function isSafeToolCallNode(node: AstNode): boolean {
 	return isSafeToolName(prop.name);
 }
 
-function walkJsNode(root: unknown, declaredFunctions: ReadonlySet<string>, isolated: boolean): boolean {
+function walkJsNode(
+	root: unknown,
+	declaredFunctions: ReadonlySet<string>,
+	isolated: boolean,
+	onToolWrite?: () => void,
+): boolean {
 	return visit(root, (node, parent, key) => {
 		const type = node.type;
+		if (
+			(type === "MemberExpression" || type === "OptionalMemberExpression") &&
+			isNode(node.object) &&
+			node.object.type === "Identifier" &&
+			(node.object.name === "tool" || node.object.name === "tools") &&
+			key !== "callee"
+		)
+			onToolWrite?.();
 		if (type === "TaggedTemplateExpression") return !isolated;
 		if (type === "ImportDeclaration") {
 			if (isolated) return false;
@@ -79,7 +92,7 @@ function walkJsNode(root: unknown, declaredFunctions: ReadonlySet<string>, isola
 						isNode(parent.property) &&
 						parent.property.type === "Identifier" &&
 						typeof parent.property.name === "string" &&
-						isSafeToolName(parent.property.name);
+						isSafeToolName(parent.property.name, onToolWrite);
 					if (!inSafeToolMember) return true;
 				} else if (!isolated && isRestrictedJsGlobal(node.name)) {
 					return true;

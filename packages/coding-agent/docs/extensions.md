@@ -1554,7 +1554,7 @@ An opened session keeps entry bodies (message text, tool results, summaries) in 
 | `isOnBranch(id)` | `boolean` | Whether the entry is on the path from the leaf to the root. Synchronous; reads no body |
 | `getLeafId()`, `getLabel(id)`, `getSessionName()`, `getHeader()`, `getCwd()`, `getSessionDir()`, `getSessionId()`, `getSessionFile()` | as before | Synchronous |
 
-`options` is `{ readonly signal?: AbortSignal }`. Each read covers the history as of the call; entries appended while it is pending are not included, and the arrays it returns are yours. Aborting the signal rejects the read with `signal.reason` (an `AbortError` when none is given). The free functions `buildSessionContext(entries, leafId)` and `buildSessionProjection(entries, leafId)` stay synchronous folds over entries you already read.
+`options` is `{ readonly signal?: AbortSignal; readonly withoutImages?: boolean }`. With `withoutImages: true`, image payloads of 32 KiB and more stay in the session file: their parts come back in place with an empty `data`. Pass it whenever the handler only looks for a marker, a count or text, since a session full of screenshots otherwise loads all of them for each read; never build a model request or a session file from such a read. Each read covers the history as of the call; entries appended while it is pending are not included, and the arrays it returns are yours. Aborting the signal rejects the read with `signal.reason` (an `AbortError` when none is given). The free functions `buildSessionContext(entries, leafId)` and `buildSessionProjection(entries, leafId)` stay synchronous folds over entries you already read.
 
 Three errors are exported from `@code-yeongyu/senpi`:
 
@@ -1562,7 +1562,7 @@ Three errors are exported from `@code-yeongyu/senpi`:
 - `SessionTranscriptUnreadableError` (`name === "SessionTranscriptUnreadableError"`, plus `entryId`): the session file no longer holds a body its index recorded (deleted, truncated or rewritten), even after one re-index. A read never returns a placeholder.
 - `SessionReadNotAwaitedError` (`name === "SessionReadNotAwaitedError"`, `code === "session_read_not_awaited"`, plus `method`): code used a read's result without awaiting it, for example `for (const entry of ctx.sessionManager.getBranch())`, `getBranch().filter(...)`, `getBranch()[0]` or `buildSessionContext().messages`. Extensions written for the legacy synchronous SessionManager API fail this way. Other index reads (`getBranch()[1]`) and fields the error does not know return `undefined` instead, so always await the read as shown in the migration below. The extension's error report names the extension.
 
-A handler that runs every turn and needs only the latest or the since-last of something should use `reduceHistory` instead of scanning `getEntries()`. A reducer is a stable, module-level `{ initial(), add(state, entry) }`; the session reads the history once and folds only the entries appended since, without reading the file again. Treat the returned state as read-only, and do not rely on `parentId`: an entry kept across a compaction can carry a rewritten link, as in `getEntries()`. A reducer that throws starts over on the next call.
+A handler that runs every turn and needs only the latest or the since-last of something should use `reduceHistory` instead of scanning `getEntries()`. A reducer is a stable, module-level `{ initial(), add(state, entry), withoutImages?: true }` (the flag as above, for a fold that keeps no picture); the session reads the history once and folds only the entries appended since, without reading the file again. Treat the returned state as read-only, and do not rely on `parentId`: an entry kept across a compaction can carry a rewritten link, as in `getEntries()`. A reducer that throws starts over on the next call.
 
 ```typescript
 const latestNote = { initial: () => undefined, add: (latest, entry) => (entry.type === "custom" && entry.customType === "note" ? entry : latest) };
@@ -1612,6 +1612,23 @@ pi.on("session_start", async (_event, ctx) => {
 Optional read-only getter for the absolute path to the current session's authoritative goal-store file. The host resolves it from the session manager and `ctx.cwd`; reading it performs no file creation. Persisted sessions honor session-directory overrides, while in-memory sessions use a cwd-hashed `extensions/goal/no-session/<hash>` bucket under the agent state directory. Do not derive it from `getSessionFile()`.
 
 Shell tools and eval kernels expose this value as `PI_GOAL_STORE_FILE` and `ctx.cwd` as `PI_SESSION_CWD`. Hand-built contexts and older hosts may omit the getter, in which case `PI_GOAL_STORE_FILE` is unset.
+
+### ctx.goal
+
+Reads this session's goal, and pauses or resumes it:
+
+```typescript
+const goal = await ctx.goal?.read(); // null when no goal is set
+if (goal?.status === "active") await ctx.goal?.setStatus("paused", { reason: "usage limit" });
+```
+
+- `read()` answers `id`, `objective`, `status`, `tokensUsed`, `timeUsedSeconds` and, when set, `tokenBudget`.
+- `setStatus("paused")` and `setStatus("active")` do what `/goal pause` and `/goal resume` do, through the engine's own lock: the goal stops or goes on, and footer and timers follow. The person sees the `reason` in the notice; it is not stored.
+- Setting the status the goal already has changes nothing.
+- It rejects without a goal, on a `blocked` or `complete` goal, and on a resume while the person has stopped the session.
+- It resumes only a goal that an extension paused. A pause by the person (`/goal pause`, closing the session) is lifted only by the person.
+
+Do not write `ctx.goalStoreFile` yourself. Hand-built contexts and older hosts may omit `ctx.goal`.
 
 ### ctx.telemetryPermitted
 
@@ -3645,7 +3662,9 @@ renderCall(args, theme, context) {
 
 #### renderResult
 
-Renders the tool result or output:
+Renders the tool result or output. The card shows the images of a result itself, in rows of its own, so a renderer does not draw them.
+
+A tool with its own `renderResult` is handed the result's image parts whole, and its card keeps them whole for as long as it lives: megabytes for each screenshot. If the renderer reads no image data, set `renderResultWithoutImageData: true` on the tool definition. The card then keeps display-size previews instead, and `renderResult` gets each image part with an empty `data`; its `type`, `mimeType` and place in `content` stay.
 
 ```typescript
 renderResult(result, { expanded, isPartial }, theme, context) {

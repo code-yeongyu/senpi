@@ -181,6 +181,9 @@ export type {
 	ExtensionCommandContext,
 	ExtensionCommandContextActions,
 	ExtensionContext,
+	ExtensionGoal,
+	ExtensionGoalControl,
+	ExtensionGoalStatus,
 	ExtensionContextActions,
 	ExtensionError,
 	ExtensionEvent,
@@ -808,5 +811,7 @@ export {
 	locateBundledShell,
 	noBashShellMessage,
 	readWindowsShellMode,
+	shellLookupEnv,
+	SYSTEM_SHELL,
 	WINDOWS_SHELL_MODE_ENV,
 } from "@earendil-works/pi-agent-core/node";

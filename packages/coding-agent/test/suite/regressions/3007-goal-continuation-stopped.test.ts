@@ -116,6 +116,7 @@ describe("senpi#3007 goal stop decisions", () => {
 			continuationPending: false,
 			markContinuationPending: () => {},
 			idleReplyStreak: 0,
+			repeatableText: () => [],
 		});
 		expect(f.harness.sent).toEqual([]);
 		expect(goalLiveElapsedSeconds(stopped, 110_000, 900_000)).toBe(17);

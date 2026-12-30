@@ -416,11 +416,12 @@ describe("pipe fallback with the Windows job supervisor", () => {
 	it("keeps a shell CreateProcess failure a spawn error instead of falling back", async () => {
 		const { session, control, child } = installHarness();
 		await settle();
-		control.send({ event: "error", stage: "shell", message: "CreateProcessW failed (win32 error 2)" });
+		const message = "CreateProcessW failed (win32 error 2)";
+		control.send({ event: "error", stage: "shell", message, errno: "ENOENT" });
 		child.exit(70);
 		control.finish();
 		const exit = await session.waitExit();
-		expect(exit.error?.code).toBe("spawn_error");
+		expect(exit.error).toMatchObject({ code: "spawn_error", errno: "ENOENT" });
 		expect(exit.error?.message).toContain("CreateProcessW failed");
 		expect(exit.exitCode).toBeNull();
 	});

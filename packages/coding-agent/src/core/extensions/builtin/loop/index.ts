@@ -294,7 +294,7 @@ async function anchorPresent(
 	loopId: LoopId,
 	deliveryId: DeliveryId | undefined,
 ): Promise<boolean> {
-	return (await ctx.sessionManager.buildContextEntries()).some((entry) => {
+	return (await ctx.sessionManager.buildContextEntries({ withoutImages: true })).some((entry) => {
 		const payload = anchorPayloadOf(entry);
 		if (payload === undefined) return false;
 		if (payload.loopId !== undefined && payload.loopId !== loopId) return false;

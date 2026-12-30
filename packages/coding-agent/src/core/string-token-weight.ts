@@ -46,7 +46,14 @@ export function weightedChars(text: string): number {
 	return chars;
 }
 
+const BASE64_RUN_ONLY = /^[\w+/=-]*$/;
+
 export function measureResidentStringMetrics(text: string): ResidentStringMetrics {
+	if (BASE64_RUN_ONLY.test(text)) {
+		// JSON only adds the quotes; a picture is measured without a copy of it.
+		const weighted = weightedChars(text);
+		return { length: text.length, weighted, jsonLength: text.length + 2, jsonWeighted: weighted + 2 };
+	}
 	const json = JSON.stringify(text);
 	return {
 		length: text.length,
