@@ -1,3 +1,4 @@
+import { type AssistantStreamBounds, streamWithinBounds } from "@earendil-works/pi-agent-core";
 import { repairOrphanedToolResults } from "@earendil-works/pi-ai";
 import type {
 	AssistantMessageEventStream,
@@ -20,8 +21,6 @@ export const SIDE_QUERY_INSTRUCTION = [
 	"Answer it directly and concisely from the context above.",
 	"Do not continue any task, do not modify anything, and do not treat this as new work.",
 ].join(" ");
-
-const DEFAULT_ESTABLISHMENT_TIMEOUT_MS = 30_000;
 
 export interface SideQueryContextInput {
 	systemPrompt: string;
@@ -109,7 +108,8 @@ export interface SideQueryDeps {
 	thinkingLevel?: ThinkingLevel;
 	/** Public (untranscribed) stream shape: the session model runtime normalizes the context itself. */
 	streamFn?: (model: Model<any>, context: Context, options?: SimpleStreamOptions) => AssistantMessageEventStream;
-	establishmentTimeoutMs?: number;
+	/** The session's own stream bounds, so a side question waits exactly as long as a turn does (senpi#9814). */
+	streamBounds: AssistantStreamBounds;
 }
 
 export interface SideQueryCallbacks {
@@ -126,50 +126,28 @@ export async function runSideQuery(
 	context: Context,
 	callbacks: SideQueryCallbacks = {},
 ): Promise<SideQueryResult> {
-	callbacks.signal?.throwIfAborted();
 	const streamFn = deps.streamFn ?? streamSimple;
-	const establishment = new AbortController();
-	const signal = callbacks.signal ? AbortSignal.any([callbacks.signal, establishment.signal]) : establishment.signal;
-	const timeoutMs = deps.establishmentTimeoutMs ?? DEFAULT_ESTABLISHMENT_TIMEOUT_MS;
-	const timeoutError = new Error(`/btw provider did not produce an event within ${Math.round(timeoutMs / 1000)}s`);
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	try {
-		const options: SimpleStreamOptions = {
+	const events = streamWithinBounds(deps.model, deps.streamBounds, callbacks.signal, (request) =>
+		streamFn(deps.model, context, {
 			apiKey: deps.auth.apiKey,
 			headers: deps.auth.headers,
 			extraBody: deps.auth.extraBody,
 			sessionId: `${deps.sessionId}:btw:${crypto.randomUUID()}`,
 			reasoning: deps.thinkingLevel,
-			signal,
-		};
-		timer = setTimeout(() => establishment.abort(timeoutError), timeoutMs);
-		timer.unref?.();
-		const stream = await streamFn(deps.model, context, options);
-		let established = false;
-		let replyText = "";
-		for await (const event of stream) {
-			if (!established && event.type !== "start") {
-				established = true;
-				clearTimeout(timer);
-				timer = undefined;
-			}
-			if (event.type === "text_delta") {
-				replyText += event.delta;
-				callbacks.onTextDelta?.(event.delta);
-			} else if (event.type === "done") {
-				break;
-			} else if (event.type === "error") {
-				throw new Error(event.error.errorMessage || "Side query failed");
-			}
+			...request,
+		}),
+	);
+	let replyText = "";
+	for await (const event of events) {
+		if (event.type === "text_delta") {
+			replyText += event.delta;
+			callbacks.onTextDelta?.(event.delta);
+		} else if (event.type === "done") {
+			break;
+		} else if (event.type === "error") {
+			throw new Error(event.error.errorMessage || "Side query failed");
 		}
-		signal.throwIfAborted();
-		return { replyText };
-	} catch (error) {
-		if (establishment.signal.aborted && !callbacks.signal?.aborted) {
-			throw timeoutError;
-		}
-		throw error;
-	} finally {
-		if (timer) clearTimeout(timer);
 	}
+	callbacks.signal?.throwIfAborted();
+	return { replyText };
 }

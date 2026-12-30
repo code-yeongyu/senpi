@@ -15313,6 +15313,12 @@ export class AgentSession {
 							pinned: active.pinned,
 						};
 					},
+					getStreamBounds: () => ({
+						timeoutMs: this.agent.timeoutMs,
+						streamStartTimeoutMs: this.agent.streamStartTimeoutMs,
+						streamKeepAliveTimeoutMs: this.agent.streamKeepAliveTimeoutMs,
+						transportSilenceTimeoutMs: this.agent.transportSilenceTimeoutMs,
+					}),
 				},
 				compact: (options) => {
 					void (async () => {

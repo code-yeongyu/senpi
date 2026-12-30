@@ -25,6 +25,7 @@ import type {
 	AgentToolCallOutcome,
 	AgentToolResult,
 	AgentToolUpdateCallback,
+	AssistantStreamBounds,
 	DeviceFiles,
 	ThinkingLevel,
 	ToolExecutionMode,
@@ -542,6 +543,8 @@ export interface ExtensionSessionSettings {
 	setFallbackRevertPolicy(policy: "turn" | "cooldown-expiry" | "never"): Promise<void>;
 	reload(): Promise<void>;
 	getFallbackStatus(): RetryFallbackStatus | undefined;
+	/** The silence bounds the session's next provider request runs with. */
+	getStreamBounds(): AssistantStreamBounds;
 }
 
 export interface ContextUsage {

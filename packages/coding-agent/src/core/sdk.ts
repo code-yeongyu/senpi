@@ -623,10 +623,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		followUpMode: settingsManager.getFollowUpMode(),
 		transport: settingsManager.getTransport(),
 		thinkingBudgets: settingsManager.getThinkingBudgets(),
-		timeoutMs: settingsManager.getAgentStreamIdleTimeoutMs(),
-		streamStartTimeoutMs: settingsManager.getAgentStreamStartTimeoutMs(),
-		streamKeepAliveTimeoutMs: settingsManager.getAgentStreamKeepAliveTimeoutMs(),
-		transportSilenceTimeoutMs: settingsManager.getAgentTransportSilenceTimeoutMs(),
+		...settingsManager.getAgentStreamBounds(),
 		maxRetryDelayMs: settingsManager.getProviderRetrySettings().maxRetryDelayMs,
 		cursorExecHandlers: (runSignal: AbortSignal) => createSessionCursorExecBridge(sessionRef, () => agent, runSignal),
 	});

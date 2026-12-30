@@ -1,4 +1,4 @@
-import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type { AssistantStreamBounds, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
 	DEFAULT_MAX_AGENT_RETRY_DELAY_MS,
 	LEGACY_PROVIDER_IDS,
@@ -2596,6 +2596,15 @@ export class SettingsManager {
 			return explicit > 0 ? explicit : undefined;
 		}
 		return DEFAULT_TRANSPORT_SILENCE_TIMEOUT_MS;
+	}
+
+	getAgentStreamBounds(): AssistantStreamBounds {
+		return {
+			timeoutMs: this.getAgentStreamIdleTimeoutMs(),
+			streamStartTimeoutMs: this.getAgentStreamStartTimeoutMs(),
+			streamKeepAliveTimeoutMs: this.getAgentStreamKeepAliveTimeoutMs(),
+			transportSilenceTimeoutMs: this.getAgentTransportSilenceTimeoutMs(),
+		};
 	}
 
 	getWebSocketConnectTimeoutMs(): number | undefined {

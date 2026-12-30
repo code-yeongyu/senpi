@@ -161,6 +161,7 @@ async function context(
 			},
 			reload: () => settings.reload(),
 			getFallbackStatus: () => undefined,
+			getStreamBounds: () => settings.getAgentStreamBounds(),
 		},
 		compact: () => {},
 		getMessageRevision: () => 0,

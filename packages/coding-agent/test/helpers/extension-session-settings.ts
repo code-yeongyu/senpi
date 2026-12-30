@@ -33,5 +33,6 @@ export function createInMemoryExtensionSessionSettings(): ExtensionSessionSettin
 		},
 		reload: () => settings.reload(),
 		getFallbackStatus: () => undefined,
+		getStreamBounds: () => settings.getAgentStreamBounds(),
 	};
 }
