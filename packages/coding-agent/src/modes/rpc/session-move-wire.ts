@@ -17,6 +17,11 @@ export const MOVE_SESSION_REVOKE_CAPABILITY = "move_session_revoke";
 export const MOVE_SESSION_COPY_CAPABILITY = "move_session_copy";
 /** Capability: `export` takes `inline` and answers `inline_files` for a bundle under the cap (senpi#6267). */
 export const MOVE_SESSION_EXPORT_INLINE_CAPABILITY = "move_session_export_inline";
+/**
+ * Capability: `export` and `finish` take `forkSessionId` (senpi#7457). A host without it ignores the field and would
+ * export a move, so a client asks for the capability first.
+ */
+export const MOVE_SESSION_EXPORT_FORK_CAPABILITY = "move_session_export_fork";
 /** Capability: `import` takes `files`, an inline bundle, in place of `bundleDir` (senpi#6267). */
 export const MOVE_SESSION_IMPORT_FILES_CAPABILITY = "move_session_import_files";
 /** Capability: `import` takes `sessionDir`, the folder the session lands in (senpi#6267). */
@@ -110,6 +115,8 @@ export type RpcMoveSessionCommand = { id?: string; type: "move_session" } & (
 			moveId: string;
 			target: string;
 			droppedUserMessages?: string[];
+			/** Export a new session of this id with the conversation so far; the session itself is only read, open or not. */
+			forkSessionId?: string;
 			/** Answer the bundle's files as `inline_files` when they fit `inlineMaxBytes` (at most, and by default, the cap). */
 			inline?: true;
 			inlineMaxBytes?: number;
@@ -126,7 +133,7 @@ export type RpcMoveSessionCommand = { id?: string; type: "move_session" } & (
 			/** Open the landed session on this connection: `true`, or the `open_session` fields to open it with. */
 			open?: true | RpcMoveImportOpen;
 	  }
-	| { op: "finish"; sessionPath: string; moveId: string; answer: MoveAnswer }
+	| { op: "finish"; sessionPath: string; moveId: string; answer: MoveAnswer; forkSessionId?: string }
 	| { op: "revoke"; sessionPath: string; moveId: string }
 	| { op: "ownership"; sessionPath: string; moveId: string }
 	| { op: "copy"; sessionPath: string; sessionId: string; sessionDir?: string }

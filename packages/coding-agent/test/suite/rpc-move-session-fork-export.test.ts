@@ -2,16 +2,19 @@
  * A fork onto another device (senpi#7457): the receiver gets a new session with the history so far, and the original
  * stays open and writable where it is. Two in-process hosts stand in for the two devices.
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { getDefaultSessionDir, SessionManager } from "../../src/core/session-manager.ts";
 import { opened } from "./rpc-inprocess-host-metrics.ts";
 import { createInProcessRig } from "./rpc-inprocess-host-support.ts";
-import { customTypes, devices, hostAndRelease, move } from "./rpc-move-session-support.ts";
+import { customTypes, devices, hostAndRelease, type MoveFields, move } from "./rpc-move-session-support.ts";
 import { SESSION_ID } from "./session-move-fixture.ts";
 
 const FORK_ID = "fork-7457";
 const MOVE_ID = "move-7457";
+
+type Exported = { bundle_dir: string; session_id: string; inline_files?: unknown[] };
 
 const sessionFiles = (cwd: string, agentDir: string) =>
 	readdirSync(getDefaultSessionDir(cwd, agentDir)).filter((name) => name.endsWith(".jsonl"));
@@ -19,56 +22,169 @@ const sessionFiles = (cwd: string, agentDir: string) =>
 const say = (file: string, content: string) =>
 	SessionManager.open(file).appendMessage({ role: "user", content, timestamp: 9 });
 
-describe("a session forked onto another device (senpi#7457)", () => {
-	it("#given a copy that is then moved #then the original is untouched, and the copy leaves a sealed file behind", async () => {
-		const { repoA, repoB, agentA, agentB, sessionPath } = await devices();
-		await using a = createInProcessRig(agentA);
-		await using b = createInProcessRig(agentB);
-		const before = readFileSync(sessionPath, "utf8");
+const lines = (file: string): Record<string, unknown>[] =>
+	readFileSync(file, "utf8")
+		.trimEnd()
+		.split("\n")
+		.map((line) => JSON.parse(line));
 
-		const copied = await move(a, { op: "copy", sessionPath, sessionId: FORK_ID });
-		const copyOnA = (copied.data as { session_path: string }).session_path;
-		await move(b, { op: "prepare", moveId: MOVE_ID });
-		await hostAndRelease(a, repoA, copyOnA, MOVE_ID);
-		const exported = await move(a, { op: "export", sessionPath: copyOnA, moveId: MOVE_ID, target: "device-b" });
-		const bundleDir = (exported.data as { bundle_dir: string }).bundle_dir;
-		const imported = await move(b, { op: "import", bundleDir, cwd: repoB, from: "device-a" });
-		await move(a, { op: "finish", sessionPath: copyOnA, moveId: MOVE_ID, answer: { state: "accepted" } });
-
-		expect(imported).toMatchObject({ success: true, data: { session_id: FORK_ID } });
-		const onB = (imported.data as { session_path: string }).session_path;
-		expect(readFileSync(onB, "utf8")).toContain("remember 42");
-		expect(() => say(onB, "typed on B")).not.toThrow();
-		expect(readFileSync(sessionPath, "utf8")).toBe(before);
-		expect(() => say(sessionPath, "typed on A")).not.toThrow();
-		expect(existsSync(copyOnA)).toBe(true);
-		expect(customTypes(copyOnA)).toEqual(["session_released", "session_moved"]);
-	});
-
-	it.fails("#given an open session #when it is exported as a fork #then only the receiver gets a new session", async () => {
-		const { repoA, repoB, agentA, agentB, sessionPath } = await devices();
-		await using a = createInProcessRig(agentA);
-		await using b = createInProcessRig(agentB);
-		opened(await a.open("conn-a", { cwd: repoA, sessionPath, retain_on_disconnect: true }), 0);
-		await move(b, { op: "prepare", moveId: MOVE_ID });
-
-		const exported = await move(a, {
+async function twoDevices() {
+	const fixture = await devices();
+	const a = createInProcessRig(fixture.agentA);
+	const b = createInProcessRig(fixture.agentB);
+	const exportFork = (fields: Partial<MoveFields> = {}) =>
+		move(a, {
 			op: "export",
-			sessionPath,
+			sessionPath: fixture.sessionPath,
 			moveId: MOVE_ID,
 			target: "device-b",
 			forkSessionId: FORK_ID,
+			...fields,
 		});
-		expect(exported).toMatchObject({ success: true, data: { move_id: MOVE_ID, session_id: FORK_ID } });
-		const bundleDir = (exported.data as { bundle_dir: string }).bundle_dir;
-		const imported = await move(b, { op: "import", bundleDir, cwd: repoB, from: "device-a" });
+	const importFork = (bundle: Record<string, unknown>, cwd = fixture.repoB) =>
+		move(b, { op: "import", cwd, from: "device-a", ...bundle });
+	return {
+		...fixture,
+		a,
+		b,
+		exportFork,
+		importFork,
+		async [Symbol.asyncDispose]() {
+			await a[Symbol.asyncDispose]();
+			await b[Symbol.asyncDispose]();
+		},
+	};
+}
 
+describe("a session forked onto another device (senpi#7457)", () => {
+	it("#given an open session #when it is exported as a fork #then only the receiver gets a new session", async () => {
+		await using rig = await twoDevices();
+		const { a, b, repoA, repoB, agentA, agentB, sessionPath } = rig;
+		opened(await a.open("conn-a", { cwd: repoA, sessionPath, retain_on_disconnect: true }), 0);
+		const before = readFileSync(sessionPath, "utf8");
+		const beside = readdirSync(dirname(sessionPath));
+		await move(b, { op: "prepare", moveId: MOVE_ID });
+
+		const exported = await rig.exportFork();
+		expect(exported).toMatchObject({ success: true, data: { move_id: MOVE_ID, session_id: FORK_ID, files: 1 } });
+		expect(readFileSync(sessionPath, "utf8")).toBe(before);
+		expect(readdirSync(dirname(sessionPath))).toEqual(beside);
+
+		const { bundle_dir: bundleDir } = exported.data as Exported;
+		const imported = await rig.importFork({ bundleDir });
 		expect(imported).toMatchObject({ success: true, data: { session_id: FORK_ID } });
 		const onB = (imported.data as { session_path: string }).session_path;
+		expect(sessionFiles(repoB, agentB)).toHaveLength(1);
 		expect(readFileSync(onB, "utf8")).toContain("remember 42");
+		expect(readFileSync(onB, "utf8")).not.toContain(sessionPath);
 		expect(() => say(onB, "typed on B")).not.toThrow();
+
+		const finish = { op: "finish", sessionPath, moveId: MOVE_ID, forkSessionId: FORK_ID };
+		await move(a, { ...finish, answer: { state: "receiving" } });
+		expect(existsSync(bundleDir)).toBe(true);
+		expect(await move(a, { ...finish, answer: { state: "accepted" } })).toMatchObject({
+			success: true,
+			data: { ownership: "writable", held_this_move: false },
+		});
+		expect(existsSync(bundleDir)).toBe(false);
 		expect(sessionFiles(repoA, agentA)).toEqual([expect.stringContaining(SESSION_ID)]);
 		expect(customTypes(sessionPath)).toEqual([]);
-		expect(() => say(sessionPath, "typed on A")).not.toThrow();
+		expect(readFileSync(sessionPath, "utf8")).toBe(before);
+	});
+
+	it("carries the conversation, not the waiting input or the approval mode, and keeps it one chain", async () => {
+		await using rig = await twoDevices();
+		const { b, sessionPath } = rig;
+		const entry = (id: string, parentId: string, fields: object) =>
+			`${JSON.stringify({ id, parentId, timestamp: "2026-10-19T00:00:02.000Z", ...fields })}\n`;
+		const waiting = { type: "custom", customType: "pending_input_transition", data: { text: "still waiting" } };
+		const mode = { type: "custom", customType: "permission_mode", data: { preset: "full-access" } };
+		const later = { type: "message", message: { role: "user", content: "after both", timestamp: 2 } };
+		appendFileSync(
+			sessionPath,
+			entry("p1", "u1", waiting) + entry("m1", "p1", mode) + entry("u2", "m1", later) + entry("p2", "u2", waiting),
+		);
+		await move(b, { op: "prepare", moveId: MOVE_ID });
+
+		const { bundle_dir: bundleDir } = (await rig.exportFork()).data as Exported;
+		const forked = lines(join(bundleDir, "files", "session.jsonl"));
+		expect(forked.map(({ id, parentId }) => [id, parentId])).toEqual([
+			[FORK_ID, undefined],
+			["r1", null],
+			["u1", "r1"],
+			["u2", "u1"],
+		]);
+		const imported = await rig.importFork({ bundleDir });
+		const context = await SessionManager.open(
+			(imported.data as { session_path: string }).session_path,
+		).buildSessionContext();
+		expect(JSON.stringify(context.messages)).toMatch(/remember 42.*after both/);
+		expect(readFileSync(sessionPath, "utf8")).toContain("still waiting");
+	});
+
+	it("answers the same bundle again, also after the original went on, and lands one session", async () => {
+		await using rig = await twoDevices();
+		const { b, repoB, agentB, sessionPath } = rig;
+		await move(b, { op: "prepare", moveId: MOVE_ID });
+		const first = (await rig.exportFork({ inline: true })).data as Exported;
+		say(sessionPath, "typed on A meanwhile");
+		const second = (await rig.exportFork({ inline: true })).data as Exported;
+
+		expect(second).toEqual(first);
+		await rig.importFork({ files: first.inline_files });
+		expect(await rig.importFork({ files: second.inline_files })).toMatchObject({ success: true });
+		expect(sessionFiles(repoB, agentB)).toHaveLength(1);
+	});
+
+	it("keeps the receiver's checks: a folder of another repository lands nothing, and the original stays as it was", async () => {
+		await using rig = await twoDevices();
+		const { b, base, agentB, sessionPath } = rig;
+		const before = readFileSync(sessionPath, "utf8");
+		const { unrelatedRepo } = await import("./rpc-move-session-support.ts");
+		const elsewhere = unrelatedRepo(join(base, "b", "other"));
+		await move(b, { op: "prepare", moveId: MOVE_ID });
+		const { bundle_dir: bundleDir } = (await rig.exportFork()).data as Exported;
+
+		expect(await rig.importFork({ bundleDir }, elsewhere)).toMatchObject({
+			success: false,
+			errorCode: "move_repository_mismatch",
+		});
+		expect(sessionFiles(elsewhere, agentB)).toEqual([]);
+		expect(readFileSync(sessionPath, "utf8")).toBe(before);
+	});
+
+	it.each([
+		["the original's own id", { forkSessionId: SESSION_ID }, "invalid_move_request"],
+		["an id that is no plain id", { forkSessionId: "../x" }, "invalid_move_request"],
+		["queued input to take along", { droppedUserMessages: ["later"] }, "invalid_move_request"],
+	])("refuses %s and writes nothing", async (_what, fields, errorCode) => {
+		await using rig = await twoDevices();
+		expect(await rig.exportFork(fields)).toMatchObject({ success: false, errorCode });
+		expect(existsSync(join(rig.agentA, "session-moves", "outgoing", MOVE_ID))).toBe(false);
+	});
+
+	it("refuses a session file outside this host's session folder", async () => {
+		await using rig = await twoDevices();
+		const outside = join(rig.base, "copy.jsonl");
+		copyFileSync(rig.sessionPath, outside);
+		expect(await rig.exportFork({ sessionPath: outside })).toMatchObject({
+			success: false,
+			errorCode: "fork_source_not_local",
+		});
+	});
+
+	it("neither replaces nor removes the bundle of a real move under the same move id", async () => {
+		await using rig = await twoDevices();
+		const { a, repoA, sessionPath } = rig;
+		await hostAndRelease(a, repoA, sessionPath, MOVE_ID);
+		const moved = await move(a, { op: "export", sessionPath, moveId: MOVE_ID, target: "device-b" });
+		const { bundle_dir: bundleDir } = moved.data as Exported;
+		const manifest = readFileSync(join(bundleDir, "manifest.json"), "utf8");
+		const answer = { state: "accepted" };
+
+		expect(await rig.exportFork()).toMatchObject({ success: false, errorCode: "move_mismatch" });
+		const finish = { op: "finish", sessionPath, moveId: MOVE_ID, forkSessionId: FORK_ID, answer };
+		expect(await move(a, finish)).toMatchObject({ success: false, errorCode: "move_mismatch" });
+		expect(readFileSync(join(bundleDir, "manifest.json"), "utf8")).toBe(manifest);
 	});
 });
