@@ -1520,7 +1520,7 @@ The builtin `herdr` reporter reads this list at session start. Inside a herdr TU
 
 In every TUI session, herdr pane or not, the same reporter also publishes that state through `ctx.ui.setProgramStatus` (OSC 7501), so terminals that read the Program Status Protocol, such as herdr-core panes, see it too. A built-in question is reported with `kind: "question"` and a permission prompt with `kind: "permission"`; other dialogs carry no kind. The status is cleared on quit. Deferring to a user reporter affects only the herdr socket, not this status.
 
-To avoid competing lifecycle reporters, it defers to a loaded user-authored `herdr-*.ts`, `.js`, or `.mjs` file. A managed file whose first 400 bytes contain `HERDR_INTEGRATION_ID=` does not trigger deferral: herdr's managed `herdr-agent-state.ts` can remain installed. Remove your own reporter from the loaded extensions if you want the builtin to take over; no user files are changed automatically.
+To avoid competing lifecycle reporters, it defers to a loaded `herdr-*.ts`, `.js`, or `.mjs` file that reports the pane itself: its text contains `pane.report_agent`, or `HERDR_REPORTER=` when the calls are in another file. A notice at startup names that file. Any other extension with such a name changes nothing; one that can't be read counts as a reporter. A managed file whose first 400 bytes contain `HERDR_INTEGRATION_ID=` does not trigger deferral: herdr's managed `herdr-agent-state.ts` can remain installed. Remove your own reporter from the loaded extensions if you want the builtin to take over; no user files are changed automatically.
 
 ### ctx.isProjectTrusted()
 

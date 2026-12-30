@@ -1,3 +1,58 @@
+## 2026-12-30 - A session can be exported as a fork for another device (senpi#7457)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-move/fork-export.ts` (new): writes a move bundle with the conversation under a new id, reading the original only.
+- `packages/coding-agent/src/core/session-move/copy.ts`, `finish.ts`: the check of a copy's id and the mismatch error are shared.
+
+### Why
+
+- A move takes the session away from the sender. A person who wants to go on elsewhere and keep the original had to copy it and move the copy, which left a sealed file behind.
+
+### Why an extension could not handle it
+
+- The bundle format and the import belong to the engine.
+
+### Expected merge conflict zones
+
+- LOW: `copy.ts`.
+
+## 2026-12-30 - A repaired session file starts its record chain anew (senpi#6042)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-store/durable-binding.ts`: `wholeUnrecorded` names the newest whole-file write that has no record yet. Only the record of that write, or of a later image, takes it away.
+
+### Why
+
+- An append that overtook the record of a repair, or a file written anew during the record of an older image, chained onto the older one. The next open then rewrote the session from the file and dropped what another program had added to the store.
+
+### Why an extension could not handle it
+
+- The session store is part of the engine.
+
+### Expected merge conflict zones
+
+- LOW: `scheduleRepair`.
+
+## 2026-12-25 - Pin Anthropic spend-limit fallbacks as billing (senpi#3637)
+
+### What changed
+
+- `packages/coding-agent/src/core/retry-fallback/billing.ts`: added `enforced_spend_limit_reached`, `reached your specified (?:workspace )?API usage limits`, and `reached your API usage limits` to both `BILLING_ERROR_PATTERN` and `STRONG_BILLING_ERROR_PATTERN`.
+
+### Why
+
+- Keeps fallback pinning aligned with `packages/ai` so spend-limit failures are pinned as `billing` instead of falling back as `hard-error` or `transient`.
+
+### Why an extension could not handle it
+
+- Fallback pinning is decided by the core retry-fallback billing classifier.
+
+### Expected merge conflict zones
+
+- LOW: pattern entries beside `credits[-_ ]required` in `billing.ts`.
+
 ## 2026-12-29 - Retry on a free login before changing models (#9994)
 
 ### What changed

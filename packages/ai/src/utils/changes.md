@@ -1,3 +1,41 @@
+## 2026-12-25 - Provider User-Agent follows configured wire identity (senpi#3720)
+
+### What changed
+
+- `packages/ai/src/utils/pi-user-agent.ts`: `getPiUserAgent()` now renders `getWireIdentity()` instead of hardcoding `pi`, for both Node/Bun and browser fallbacks.
+
+### Why
+
+- Branded distributions that call `setWireIdentity()` (such as `omo`) were bucketed as `pi` on gateways and dashboards because seven provider adapters call `getPiUserAgent()`.
+
+### Why an extension could not handle it
+
+- `getPiUserAgent()` constructs default provider request headers inside `packages/ai` before extensions can observe them.
+
+### Expected merge conflict zones
+
+- LOW: one function body in `packages/ai/src/utils/pi-user-agent.ts`.
+
+## 2026-12-25 - Classify Anthropic spend-limit errors as terminal quota exhaustion (senpi#3637)
+
+### What changed
+
+- `packages/ai/src/utils/retry.ts`: added `enforced_spend_limit_reached`, `reached your specified (?:workspace )?API usage limits`, and `reached your API usage limits` to `QUOTA_EXHAUSTION_PATTERNS` (and therefore `STRONG_QUOTA_EXHAUSTION_PATTERN`).
+- `packages/ai/src/utils/retry-profile/classifiers.ts`: added `enforced_spend_limit_reached` to `SENPI_STRUCTURED_TERMINAL_PROVIDER_CODES`.
+- `packages/ai/src/utils/retry-profile/failure.ts`: extended `QUOTA_WORDING_PATTERN` with `enforced_spend_limit_reached` and `reached your (?:specified (?:workspace )?)?API usage limits`, and updated `nestedProviderCodes` to read `error.details.error_code`.
+
+### Why
+
+- Anthropic's three documented spend-limit responses fell through as `unknown` or `retryable`, causing futile retries and temporary fallbacks that returned to the spent key.
+
+### Why an extension could not handle it
+
+- Retry and structured failure classification live inside `packages/ai` before extensions observe fallback decisions.
+
+### Expected merge conflict zones
+
+- LOW: pattern entries beside `credits_required` in `retry.ts` and `classifiers.ts`.
+
 ## 2026-12-29 - Preserve the caller's recovery step (senpi#10011)
 
 ### What changed
