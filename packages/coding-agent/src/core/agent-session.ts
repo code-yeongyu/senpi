@@ -2075,8 +2075,8 @@ export class AgentSession {
 	// Retry state
 	private _retryAbortController: AbortController | undefined = undefined;
 	private _retryAttempt = 0;
-	private _poolFailoverRetryBudget: number | undefined = undefined;
-	private _poolFailoverRetriesUsed = 0;
+	/** Replays on the pool's other logins that one model may still take in this turn; another model starts its own count. */
+	private _poolFailoverRetry: { readonly model: string; left: number } | undefined = undefined;
 	/** Attempt time spent on the current same-model retry sequence and the rung (model and thinking level) it ran on (senpi#9420). */
 	private _sameModelAttemptTimeMs = 0;
 	private _sameModelAttemptSelector: string | undefined = undefined;
@@ -5107,8 +5107,7 @@ export class AgentSession {
 			this._fallbackTurnFailures = [];
 			this._modelPoolRetried.clear();
 			this._forcedToolChoiceRecovery.reset();
-			this._poolFailoverRetryBudget = undefined;
-			this._poolFailoverRetriesUsed = 0;
+			this._poolFailoverRetry = undefined;
 			const messageText = userMessageText(event.message.content);
 			// Image-only input has no text to match: find it by the message the queue handed to the agent (#3592).
 			const imageOnlyQueued = messageText
@@ -5206,8 +5205,7 @@ export class AgentSession {
 					assistantMsg.stopReason !== "aborted" &&
 					!isClassifierRefusal(assistantMsg);
 				if (succeeded) {
-					this._poolFailoverRetryBudget = undefined;
-					this._poolFailoverRetriesUsed = 0;
+					this._poolFailoverRetry = undefined;
 					this._retryFallback.noteServed(baseSelector(this._retryFallback.askedModel(assistantMsg)));
 					this._forcedToolChoiceRecovery.recordSuccess(this._modelForMessage(assistantMsg) ?? this.model);
 				}
@@ -5360,7 +5358,7 @@ export class AgentSession {
 				requiredAutoCompaction &&
 				!(requiredAutoCompaction === "threshold" && this._hasPendingPostCompactionUsageExemption(msg))
 			) {
-				this._retireFailedRetryAssistant(msg);
+				await this._retireFailedRetryAssistant(msg);
 				compactedBeforeRetry = await this._runPrePromptCompaction(msg, true, requiredAutoCompaction, true);
 				retryContinuationBlocked =
 					!compactedBeforeRetry && !this._isCompactionDelegated() && !cursorQuotaRe && !hardErrorFallbackEligible;
@@ -5371,11 +5369,12 @@ export class AgentSession {
 			DEFERRED_RETRY_QUEUE_OWNERS.delete(this);
 			if (!retryContinuationBlocked && !userAbortSuppressedQueuedContinuation) {
 				if (poolFailoverRetry) {
-					if (this._poolFailoverRetryBudget === undefined) {
-						this._poolFailoverRetryBudget = msg.credentialPoolRemainingSlots;
+					const model = `${msg.provider}/${msg.model}`;
+					if (this._poolFailoverRetry?.model !== model) {
+						this._poolFailoverRetry = { model, left: msg.credentialPoolRemainingSlots ?? 0 };
 					}
-					this._poolFailoverRetriesUsed += 1;
-					this._retireFailedRetryAssistant(msg);
+					this._poolFailoverRetry.left -= 1;
+					await this._retireFailedRetryAssistant(msg);
 					retryOutcome = await this._handleRetryableError(msg, { sameModelImmediate: true });
 				} else if (cursorZeroTokenRe) {
 					retryOutcome = await this._handleRetryableError(msg, { sameModelRemint: true });
@@ -5386,7 +5385,7 @@ export class AgentSession {
 					if (forcedToolChoiceRecover && this.model) {
 						this._forcedToolChoiceRecovery.begin(this.model, msg.errorMessage);
 					}
-					this._retireFailedRetryAssistant(msg);
+					await this._retireFailedRetryAssistant(msg);
 					retryOutcome = await this._handleRetryableError(
 						msg,
 						forcedToolChoiceRecover ? { sameModelImmediate: true } : { hardErrorFallback: true },
@@ -5875,18 +5874,37 @@ export class AgentSession {
 	 * active context branch. Otherwise split-turn compaction keeps the failed
 	 * assistant response verbatim and cannot make progress before a retry.
 	 */
-	private _retireFailedRetryAssistant(message: AssistantMessage): void {
+	private async _retireFailedRetryAssistant(message: AssistantMessage): Promise<void> {
 		const position = this.sessionManager.getMessageEntryPosition(message);
 		if (!position) return;
-		// Only the leaf's type and parent are read: structure, without IO (senpi#3968). A usage row of a summary call that
-		// answered meanwhile (senpi#7686) is no conversation and must not keep the failed answer in the context.
-		const entry = this.sessionManager.getBranchStructure().findLast((candidate) => candidate.type !== "usage");
-		if (entry?.id !== position.entryId || entry.type !== "message") return;
+		// Structure, without IO (senpi#3968).
+		const branch = this.sessionManager.getBranchStructure();
+		const failedAt = branch.findLastIndex((entry) => entry.id === position.entryId);
+		const failed = branch[failedAt];
+		if (failed?.type !== "message") return;
+		// Extensions write their state when a turn ends, and a summary call may have answered meanwhile (senpi#7686).
+		// Neither is conversation, so neither keeps the failed answer in the context (senpi#9994).
+		const after = branch.slice(failedAt + 1);
+		if (after.some((entry) => entry.type !== "usage" && entry.type !== "custom")) return;
+		const state = await Promise.all(
+			after.filter((entry) => entry.type === "custom").map((entry) => this.sessionManager.getEntry(entry.id)),
+		);
+		// Something was written while the state was read: judge the new end of the branch.
+		if (this.sessionManager.getLeafId() !== branch.at(-1)?.id) return this._retireFailedRetryAssistant(message);
 
-		if (entry.parentId === null) {
+		if (failed.parentId === null) {
 			this.sessionManager.resetLeaf();
 		} else {
-			this.sessionManager.branch(entry.parentId);
+			this.sessionManager.branch(failed.parentId);
+		}
+		// The extensions' state stays on the branch the turn goes on with.
+		for (const entry of state) {
+			if (entry?.type !== "custom") continue;
+			this._emitEntryAppended(
+				this.sessionManager.appendCustomEntry(entry.customType, entry.data, {
+					startupBookkeeping: entry.startupBookkeeping,
+				}),
+			);
 		}
 		const messageIndex = this.agent.state.messages.lastIndexOf(message);
 		if (messageIndex !== -1) {
@@ -11037,8 +11055,7 @@ export class AgentSession {
 			this._fallbackTurnFailures = [];
 			this._modelPoolRetried.clear();
 			this._forcedToolChoiceRecovery.reset();
-			this._poolFailoverRetryBudget = undefined;
-			this._poolFailoverRetriesUsed = 0;
+			this._poolFailoverRetry = undefined;
 			// The account hold, or a gateway upstream hold on this model's vendor (senpi#4577).
 			const errorMessage = this._retryFallback.spentError(model);
 			// Routing around a remembered failure did not observe another provider failure.
@@ -11063,8 +11080,7 @@ export class AgentSession {
 			this._fallbackTurnFailures = [];
 			this._modelPoolRetried.clear();
 			this._forcedToolChoiceRecovery.reset();
-			this._poolFailoverRetryBudget = undefined;
-			this._poolFailoverRetriesUsed = 0;
+			this._poolFailoverRetry = undefined;
 			if (!(await this._retryFallback.tryFallback("transient", { errorMessage: heldFamily.errorMessage }, false))) {
 				throw new AccountUsageLimitError(this.model.provider, heldFamily.errorMessage, undefined, [
 					heldFamily.family,
@@ -12093,8 +12109,7 @@ export class AgentSession {
 			this._fallbackTurnFailures = [];
 			this._modelPoolRetried.clear();
 			this._forcedToolChoiceRecovery.reset();
-			this._poolFailoverRetryBudget = undefined;
-			this._poolFailoverRetriesUsed = 0;
+			this._poolFailoverRetry = undefined;
 			const errorMessage = this._retryFallback.accountError(model.provider);
 			// Routing around a remembered failure did not observe another provider failure.
 			if (!(await this._retryFallback.tryFallback("transient", { errorMessage }, false))) {
@@ -14498,7 +14513,7 @@ export class AgentSession {
 				} else if (this._scheduledContinuationRecompacted) {
 					const tail = this.agent.state.messages.at(-1);
 					if (tail?.role === "assistant" && (tail.stopReason === "error" || tail.stopReason === "aborted")) {
-						this._retireFailedRetryAssistant(tail);
+						await this._retireFailedRetryAssistant(tail);
 						if (this.agent.state.messages.at(-1) === tail) {
 							this.agent.state.messages = this.agent.state.messages.slice(0, -1);
 							this._incrementMessageRevision();
@@ -15973,10 +15988,8 @@ export class AgentSession {
 		if (message.content.some((block) => block.type === "toolCall")) return false;
 		const remaining = message.credentialPoolRemainingSlots;
 		if (remaining === undefined || remaining <= 0) return false;
-		if (this._poolFailoverRetryBudget !== undefined && this._poolFailoverRetriesUsed >= this._poolFailoverRetryBudget) {
-			return false;
-		}
-		return true;
+		const counted = this._poolFailoverRetry;
+		return counted?.model !== `${message.provider}/${message.model}` || counted.left > 0;
 	}
 
 	private _isRetryableError(message: AssistantMessage): boolean {
