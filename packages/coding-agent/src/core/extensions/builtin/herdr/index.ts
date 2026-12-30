@@ -23,7 +23,7 @@ const RESUME_REASSERT_MS = 30_000;
 
 const REPORTER_READ_LIMIT = 1024 * 1024;
 /** What a `herdr-*` extension that reports the pane itself contains; one that reports from another file says the second. */
-const REPORTER_SIGNS = ["pane.report_agent", "HERDR_REPORTER="];
+const REPORTER_SIGN = /pane\.report_agent|HERDR_REPORTER=/;
 
 export interface HerdrDependencies {
 	getLoadedExtensionPaths: (ctx: ExtensionContext) => readonly string[];
@@ -195,7 +195,7 @@ function userReporter(
 		try {
 			const source = deps.readSource(path);
 			if (Buffer.from(source).subarray(0, 400).includes("HERDR_INTEGRATION_ID=")) return false;
-			return REPORTER_SIGNS.some((sign) => source.includes(sign));
+			return REPORTER_SIGN.test(source);
 		} catch {
 			// Two reporters on one pane would overwrite each other, so a file nobody can read counts as one.
 			debug(`Herdr reporter unreadable; treating it as one: ${path}`);
