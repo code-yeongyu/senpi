@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.30-7] - 2026-12-30
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Remote Codex compaction requests now use the configured wire identity for `originator` and `User-Agent` instead of hardcoding `senpi` ([#9688](https://github.com/code-yeongyu/senpi/pull/9688))
 
 ### Removed
 

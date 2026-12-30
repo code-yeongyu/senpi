@@ -1,3 +1,21 @@
+## 2026-12-25 - Remote Codex compaction headers follow configured wire identity (senpi#3720)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-model.ts`: `createOpenAiRemoteCompactionHeaders()` now uses `getWireIdentity()` for `originator` and `user-agent` instead of hardcoding `senpi`.
+
+### Why
+
+- Keeps remote Codex compaction requests consistent with `openai-codex-responses.ts` and branded wire identity.
+
+### Why an extension could not handle it
+
+- Builtin compaction constructs its own Codex request headers directly.
+
+### Expected merge conflict zones
+
+- LOW: two header lines in `openai-remote-model.ts`.
+
 ## 2026-12-25 - The summary request reads the conversation's prompt cache (senpi#9600)
 
 ### What changed
