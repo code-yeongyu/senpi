@@ -3,6 +3,7 @@
  * new session id. The original is only read, open or not: no lock, no entry and no file beside it, also when the export
  * fails. The receiver imports the bundle as it imports a moved session.
  */
+import { randomUUID } from "node:crypto";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { PENDING_INPUT_TRANSITION } from "../pending-input-store.ts";
@@ -10,6 +11,7 @@ import {
 	type CompactionEntry,
 	type FileEntry,
 	loadEntriesFromFileAsync,
+	type SessionEntry,
 	type SessionHeader,
 } from "../session-manager.ts";
 import { recordedRepositoryIdentity } from "../session-rebind.ts";
@@ -114,6 +116,9 @@ async function writeForkBundle(options: ExportSessionForkOptions): Promise<MoveM
 /**
  * Every entry but the header and what stays with the original; an entry behind a left one follows the one before it, and
  * a compaction that kept the conversation from a left one on keeps it from the next one on its branch.
+ *
+ * A session opens where its last entry is. When that one stays behind, and the person had gone back to an earlier point
+ * before it, the last entry left would open the branch they had gone from: a marker holds their place then.
  */
 function conversation(entries: readonly FileEntry[]): FileEntry[] {
 	const parentOfLeft = new Map<string, string | null>();
@@ -129,7 +134,7 @@ function conversation(entries: readonly FileEntry[]): FileEntry[] {
 		}
 		return next;
 	};
-	const kept: FileEntry[] = [];
+	const kept: SessionEntry[] = [];
 	for (const entry of entries) {
 		if (entry.type === "session") continue;
 		let parentId = entry.parentId;
@@ -138,6 +143,17 @@ function conversation(entries: readonly FileEntry[]): FileEntry[] {
 		else if (entry.type === "compaction" && parentOfLeft.has(entry.firstKeptEntryId))
 			kept.push({ ...entry, parentId, firstKeptEntryId: firstKept(entry) });
 		else kept.push(parentId === entry.parentId ? entry : { ...entry, parentId });
+	}
+	const last = entries.at(-1);
+	const place = last === undefined || last.type === "session" ? undefined : parentOfLeft.get(last.id);
+	if (place !== undefined && place !== (kept.at(-1)?.id ?? null)) {
+		const marker = {
+			customType: "session_fork",
+			id: randomUUID(),
+			parentId: place,
+			timestamp: new Date().toISOString(),
+		};
+		kept.push({ type: "custom", ...marker });
 	}
 	return kept;
 }

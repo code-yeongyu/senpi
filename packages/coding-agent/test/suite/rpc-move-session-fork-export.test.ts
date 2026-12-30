@@ -166,6 +166,30 @@ describe("a session forked onto another device (senpi#7457)", () => {
 		expect(forked).toBe(original);
 	});
 
+	it.each(["u1", null])(
+		"opens where the person was, when they had gone back to %s and only changed the mode",
+		async (back) => {
+			await using rig = await twoDevices();
+			const { b, sessionPath } = rig;
+			const left = SessionManager.open(sessionPath);
+			left.appendMessage({ role: "user", content: "the branch they left", timestamp: 3 });
+			if (back === null) left.resetLeaf();
+			else left.branch(back);
+			left.appendCustomEntry("permission_mode", { preset: "full-access" });
+			left.dispose();
+			const messagesOf = async (file: string) => (await SessionManager.open(file).buildSessionContext()).messages;
+			const original = await messagesOf(sessionPath);
+			await move(b, { op: "prepare", moveId: MOVE_ID });
+
+			const { bundle_dir: bundleDir } = (await rig.exportFork()).data as Exported;
+			const imported = await rig.importFork({ bundleDir });
+			const onB = (imported.data as { session_path: string }).session_path;
+			expect(await messagesOf(onB)).toEqual(original);
+			expect(JSON.stringify(original)).not.toContain("the branch they left");
+			expect(readFileSync(onB, "utf8")).toContain("the branch they left");
+		},
+	);
+
 	it("answers the same bundle again, also after the original went on, and lands one session", async () => {
 		await using rig = await twoDevices();
 		const { b, repoB, agentB, sessionPath } = rig;
