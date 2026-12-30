@@ -330,6 +330,8 @@ export interface ExtensionUIContext {
 		 * now would wait for nobody; read it at ask time. Absent or `"present"` otherwise.
 		 */
 		readonly answerer?: "present" | "absent";
+		/** This UI shows one dialog: a second one dismisses the first, which then settles without an answer. */
+		readonly singleDialog?: true;
 	};
 	/** Show a selector and return the user's choice. */
 	select(title: string, options: string[], opts?: ExtensionUIDialogOptions): Promise<string | undefined>;
@@ -1381,6 +1383,13 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	constrainedSampling?: false | ConstrainedSamplingConfig;
 	/** Controls whether ToolExecutionComponent renders the standard colored shell or the tool renders its own framing. */
 	renderShell?: "default" | "self";
+	/**
+	 * Set when `renderResult` reads no image data. The interactive card shows a result's images itself, in rows of its
+	 * own. With this set it keeps them as display-size previews and hands `renderResult` every image part with an empty
+	 * `data` (its type, mime type and place in `content` stay). Without it, a tool that has its own `renderResult` is
+	 * handed the images whole and its card keeps them whole: megabytes per screenshot for as long as the card lives.
+	 */
+	renderResultWithoutImageData?: boolean;
 
 	/** Optional compatibility shim to prepare raw tool call arguments before schema validation. Must return an object conforming to TParams. */
 	prepareArguments?: (args: unknown) => Static<TParams>;

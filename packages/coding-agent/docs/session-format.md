@@ -521,7 +521,7 @@ Key methods for working with sessions programmatically.
 
 ### Reading entries
 
-An opened session keeps entry bodies in its file, not in memory. Every method that can return an entry body is async, takes an optional `{ signal?: AbortSignal }` as its last argument, and resolves to a snapshot of the history as of the call. A read pending when the session is disposed rejects with `SessionDisposedError`; a body the file no longer holds rejects with `SessionTranscriptUnreadableError` (with `entryId`). `entries({ branch?, signal? })` streams the history (or root to `branch`) one entry at a time. See [Extensions](extensions.md#ctxsessionmanager) for the full table and migration notes.
+An opened session keeps entry bodies in its file, not in memory. Every method that can return an entry body is async, takes an optional `{ signal?: AbortSignal, withoutImages?: boolean }` as its last argument (`withoutImages` leaves large image payloads in the file and returns their parts with an empty `data`), and resolves to a snapshot of the history as of the call. A read pending when the session is disposed rejects with `SessionDisposedError`; a body the file no longer holds rejects with `SessionTranscriptUnreadableError` (with `entryId`). `entries({ branch?, signal? })` streams the history (or root to `branch`) one entry at a time. See [Extensions](extensions.md#ctxsessionmanager) for the full table and migration notes.
 
 ### Instance Methods - Tree Navigation
 - `getLeafId()` - Current position

@@ -7701,6 +7701,22 @@
       "class": "per-copy-safe",
       "reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
     },
+    "packages/coding-agent/src/core/session-line-payloads.ts#DATA_FIELD": {
+      "class": "constant",
+      "reason": "bytes of a literal JSON key, never written after module evaluation"
+    },
+    "packages/coding-agent/src/core/session-line-payloads.ts#PLACEHOLDER": {
+      "class": "constant",
+      "reason": "literal marker text, never written after module evaluation"
+    },
+    "packages/coding-agent/src/utils/png-downscale.ts#SIGNATURE": {
+      "class": "constant",
+      "reason": "the eight bytes every PNG starts with, never written after module evaluation"
+    },
+    "packages/coding-agent/src/utils/png-downscale.ts#CRC_TABLE": {
+      "class": "constant",
+      "reason": "CRC-32 lookup table computed once, never written after module evaluation"
+    },
     "packages/coding-agent/src/core/session-entry-skeleton.ts#ENTRY_CONTENT": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
@@ -9297,13 +9313,13 @@
       "class": "per-copy-safe",
       "reason": "warn-once or report-once dedupe; a split only repeats a diagnostic"
     },
-    "packages/coding-agent/src/modes/interactive/components/tool-execution-images.ts#convertedImages": {
+    "packages/coding-agent/src/modes/interactive/components/image-preview-store.ts#pack": {
       "class": "per-copy-safe",
-      "reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
+      "reason": "temporary file of the previews this copy's tool cards made; its handles are created and read only by this copy, so a split only makes a second file"
     },
-    "packages/coding-agent/src/modes/interactive/components/tool-execution-images.ts#nextImagesKey": {
+    "packages/coding-agent/src/modes/interactive/components/image-preview-store.ts#queue": {
       "class": "per-copy-safe",
-      "reason": "counter or id sequence for this copy's own objects; a split cannot collide across them"
+      "reason": "pending preview jobs and the previews already made for this copy's tool cards; a split only renders an image once per copy"
     },
     "packages/coding-agent/src/modes/interactive/components/tool-execution-renderer.ts#RELEASED_STATE": {
       "class": "constant",

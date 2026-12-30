@@ -16,6 +16,8 @@ import type { SessionEntry } from "./session-manager.ts";
 export interface HistoryReducer<S> {
 	readonly initial: () => S;
 	readonly add: (state: S, entry: SessionEntry) => S;
+	/** The fold keeps no picture, so a read for it alone leaves their payloads on disk (`ReadOptions.withoutImages`). */
+	readonly withoutImages?: true;
 }
 
 export interface HistorySource {
@@ -34,6 +36,7 @@ export interface HistorySource {
 		count: number,
 		signal: AbortSignal | undefined,
 		scope?: { readonly branch: string } | { readonly entries: readonly SessionEntry[] },
+		withoutImages?: boolean,
 	) => AsyncIterable<SessionEntry>;
 }
 
@@ -67,7 +70,10 @@ const loadFoldFactories: (() => LoadFold)[] = [];
 const registeredFolds: HistoryReducer<unknown>[] = [];
 
 export interface LoadReducer<S> extends HistoryReducer<S> {
-	/** A necessary condition on the original JSON line, if available. Never retain the line. */
+	/**
+	 * A necessary condition on the JSON text of the line, if available. A long base64 `data` payload is not part of that
+	 * text. Never retain the line.
+	 */
 	readonly mayMatchLine?: (line: string) => boolean;
 }
 
@@ -319,7 +325,12 @@ export class HistoryReductions {
 				promise: (async () => {
 					let state = reducer.initial();
 					let matched = false;
-					for await (const entry of this.source.readAll(count, controller.signal, { branch: tip })) {
+					for await (const entry of this.source.readAll(
+						count,
+						controller.signal,
+						{ branch: tip },
+						reducer.withoutImages,
+					)) {
 						matched = true;
 						state = reducer.add(state, entry);
 					}
@@ -374,7 +385,10 @@ export class HistoryReductions {
 				controller,
 				waiters: 0,
 				promise: (async () => {
-					const state = await this.foldAll(reducer, this.source.readAll(count, controller.signal, scope));
+					const state = await this.foldAll(
+						reducer,
+						this.source.readAll(count, controller.signal, scope, reducer.withoutImages),
+					);
 					result = state;
 					// A history replaced while the fold read keeps no memo: the next call folds the new one.
 					if (generation === this.source.generation()) this.store(reducer, generation, count, state);

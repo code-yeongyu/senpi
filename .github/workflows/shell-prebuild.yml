@@ -2,12 +2,6 @@ name: Shell prebuild
 
 on:
   workflow_dispatch:
-    inputs:
-      windows_runner:
-        description: Windows runner override for x64 (empty uses SENPI_WINDOWS_RUNNER)
-        required: false
-        type: string
-        default: ''
   push:
     branches: [main]
     paths:
@@ -42,7 +36,7 @@ jobs:
             host: win32-arm64
             machine: ARM64
             artifact: senpi-shell-win32-arm64
-    runs-on: ${{ matrix.runner == 'windows-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER || matrix.runner) || matrix.runner }}
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
     defaults:
@@ -78,14 +72,6 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           node scripts/shell-pin.mjs --assert-checkout upstream
           git -C upstream rev-parse HEAD
-      - name: Cache Cargo and upstream target
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            upstream/target
-          key: shell-${{ runner.os }}-${{ matrix.target }}-${{ steps.resolve.outputs.commit }}-${{ hashFiles('native/shell/pin.json', 'native/shell/overlay/**') }}
       - name: Ensure Ninja
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -259,14 +245,6 @@ jobs:
           persist-credentials: false
       - name: Assert upstream checkout
         run: node scripts/shell-pin.mjs --assert-checkout upstream
-      - name: Cache Cargo and upstream target
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            upstream/target
-          key: shell-${{ runner.os }}-${{ matrix.target }}-${{ steps.resolve.outputs.commit }}-${{ hashFiles('native/shell/pin.json', 'native/shell/overlay/**') }}
       # The versions of native-prebuilds.yml: Zig links against the glibc 2.17 symbols, which every supported distribution has.
       - name: Setup Zig and cargo-zigbuild
         if: runner.os == 'Linux'
@@ -362,11 +340,12 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-          cache: npm
+          package-manager-cache: false
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.5.0'
+          no-cache: true
       - name: Install dependencies
         run: npm ci --ignore-scripts
       - name: Download shell artifact

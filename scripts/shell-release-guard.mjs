@@ -35,6 +35,7 @@ export function assertShellDispatch({ env, inputs }) {
 	// A dry run rehearses the live run, so it is held to main too.
 	assertLiveRunOnMain({ dryRun: false, env, what: "shell publication" });
 	const set = Object.entries(inputs)
+		.filter(([name, value]) => !(name === "pool" && (value === "auto" || value === "hosted")))
 		.filter(([name, value]) => !SHELL_INPUTS.has(name) && value !== "" && value !== false && value !== null)
 		.map(([name]) => name);
 	if (set.length > 0) throw new Error(`shell_run_id publishes only the shell packages; clear these inputs: ${set.join(", ")}`);
@@ -85,7 +86,7 @@ export function assertNeverAttempted({ version, targets, attempts }) {
 		const [first, ...others] = ended;
 		if (first === "skipped" || (first === "failure" && others.every((one) => one === "skipped"))) continue;
 		if (ended.every((one) => one === "success")) {
-			throw new Error(`${version} was already published by run ${runId}. A 404 from npm means its scan is not over: re-run that run's failed shell-verify job, never publish again`);
+			throw new Error(`${version} was already published by run ${runId}. A 404 from npm means its scan is not over: re-run that run's failed availability check, never publish again`);
 		}
 		throw new Error(`${version} is abandoned: run ${runId} ended with ${targets.map((target, index) => `${target} ${ended[index]}`).join(", ")}. Set candidate.version to the next patch version`);
 	}

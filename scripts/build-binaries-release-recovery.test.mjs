@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { parse } from "yaml";
+import { npmServes } from "./release-finalize.mjs";
 import { evaluateExpression } from "./workflow-text.test-support.mjs";
 
 const { jobs } = parse(
@@ -69,14 +70,41 @@ describe("build-binaries.yml release recovery wiring (senpi#4173, senpi#6851)", 
 
 	it("the publish run's finalize-github-release runs after its release job, only for a Build Binaries publish-only run", () => {
 		const job = publishWorkflow.jobs["finalize-github-release"];
-		assert.deepEqual([...job.needs].sort(), ["release", "verify-npm-readback"].sort());
-		assert.equal(bare(job.if), "inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id != '' && needs.release.result == 'success' && needs.verify-npm-readback.result == 'success'");
+		assert.deepEqual([...job.needs].sort(), ["release", "wait-npm-propagation"].sort());
+		// senpi#10065: only the upload result and this job's own comparison gate finalization.
+		assert.match(bare(job.if), /^!cancelled\(\) && /);
+		for (const waiter of ["success", "failure", "skipped", "cancelled"]) {
+			for (const upload of ["success", "failure", "skipped", "cancelled"]) {
+				const needs = { release: { result: upload }, "wait-npm-propagation": { result: waiter } };
+				const inputs = { "publish-only": true, dry_run: false, build_run_id: "42" };
+				const starts = (changes, cancelled = false) => evaluateExpression(bare(job.if), { needs, inputs: { ...inputs, ...changes }, cancelled });
+				assert.equal(starts({}), upload === "success");
+				assert.equal(starts({}, true), false);
+				for (const changes of [{ dry_run: true }, { "publish-only": false }, { build_run_id: "" }]) assert.equal(starts(changes), false);
+			}
+		}
 		const readback = publishWorkflow.jobs["verify-npm-readback"];
-		assert.equal(readback.needs, "release");
-		assert.ok(readback["timeout-minutes"] > 45);
+		const wait = publishWorkflow.jobs["wait-npm-propagation"];
+		assert.deepEqual(wait.needs, ["release", "pool"]);
+		assert.ok(wait["timeout-minutes"] > 45);
+		assert.deepEqual(wait.permissions, { contents: "read" });
+		assert.deepEqual(readback.needs, ["release", "wait-npm-propagation"]);
+		assert.equal(readback["runs-on"], "ubuntu-latest");
+		assert.ok(readback["timeout-minutes"] <= 5);
 		assert.equal(readback.permissions.contents, "read");
 		assert.ok(!JSON.stringify(readback).includes("id-token"));
 		const step = finalizeStep(job);
+		const compare = job.steps.find((s) => s.id === "compare");
+		assert.deepEqual(compare, readback.steps.at(-1));
+		const passed = { status: "completed", conclusion: "success" };
+		assert.ok(npmServes([{ name: job.name ?? "finalize-github-release", ...passed, steps: [{ name: compare.name, ...passed }] }]));
+		assert.ok(job.steps.indexOf(compare) < job.steps.indexOf(step));
+		assert.equal(compare["continue-on-error"], undefined);
+		assert.equal(compare["timeout-minutes"], 5);
+		assert.equal(step.env.READBACK_RESULT, "${{ steps.compare.outcome }}");
+		for (const outcome of ["success", "skipped", "failure", "cancelled"]) {
+			assert.equal(evaluateExpression(bare(step.if), { steps: { compare: { outcome } } }), outcome === "success");
+		}
 		assert.equal(step.env.BUILD_RUN_ID, "${{ inputs.build_run_id }}");
 		assert.equal(step.env.PUBLISH_RUN_ID, "${{ github.run_id }}");
 		assert.equal(step.env.RELEASE_TAG, "v${{ inputs.version }}");
