@@ -1,3 +1,42 @@
+## 2026-12-30 - `/login` checks and replaces the right API key (senpi#10078)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the login's receipt names the saved account it wrote; the check reads that account's key. An account whose key was answered with 401 is passed as `reauthorizeSlot` to the next API-key login while it still holds that key.
+- `packages/coding-agent/src/modes/interactive/login-outcome.ts`: the verdict says when a key was added beside another one.
+
+### Why
+
+- The check read the first saved key, so after one wrong key every right one read as rejected, and the other way round.
+
+### Why an extension could not handle it
+
+- The dialog and its check belong to interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: `showApiKeyLoginDialog`, `reportApiKeyVerification` and `loginProvider` in `packages/coding-agent/src/modes/interactive/interactive-mode.ts`.
+
+## 2026-12-29 - /resume takes back a session held by a multi-session host (senpi#9979)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/host-session-takeover.ts` probes a host-held session over its verified socket (`list_sessions` + `get_state`), attaches and sends `release_session { reason: "takeover", interrupt: true, force: true, expectSessionId }`, waits for the holder record to clear, and builds the exact `senpi --attach <socket> --session <id>` command.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `/resume` offers `Cancel` and `End it there and resume here` (with "stops the running turn" when the host session is streaming) instead of Cancel only; it never signals the host, retakes the start claim after the holder record is gone, switches, and puts `dropped.user_messages` into the editor once after the switch, unsent. Unverified/unreachable hosts and failed or timed-out releases keep the refusal with a next step.
+
+### Why
+
+- A host-held session previously offered no way in `/resume` to end just that session and take it back; the single-process take-over would SIGTERM the host and every other session it runs.
+
+### Why an extension could not handle it
+
+- `/resume` admission, the holder records, and the switch are owned by interactive mode; the take-back needs the same #5988 start-claim order and the host's attachment-gated RPC.
+
+### Expected merge conflict zones
+
+- LOW: the host-held branch of `resumeAdmittedSession` in `packages/coding-agent/src/modes/interactive/interactive-mode.ts`.
+- LOW: import lines in `packages/coding-agent/src/modes/interactive/interactive-mode.ts`.
+
 ## 2026-12-29 - Keep two reply lines above the working tip (senpi#10036)
 
 ### What changed

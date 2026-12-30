@@ -1,3 +1,22 @@
+## 2026-12-30 - A terminal command stopped during the shell look-up does not start (senpi#10005)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/spawn.ts`: a spawn request takes the call's `signal`, and refuses when it was aborted before the shell was known.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/bash.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/tools/monitor.ts`: pass it, for foreground, background and monitor commands.
+
+### Why
+
+- The first look at a new shell takes seconds, and a stop in that time started the command all the same.
+
+### Why an extension could not handle it
+
+- The terminal tools start the command themselves.
+
+### Expected merge conflict zones
+
+- LOW: these files exist only in this fork.
+
 ## 2026-12-28 - Mark foreground commands in the spawn record (#9977)
 
 ### What changed

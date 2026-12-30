@@ -1,5 +1,23 @@
 # senpi-codemode fork changes
 
+## 2026-12-29 - A bare `bash` in a cell is the bundled Windows shell (senpi#10005)
+
+### What changed
+
+- `packages/senpi-codemode/src/extension/kernel-path-env.ts`: the kernel uses the same order as the bash tool, and no longer takes the Store's WSL alias for a bash. `kernelShellEnv` is asynchronous.
+
+### Why
+
+- A cell and the bash tool have to run the same shell.
+
+### Why an extension could not handle it
+
+- The kernel's PATH is set before a cell runs.
+
+### Expected merge conflict zones
+
+- LOW: `resolveKernelBash` exists only in this fork.
+
 ## 2026-12-28 - The eval card keeps its images as previews (senpi#9949)
 
 ### What changed

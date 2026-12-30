@@ -1,5 +1,26 @@
 # changes — senpi-monorepo root
 
+## 2026-12-29 - TLA-ts model for host-held /resume take-back (senpi#9979)
+
+### What changed
+
+- `specs/tla/resume-host-takeback.tla.ts`: bounded model of `/resume` taking back a host-held session with target S, other session O, racing terminal T2, one client message C, and host crash/timeout.
+- `specs/tla/manifest.json`: registers `resume-host-takeback` with deadlock checking and its watched files.
+- `specs/tla/MUTATIONS.md`: records the model's bounded scenario, host critical-section boundary, and planted faults.
+
+### Why
+
+- The take-back races the host's per-session release, holder records, the start claim, a second terminal and queued input; the model checks no two writers, other sessions surviving, no host signal, queued text restored once, the claim owned or released, and settlement.
+
+### Why an extension could not handle it
+
+- The model covers the interactive `/resume` admission + host `release_session` protocol in core and interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the end of the model list in `specs/tla/manifest.json`.
+- LOW: the `faults["resume-host-takeback"]` array before model loading in `scripts/check-tla-mutations.mjs`.
+
 ## 2026-12-29 - The bundled shell candidate moves to omp v19.8.16 (senpi#10006)
 
 ### What changed

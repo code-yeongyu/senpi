@@ -12,6 +12,24 @@
 
 ### Removed
 
+## [2026.12.30-3] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- On Windows, commands run in the bundled shell first, also when Git Bash is installed. Git Bash or another Bash is used when the bundled shell cannot run. To put your own Bash first, set `SENPI_WINDOWS_SHELL` to `installed`, or name it in `shellPath` or `SENPI_GIT_BASH_PATH` ([#10005](https://github.com/code-yeongyu/senpi/issues/10005))
+
+### Fixed
+
+- `/resume` on a session held by a multi-session host now offers to end only that session and resume it, puts messages that were still waiting there into the editor, keeps other host sessions running, and never signals the host process ([#9984](https://github.com/code-yeongyu/senpi/pull/9984)).
+- `/login` checks the API key you have just entered, and a key that was answered with 401 is replaced by the next one you enter. A further key is still added beside the ones you have, and `/login` now says so ([#10078](https://github.com/code-yeongyu/senpi/issues/10078))
+- A terminal command that leaves a detached program behind, for example through `setsid`, reports its exit on Linux ([#10005](https://github.com/code-yeongyu/senpi/issues/10005))
+
+### Removed
+
 ## [2026.12.30-2] - 2026-12-30
 
 ### Breaking Changes
