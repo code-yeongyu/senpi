@@ -68,13 +68,13 @@ const SHIPPED_1017_ROWS: ReadonlyArray<readonly [provider: string, id: string, m
 
 // Rows known to ship on 2026-10-20; removing one from its catalog must fail the suite. OpenGateway left this list on
 // 2026-12-15: its deepseek/deepseek-flash now serves the 1214 snapshot (senpi#8509), which still reaches the V4.1 preset.
+// Venice left it on 2026-12-30: it serves deepseek-v4-1-flash-1214 in its place (senpi#9990).
 const KNOWN_1017_ROWS: ReadonlyArray<readonly [provider: string, id: string]> = [
 	["baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017"],
 	["baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast"],
 	["fireworks", "accounts/fireworks/models/deepseek-v4p1-flash-1017"],
 	["openrouter", "deepseek/deepseek-v4.1-flash-1017"],
 	["qwen-token-plan-cn", "deepseek-v4.1-flash-1017"],
-	["venice", "deepseek-v4-1-flash-1017"],
 	["vercel-ai-gateway", "deepseek/deepseek-v4.1-flash-1017"],
 	["vercel-ai-gateway", "deepseek/deepseek-v4.1-flash-1017-fast"],
 ];
