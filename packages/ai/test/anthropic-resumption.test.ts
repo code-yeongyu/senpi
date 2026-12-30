@@ -6,7 +6,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { type AnthropicOptions, stream as streamAnthropic } from "../src/api/anthropic-messages.ts";
-import { getModel, normalizeContext } from "../src/compat.ts";
+import { normalizeContext } from "../src/compat.ts";
 import type { AssistantMessageEvent, Context, Model, Tool } from "../src/types.ts";
 
 type SseData = { type: string; [key: string]: unknown };
@@ -17,6 +17,27 @@ type Payload = {
 	resumption?: { type: string; token?: string };
 	[key: string]: unknown;
 };
+
+function claude(id: string): Model<"anthropic-messages"> {
+	return {
+		id,
+		name: id,
+		api: "anthropic-messages",
+		provider: "anthropic",
+		baseUrl: "https://api.anthropic.com",
+		reasoning: true,
+		input: ["text"],
+		cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+		contextWindow: 200_000,
+		maxTokens: 64_000,
+		compat: { supportsStrictTools: true },
+	};
+}
+
+function resumable(id: string): Model<"anthropic-messages"> {
+	const model = claude(id);
+	return { ...model, compat: { ...model.compat, supportsResumption: true } };
+}
 
 const context: Context = { messages: [{ role: "user", content: "Write the guide", timestamp: 1 }] };
 
@@ -88,7 +109,7 @@ async function run(responses: Array<readonly SseData[] | Error>, options: Anthro
 		},
 	} as unknown as Anthropic;
 	const events: AssistantMessageEvent[] = [];
-	const stream = streamAnthropic(getModel("anthropic", "claude-opus-5-6"), normalizeContext(context), {
+	const stream = streamAnthropic(resumable("claude-opus-5-6"), normalizeContext(context), {
 		client,
 		...options,
 	});
@@ -278,12 +299,13 @@ describe("Anthropic Resumable Messages", () => {
 	});
 
 	it("asks for resumption only where the endpoint and the caller allow it", async () => {
-		const model = getModel("anthropic", "claude-opus-5-6");
-		const proxy = { ...model, baseUrl: "https://proxy.example.com" };
+		const model = resumable("claude-opus-5-6");
+		const proxy = "https://proxy.example.com";
 		expect((await payloadFor(model)).resumption).toEqual({ type: "enabled" });
-		expect((await payloadFor({ ...proxy, compat: { supportsResumption: true } })).resumption).toBeDefined();
+		expect((await payloadFor({ ...model, baseUrl: proxy })).resumption).toBeDefined();
 		for (const payload of [
-			await payloadFor(proxy),
+			await payloadFor(claude("claude-opus-5-6")),
+			await payloadFor({ ...claude("claude-opus-5-6"), baseUrl: proxy }),
 			await payloadFor(model, { maxTokens: 100 }),
 			await payloadFor(model, { maxResumes: 0 }),
 			await payloadFor(model, { refusalFallbacks: "default" }),
@@ -305,15 +327,13 @@ describe("Anthropic Resumable Messages", () => {
 			(await payloadFor(model, options, [tool("read", "prefer"), tool("submit", "require")])).tools
 				?.filter((sent) => sent.strict)
 				.map((sent) => sent.name);
-		const opus = getModel("anthropic", "claude-opus-5-6");
+		const opus = resumable("claude-opus-5-6");
 
 		expect(await strictNames(opus)).toEqual(["submit"]);
 		// A capped request cannot resume, but shares the session's cached tool prefix.
 		expect(await strictNames(opus, { maxTokens: 100 })).toEqual(["submit"]);
-		expect(await strictNames(getModel("anthropic", "claude-haiku-4-5"))).toEqual(["read", "submit"]);
-		expect(await strictNames({ ...opus, compat: { ...opus.compat, supportsResumption: false } })).toEqual([
-			"read",
-			"submit",
-		]);
+		expect(await strictNames(resumable("claude-haiku-4-5"))).toEqual(["read", "submit"]);
+		// With the setting unset, a request is the one senpi always sent.
+		expect(await strictNames(claude("claude-opus-5-6"))).toEqual(["read", "submit"]);
 	});
 });

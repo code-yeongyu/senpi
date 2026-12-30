@@ -225,7 +225,7 @@ describe("Anthropic-compatible user agents", () => {
 			headers: { "anthropic-beta": "custom-beta" },
 		}).result();
 
-		expect(mockState.createParams?.betas).toEqual(["custom-beta", "resumption-2026-10-08"]);
+		expect(mockState.createParams?.betas).toEqual(["custom-beta"]);
 	});
 
 	it("preserves explicit Anthropic beta header suppression", async () => {

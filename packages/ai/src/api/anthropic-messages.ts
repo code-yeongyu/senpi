@@ -1731,13 +1731,10 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			};
 
 			const onBytes = responsesReportingOwnActivity.has(response) ? undefined : options?.onTransportActivity;
+			const firstEvents = iterateAnthropicEvents(response, requestSignal, onBytes);
+			const maxResumes = resumeLimit(model, options);
 			for await (const event of observeStreamErrors(
-				resumeAnthropicEvents(
-					iterateAnthropicEvents(response, requestSignal, onBytes),
-					sentParams,
-					resumeLimit(model, options),
-					resumeTurn,
-				),
+				maxResumes > 0 ? resumeAnthropicEvents(firstEvents, sentParams, maxResumes, resumeTurn) : firstEvents,
 				(streamError) => {
 					if (
 						!(

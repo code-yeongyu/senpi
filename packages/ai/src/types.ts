@@ -1403,8 +1403,8 @@ export interface AnthropicMessagesCompat {
 	/**
 	 * Whether the endpoint accepts Anthropic's Resumable Messages beta (`resumption-2026-10-08`). A response
 	 * paused at `max_tokens`, at the server timeout or with `pause_turn` is then continued in the same turn.
-	 * Requests with strict tools pause only after a server tool. Default: true only for the first-party
-	 * Anthropic endpoint.
+	 * Requests with strict tools pause only after a server tool, so tools that prefer strict sampling are then sent
+	 * non-strict on Claude Opus 4.8, Claude 5 and later. Default: false.
 	 */
 	supportsResumption?: boolean;
 }
