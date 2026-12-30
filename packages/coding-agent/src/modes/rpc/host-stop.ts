@@ -209,6 +209,9 @@ async function stopAllLocked(options: StopAllHostsOptions): Promise<StopAllResul
 	if (isIdentityRefusal(host)) return { action: "refuse", reason: host.refused, detail: host.detail };
 	const sessions = await probeOrIdentityRefusal(() => probeSessionCount(options.socket, timeoutMs));
 	if (isIdentityRefusal(sessions)) return { action: "refuse", reason: sessions.refused, detail: sessions.detail };
+	// A listener may appear between the two probes. Even an empty list
+	// proves somebody answered, not that the endpoint is absent.
+	if (host === undefined && sessions !== undefined) options.diagnostics?.observedListing();
 	if (options.force !== true) {
 		const occupied = allGenerationsOccupancy(
 			await readGenerationRows(paths, { report: options.diagnostics?.onRegistration }),
@@ -218,7 +221,10 @@ async function stopAllLocked(options: StopAllHostsOptions): Promise<StopAllResul
 		if (occupied !== undefined) return { action: "refuse", reason: occupied };
 	}
 	return stopAllGenerations(paths, options.socket, {
-		...(options.diagnostics && { report: options.diagnostics.onRegistration }),
+		...(options.diagnostics && {
+			report: options.diagnostics.onRegistration,
+			pipeSecretMissing: options.diagnostics.pipeSecretMissing,
+		}),
 		...(options.immediate === true && { immediate: true }),
 	});
 }

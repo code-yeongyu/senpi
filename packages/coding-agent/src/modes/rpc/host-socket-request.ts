@@ -20,7 +20,7 @@ export const PROBE_REQUEST_ID = "ensure-host-probe";
 /** One probe's outcome: whether the socket accepted a connection, and the answer if one arrived. */
 export interface ProbeOutcome {
 	readonly connected: boolean;
-	readonly failure?: "absent" | "unreachable" | "no_reply" | "unusable" | "unknown";
+	readonly failure?: "pipe_secret_missing" | "absent" | "unreachable" | "no_reply" | "unusable" | "unknown";
 	readonly answer: unknown;
 	/** The answering connection, left open, when the caller asked to keep it. */
 	readonly kept?: Socket;
@@ -29,6 +29,8 @@ export interface ProbeOutcome {
 // Only a connect error proves absence. On Windows a missing secret can fail
 // *before* we even know which pipe to contact.
 function probeFailure(cause: unknown): ProbeOutcome {
+	if (cause instanceof Error && "rpcPipeSecretMissing" in cause && cause.rpcPipeSecretMissing === true)
+		return { connected: false, answer: undefined, failure: "pipe_secret_missing" };
 	if (!(cause instanceof Error) || !("rpcSocketConnected" in cause))
 		return { connected: false, answer: undefined, failure: "unknown" };
 	if (cause.rpcSocketConnected === true)

@@ -2677,8 +2677,22 @@ claim refuses `sessions_live`, and a superseded generation (nothing can ask it) 
 its count refuses `sessions_unknown`, because a missing claim never proves a generation empty. The answer is
 `{ action: "stopped_all", stopped: [{ instanceId, pid, current }], unproven: [{ instanceId, pid }], socket }`; a
 generation whose identity cannot be proven is never signalled, and any `unproven` entry makes the answer exit 3
-`unknown_owner`. The refusal says `action: "refuse"` and keeps the generation lists. An empty inventory also
-refuses: it cannot show that any engine stopped. `--all` takes neither `--drain` nor `--expected-generation`.
+`unknown_owner`. The refusal says `action: "refuse"` and keeps the generation lists. `--all` takes neither
+`--drain` nor `--expected-generation`.
+
+An empty generation list alone cannot establish that the endpoint is unused. When there is no target to stop,
+`--all` (with or without `--force`) uses the existing endpoint probe and the registration check:
+
+- Exit 0 for an absent endpoint with no registration: “No registered host here; nothing was stopped.”
+- Exit 0 for an absent endpoint when the registered process has exited. The diagnosis says so.
+- On Windows, exit 0 if both the pipe secret and the registration are missing. The probe is `unknown` and the
+  diagnosis says the pipe could not be checked. A registration in this case means exit 3.
+- Otherwise exit 3, including when someone holds the endpoint, the connection fails, the record is unreadable,
+  or the process identity is in doubt.
+
+The no-op keeps `action: "stopped_all"`, `stopped: []`, `unproven: []` and `socket` for existing readers and adds
+`probe`, `registration` and `diagnosis`. It does not say that every engine has stopped. Without `--json` the diagnosis
+also goes to stderr.
 
 `host stop --immediate` is an owner's stop: the supervisor sends its host child SIGTERM and SIGKILL after the ordinary
 5 s window, without the stall wait it gives a measurably stalled child on any other stop (senpi#7811). It is for a hard

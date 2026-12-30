@@ -141,6 +141,7 @@ export async function writeStateFile(path: string, content: unknown): Promise<vo
 
 export type RegistrationProblem =
 	| "missing"
+	| "unregistered_child"
 	| "unreadable"
 	| "mismatch"
 	| "start_missing"

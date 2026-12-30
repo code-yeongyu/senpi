@@ -46,7 +46,6 @@ describe.skipIf(process.platform === "win32")("host stop on a Unix socket", () =
 		["plain", []],
 		["forced", ["--force"]],
 		["drain", ["--drain"]],
-		["empty inventory", ["--all", "--force"]],
 	] as const)("does not claim success for an absent endpoint and no record (%s)", async (_, flags) => {
 		const sandbox = await hostCliSandbox("abs");
 		const result = await runHostCli(sandbox, ["stop", ...flags]);
@@ -63,89 +62,104 @@ describe.skipIf(process.platform === "win32")("host stop on a Unix socket", () =
 		expect(result.stderr).toContain("senpi host status --all");
 	});
 
-	it.each(["unreachable", "no_reply", "unusable", "answered", "overloaded", "malformed", "auth_required"] as const)(
-		"does not confuse %s with a missing socket or infer ownership from an empty list",
-		async (probe) => {
-			const sandbox = await hostCliSandbox("wire");
-			const clients = new Set<Socket>();
-			let stalled = false;
-			const server = createServer((socket) => {
-				clients.add(socket);
-				socket.once("close", () => clients.delete(socket));
-				if (probe === "no_reply") {
-					// Hold the protocol connection until the real probe expires. The
-					// independent count connection closes without an answer.
-					socket.resume();
-					if (stalled) socket.end();
-					stalled = true;
-					return;
-				}
-				socket.setEncoding("utf8");
-				let buffer = "";
-				socket.on("data", (chunk) => {
-					buffer += chunk;
-					for (let end = buffer.indexOf("\n"); end !== -1; end = buffer.indexOf("\n")) {
-						const { id, type } = JSON.parse(buffer.slice(0, end));
-						buffer = buffer.slice(end + 1);
-						if (probe === "malformed") {
-							socket.end("{private-value\n");
-							return;
-						}
-						if (probe === "auth_required") {
-							socket.end(JSON.stringify({ id, success: false, errorCode: probe }) + "\n");
-							return;
-						}
-						if (probe === "overloaded") {
-							socket.end(JSON.stringify({ id, success: false, errorCode: "host_overloaded" }) + "\n");
-							return;
-						}
-						const data =
-							type === "list_sessions"
-								? { sessions: [] }
-								: probe === "answered"
-									? { serverVersion: "1", capabilities: [] }
-									: { invalid: "private-value" };
-						socket.write(`${JSON.stringify({ id, success: true, data })}\n`);
-					}
-				});
-			});
-			if (probe === "unreachable") await writeFile(sandbox.socket, "");
-			else {
-				server.listen(sandbox.socket);
-				await once(server, "listening");
+	it.each([
+		"unreachable",
+		"no_reply",
+		"unusable",
+		"unusable_all",
+		"answered",
+		"overloaded",
+		"malformed",
+		"auth_required",
+	] as const)("does not confuse %s with a missing socket or infer ownership from an empty list", async (probe) => {
+		const sandbox = await hostCliSandbox("wire");
+		const clients = new Set<Socket>();
+		let stalled = false;
+		const server = createServer((socket) => {
+			clients.add(socket);
+			socket.once("close", () => clients.delete(socket));
+			if (probe === "no_reply") {
+				// Hold the protocol connection until the real probe expires. The
+				// independent count connection closes without an answer.
+				socket.resume();
+				if (stalled) socket.end();
+				stalled = true;
+				return;
 			}
-			try {
-				const result = await runHostCli(sandbox, ["stop", "--json", "--force"], {
-					SENPI_RPC_KEY_ROOT: sandbox.root + "/private-value",
-				});
-				expect(result.exitCode).toBe(3);
-				const payload = onlyJsonLine(result);
-				if (probe === "auth_required") {
-					expect(payload).toMatchObject({
-						action: "refuse",
-						reason: probe,
-						probe: "unusable",
-						registration: "unknown",
-					});
-					expect(result.stdout + result.stderr).not.toContain("private-value");
-					return;
+			socket.setEncoding("utf8");
+			let buffer = "";
+			socket.on("data", (chunk) => {
+				buffer += chunk;
+				for (let end = buffer.indexOf("\n"); end !== -1; end = buffer.indexOf("\n")) {
+					const { id, type } = JSON.parse(buffer.slice(0, end));
+					buffer = buffer.slice(end + 1);
+					if (probe === "malformed") {
+						socket.end("{private-value\n");
+						return;
+					}
+					if (probe === "auth_required") {
+						socket.end(JSON.stringify({ id, success: false, errorCode: probe }) + "\n");
+						return;
+					}
+					if (probe === "overloaded") {
+						socket.end(JSON.stringify({ id, success: false, errorCode: "host_overloaded" }) + "\n");
+						return;
+					}
+					const data =
+						type === "list_sessions"
+							? { sessions: [] }
+							: probe === "answered"
+								? { serverVersion: "1", capabilities: [] }
+								: { invalid: "private-value" };
+					socket.write(`${JSON.stringify({ id, success: true, data })}\n`);
 				}
+			});
+		});
+		if (probe === "unreachable") await writeFile(sandbox.socket, "");
+		else {
+			server.listen(sandbox.socket);
+			await once(server, "listening");
+		}
+		try {
+			const result = await runHostCli(
+				sandbox,
+				["stop", "--json", "--force", ...(probe === "unusable_all" ? ["--all"] : [])],
+				{
+					SENPI_RPC_KEY_ROOT: sandbox.root + "/private-value",
+				},
+			);
+			expect(result.exitCode).toBe(3);
+			const payload = onlyJsonLine(result);
+			if (probe === "auth_required") {
 				expect(payload).toMatchObject({
 					action: "refuse",
-					reason: "unknown_owner",
-					probe: probe === "malformed" ? "unusable" : probe === "overloaded" ? "no_reply" : probe,
-					registration: "missing",
+					reason: probe,
+					probe: "unusable",
+					registration: "unknown",
 				});
-				expect(payload).not.toHaveProperty("pid");
 				expect(result.stdout + result.stderr).not.toContain("private-value");
-				if (probe === "answered") expect(payload.sessions).toMatchObject({ total: 0 });
-				if (probe === "no_reply") expect(payload.sessions).toBeNull();
-			} finally {
-				for (const socket of clients) socket.destroy();
-				if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+				return;
 			}
-		},
-	);
+			expect(payload).toMatchObject({
+				action: "refuse",
+				reason: "unknown_owner",
+				probe:
+					probe === "malformed" || probe === "unusable_all"
+						? "unusable"
+						: probe === "overloaded"
+							? "no_reply"
+							: probe,
+				registration: "missing",
+			});
+			expect(payload).not.toHaveProperty("pid");
+			expect(result.stdout + result.stderr).not.toContain("private-value");
+			if (probe === "answered") expect(payload.sessions).toMatchObject({ total: 0 });
+			if (probe === "no_reply") expect(payload.sessions).toBeNull();
+		} finally {
+			for (const socket of clients) socket.destroy();
+			if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
+	});
 
 	it.each([
 		"unreadable",

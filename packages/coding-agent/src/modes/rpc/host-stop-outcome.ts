@@ -28,7 +28,11 @@ async function stopAllOutcome(
 			reason: "signal_denied",
 			detail: SIGNAL_DENIED_DETAIL,
 		});
-	if (result.unproven.length === 0 && result.stopped.length > 0) return { exitCode: HOST_EXIT_OK, payload };
+	if (result.unproven.length === 0) {
+		if (result.stopped.length > 0) return { exitCode: HOST_EXIT_OK, payload };
+		const empty = diagnostics.emptyStop();
+		if (empty !== undefined) return { exitCode: HOST_EXIT_OK, payload: { ...payload, ...empty } };
+	}
 	// A registration list is not a receipt. Keep the ledger, not the success action.
 	return refusal("refuse", undefined, { ...payload, action: "refuse", reason: "unknown_owner", sessions: null });
 }

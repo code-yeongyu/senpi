@@ -75,8 +75,10 @@ export async function runHostCommand(args: readonly string[]): Promise<number> {
 	if (parsed.subcommand === "shard-path" && !parsed.json && result.kind === "ok")
 		writeStdoutSync(`${String(line.socket)}\n`);
 	else emit(line);
-	if (parsed.subcommand === "stop" && !parsed.json && typeof line.diagnosis === "string")
-		process.stderr.write(`${APP_NAME} host stop refused (${String(line.reason)}). ${line.diagnosis}\n`);
+	if (parsed.subcommand === "stop" && !parsed.json && typeof line.diagnosis === "string") {
+		const prefix = result.kind === "ok" ? "" : `${APP_NAME} host stop refused (${String(line.reason)}). `;
+		process.stderr.write(`${prefix}${line.diagnosis}\n`);
+	}
 	return exitCode(result);
 }
 

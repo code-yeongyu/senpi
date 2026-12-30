@@ -64,7 +64,11 @@ export function allGenerationsOccupancy(
 export async function stopAllGenerations(
 	paths: HostDaemonPaths,
 	socket: string,
-	options: { readonly immediate?: boolean; readonly report?: ReportRegistration } = {},
+	options: {
+		readonly immediate?: boolean;
+		readonly report?: ReportRegistration;
+		readonly pipeSecretMissing?: boolean;
+	} = {},
 ): Promise<StopAllResult> {
 	const stopped: StoppedGeneration[] = [];
 	const unproven: { instanceId: string; pid: number }[] = [];
@@ -78,7 +82,7 @@ export async function stopAllGenerations(
 	for (const row of rows) {
 		const owner = await provenOwner(await readGenerationRegistration(paths, row.instanceId, report), socket, report);
 		const prove = async () => owner !== undefined && provesHost(owner, paths.stderrLog);
-		if (owner === undefined || !(await prove())) {
+		if (options.pipeSecretMissing || owner === undefined || !(await prove())) {
 			unproven.push({ instanceId: row.instanceId, pid: row.pid });
 			continue;
 		}

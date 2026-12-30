@@ -110,7 +110,14 @@ export async function connectAuthenticatedRpcSocket(
  */
 async function transportAddress(path: string): Promise<string> {
 	if (process.platform !== "win32") return path;
-	return resolveSocketTransportAddress(path, "win32", await readSocketSecret(socketSecretPath(path)));
+	const secret = await readSocketSecret(socketSecretPath(path)).catch((error: unknown) => {
+		// Only this ENOENT means the pipe address is unavailable. A later
+		// connect ENOENT means we checked that address and found no pipe.
+		if (error instanceof Error && "code" in error && error.code === "ENOENT")
+			Object.assign(error, { rpcPipeSecretMissing: true });
+		throw error;
+	});
+	return resolveSocketTransportAddress(path, "win32", secret);
 }
 
 async function authenticate(

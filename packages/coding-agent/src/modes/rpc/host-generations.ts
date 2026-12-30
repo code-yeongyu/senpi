@@ -236,11 +236,32 @@ export async function readGenerationRows(
 	const currentId = typeof pointer?.instance_id === "string" ? pointer.instance_id : undefined;
 	const claims = await readSessionPathClaims(paths.reservationsDir);
 	const rows: HostGenerationRow[] = [];
-	for (const instanceId of await readdir(paths.generationsDir).catch(() => [] as string[])) {
-		const record = parseJson(await registrationText(generationPaths(paths, instanceId).pidFile, options.report));
-		if (typeof record?.pid !== "number") continue;
-		const alive = processIsLive(record.pid) || (await hostChildAlive(generationPaths(paths, instanceId))) === true;
-		if (!alive && options.includeDead !== true) continue;
+	const entries = await readdir(paths.generationsDir).catch((error: unknown) => {
+		if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
+		options.report?.("unreadable");
+		return [];
+	});
+	for (const instanceId of entries) {
+		const generation = generationPaths(paths, instanceId);
+		const text = await registrationText(generation.pidFile, options.report);
+		const record = parseJson(text);
+		if (typeof record?.pid !== "number" || !Number.isSafeInteger(record.pid) || record.pid <= 0) {
+			if (text !== undefined) options.report?.("unreadable");
+			else if (options.report && (await hostChildAlive(generation))) options.report("unregistered_child");
+			continue;
+		}
+		const alive = processIsLive(record.pid) || (await hostChildAlive(generation)) === true;
+		if (!alive && options.includeDead !== true) {
+			// A lost pointer doesn't erase the registration. The current record,
+			// when present, gets its own full check in stopAllGenerations.
+			if (currentId === undefined)
+				options.report?.(
+					typeof record.processStartTime === "string" && record.processStartTime.trim() !== ""
+						? "process_gone"
+						: "start_missing",
+				);
+			continue;
+		}
 		const host = alive ? await liveHostChild(generationPaths(paths, instanceId), record.pid) : undefined;
 		rows.push({
 			instanceId,
