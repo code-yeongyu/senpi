@@ -1626,6 +1626,7 @@ if (goal?.status === "active") await ctx.goal?.setStatus("paused", { reason: "us
 - `setStatus("paused")` and `setStatus("active")` do what `/goal pause` and `/goal resume` do, through the engine's own lock: the goal stops or goes on, and footer and timers follow. The person sees the `reason` in the notice; it is not stored.
 - Setting the status the goal already has changes nothing.
 - It rejects without a goal, on a `blocked` or `complete` goal, and on a resume while the person has stopped the session.
+- It resumes only a goal that an extension paused. A pause by the person (`/goal pause`, closing the session) is lifted only by the person.
 
 Do not write `ctx.goalStoreFile` yourself. Hand-built contexts and older hosts may omit `ctx.goal`.
 
