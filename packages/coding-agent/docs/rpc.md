@@ -7358,6 +7358,10 @@ Response:
 
 #### get_entries
 
+For user input, the entry can carry `inputSource` and `inputAttribution` (`"user"` or `"agent"`). The host uses the same decision as the `input` event, including the `interactive_user` and `person_inputs` rules. A plain RPC prompt is `"agent"` even if its payload claims otherwise. Queued input retains that decision when another host reopens the session. Older entries can omit both fields.
+
+An authenticated outside delivery can also carry `inputSender: { id: string, label?: string }`. These fields belong to the [session entry](session-format.md) and stay out of provider requests. Clients cannot set `inputAttribution` or `inputSender` through `append_session_entry`.
+
 Get all session entries in append order (excluding the session header). The session is an append-only tree of entries with stable ids, so an entry id works as a durable cursor: pass the last entry id you have seen as `since` to get only entries strictly after it, even across client restarts. Unlike `get_messages`, this includes pre-compaction history and abandoned branches.
 
 ```json
@@ -7556,7 +7560,9 @@ Response:
 
 #### admit_external_message
 
-Admits a message another agent sent this session (a relayed peer delivery) exactly as `pi.session.admitExternalMessage` does in process (multi-session hosts: session-scoped). The engine writes its own `session_control_delivery` custom entry, with `details.sender` and `details.display_text` for human surfaces: never a `role: "user"` message, never the extension `input` event, and a `/`-led `text` is not dispatched as a command or expanded as a template. Method class `drive`.
+The host records outside deliveries as `"agent"` even when their connection declared `interactive_user`. The RPC sender's `author` string is a display label. Only an in-process gateway that authenticated the author can supply an identity through `pi.session.admitExternalMessage`. The host keeps that identity in `details.sender.id`, optional `details.sender.label` and the entry's `inputSender`. Neither a device name nor message text identifies an author.
+
+Admits a message another agent sent this session (a relayed peer delivery) exactly as `pi.session.admitExternalMessage` does in process (multi-session hosts: session-scoped). The engine writes its own `session_control_delivery` custom entry, with `details.sender` and `details.display_text` for human surfaces: the delivery keeps its custom role. A blocking question may intercept it through the `input` event with source `session_control` and attribution `agent`. A leading `/` in `text` triggers no command or template expansion. Method class `drive`.
 
 ```json
 {"type": "admit_external_message", "sessionId": "rpc-1", "deliveryId": "d7", "text": "[from peer] build is green", "sender": {"kind": "agent", "session_id": "s-42", "name": "reviewer"}, "displayText": "build is green", "deliverAs": "followUp"}
@@ -8109,6 +8115,8 @@ Errors: `user_skill_not_listed` (`errorData: { skill }`), `user_skill_file_not_a
 and `invalid_argument`. Both are `device_admin`.
 
 ### extension_request
+
+A handler's second argument, when present, has a read-only `interactiveUser` boolean. The host reads the connection's `interactive_user` role at dispatch. Command fields and `data` cannot set it. It describes the connection only. An outside delivery on that connection still belongs to an agent.
 
 Invoke a request handler registered by an extension through `pi.rpc.handle(name, handler)`:
 
