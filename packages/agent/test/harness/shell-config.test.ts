@@ -275,6 +275,7 @@ it("takes the bundled shell before Git Bash and PATH, and after them when set to
 	expect(shell(await getShellConfig(runPath, undefined, async (path) => path === git, bundled))).toBe(
 		"bundled/bash.exe",
 	);
+	expect(shell(await getShellConfig(runPath, "system", async (path) => path === git, bundled))).toBe(git);
 	vi.stubEnv("SENPI_WINDOWS_SHELL", "installed");
 	expect(shell(await getShellConfig(runPath, undefined, async (path) => path === git, bundled))).toBe(git);
 	expect(shell(await getShellConfig(runPath, undefined, async (path) => path === pathBash, bundled))).toBe(pathBash);

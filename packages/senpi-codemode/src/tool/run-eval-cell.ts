@@ -15,7 +15,6 @@ import { KERNEL_TOOLS_CAPABILITIES, type KernelToolsCapability } from "../kernel
 import { sandboxCellExecutor, sandboxRuntimeInfo } from "../kernels/sandbox/sandbox-cell.ts";
 import { modelEnvironmentFrom } from "../kernels/session-env.ts";
 import { TIMEOUT_PAUSE_OP, TIMEOUT_RESUME_OP } from "../timeouts/bridge-timeout.ts";
-import { cellMayWrite } from "../written-files/cell-may-write.ts";
 import { withWrittenFiles } from "../written-files/report.ts";
 import { settleWrittenFiles } from "../written-files/written-files.ts";
 import { bindBridgeCell } from "./bridge-cell-binding.ts";
@@ -231,8 +230,8 @@ async function executeCell(
 			? options.bindings?.bind(invocation.cellId, state.signal, invocation.input.language)
 			: undefined;
 	const bindingOptions = bindingCell === undefined ? {} : { bindingCell };
-	const mayWrite = cellMayWrite(invocation.input.language, invocation.input.code, invocation.input.isolate === true);
-	const written = options.writtenFiles?.open(invocation.ctx, { mayWrite });
+	const { needsWorkspaceScan } = cell;
+	const written = options.writtenFiles?.open(invocation.ctx, { mayWrite: needsWorkspaceScan });
 	try {
 		const kernel = await execution.wait(options.kernelManager.getKernel(invocation.input.language, onMessage));
 		if (invocation.input.isolate !== true) {
@@ -328,7 +327,7 @@ async function executeCell(
 			const envRoot = environments === undefined ? undefined : () => environments.activeRoot ?? "";
 			const jsEnvironments = invocation.input.language === "js" ? options.jsEnvironments : undefined;
 			const packageRoot = jsEnvironments === undefined ? undefined : () => jsEnvironments.packageRoot;
-			if (written !== undefined && mayWrite) {
+			if (written !== undefined && needsWorkspaceScan) {
 				state.waitingFor = "workspace";
 				cell.waitingFor = "workspace";
 				holdCellWait(invocation.cellId, "workspace");

@@ -100,11 +100,11 @@ export async function rpc(f: Pick<RpcFixture, "connection" | "chunks">, type: st
 	return response;
 }
 
-export async function detach(f: Fixture, id = "cell") {
+export async function detach(f: Fixture, id = "cell", language: "js" | "py" = "js", code = "await work") {
 	const started = f.kernel.deferNextRun();
 	const execution = f.tool.execute(
 		id,
-		{ language: "js", code: "await work", summary: "fixture cell", timeout: 300, on_timeout: "detach" },
+		{ language, code, summary: "fixture cell", timeout: 300, on_timeout: "detach" },
 		undefined,
 		undefined,
 		f.context,
