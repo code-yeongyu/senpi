@@ -169,7 +169,7 @@ Method source: openclaw test-audit skill.
 
 ## RUNNER POLICY
 
-Use GitHub-hosted runners for ordinary CI, all pull requests, forks and issues. Only release Linux work may use InstaBox small, medium or large through the bounded choice in `.github/workflows/release-pool.yml`. Keep credentialed uploads and pushes on minimal GitHub-hosted jobs. See `.github/AGENTS.md` for the handoff and fallback rules.
+Use GitHub-hosted runners for ordinary CI, all pull requests, forks and issues. Only release Linux work may use InstaBox small, medium or large through the bounded choice in `.github/workflows/release-pool.yml`. Use GitHub-hosted runners for all native prebuilds, npm and shell package builds, packing, release commits, tags and their checksums. Keep credentialed uploads and pushes on separate minimal GitHub-hosted jobs. See `.github/AGENTS.md` for the handoff and fallback rules.
 
 ## MERGE RULE
 

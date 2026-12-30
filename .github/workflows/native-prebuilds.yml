@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       release_pool:
-        description: 'Release selector result, ignored outside a release call'
+        description: 'Caller pool selection. Native jobs always use GitHub-hosted runners.'
         type: string
         default: hosted
       native_package_dir:
@@ -86,10 +86,7 @@ jobs:
   # branch's, so a pull request (including a fork) can never write an entry a release on main reads.
   plan:
     name: Plan native prebuilds
-    runs-on: >-
-      ${{ github.repository == 'code-yeongyu/senpi' && inputs.release_pool == 'instabox' &&
-          ((github.workflow == 'Release' && github.event_name == 'workflow_dispatch') ||
-           (github.workflow == 'Build Binaries' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')))) && 'instabox-small' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
       run:
@@ -265,9 +262,7 @@ jobs:
     # gets Ubuntu. Same-repository PRs may also need hosted macOS and Windows.
     runs-on: >-
       ${{ (github.event.pull_request.head.repo.full_name || github.repository) != github.repository && 'ubuntu-latest' ||
-          matrix.linux && github.repository == 'code-yeongyu/senpi' && inputs.release_pool == 'instabox' &&
-          ((github.workflow == 'Release' && github.event_name == 'workflow_dispatch') ||
-           (github.workflow == 'Build Binaries' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')))) && 'instabox-large' ||
+          matrix.linux && 'ubuntu-latest' ||
           matrix.runner == 'macos-latest' && 'macos-latest' ||
           matrix.runner == 'windows-latest' && 'windows-latest' || 'ubuntu-latest' }}
     continue-on-error: ${{ matrix.best_effort }}
@@ -314,7 +309,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          # senpi#3457: GitHub's images ship rustup; a runner without it (InstaBox macOS) installs it for this job.
+          # senpi#3457: Install rustup for this job if the runner image does not provide it.
           if ! command -v rustup > /dev/null; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
@@ -549,10 +544,7 @@ jobs:
     # Runs after a partly failed build too, so the rows that did build are saved; a target that was
     # not built has no artifact and is skipped.
     if: ${{ !cancelled() && needs.plan.outputs.missing_count != '0' && needs.build.result != 'skipped' }}
-    runs-on: >-
-      ${{ github.repository == 'code-yeongyu/senpi' && inputs.release_pool == 'instabox' &&
-          ((github.workflow == 'Release' && github.event_name == 'workflow_dispatch') ||
-           (github.workflow == 'Build Binaries' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')))) && 'instabox-small' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
       run:
@@ -633,10 +625,7 @@ jobs:
     name: Native prebuilds ready
     needs: [plan, build]
     if: ${{ always() }}
-    runs-on: >-
-      ${{ github.repository == 'code-yeongyu/senpi' && inputs.release_pool == 'instabox' &&
-          ((github.workflow == 'Release' && github.event_name == 'workflow_dispatch') ||
-           (github.workflow == 'Build Binaries' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')))) && 'instabox-small' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       ready: ${{ steps.result.outputs.ready }}

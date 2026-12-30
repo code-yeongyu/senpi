@@ -109,10 +109,16 @@ function resolutions({ file, name, job }, states = VARIABLE_STATES) {
 }
 const defaults = (entry) => resolutions(entry, [{}]);
 
+// senpi#10072: npm and shell tarballs, release refs and their checksum outputs are produced on hosted Ubuntu.
+function producesReleaseInputs(job) {
+	return Object.keys(job.outputs ?? {}).some((key) => key.endsWith("_sha256")) ||
+		job.steps?.some(({ run }) => /\b(?:npm pack|npm run release|git (?:commit|tag|bundle create)|scripts\/(?:publish|shell-pack|release)\.mjs|sha256sum)\b/.test(run ?? ""));
+}
+
 function assertPlacement(entry) {
 	const { file, job } = entry;
 	for (const { context, github, label } of resolutions(entry)) {
-		const release = ["publish-npm.yml", "build-binaries.yml", "native-prebuilds.yml"].includes(file) &&
+		const release = ["publish-npm.yml", "build-binaries.yml"].includes(file) &&
 			["Release", "Build Binaries"].includes(github.workflow) &&
 			["workflow_dispatch", "push"].includes(github.event_name);
 		if (!release || holdsKey(job) || secretsOf(job).length > 0 || job.permissions?.contents === "write" || job.permissions?.actions === "write") {
@@ -144,6 +150,12 @@ describe("workflow runner policy (senpi#9084)", () => {
 			const job = { "runs-on": "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork != true && 'instabox-large' || 'ubuntu-latest' }}" };
 			assert.throws(() => assertPlacement({ file, name: "probe", job }), /same-repository pull request/);
 		}
+	});
+
+	it("builds and packs npm packages and stamps release refs on hosted Ubuntu for either pool", () => {
+		const producers = jobs.filter(({ file, job }) => file === "publish-npm.yml" && producesReleaseInputs(job));
+		for (const name of ["pack", "shell-pack", "stamp"]) assert.ok(producers.some((entry) => entry.name === name), name);
+		for (const { id, job } of producers) assert.equal(job["runs-on"], "ubuntu-latest", id);
 	});
 
 	it("accepts no paid macOS or Windows override from a variable or dispatch input", () => {

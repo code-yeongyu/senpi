@@ -123,7 +123,7 @@ jobs:
   pack:
     needs: [native-prebuilds, pool]
     if: ${{ always() && inputs.publish-only == true && needs.native-prebuilds.outputs.ready == 'true' }}
-    runs-on: ${{ needs.pool.outputs.pool == 'instabox' && 'instabox-large' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: read
@@ -489,7 +489,7 @@ jobs:
     name: Pack bundled shell
     needs: pool
     if: ${{ inputs.shell_run_id != '' }}
-    runs-on: ${{ needs.pool.outputs.pool == 'instabox' && 'instabox-large' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: read
@@ -695,7 +695,7 @@ jobs:
   stamp:
     needs: [preflight, forced-rest, forced-shard, pool]
     if: ${{ always() && inputs.publish-only != true && needs.preflight.result == 'success' && (inputs.force_tests != true || (needs.forced-rest.result == 'success' && needs.forced-shard.result == 'success')) }}
-    runs-on: ${{ needs.pool.outputs.pool == 'instabox' && 'instabox-large' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     permissions:
       actions: read
       checks: read

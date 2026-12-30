@@ -20,7 +20,7 @@ function checkPublishBoundary({ permissions, jobs }) {
 		assert.equal(jobs[name]["runs-on"], "ubuntu-latest", "npm requires GitHub-hosted runners");
 		assert.deepEqual(jobs[name].permissions, { actions: "read", contents: "read", "id-token": "write" });
 	}
-	assert.equal(runnerFor(jobs.stamp, {}), "ubuntu-latest", "stamp defaults to GitHub-hosted without the selector");
+	assert.equal(jobs.stamp["runs-on"], "ubuntu-latest", "stamp always runs on GitHub-hosted Ubuntu");
 	assert.deepEqual(jobs.stamp.permissions, { actions: "read", checks: "read", contents: "read" });
 }
 
@@ -100,7 +100,7 @@ describe("release runner and event guard", () => {
 		}
 		const movedStamp = structuredClone(release);
 		movedStamp.jobs.stamp["runs-on"] = "instabox-large";
-		assert.throws(() => checkPublishBoundary(movedStamp), /stamp defaults to GitHub-hosted/);
+		assert.throws(() => checkPublishBoundary(movedStamp), /stamp always runs on GitHub-hosted/);
 		const elevated = structuredClone(release);
 		elevated.jobs.stamp.permissions["id-token"] = "write";
 		assert.throws(() => checkPublishBoundary(elevated), /only the publishers may mint/);
@@ -113,11 +113,11 @@ describe("release runner and event guard", () => {
 		assert.equal(others["require-version"].outputs.pool, "${{ needs.pool.outputs.pool }}");
 		const expected = {
 			"require-version": "instabox-small",
-			pack: "instabox-large",
-			stamp: "instabox-large",
+			pack: "ubuntu-latest",
+			stamp: "ubuntu-latest",
 			"push-release": "ubuntu-latest",
 			"push-credential": "ubuntu-latest",
-			"shell-pack": "instabox-large",
+			"shell-pack": "ubuntu-latest",
 			"shell-release": "ubuntu-latest",
 			"shell-verify": "instabox-small",
 			preflight: "instabox-small",
@@ -169,20 +169,19 @@ describe("release runner and event guard", () => {
 		}
 	});
 
-	it("routes native Linux work only on release calls in the owning repository", () => {
+	it("keeps native builds and cache handling GitHub-hosted for every caller", () => {
 		const targets = JSON.parse(readFileSync(new URL("./native-prebuild-targets.json", import.meta.url), "utf8"));
 		for (const [label, context] of Object.entries({ ...RUNNER_CONTEXTS, tag: { ...RUNNER_CONTEXTS.push, ref_type: "tag" } })) {
 			for (const caller of [release.name, workflow("build-binaries.yml").name, native.name]) {
 				for (const repository of [REPOSITORY, "fork/senpi"]) {
 					const github = { ...context, workflow: caller, repository };
-					const paid = repository === REPOSITORY && ((caller !== native.name && label === "workflow_dispatch") || (caller === "Build Binaries" && label === "tag"));
 					for (const [name, job] of Object.entries(native.jobs)) {
 						if (name === "build") continue;
-						assert.equal(runnerFor(job, { ...selected, github }), paid ? "instabox-small" : "ubuntu-latest", `${name} ${label} ${caller}`);
+						assert.equal(runnerFor(job, { ...selected, github }), "ubuntu-latest", `${name} ${label} ${caller}`);
 					}
 					for (const matrix of targets) {
 						const expected = github.event.pull_request?.head.repo.full_name && github.event.pull_request.head.repo.full_name !== repository
-							? "ubuntu-latest" : paid && matrix.linux ? "instabox-large" : matrix.runner;
+							? "ubuntu-latest" : matrix.runner;
 						assert.equal(runnerFor(native.jobs.build, { ...selected, github, matrix }), expected, `${matrix.artifact} ${label} ${caller}`);
 						assert.ok(!runnerFor(native.jobs.build, { github, matrix }).startsWith("instabox-"));
 					}
