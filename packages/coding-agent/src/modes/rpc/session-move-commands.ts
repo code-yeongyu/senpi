@@ -13,7 +13,7 @@ import {
 } from "../../core/session-manager.ts";
 import { copySessionAs } from "../../core/session-move/copy.ts";
 import { exportSessionForMoveAndRead } from "../../core/session-move/export.ts";
-import { discardSessionFork, exportSessionForkAndRead } from "../../core/session-move/fork-export.ts";
+import { discardOldForks, discardSessionFork, exportSessionForkAndRead } from "../../core/session-move/fork-export.ts";
 import { sealedOutgoingStateDir } from "../../core/session-move/extension-state.ts";
 import { finishMove } from "../../core/session-move/finish.ts";
 import { readSessionRepositoryIdentity } from "../../core/session-move/identity.ts";
@@ -75,6 +75,7 @@ function prepareLanding(parsed: Extract<MoveRequest, { op: "prepare" }>, agentDi
 			parsed.sessionDir === undefined
 				? getDefaultSessionDirPath(resolvePath(parsed.cwd), agentDir)
 				: normalizePath(parsed.sessionDir),
+		sessionsRoot: join(agentDir, "sessions"),
 	};
 }
 
@@ -152,6 +153,12 @@ export async function moveSession(
 	}
 }
 
+/** Before each fork, and when a host starts: a sender that never hears of its forks again doesn't keep them. */
+export function dropOldForks(agentDir: string): Promise<void> {
+	const root = join(agentDir, "session-moves");
+	return discardOldForks(join(root, "outgoing"), join(root, "forks"));
+}
+
 async function run(
 	parsed: Exclude<MoveRequest, { op: "import" }>,
 	port: MoveSessionPort,
@@ -160,6 +167,7 @@ async function run(
 	steps: MoveSessionSteps,
 ): Promise<RpcMoveSessionData | { readonly refuse: string; readonly detail: string }> {
 	const outgoing = (moveId: MoveId) => join(root, "outgoing", moveId);
+	const recordsDir = join(root, "forks");
 	switch (parsed.op) {
 		case "prepare":
 			return wireRecord(
@@ -196,7 +204,8 @@ async function run(
 					: readInlineBundle(written, { maxBytes: inlineMaxBytes, maxFiles: MOVE_INLINE_MAX_FILES });
 			if (forkSessionId !== undefined) {
 				await refuseForkFromOutside(port.agentDir, sessionFile);
-				const fork = { sessionFile, moveId: parsed.moveId, forkSessionId, bundleDir };
+				await dropOldForks(port.agentDir);
+				const fork = { sessionFile, moveId: parsed.moveId, forkSessionId, bundleDir, recordsDir };
 				const { manifest, read: inline } = await exportSessionForkAndRead(fork, readInline);
 				return exportedAnswer(manifest, bundleDir, inline);
 			}
@@ -238,7 +247,7 @@ async function run(
 				({ heldThisMove } = await finishMove({ sessionFile, bundleDir, moveId, answer, guard }));
 			} else if (answer.state !== "receiving") {
 				// A fork never held the original: only its bundle ends, and not while the receiver may still read it.
-				await discardSessionFork({ moveId, forkSessionId, bundleDir });
+				await discardSessionFork({ moveId, forkSessionId, bundleDir, recordsDir });
 			}
 			const ownership = await ownershipOf(sessionFile);
 			return ownership.ownership === "writable" ? { ...ownership, held_this_move: heldThisMove } : ownership;

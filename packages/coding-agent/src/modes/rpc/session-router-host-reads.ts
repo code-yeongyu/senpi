@@ -29,6 +29,7 @@ export function answerProtocolInfo(
 		toolRuntime: host.defaults.toolRuntime ?? "in-process",
 		negotiated: host.connectionOptions?.capabilities ?? [],
 		mcpPresenters: host.writer.mcpPresenters !== undefined,
+		movesSessions: host.registry.agentDir !== undefined,
 	});
 	const capabilities =
 		host.defaults.handSelection === undefined ? hostCapabilities : [...hostCapabilities, HAND_SELECTION_CAPABILITY];

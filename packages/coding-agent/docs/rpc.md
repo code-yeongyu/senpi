@@ -4918,9 +4918,13 @@ With `forkSessionId` (a plain id; capability `move_session_export_fork`) an `exp
 3. Receiver: `import` and `status`, as for a move, with the same checks. The session it lands is new, writable, and names no parent file.
 4. Sender: `finish` with the same `forkSessionId` and the receiver's answer. It removes the bundle, unless the answer is `receiving`, and changes nothing else; `ownership` is the original's.
 
-A fork carries the conversation, not running work: queued input, an active goal, extension state and the approval mode stay with the original. `droppedUserMessages` is refused with `invalid_move_request`, and so is an id the session has or had. A file outside this host's session folder is refused with `fork_source_not_local`, and a `moveId` whose kept bundle holds another session with `move_mismatch`. After a refused or failed export the original and its folder are as they were.
+A fork carries the conversation, not running work: queued input and the receipts of client messages, an active goal, extension state and the approval mode stay with the original. The session it lands waits for input: read `quiescence` or `lifecycle` for that; `paused` is false, because nothing holds it. `droppedUserMessages` is refused with `invalid_move_request`, and so is an id the session has or had. A file outside this host's session folder is refused with `fork_source_not_local`, and a `moveId` whose kept bundle holds another session with `move_mismatch`. After a refused or failed export the original and its folder are as they were.
 
-**Check the capability first.** An older host ignores `forkSessionId`: it refuses the export of a session that is not released (`session_open_here` or `move_not_released`), and exports a real move of one that is.
+**An id is one session.** The import, and a `prepare` that names the session, are refused with `move_target_occupied` when a writable session of the receiver already has the id, in any project's folder.
+
+**Without a `finish`** the sender keeps the bundle for a week. The next fork, or the next start of the host, removes it then.
+
+**Check the capability first.** A host whose sessions run in workers moves none and offers no `move_session` capability. An older host ignores `forkSessionId`: it refuses the export of a session that is not released (`session_open_here` or `move_not_released`), and exports a real move of one that is.
 
 #### Moving without a bundle folder
 

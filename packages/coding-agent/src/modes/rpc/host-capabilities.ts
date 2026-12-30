@@ -131,6 +131,8 @@ export function multiSessionHostCapabilities(options: {
 	readonly toolRuntime: ToolRuntimeKind;
 	readonly negotiated: readonly string[];
 	readonly mcpPresenters?: boolean;
+	/** False on a host whose sessions run in workers: it refuses every `move_session` with `move_unsupported`. */
+	readonly movesSessions?: boolean;
 }): string[] {
 	return [
 		...new Set([
@@ -221,31 +223,35 @@ export function multiSessionHostCapabilities(options: {
 			UNLOAD_GRACEFUL_CAPABILITY,
 			UNLOAD_SESSION_DRY_RUN_CAPABILITY,
 			CLIENT_IDENTITY_CAPABILITY,
-			// Only a multi-session host owns a move ledger and the hosted-session list export checks against.
-			MOVE_SESSION_CAPABILITY,
-			MOVE_SESSION_REVOKE_CAPABILITY,
-			MOVE_SESSION_COPY_CAPABILITY,
-			// A move's bundle travels inside the move answers, and an import lands and opens where the caller says (senpi#6267).
-			MOVE_SESSION_EXPORT_FORK_CAPABILITY,
-			MOVE_SESSION_EXPORT_INLINE_CAPABILITY,
-			MOVE_SESSION_IMPORT_FILES_CAPABILITY,
-			MOVE_SESSION_IMPORT_SESSION_DIR_CAPABILITY,
-			MOVE_SESSION_IMPORT_OPEN_CAPABILITY,
-			MOVE_SESSION_INLINE_MAX_BYTES_CAPABILITY,
-			// ...and answers a session's or a folder's recorded repository, and checks it before a release (senpi#6435).
-			MOVE_SESSION_IDENTITY_CAPABILITY,
-			MOVE_SESSION_PREPARE_REPOSITORY_CAPABILITY,
-			// ...and refuses a landing file that is already taken, before the release (senpi#6471).
-			MOVE_SESSION_PREPARE_OCCUPIED_CAPABILITY,
-			// ...and says where an accepted move landed (senpi#6436).
-			MOVE_SESSION_STATUS_LANDED_PATH_CAPABILITY,
-			// ...and whether the copy there can still be written (senpi#6473).
-			MOVE_SESSION_STATUS_WRITABLE_CAPABILITY,
-			// ...and a `status` that names where the move would have landed is answered from the file there first.
-			MOVE_SESSION_STATUS_LANDING_CAPABILITY,
+			...(options.movesSessions === false
+				? []
+				: [
+						// Only a multi-session host owns a move ledger and the hosted-session list export checks against.
+						MOVE_SESSION_CAPABILITY,
+						MOVE_SESSION_REVOKE_CAPABILITY,
+						MOVE_SESSION_COPY_CAPABILITY,
+						// A move's bundle travels inside the move answers, and an import lands and opens where the caller says (senpi#6267).
+						MOVE_SESSION_EXPORT_FORK_CAPABILITY,
+						MOVE_SESSION_EXPORT_INLINE_CAPABILITY,
+						MOVE_SESSION_IMPORT_FILES_CAPABILITY,
+						MOVE_SESSION_IMPORT_SESSION_DIR_CAPABILITY,
+						MOVE_SESSION_IMPORT_OPEN_CAPABILITY,
+						MOVE_SESSION_INLINE_MAX_BYTES_CAPABILITY,
+						// ...and answers a session's or a folder's recorded repository, and checks it before a release (senpi#6435).
+						MOVE_SESSION_IDENTITY_CAPABILITY,
+						MOVE_SESSION_PREPARE_REPOSITORY_CAPABILITY,
+						// ...and refuses a landing file that is already taken, before the release (senpi#6471).
+						MOVE_SESSION_PREPARE_OCCUPIED_CAPABILITY,
+						// ...and says where an accepted move landed (senpi#6436).
+						MOVE_SESSION_STATUS_LANDED_PATH_CAPABILITY,
+						// ...and whether the copy there can still be written (senpi#6473).
+						MOVE_SESSION_STATUS_WRITABLE_CAPABILITY,
+						// ...and a `status` that names where the move would have landed is answered from the file there first.
+						MOVE_SESSION_STATUS_LANDING_CAPABILITY,
+					]),
 			// ...and its release compares the session the caller expects (senpi#6484).
 			RELEASE_SESSION_EXPECT_ID_CAPABILITY,
-			MOVE_SESSION_OWNERSHIP_CAPABILITY,
+			...(options.movesSessions === false ? [] : [MOVE_SESSION_OWNERSHIP_CAPABILITY]),
 			// A host session asks the client that offers it to continue the session elsewhere (`host_request`).
 			SESSION_RELOCATION_CAPABILITY,
 			SESSION_CONTEXT_CAPABILITY,
