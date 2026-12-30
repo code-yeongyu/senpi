@@ -4,6 +4,8 @@ import { queuedBehindCell } from "./detached-cell-snapshot.ts";
 import type { ManagedCell } from "./managed-cell.ts";
 
 export interface LiveDetachedCell {
+	/** The preflight check found a possible file write. */
+	readonly mayWrite?: boolean;
 	readonly cellId: string;
 	readonly startedAtMs: number;
 	readonly input: { readonly language: EvalDetachedCellStatusEntry["language"]; readonly summary?: string };
@@ -28,6 +30,7 @@ export function detachedWakeSourceState(liveCells: readonly LiveDetachedCell[]):
 			description:
 				cell.input.summary === undefined || cell.input.summary.length === 0 ? cell.cellId : cell.input.summary,
 			startedAtMs: cell.startedAtMs,
+			mayWrite: cell.mayWrite === true,
 		})),
 	};
 }

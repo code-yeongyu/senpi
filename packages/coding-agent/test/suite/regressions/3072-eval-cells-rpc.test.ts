@@ -16,6 +16,7 @@ describe("3072 session-scoped eval cell RPC", () => {
 					language: "js",
 					state: "detached",
 					startedAtMs: expect.any(Number),
+					mayWrite: false,
 					summary: "fixture cell",
 				},
 			],
@@ -45,7 +46,9 @@ describe("3072 session-scoped eval cell RPC", () => {
 					data: expect.objectContaining({
 						source: "senpi-codemode",
 						activeCount: 1,
-						items: [{ id: "cell", description: "fixture cell", startedAtMs: expect.any(Number) }],
+						items: [
+							{ id: "cell", description: "fixture cell", startedAtMs: expect.any(Number), mayWrite: false },
+						],
 					}),
 				}),
 				expect.objectContaining({

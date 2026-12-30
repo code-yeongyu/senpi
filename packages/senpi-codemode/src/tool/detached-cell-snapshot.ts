@@ -6,6 +6,8 @@ import type { QueuedWait } from "./queued-wait.ts";
 import type { EvalKernel, EvalToolDetails, EvalToolInput } from "./types.ts";
 
 export interface DetachedCellResultSource {
+	/** The preflight check found a possible file write. */
+	readonly mayWrite?: boolean;
 	readonly cellId: string;
 	readonly input: EvalToolInput;
 	readonly startedAtMs: number;
@@ -34,6 +36,7 @@ export function snapshotDetachedCell(cell: DetachedCellResultSource, nowMs: numb
 		cellId: cell.cellId,
 		language: cell.input.language,
 		startedAtMs: cell.startedAtMs,
+		mayWrite: cell.mayWrite === true,
 		state,
 		...(queuedBehind === undefined ? {} : { queuedBehind }),
 		...(waitingFor === undefined ? {} : { waitingFor }),

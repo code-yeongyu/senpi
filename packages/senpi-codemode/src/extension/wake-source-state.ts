@@ -16,6 +16,8 @@ export const SENPI_CODEMODE_WAKE_SOURCE = "senpi-codemode";
 
 /** One detached cell as broadcast on the wake-source state event. */
 export interface WakeSourceStateItem {
+	/** The preflight check found a possible file write. */
+	readonly mayWrite?: boolean;
 	readonly id: string;
 	readonly description: string;
 	/** Epoch milliseconds when the channel registered; lets consumers render their own elapsed labels. */
