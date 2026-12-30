@@ -89,6 +89,22 @@ describe("kernelShellEnv (omo#10894)", () => {
 		expect(entry).toEqual(NO_BASH);
 	});
 
+	it("names Git Bash before the bundled shell when shellPath is system (senpi#10005)", async () => {
+		const named = async (shellPath: string | undefined) =>
+			(
+				await kernelShellEnv({
+					platform: "win32",
+					env: windowsEnv({ ProgramFiles: String.raw`C:\Program Files` }),
+					readShellPath: () => shellPath,
+					isFile: windowsDisk(...GIT_INSTALL),
+					locateBundled: () => bundledShellIn("ok"),
+					withBundledBun: unchangedEnv,
+				})
+			)[KERNEL_BASH_ENV];
+
+		expect([await named(undefined), await named("system")]).toEqual([BUNDLED_BASH, GIT_BASH]);
+	});
+
 	it("skips the Store's WSL alias on PATH", async () => {
 		const alias = String.raw`C:\Users\Jane\AppData\Local\Microsoft\WindowsApps\bash.exe`;
 		const entry = await kernelShellEnv({

@@ -12,6 +12,8 @@ import {
 	mayHaveWslDistribution,
 	noBashShellMessage,
 	readWindowsShellMode,
+	SYSTEM_SHELL,
+	shellLookupEnv,
 	wslLauncherFailureHint,
 } from "./windows-bash.ts";
 
@@ -70,23 +72,24 @@ export async function getShellConfig(
 	pathExists = defaultPathExists,
 	locateBundled = noBundledShell,
 ): Promise<Result<BashShellConfig, ExecutionError>> {
-	if (customShellPath) {
+	if (customShellPath && customShellPath !== SYSTEM_SHELL) {
 		if (await pathExists(customShellPath)) {
 			return ok(getBashShellConfig(customShellPath));
 		}
 		return err(new ExecutionError("shell_unavailable", `Custom shell path not found: ${customShellPath}`));
 	}
 	if (process.platform === "win32") {
-		const explicit = await explicitWindowsShell(process.env, locateBundled);
+		const env = shellLookupEnv(customShellPath, process.env);
+		const explicit = await explicitWindowsShell(env, locateBundled);
 		if (explicit) {
 			return "bash" in explicit
 				? ok(getBundledShellConfig(explicit.bash))
 				: err(new ExecutionError("shell_unavailable", explicit.failure));
 		}
 		// omp's order: its own shell runs, and a bash of this machine is the way out when that shell cannot (senpi#10005).
-		const first = readWindowsShellMode(process.env) === "auto" ? await locateBundled() : undefined;
+		const first = readWindowsShellMode(env) === "auto" ? await locateBundled() : undefined;
 		if (first?.kind === "found") return ok(getBundledShellConfig(first.bash));
-		const candidates = gitBashCandidates(process.env);
+		const candidates = gitBashCandidates(env);
 		for (const candidate of candidates) {
 			if (await pathExists(candidate)) {
 				return ok(getBashShellConfig(candidate));

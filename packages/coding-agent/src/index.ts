@@ -808,5 +808,7 @@ export {
 	locateBundledShell,
 	noBashShellMessage,
 	readWindowsShellMode,
+	shellLookupEnv,
+	SYSTEM_SHELL,
 	WINDOWS_SHELL_MODE_ENV,
 } from "@earendil-works/pi-agent-core/node";

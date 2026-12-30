@@ -11,6 +11,14 @@ export function readWindowsShellMode(env: NodeJS.ProcessEnv): WindowsShellMode {
 	throw new Error(`${WINDOWS_SHELL_MODE_ENV} must be auto, installed or bundled`);
 }
 
+/** The `shellPath` value that asks for a shell of this machine instead of the one senpi brings (senpi#10005). */
+export const SYSTEM_SHELL = "system";
+
+/** The environment a shell look-up goes by: on Windows `SYSTEM_SHELL` means `SENPI_WINDOWS_SHELL=installed`. */
+export function shellLookupEnv(shellPath: string | undefined, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+	return shellPath === SYSTEM_SHELL ? { ...env, [WINDOWS_SHELL_MODE_ENV]: "installed" } : env;
+}
+
 export function gitBashCandidates(env: NodeJS.ProcessEnv): string[] {
 	const paths: string[] = [];
 	for (const root of [env.ProgramFiles, env["ProgramFiles(x86)"]]) {
