@@ -256,6 +256,16 @@
       "description": "A bundled shell build is accepted only after a clean Defender scan on both arches and four full conformance legs"
     },
     {
+      "id": "terminal-output-end",
+      "spec": "specs/tla/terminal-output-end.tla.ts",
+      "checkDeadlock": true,
+      "watch": [
+        "crates/senpi-pty/src/session.rs",
+        "crates/senpi-pty/src/session_reader_unix.rs"
+      ],
+      "description": "A native terminal reports the shell's exit beside a program that holds its output, loses none of the shell's text and delivers nothing after the exit"
+    },
+    {
       "id": "shell-proof-gate",
       "spec": "specs/tla/shell-proof-gate.tla.ts",
       "watch": [

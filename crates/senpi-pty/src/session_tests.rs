@@ -329,6 +329,67 @@ fn a_windows_shell_that_exits_ends_a_program_that_keeps_its_console() {
     assert_exit_ends_ping("start /b", "9957", false);
 }
 
+/// The program holds the terminal's output after the shell has ended. The session has to report the exit, deliver nothing
+/// after it, and leave the program running, which touches `alive` until its file is gone.
+#[cfg(unix)]
+fn assert_exit_beside_a_program_that_holds_the_output(name: &str, start: &str) {
+    let dir = std::env::temp_dir().join(format!("senpi-pty-held-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |file: &str| dir.join(file).display().to_string();
+    let (keep, alive) = (path("keep"), path("alive"));
+    std::fs::write(&keep, "").unwrap();
+    let work = format!("while [ -e '{keep}' ]; do echo late; echo x >> '{alive}'; sleep 0.05; done");
+    let script = format!(
+        "{} while [ ! -s '{alive}' ]; do sleep 0.02; done; echo done; exit 3",
+        start.replace("WORK", &work)
+    );
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&output);
+    let mut session = PtySession::start(PtySessionOptions::new("sh").arg("-c").arg(script), move |chunk| {
+        seen.lock().unwrap().extend_from_slice(chunk);
+    })
+    .unwrap();
+    let waiter = session.wait_in_background().unwrap();
+    let (done_tx, done_rx) = mpsc::channel();
+    std::thread::spawn(move || done_tx.send(waiter.join().unwrap()).unwrap());
+    let exit = done_rx.recv_timeout(Duration::from_secs(20));
+    let at_exit = output.lock().unwrap().len();
+    let written = || std::fs::metadata(&alive).map(|file| file.len()).unwrap_or(0);
+    let before = written();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while written() < before + 10 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let after = written();
+    std::fs::remove_file(&keep).unwrap();
+    let text = String::from_utf8_lossy(&output.lock().unwrap()).into_owned();
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let exit = exit.expect("the terminal never reported its exit").unwrap();
+    assert_eq!(exit.exit_code, Some(3));
+    assert!(text.contains("done"), "output of the shell was lost: {text}");
+    assert_eq!(text.len(), at_exit, "output came after the exit");
+    assert!(
+        after >= before + 10,
+        "the program that let go of the shell was ended"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shell_that_exits_is_reported_beside_a_program_that_ignores_the_hangup() {
+    assert_exit_beside_a_program_that_holds_the_output("hup", "(trap '' HUP; WORK) &");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_shell_that_exits_is_reported_beside_a_program_in_its_own_session() {
+    assert_exit_beside_a_program_that_holds_the_output(
+        "setsid",
+        "export BODY=\"WORK\"; setsid sh -c \"$BODY\" &",
+    );
+}
+
 #[test]
 fn background_wait_does_not_complete_before_reader_drain() {
     let output = Arc::new(Mutex::new(Vec::new()));
