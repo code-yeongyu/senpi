@@ -1,4 +1,4 @@
-import { appendFileSync, chmodSync, readFileSync } from "node:fs";
+import { appendFileSync, chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -11,7 +11,7 @@ import {
 import { makeTempDir } from "../../../../scripts/vitest-temp.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { advanceSessionFence, SessionFencedError } from "../../src/core/session-write-fence.ts";
-import type { ProjectionWarning } from "../../src/core/session-store/durable-binding.ts";
+import { DurableSessionBinding, type ProjectionWarning } from "../../src/core/session-store/durable-binding.ts";
 import { assistantMsg, userMsg } from "../utilities.ts";
 
 let dir: string;
@@ -164,6 +164,85 @@ describe("a SessionManager bound to the durable store (S20b)", () => {
 		const reloaded = await openSessionStore(openMemoryStore(medium), 1).load(sessionId);
 		expect(reloaded?.entries.map((entry) => entry.key)).toEqual(expect.arrayContaining(["peer-1", "outside-1"]));
 	});
+
+	it.each(["repair", "whole write"])(
+		"keeps a co-bound peer's entry when the file is written anew during the record of an older %s (#6042)",
+		async (older) => {
+			const store = openMemoryStore(medium);
+			const { commit } = store;
+			let overtake: (() => void) | undefined;
+			// The older image's ledger record is stored, but its writer has not gone on yet.
+			store.commit = async (...args) => {
+				const result = await commit.apply(store, args);
+				const newer = overtake;
+				overtake = undefined;
+				newer?.();
+				return result;
+			};
+			const path = join(dir, "session.jsonl");
+			const sessionId = "6042-older-record";
+			const header = JSON.stringify({
+				type: "session",
+				version: 3,
+				id: sessionId,
+				timestamp: new Date(0).toISOString(),
+				cwd: dir,
+			});
+			const entry = (id: string, parentId: string | null) => ({
+				key: id,
+				line: JSON.stringify({
+					type: "custom",
+					id,
+					parentId,
+					timestamp: new Date(0).toISOString(),
+					customType: "note",
+				}),
+			});
+			const [first, second, third] = [entry("first", null), entry("second", "first"), entry("third", "first")];
+			const { session: binding } = await DurableSessionBinding.open(
+				{ store, epoch: 1 },
+				path,
+				sessionId,
+				header,
+				() => {},
+				{
+					beforeWrite: () => {},
+					afterReplace: () => {},
+				},
+			);
+			const writeAnew = (...entries: ReturnType<typeof entry>[]) => {
+				binding.commitRewrite(header, entries);
+				writeFileSync(path, [header, ...entries.map(({ line }) => line), ""].join("\n"));
+				binding.recordWhole(path);
+			};
+			writeAnew(first);
+			await binding.settled();
+			const newer = () => {
+				writeAnew(first);
+				binding.commitAppend([third]);
+				appendFileSync(path, `${third.line}\n`);
+				binding.projected(path, third);
+			};
+			if (older === "repair") {
+				binding.commitAppend([second]);
+				overtake = newer;
+				binding.markProjectionStale(path);
+			} else {
+				overtake = newer;
+				writeAnew(first, second);
+			}
+			for (let turn = 0; turn < 3; turn++) await binding.settled();
+			expect(overtake).toBeUndefined();
+
+			const peer = await openSyncSessionStore(openMemoryStore(medium), 1).open(sessionId, JSON.parse(header));
+			peer.appendSync([entry("peer", "third")]);
+			appendFileSync(path, `${entry("outside", "third").line}\n`);
+			await durableSession(path);
+
+			const reloaded = await openSessionStore(openMemoryStore(medium), 1).load(sessionId);
+			expect(reloaded?.entries.map(({ key }) => key).sort()).toEqual(["first", "outside", "peer", "third"]);
+		},
+	);
 
 	it.each([0, 1, 2, 5, 20])(
 		"raises no warning when a write lands %i microtasks after a successful projection",
