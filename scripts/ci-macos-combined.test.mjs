@@ -45,7 +45,7 @@ function assertSuiteConditions(steps) {
 // Runner allocation and required-status wiring are CI configuration contracts (#3130).
 test("CI allocates one macOS runner while retaining the other matrix legs", () => {
 	assert.ok(combined);
-	// macos-latest unless SENPI_MACOS_RUNNER names another pool (senpi#3457, workflow-runner-policy.test.mjs).
+	// The combined job stays on hosted macOS (senpi#10065).
 	assert.equal(runnerFor(combined, { github: RUNNER_CONTEXTS.push }), "macos-latest");
 	// Pull requests never run it; every push to main does (senpi#6834, senpi#7969, ci-platform-scope.test.mjs).
 	assert.equal(combined.if, "needs.platform-scope.outputs.full == 'true'");

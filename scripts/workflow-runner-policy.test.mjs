@@ -1,19 +1,13 @@
 #!/usr/bin/env node
 
-// Runner policy for every workflow (senpi#9084, replacing senpi#7894). This repository is public, so its GitHub-hosted
-// runners are free:
-// - with no switch set, every job of every run is GitHub-hosted;
-// - a macOS or Windows job follows the runner switch (senpi#3457): the repository variable SENPI_MACOS_RUNNER /
-//   SENPI_WINDOWS_RUNNER (or the run's dispatch input) moves it to the pool it names for a trusted run, and a fork pull
-//   request keeps it GitHub-hosted whatever the variable holds;
-// - a job that holds a credential that matters (npm publish/dist-tag credentials, npm OIDC, artifact bucket keys,
-//   model auth, the repository push token) does no install, build or test and never follows the switch.
+// senpi#10065: exercise every event and reusable caller, including hostile runner
+// overrides and both outcomes of the release capacity probe.
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { parse } from "yaml";
-import { PLATFORM_SWITCHES, REPOSITORY, RUNNER_CONTEXTS, runnerFor } from "./workflow-text.test-support.mjs";
+import { REPOSITORY, RUNNER_CONTEXTS, runnerFor } from "./workflow-text.test-support.mjs";
 
 const workflowDir = new URL("../.github/workflows/", import.meta.url);
 const files = readdirSync(workflowDir).filter((file) => /\.ya?ml$/.test(file)).sort();
@@ -21,13 +15,8 @@ const workflows = Object.fromEntries(files.map((file) => [file, parse(readFileSy
 const nativeTargets = JSON.parse(readFileSync(new URL("./native-prebuild-targets.json", import.meta.url), "utf8"));
 
 const HOSTED = /^(ubuntu|macos|windows)-[\w.-]+$/;
-const SWITCH_LABELS = Object.values(PLATFORM_SWITCHES).flatMap(({ labels }) => labels);
-const NON_HOSTED = (label) => /^instabox-(small|medium|large|macos)$/.test(label) || SWITCH_LABELS.includes(label);
-// The variable states a run can see: none set (the default), and each switch set to each label it may hold.
-const VARIABLE_STATES = [
-	{},
-	...Object.values(PLATFORM_SWITCHES).flatMap(({ variable, labels }) => labels.map((label) => ({ [variable]: label }))),
-];
+const NON_HOSTED = (label) => /^instabox-(small|medium|large)$/.test(label);
+const VARIABLE_STATES = [{}, { SENPI_MACOS_RUNNER: "instabox-macos", SENPI_WINDOWS_RUNNER: "blacksmith-4vcpu-windows-2025" }];
 
 // Secrets whose holder must be a minimal GitHub-hosted job. GITHUB_TOKEN is per-run and scoped by `permissions:`;
 // it is not listed.
@@ -43,7 +32,7 @@ const KEY_SECRETS = new Set([
 ]);
 
 // Steps a key job must not run: a key job downloads what a build job produced, checks it and uses the key.
-const BUILD_STEP = /\b(npm (ci|install)\b|npm run (build|check|test)|bun install|bun run (build|check|test)|vitest|cargo (build|test)|napi build|npx tsx)/;
+const BUILD_STEP = /\b(npm (ci|install)\b|npm run (build|check|test)|bun install|bun run (build|check|test)|vitest|cargo (build|test)|napi build|npx tsx|shell-pack\.mjs|npm pack)/;
 
 // Key jobs that still break a rule, each with the pull request that removes the exception.
 const KEY_JOB_EXCEPTIONS = {
@@ -108,14 +97,29 @@ function holdsKey(job) {
 const jobs = files.flatMap((file) =>
 	Object.entries(workflows[file].jobs).filter(([, job]) => !job.uses).map(([name, job]) => ({ file, name, job, id: `${file}#${name}` })));
 
-/** Every resolved runner of a job under each variable state: `{context, github, trusted, row, matrix, vars, label}`. */
 function resolutions({ file, name, job }, states = VARIABLE_STATES) {
 	return contextsOf(file).flatMap(([context, github, trusted]) =>
 		matrixRows(file, name, job).flatMap(([row, matrix]) =>
-			states.map((vars) => ({ context, github, trusted, row, matrix, vars, label: runnerFor(job, { github, matrix, vars }) }))));
+			states.flatMap((vars) => ["hosted", "instabox"].map((pool) => {
+				const inputs = { release_pool: pool, probe_only: true, dry_run: true };
+				const needs = { pool: { outputs: { pool } } };
+				const label = runnerFor(job, { github, matrix, vars, inputs, needs });
+				return { context, github, trusted, row, matrix, vars, label };
+			}))));
 }
-/** The runners with no switch set: what runs today. */
 const defaults = (entry) => resolutions(entry, [{}]);
+
+function assertPlacement(entry) {
+	const { file, job } = entry;
+	for (const { context, github, label } of resolutions(entry)) {
+		const release = ["publish-npm.yml", "build-binaries.yml", "native-prebuilds.yml"].includes(file) &&
+			["Release", "Build Binaries"].includes(github.workflow) &&
+			["workflow_dispatch", "push"].includes(github.event_name);
+		if (!release || holdsKey(job) || secretsOf(job).length > 0 || job.permissions?.contents === "write" || job.permissions?.actions === "write") {
+			assert.match(label, HOSTED, `${entry.id} (${context}) must stay on GitHub`);
+		}
+	}
+}
 
 describe("workflow runner policy (senpi#9084)", () => {
 	it("knows every runner label a job can resolve to", () => {
@@ -134,37 +138,18 @@ describe("workflow runner policy (senpi#9084)", () => {
 		}
 	});
 
-	it("runs every job GitHub-hosted while no switch is set", () => {
-		const paid = jobs.flatMap((entry) => defaults(entry)
-			.filter(({ label }) => !HOSTED.test(label))
-			.map(({ context, row, label }) => `${entry.id} (${context}${row ? `, ${row}` : ""}) -> ${label}`));
-		assert.deepEqual(paid, [], "jobs that start a paid runner by default");
+	it("allows only release compute on InstaBox and rejects any paid PR path, including same-repository callers", () => {
+		for (const entry of jobs) assertPlacement(entry);
+		for (const file of ["ci.yml", "native-prebuilds.yml"]) {
+			const job = { "runs-on": "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork != true && 'instabox-large' || 'ubuntu-latest' }}" };
+			assert.throws(() => assertPlacement({ file, name: "probe", job }), /same-repository pull request/);
+		}
 	});
 
-	it("moves every macOS and Windows job with the switch for a trusted run, and never for a fork pull request", () => {
-		const ignored = [];
-		for (const entry of jobs) {
-			for (const { context, github, trusted, row, matrix, label } of defaults(entry)) {
-				const platform = PLATFORM_SWITCHES[label];
-				if (!platform) continue;
-				for (const wanted of platform.labels) {
-					const moved = runnerFor(entry.job, { github, matrix, vars: { [platform.variable]: wanted } });
-					const where = `${entry.id} (${context}${row ? `, ${row}` : ""}) with ${platform.variable}=${wanted}`;
-					if (trusted && moved !== wanted) ignored.push(`${where} -> ${moved}`);
-					if (!trusted) assert.equal(moved, label, where);
-				}
-				// A dispatch input picks the pool for its own run, ahead of the variable.
-				if (trusted && github.event_name === "workflow_dispatch") {
-					const picked = runnerFor(entry.job, {
-						github: { ...github, event: { inputs: { [platform.input]: platform.labels[0] } } },
-						matrix,
-						vars: { [platform.variable]: platform.labels.at(-1) },
-					});
-					assert.equal(picked, platform.labels[0], `${entry.id} (${context}) dispatch input ${platform.input}`);
-				}
-			}
+	it("accepts no paid macOS or Windows override from a variable or dispatch input", () => {
+		for (const { id, job } of jobs) {
+			assert.doesNotMatch(job["runs-on"], /vars\.|inputs\.(?:macos|windows)_runner/, id);
 		}
-		assert.deepEqual(ignored, [], "macOS/Windows jobs that ignore the runner switch");
 	});
 
 	it("keeps every key job GitHub-hosted, and free of install, build and test steps", () => {
