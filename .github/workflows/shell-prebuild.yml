@@ -367,6 +367,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
+          # Pulled first: docker run prints the pull into the output that is compared.
+          docker pull --quiet debian:10
           output=$(docker run --rm --network none -v "$PWD/shell-artifact:/shell:ro" debian:10 /shell/bash -c 'echo ok' 2>&1)
           [[ "$output" == ok ]] || { echo "::error::Debian 10 printed: $output"; exit 1; }
       - name: Run conformance
