@@ -54,6 +54,8 @@ export interface McpServiceDirectToolRegistrationOptions {
 	readonly activeToolNames?: () => readonly string[];
 	/** The registered gateway tool name for a proxy-exposed server, when one is registered. */
 	readonly proxyGatewayName?: (server: string) => string | undefined;
+	/** Apply the Kimi K3 `required`-property rename (senpi#9859). Pass true only for Kimi K3 sessions. */
+	readonly isKimiK3?: boolean;
 }
 
 export async function registerMcpServiceDirectTools(
@@ -179,6 +181,10 @@ export async function registerMcpServiceDirectTools(
 			};
 		}),
 		toolSearchService,
-		{ refreshActiveSetWhenEmpty: options.refreshActiveSetWhenEmpty, previous: options.previous },
+		{
+			refreshActiveSetWhenEmpty: options.refreshActiveSetWhenEmpty,
+			previous: options.previous,
+			isKimiK3: options.isKimiK3,
+		},
 	);
 }

@@ -64,6 +64,7 @@ import type {
 	McpWireStatusSnapshot,
 	McpWireTool,
 } from "./service-types.ts";
+import { isKimiK3Model } from "../prompt-preset/matchers.ts";
 import { referenceRefusal, resolveSkillMcpServer, untrustedSkillServerRefusal } from "./skill-server.ts";
 import type { SkillServerRegistration } from "./skills.ts";
 import {
@@ -1316,6 +1317,7 @@ export class McpService {
 				onRegistered: (entry, identity) => binding.registeredIdentities.set(entry.key, identity),
 				contextRequired: binding.context.mode !== undefined,
 				sessionManager: binding.context.sessionManager,
+				isKimiK3: binding.context.model !== undefined && isKimiK3Model(binding.context.model),
 				servesSession: (sessionManager) => scopes.bindingServesScope(binding, sessionManager),
 				requestOrigin: (entry, caller) => this.#requestOrigin(binding, entry, caller),
 				bindPresentation: (ui) => this.bindMcpMrtrPresentation(binding.pi, ui),

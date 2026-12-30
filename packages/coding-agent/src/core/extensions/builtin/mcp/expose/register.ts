@@ -41,6 +41,8 @@ type WarnFn = (message: string) => void;
 
 export interface McpCatalogRegistrationOptions {
 	readonly refreshActiveSetWhenEmpty?: boolean;
+	/** Apply the Kimi K3 `required`-property rename (senpi#9859). Pass true only for Kimi K3 sessions. */
+	readonly isKimiK3?: boolean;
 }
 
 export interface McpNamedCatalogEntry {
@@ -87,7 +89,11 @@ export function buildMcpToolDefinitions(entries: readonly McpToolCatalogEntry[],
 	return mapMcpCatalogNames(entries, warn).map(({ entry, name }) => createMcpToolDefinition(entry, name));
 }
 
-export function createMcpToolDefinition(entry: McpToolCatalogEntry, name: string): McpToolDefinition {
+export function createMcpToolDefinition(
+	entry: McpToolCatalogEntry,
+	name: string,
+	{ isKimiK3 = false }: { isKimiK3?: boolean } = {},
+): McpToolDefinition {
 	const converted = convertJsonSchemaToTypeBox(entry.schema, entry.modern, (error) =>
 		entry.connection.reportSkippedTool(entry.tool, error),
 	);
@@ -95,7 +101,8 @@ export function createMcpToolDefinition(entry: McpToolCatalogEntry, name: string
 	// the tool with no arguments (senpi#9855). Rename `required` properties to collision-free
 	// aliases throughout the schema so Kimi fills them correctly. `prepareArguments` translates
 	// alias names back to `required` before the MCP server receives the call.
-	const safeSchema = kimiSafeSchema(converted.schema);
+	// Other models receive the schema as the server published it.
+	const safeSchema = isKimiK3 ? kimiSafeSchema(converted.schema) : converted.schema;
 	const needsTranslation = safeSchema !== converted.schema;
 	const label = `${entry.server}/${entry.tool}`;
 	registerDispatchIdentity(safeSchema, () => entry.invocation?.identity(entry));

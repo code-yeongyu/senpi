@@ -51,7 +51,8 @@ function aliasForObject(schema: JsonSchema): string | undefined {
 /**
  * Clone `schema`, recursively renaming every property whose key is `"required"`
  * inside every `properties` object to a collision-free alias. Also updates each
- * schema's `required` array to reference the new name.
+ * schema's `required` array to reference the new name, including `required` arrays
+ * inside `allOf`/`anyOf`/`oneOf` branches that inherit properties from the parent.
  *
  * Returns `undefined` when the schema contains no such property (fast path for
  * the common case).
@@ -86,11 +87,24 @@ function renameInRecord(schema: JsonSchema): JsonSchema | undefined {
 	}
 
 	// Rename inside allOf / anyOf / oneOf / items / additionalProperties.
+	// When the current schema renames `required` to `alias`, also update `required`
+	// arrays inside branches that reference the old name (senpi#9859 issue 3).
 	let updatedAllOf: unknown[] | undefined;
 	if (Array.isArray(schema.allOf)) {
 		for (let i = 0; i < schema.allOf.length; i++) {
 			const child = schema.allOf[i];
-			const updated = isRecord(child) ? renameInRecord(child) : undefined;
+			if (!isRecord(child)) continue;
+			let updated = renameInRecord(child);
+			if (alias !== undefined) {
+				const base = updated ?? child;
+				if (Array.isArray(base.required) && (base.required as unknown[]).includes(RESERVED)) {
+					updated = {
+						...base,
+						required: (base.required as unknown[]).map((n) => (n === RESERVED ? alias : n)),
+					};
+					changed = true;
+				}
+			}
 			if (updated !== undefined) {
 				updatedAllOf ??= [...schema.allOf];
 				updatedAllOf[i] = updated;
@@ -102,7 +116,18 @@ function renameInRecord(schema: JsonSchema): JsonSchema | undefined {
 	if (Array.isArray(schema.anyOf)) {
 		for (let i = 0; i < schema.anyOf.length; i++) {
 			const child = schema.anyOf[i];
-			const updated = isRecord(child) ? renameInRecord(child) : undefined;
+			if (!isRecord(child)) continue;
+			let updated = renameInRecord(child);
+			if (alias !== undefined) {
+				const base = updated ?? child;
+				if (Array.isArray(base.required) && (base.required as unknown[]).includes(RESERVED)) {
+					updated = {
+						...base,
+						required: (base.required as unknown[]).map((n) => (n === RESERVED ? alias : n)),
+					};
+					changed = true;
+				}
+			}
 			if (updated !== undefined) {
 				updatedAnyOf ??= [...schema.anyOf];
 				updatedAnyOf[i] = updated;
@@ -114,7 +139,18 @@ function renameInRecord(schema: JsonSchema): JsonSchema | undefined {
 	if (Array.isArray(schema.oneOf)) {
 		for (let i = 0; i < schema.oneOf.length; i++) {
 			const child = schema.oneOf[i];
-			const updated = isRecord(child) ? renameInRecord(child) : undefined;
+			if (!isRecord(child)) continue;
+			let updated = renameInRecord(child);
+			if (alias !== undefined) {
+				const base = updated ?? child;
+				if (Array.isArray(base.required) && (base.required as unknown[]).includes(RESERVED)) {
+					updated = {
+						...base,
+						required: (base.required as unknown[]).map((n) => (n === RESERVED ? alias : n)),
+					};
+					changed = true;
+				}
+			}
 			if (updated !== undefined) {
 				updatedOneOf ??= [...schema.oneOf];
 				updatedOneOf[i] = updated;
@@ -158,21 +194,41 @@ function renameInRecord(schema: JsonSchema): JsonSchema | undefined {
 
 /**
  * Translate arguments that arrive under alias names back to the original `"required"` name.
- * Also handles nested objects whose schema was renamed. Returns the same object reference
- * when no aliased key is present (fast path).
+ * Also handles nested objects whose schema was renamed, including values inside arrays
+ * (`items`), maps (`additionalProperties`), and combined schemas (`allOf`/`anyOf`/`oneOf`).
+ * Returns the same object reference when no aliased key is present (fast path).
  *
  * @param args - Raw arguments from the model call.
  * @param schema - The *original* (un-renamed) JSON Schema of the tool's input.
  */
 export function translateRequiredArgs(args: unknown, schema: unknown): unknown {
-	if (!isRecord(args) || !isRecord(schema)) return args;
-	return translateInRecord(args, schema);
+	if (!isRecord(schema)) return args;
+	if (isRecord(args)) return translateInRecord(args, schema);
+	if (Array.isArray(args) && isRecord(schema.items)) return translateArrayItems(args, schema.items);
+	return args;
+}
+
+/** Translate a JSON value against its schema, handling records, arrays, and nested schemas. */
+function translateValue(value: unknown, schema: JsonSchema): unknown {
+	if (isRecord(value)) return translateInRecord(value, schema);
+	if (Array.isArray(value) && isRecord(schema.items)) return translateArrayItems(value, schema.items);
+	return value;
+}
+
+function translateArrayItems(items: unknown[], itemSchema: JsonSchema): unknown[] {
+	let changed = false;
+	const result = items.map((item) => {
+		const translated = translateValue(item, itemSchema);
+		if (translated !== item) changed = true;
+		return translated;
+	});
+	return changed ? result : items;
 }
 
 function translateInRecord(args: JsonSchema, schema: JsonSchema): JsonSchema {
 	const alias = aliasForObject(schema);
 	if (alias === undefined) {
-		// No renaming in this object, but nested objects might have one.
+		// No renaming at this level, but nested schemas may still have one.
 		return translateChildren(args, schema);
 	}
 	const originalProperties = isRecord(schema.properties) ? schema.properties : undefined;
@@ -187,14 +243,14 @@ function translateInRecord(args: JsonSchema, schema: JsonSchema): JsonSchema {
 		result = { ...args, [RESERVED]: args[alias] };
 		delete (result as JsonSchema)[alias];
 	}
-	// Either way, recurse into child objects whose schema may also have renamed properties.
+	// Either way, recurse into child values whose schema may also have renamed properties.
 	if (originalProperties === undefined) return result;
 	let changed = result !== args;
 	for (const [key, childSchema] of Object.entries(originalProperties)) {
 		const argKey = key === RESERVED ? (hasAlias && !hasOriginal ? RESERVED : key) : key;
 		const childArg = result[argKey];
-		if (!isRecord(childArg) || !isRecord(childSchema)) continue;
-		const translated = translateInRecord(childArg, childSchema);
+		if (!isRecord(childSchema)) continue;
+		const translated = translateValue(childArg, childSchema);
 		if (translated !== childArg) {
 			if (!changed) {
 				result = { ...result };
@@ -208,25 +264,60 @@ function translateInRecord(args: JsonSchema, schema: JsonSchema): JsonSchema {
 
 /**
  * Recurse into args whose schema has no top-level renamed property but whose
- * nested schemas may.
+ * nested schemas may (via `properties`, `allOf`/`anyOf`/`oneOf`, or `additionalProperties`).
  */
 function translateChildren(args: JsonSchema, schema: JsonSchema): JsonSchema {
 	const originalProperties = isRecord(schema.properties) ? schema.properties : undefined;
-	if (originalProperties === undefined) return args;
 	let result: JsonSchema = args;
 	let changed = false;
-	for (const [key, childSchema] of Object.entries(originalProperties)) {
-		const childArg = args[key];
-		if (!isRecord(childArg) || !isRecord(childSchema)) continue;
-		const translated = translateInRecord(childArg, childSchema);
-		if (translated !== childArg) {
-			if (!changed) {
-				result = { ...args };
-				changed = true;
+
+	// Properties
+	if (originalProperties !== undefined) {
+		for (const [key, childSchema] of Object.entries(originalProperties)) {
+			const childArg = result[key];
+			if (!isRecord(childSchema)) continue;
+			const translated = translateValue(childArg, childSchema);
+			if (translated !== childArg) {
+				if (!changed) {
+					result = { ...args };
+					changed = true;
+				}
+				result[key] = translated;
 			}
-			result[key] = translated;
 		}
 	}
+
+	// allOf / anyOf / oneOf branches: each branch may contribute properties (or aliases) at this level.
+	for (const combinator of ["allOf", "anyOf", "oneOf"] as const) {
+		if (!Array.isArray(schema[combinator])) continue;
+		for (const branch of schema[combinator] as unknown[]) {
+			if (!isRecord(branch)) continue;
+			const translatedBranch = translateInRecord(result, branch);
+			if (translatedBranch !== result) {
+				result = translatedBranch;
+				changed = true;
+			}
+		}
+	}
+
+	// additionalProperties: for keys not covered by the explicit properties map.
+	const additionalSchema = isRecord(schema.additionalProperties) ? schema.additionalProperties : undefined;
+	if (additionalSchema !== undefined) {
+		const knownKeys = new Set(Object.keys(originalProperties ?? {}));
+		for (const key of Object.keys(result)) {
+			if (knownKeys.has(key)) continue;
+			const childArg = result[key];
+			const translated = translateValue(childArg, additionalSchema);
+			if (translated !== childArg) {
+				if (!changed) {
+					result = { ...args };
+					changed = true;
+				}
+				result[key] = translated;
+			}
+		}
+	}
+
 	return result;
 }
 
@@ -236,6 +327,8 @@ function translateChildren(args: JsonSchema, schema: JsonSchema): JsonSchema {
  *
  * The returned schema is wrapped in `Type.Unsafe` to preserve the TypeBox
  * infrastructure the MCP layer uses.
+ *
+ * Call this only for Kimi K3 sessions; other models receive the schema as published.
  */
 export function kimiSafeSchema(original: TSchema): TSchema {
 	const rawSchema: unknown = original;
