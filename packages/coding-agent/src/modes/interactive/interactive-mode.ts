@@ -10,6 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
+	type AccountLoginReceipt,
 	type AuthEvent,
 	type AuthPrompt,
 	contentText,
@@ -335,6 +336,7 @@ import {
 	type ScopedResource,
 } from "./loaded-resource-scopes.ts";
 import { getConfigValueEnvVarNames, isCommandConfigValue } from "../../core/resolve-config-value.ts";
+import type { AuthStorage } from "../../core/auth-storage.ts";
 import { verifyApiKey } from "../../core/verify-api-key.ts";
 import { describeApiKeyVerification, describeLoginFailure, type LoginFailureNotice } from "./login-outcome.ts";
 import {
@@ -483,6 +485,18 @@ function renderStatusRow(
 	container.clear();
 	if (tip) container.addChild(new WorkingTipRow(ui, theme.fg("dim", tip.line), spinner));
 	else if (spinner) container.addChild(spinner);
+}
+
+/** The key of one saved account; without a name the one in use. */
+function storedApiKey(
+	authStorage: Pick<AuthStorage, "get" | "listSlots">,
+	providerId: string,
+	account: string | undefined,
+): string | undefined {
+	const credential = authStorage.get(providerId);
+	if (credential?.type !== "api_key") return undefined;
+	if (account === undefined) return credential.key;
+	return authStorage.listSlots(providerId).find((slot) => slot.name === account)?.key;
 }
 
 function isBareSkillNamespace(text: string): boolean {
@@ -1212,6 +1226,8 @@ export class InteractiveMode {
 	/** Reassigned only while a dormant transcript run replays in its sandbox (`replayInSandbox`). */
 	private continuityNotices = new ContinuityNoticeTracker();
 	private readonly turnWorkingTip = new WorkingTipCache();
+	/** Per provider the saved account whose API key `/login`'s check refused, with that key. */
+	private readonly rejectedApiKeys = new Map<string, { readonly account: string; readonly key: string }>();
 	private saveWorkingTip?: () => void;
 	private hookStatusContainer: Container;
 	private defaultEditor: CustomEditor;
@@ -10492,10 +10508,11 @@ export class InteractiveMode {
 		};
 
 		try {
-			await this.loginProvider(dialog, providerId, "api_key");
+			const rejected = this.rejectedApiKeyAccount(providerId);
+			const account = await this.loginProvider(dialog, providerId, "api_key", rejected);
 			restoreEditor();
 			await this.completeProviderAuthentication(providerId, providerName, "api_key", previousModel);
-			void this.reportApiKeyVerification(providerId, providerName);
+			void this.reportApiKeyVerification(providerId, providerName, account);
 		} catch (error: unknown) {
 			restoreEditor();
 			this.showLoginFailure(describeLoginFailure(error, providerName, "api_key"));
@@ -10590,11 +10607,15 @@ export class InteractiveMode {
 	/**
 	 * Asks the provider whether the key `/login` just saved is accepted (senpi#2725) and says so. Only a literal key is
 	 * checked: a `!command` or `$ENV` reference names where the secret lives, and is resolved per request instead.
+	 * `account` is the saved account the login wrote; a provider can hold several keys (senpi#10078).
 	 */
-	private async reportApiKeyVerification(providerId: string, providerName: string): Promise<void> {
-		const credential = this.session.modelRegistry.authStorage.get(providerId);
-		if (credential?.type !== "api_key" || credential.key === undefined) return;
-		const key = credential.key;
+	private async reportApiKeyVerification(
+		providerId: string,
+		providerName: string,
+		account: AccountLoginReceipt | undefined,
+	): Promise<void> {
+		const key = storedApiKey(this.session.modelRegistry.authStorage, providerId, account?.name);
+		if (key === undefined) return;
 		if (isCommandConfigValue(key) || getConfigValueEnvVarNames(key).length > 0) return;
 		const verification = await verifyApiKey({
 			models: this.session.modelRegistry.getAll(),
@@ -10602,24 +10623,46 @@ export class InteractiveMode {
 			key,
 			signal: AbortSignal.timeout(15_000),
 		});
-		this.showLoginFailure(describeApiKeyVerification(verification, providerName));
+		const rejected = !verification.ok && verification.reason === "rejected";
+		if (rejected && account !== undefined) this.rejectedApiKeys.set(providerId, { account: account.name, key });
+		const added = account !== undefined && account.origin !== "replaced" && account.name !== "default";
+		this.showLoginFailure(describeApiKeyVerification(verification, providerName, added));
+	}
+
+	/** The account whose key the last check refused, while it still holds that key: the next `/login` replaces it. */
+	private rejectedApiKeyAccount(providerId: string): string | undefined {
+		const rejected = this.rejectedApiKeys.get(providerId);
+		if (rejected === undefined) return undefined;
+		const held = storedApiKey(this.session.modelRegistry.authStorage, providerId, rejected.account);
+		return held === rejected.key ? rejected.account : undefined;
 	}
 
 	private async loginProvider(
 		dialog: LoginDialogComponent,
 		providerId: string,
 		method: "api_key" | "oauth",
-	): Promise<void> {
+		replaceAccount?: string,
+	): Promise<AccountLoginReceipt | undefined> {
 		// A replacement recorded by another login path must not be reported as this one's.
 		this.session.modelRegistry.authStorage.takeReplacement(providerId);
-		await this.session.modelRuntime.login(providerId, method, {
-			signal: dialog.signal,
-			prompt: (prompt) => this.showAuthPrompt(dialog, prompt),
-			notify: (event) => this.notifyAuthDialog(dialog, event),
-		});
+		let account: AccountLoginReceipt | undefined;
+		await this.session.modelRuntime.login(
+			providerId,
+			method,
+			{
+				signal: dialog.signal,
+				prompt: (prompt) => this.showAuthPrompt(dialog, prompt),
+				notify: (event) => this.notifyAuthDialog(dialog, event),
+				onAccountCommitted: (receipt) => {
+					account = receipt;
+				},
+			},
+			replaceAccount === undefined ? undefined : { reauthorizeSlot: replaceAccount },
+		);
 		// A login of the other kind replaced the stored one: say where it went (senpi#3448).
 		const replacement = this.session.modelRegistry.authStorage.takeReplacement(providerId);
 		if (replacement) this.showWarning(describeCredentialReplacement(providerId, replacement));
+		return account;
 	}
 
 	private async showLoginDialog(providerId: string, providerName: string): Promise<void> {
