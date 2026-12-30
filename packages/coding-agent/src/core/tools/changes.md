@@ -1,5 +1,23 @@
 # core/tools changes
 
+## 2026-12-29 - The shell tools pass on how to end a job (senpi#9483)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/shell-operations.ts`: `onSpawn` hands the job's end function to the host.
+
+### Why
+
+- Same as in `packages/coding-agent/src/utils/changes.md`.
+
+### Why an extension could not handle it
+
+- Same as there.
+
+### Expected merge conflict zones
+
+- LOW: the `onSpawn` wrapper.
+
 ## 2026-12-28 - A card's text names an image whose data it let go (senpi#9949)
 
 ### What changed

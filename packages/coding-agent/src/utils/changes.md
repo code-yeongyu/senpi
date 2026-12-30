@@ -1,5 +1,23 @@
 # changes
 
+## 2026-12-29 - A quit on Windows ends a running command through its job (senpi#9483)
+
+### What changed
+
+- `packages/coding-agent/src/utils/shell.ts`: a tracked command can carry a function that ends its whole job. `killTrackedDetachedChildren` calls it first, and lists the processes only for commands without one.
+
+### Why
+
+- The listing starts PowerShell, whose first start took several seconds on hosted machines, and it blocks the quit.
+
+### Why an extension could not handle it
+
+- The engine ends its commands when it quits.
+
+### Expected merge conflict zones
+
+- LOW: `killTrackedDetachedChildren`.
+
 ## 2026-12-28 - Display-size image previews from the image worker (senpi#9949)
 
 ### What changed
