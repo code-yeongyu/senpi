@@ -24,6 +24,7 @@ import {
 	hyperlink,
 	imageFallback,
 	isImageLine,
+	payloadFingerprint,
 	registerKittyImageMetadata,
 	renderImage,
 	resetCapabilitiesCache,
@@ -1203,6 +1204,15 @@ describe("Rex terminal detection", () => {
 			withEnv({ TERM_PROGRAM: "rex", PI_IMAGE_PROTOCOL: "none", PI_HYPERLINKS: "0" }, () => detectCapabilities()),
 			{ images: null, trueColor: true, hyperlinks: false },
 		);
+	});
+
+	it("gives a same-length replacement a different preview key", () => {
+		const length = 4000;
+		const first = "a".repeat(length);
+		const second = `${"a".repeat(2000)}b${"a".repeat(1999)}`;
+		assert.strictEqual(first.length, second.length);
+		assert.notStrictEqual(payloadFingerprint(first), payloadFingerprint(second));
+		assert.strictEqual(payloadFingerprint(first), payloadFingerprint(first));
 	});
 
 	it("classifies xterm-rex as placeholder-capable in outerKittyGraphicsMode", () => {

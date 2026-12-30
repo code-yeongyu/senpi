@@ -599,6 +599,8 @@ const FINGERPRINT_SAMPLE = 64;
  */
 export function payloadFingerprint(data: string): string {
 	let hash = 0x811c9dc5;
+	const step = Math.max(1, Math.floor(data.length / 32));
+	for (let index = 0; index < data.length; index += step) hash = Math.imul(hash ^ data.charCodeAt(index), 0x01000193);
 	for (const at of [0, 0.25, 0.5, 0.75, 1]) {
 		const start = Math.floor(Math.max(0, data.length - FINGERPRINT_SAMPLE) * at);
 		const end = Math.min(data.length, start + FINGERPRINT_SAMPLE);

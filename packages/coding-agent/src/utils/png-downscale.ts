@@ -189,7 +189,11 @@ class RowAverager {
  * `png` as a PNG no larger than `box`, or null when it is not a picture this reads (the caller then asks Photon) or
  * its data is damaged.
  */
-export async function downscalePng(png: Uint8Array, box: ImagePreviewBox): Promise<ImagePreview | null> {
+export async function downscalePng(
+	png: Uint8Array,
+	box: ImagePreviewBox,
+	inflate = createInflate({ chunkSize: INFLATE_CHUNK_BYTES }),
+): Promise<ImagePreview | null> {
 	const source = readPng(Buffer.from(png.buffer, png.byteOffset, png.byteLength));
 	if (!source) return null;
 	const size = imagePreviewSize(source.width, source.height, box);
@@ -198,7 +202,6 @@ export async function downscalePng(png: Uint8Array, box: ImagePreviewBox): Promi
 	/** The source row each result row starts at, and one past the last. */
 	const rowStart = (row: number): number => Math.floor((row * source.height) / size.height);
 
-	const inflate = createInflate({ chunkSize: INFLATE_CHUNK_BYTES });
 	const deflate = createDeflate();
 	const compressed: Buffer[] = [];
 	deflate.on("data", (part: Buffer) => compressed.push(part));
@@ -243,9 +246,18 @@ export async function downscalePng(png: Uint8Array, box: ImagePreviewBox): Promi
 		inflate.on("end", () => resolve(true));
 		inflate.on("error", () => resolve(false));
 	});
-	for (const part of source.data) inflate.write(part);
-	inflate.end();
-	const whole = (await inflated) && !damaged && sourceRow === source.height && resultRow === size.height;
+	for (const part of source.data) {
+		if (damaged) break;
+		// The row is parsed in the data callback of this write. Wait for it, or the next chunk is
+		// written before the damage is known.
+		await new Promise<void>((resolve) => {
+			inflate.write(part, () => resolve());
+		});
+	}
+	// A damaged file has nothing left to finish. Close it instead of reading the rest.
+	if (damaged) inflate.destroy();
+	else inflate.end();
+	const whole = !damaged && (await inflated) && sourceRow === source.height && resultRow === size.height;
 	const deflated = new Promise<boolean>((resolve) => {
 		deflate.on("end", () => resolve(true));
 		deflate.on("error", () => resolve(false));
