@@ -1,3 +1,21 @@
+## 2026-12-30 - A repaired session file starts its record chain anew (senpi#6042)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-store/durable-binding.ts`: `wholeUnrecorded` names the newest whole-file write that has no record yet. Only the record of that write, or of a later image, takes it away.
+
+### Why
+
+- An append that overtook the record of a repair, or a file written anew during the record of an older image, chained onto the older one. The next open then rewrote the session from the file and dropped what another program had added to the store.
+
+### Why an extension could not handle it
+
+- The session store is part of the engine.
+
+### Expected merge conflict zones
+
+- LOW: `scheduleRepair`.
+
 ## 2026-12-25 - Pin Anthropic spend-limit fallbacks as billing (senpi#3637)
 
 ### What changed
