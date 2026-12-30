@@ -109,6 +109,33 @@ describe("ctx.goal", () => {
 		expect((await readGoal(ref))?.status).toBe("paused");
 	});
 
+	it("does not resume a goal the person paused, also one an extension had paused before (#10098)", async () => {
+		const { harness, goal, ref } = await sessionWithGoalUser();
+		await createGoal(ref, "Write the report");
+		const refused = "only a person ends a person's pause";
+
+		await harness.session.prompt("/goal pause");
+		await expect(goal.setStatus("active")).rejects.toThrow(refused);
+
+		await updateGoal(ref, { status: "active" }, "user");
+		await goal.setStatus("paused");
+		await harness.session.prompt("/goal pause");
+		await goal.setStatus("paused");
+		await expect(goal.setStatus("active")).rejects.toThrow(refused);
+		expect((await readGoal(ref))?.status).toBe("paused");
+		expect(harness.faux.state.callCount).toBe(0);
+	});
+
+	it("keeps an extension's pause its own while the person changes something else (#10098)", async () => {
+		const { goal, ref } = await sessionWithGoalUser();
+		await createGoal(ref, "Write the report");
+		await goal.setStatus("paused");
+		await updateGoal(ref, { tokenBudget: 2_000 }, "user");
+
+		expect(await goal.setStatus("active")).toMatchObject({ status: "active", tokenBudget: 2_000 });
+		expect(await readGoal(ref)).not.toHaveProperty("pausedBy");
+	});
+
 	it("loses no engine update that happens at the same time", async () => {
 		const { goal, ref } = await sessionWithGoalUser();
 		await createGoal(ref, "Write the report");
