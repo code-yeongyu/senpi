@@ -48,6 +48,8 @@ export type Goal = {
 	createdAt: number;
 	updatedAt: number;
 	lastStartedAt?: number;
+	/** Set while an extension's pause stands. A paused goal without it was paused by the person, or by the engine for them. */
+	pausedBy?: "extension";
 	blockedReason?: string;
 	blockedAt?: number;
 	completedAt?: number;

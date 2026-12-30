@@ -1268,7 +1268,7 @@
     "authorization": "<redacted:sha256:01274dd5010dcac7>",
     "content-type": "application/json",
     "host": "<model-server-host>",
-    "user-agent": "pi (linux <host:release>; x64)",
+    "user-agent": "senpi (linux <host:release>; x64)",
     "x-stainless-arch": "x64",
     "x-stainless-lang": "js",
     "x-stainless-os": "Linux",

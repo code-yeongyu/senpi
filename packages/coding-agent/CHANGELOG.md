@@ -12,6 +12,50 @@
 
 ### Removed
 
+## [2026.12.30-7] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Remote Codex compaction requests now use the configured wire identity for `originator` and `User-Agent` instead of hardcoding `senpi` ([#9688](https://github.com/code-yeongyu/senpi/pull/9688))
+
+### Removed
+
+## [2026.12.30-6] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- `ctx.goal.setStatus("active")` resumes only a goal that an extension paused. A goal you paused stays paused until you resume it ([#10098](https://github.com/code-yeongyu/senpi/issues/10098))
+
+### Fixed
+
+- An entry that another program wrote to the same session no longer gets lost when a write lands while the session file is being repaired or written anew ([#6042](https://github.com/code-yeongyu/senpi/issues/6042))
+
+### Removed
+
+## [2026.12.30-5] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Classify Anthropic spend-limit errors as `billing` so fallback models stay pinned instead of returning to the spent key ([#9689](https://github.com/code-yeongyu/senpi/pull/9689))
+
+### Removed
+
 ## [2026.12.30-4] - 2026-12-30
 
 ### Breaking Changes

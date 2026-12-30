@@ -1105,7 +1105,10 @@ jobs:
           HOTFIX_PARENT: ${{ needs.stamp.outputs.hotfix_parent }}
           TAG_COMMIT: ${{ needs.stamp.outputs.tag_commit }}
           COMMIT: ${{ needs.stamp.outputs.commit }}
-        run: node scripts/release-stamp-guard.mjs
+        # The stamp merged whatever reached main since the dispatch, and the checkout still has main as it was dispatched.
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          node scripts/release-stamp-guard.mjs
 
       - name: Push release refs
         env:

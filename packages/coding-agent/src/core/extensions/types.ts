@@ -662,7 +662,8 @@ export interface ExtensionGoalControl {
 	read(): Promise<ExtensionGoal | null>;
 	/**
 	 * Pause an active goal or resume a paused one, as `/goal pause` and `/goal resume` do; the same status again changes
-	 * nothing. Rejects without a goal, on a blocked or complete one, and on a resume while the session is stopped.
+	 * nothing. Rejects without a goal, on a blocked or complete one, and on a resume while the session is stopped or of a
+	 * goal no extension paused.
 	 */
 	setStatus(status: ExtensionGoalStatus, options?: { readonly reason?: string }): Promise<ExtensionGoal>;
 }
