@@ -2,12 +2,6 @@ name: Shell prebuild
 
 on:
   workflow_dispatch:
-    inputs:
-      windows_runner:
-        description: Windows runner override for x64 (empty uses SENPI_WINDOWS_RUNNER)
-        required: false
-        type: string
-        default: ''
   push:
     branches: [main]
     paths:
@@ -42,7 +36,7 @@ jobs:
             host: win32-arm64
             machine: ARM64
             artifact: senpi-shell-win32-arm64
-    runs-on: ${{ matrix.runner == 'windows-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER || matrix.runner) || matrix.runner }}
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
     defaults:
@@ -78,14 +72,6 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           node scripts/shell-pin.mjs --assert-checkout upstream
           git -C upstream rev-parse HEAD
-      - name: Cache Cargo and upstream target
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            upstream/target
-          key: shell-${{ runner.os }}-${{ matrix.target }}-${{ steps.resolve.outputs.commit }}-${{ hashFiles('native/shell/pin.json', 'native/shell/overlay/**') }}
       - name: Ensure Ninja
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
