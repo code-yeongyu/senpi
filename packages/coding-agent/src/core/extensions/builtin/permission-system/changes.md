@@ -1,5 +1,23 @@
 # Permission System Builtin Extension
 
+## 2026-12-29 - Permission prompts take turns in the terminal (senpi#9963)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/index.ts`: where the UI shows one dialog, a prompt waits until the one before it is answered. A request that another answer already settled is not shown.
+
+### Why
+
+- Calls of one eval cell can ask at the same time. In the terminal a new dialog closes the one on screen, and a closed prompt counted as "Deny", which refuses every waiting call of the session.
+
+### Why an extension could not handle it
+
+- This is the built-in permission extension.
+
+### Expected merge conflict zones
+
+- LOW: the prompt branch of `authorizeToolCall`.
+
 ## 2026-12-29 - Rules may use the tools' names
 
 ### What changed

@@ -1,3 +1,26 @@
+## 2026-12-28 - Session reads can leave image payloads on disk (senpi#9949)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-line-payloads.ts` (new), `session-page-reader.ts`, `session-file-pages.ts`, `session-body-reader.ts`: a session line is parsed from its bytes. Long `"data":"..."` payloads without an escape are cut out before the line is decoded and put back as one-byte strings, so one non-ASCII character in a line no longer makes a megabyte of base64 cost two bytes a character. With `withoutImages` the payload of an image part is never read: the part comes back in place with an empty `data`.
+- `packages/coding-agent/src/core/session-entry-file.ts`, `session-file-pages.ts`, `session-line-payloads.ts`: the loader reads a file as lines of bytes (`SessionLineBytes`, which reads a long line into place in a buffer of its own) and parses a line around its long payloads. What the index keeps of an entry gets its payloads back (`LinePayloads.restore`); the entry handed to the load folds reads a payload from the line's bytes only if a fold reads the field (`LinePayloads.defer`). A line that does not parse around its payloads is parsed whole as before, with its recovery of a torn line. `LoadReducer.mayMatchLine` is given the line's text without those payloads.
+- `packages/coding-agent/src/core/session-manager.ts`, `session-history-reduce.ts`: `ReadOptions.withoutImages` on every awaited read and on `entries()`, and `HistoryReducer.withoutImages` for a fold that keeps no image.
+- `packages/coding-agent/src/core/string-token-weight.ts`: a base64 string is measured without building its JSON form.
+- `packages/coding-agent/src/core/session-resident-store.ts`: a string that needs no escaping is written between the two ends of its blob envelope and read back as the slice between them, instead of being serialized and parsed. The blob file is byte for byte what it was.
+
+### Why
+
+- Opening a session ran thirteen whole-history reads, most of them looking for a marker or a count, and each one decoded every screenshot of the session. A 42 MB session peaked at 988 MB while it opened, a 266 MB one at 2.7 GB.
+- The loader itself decoded and parsed every line whole to keep an index entry of it, and a whole-history read loads the file again: one open of the 266 MB session parsed 730 MB of line text.
+
+### Why an extension could not handle it
+
+- The session manager owns the file reads; an extension only receives what a read returns.
+
+### Expected merge conflict zones
+
+- MEDIUM: `SessionPageReader.readLines`, `SessionBodyReader`, the `ReadOptions` plumbing in `session-manager.ts`, and `countEntry` with both loaders in `session-entry-file.ts`.
+
 ## 2026-12-29 - One answer to "did the person trust this folder?"
 
 ### What changed

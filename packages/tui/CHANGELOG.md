@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.30] - 2026-12-30
 
 ### Breaking Changes
 
@@ -8,7 +8,11 @@
 
 ### Changed
 
+- Fullscreen sends an image once the view has rested after a scroll and shows `[Image Loading...]` in its rows until then; `TuiAltScreenOptions.imageSettleMs` sets the delay ([#9949](https://github.com/code-yeongyu/senpi/pull/9949))
+
 ### Fixed
+
+- Fullscreen keeps uploaded Kitty images through a full redraw and sends an image again when the terminal answers that it is gone ([#9949](https://github.com/code-yeongyu/senpi/pull/9949))
 
 ### Removed
 

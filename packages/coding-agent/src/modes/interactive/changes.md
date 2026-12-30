@@ -1,3 +1,40 @@
+## 2026-12-29 - The terminal says that it shows one dialog (senpi#9963)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: sets `singleDialog`.
+
+### Why
+
+- Same as above.
+
+### Why an extension could not handle it
+
+- The terminal draws the dialogs.
+
+### Expected merge conflict zones
+
+- LOW: `createExtensionUIContext`.
+
+## 2026-12-28 - Tool images are kept and sent as previews (senpi#9949)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/image-preview-store.ts` (new), `packages/coding-agent/src/modes/interactive/components/tool-execution-images.ts`, `packages/coding-agent/src/modes/interactive/components/tool-execution.ts`: a tool card keeps each image as a PNG no larger than the cells it is drawn in, stored in one unlinked temporary file of the process and read back when the card is painted. The card's retained result holds no image data, only each image's pixel size (`withoutImageDataKeepingSize` in `packages/coding-agent/src/core/tools/render-utils.ts`), which is what the text of a card says about an image a terminal cannot show. A tool that brings its own `renderResult` keeps its result whole unless it sets `renderResultWithoutImageData` (`isBuiltInResultRenderer` in `packages/coding-agent/src/core/tools/renderers/index.ts` tells the built-in renderers, which read no image data). The `Image` components exist only while the card renders. The rows of an image are laid out for its own pixel size as it is shown (read from its header, with the sides swapped for an EXIF orientation that lays a photo on its side), so a card takes the rows it took before and holds them, under `[Image Loading...]`, until the preview is made. A picture the preview queue cannot handle gets no preview and does not stop the pictures queued behind it.
+- `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts`: a fullscreen child that holds an image stays rendered only on the screen and one screen around it, not in the whole main-screen window. The rows held while a preview is made show `[Image Loading...]`.
+
+### Why
+
+- A card kept the image at the size the model reads (megabytes of base64) for the whole session, and the terminal was sent that size for a box of 60 cells: 10 to 16 MiB decoded for each screenshot. Three of them overflow the 32 MiB image store of a terminal on the WebAssembly Ghostty engine (Doriterm), which then shows blank rows.
+
+### Why an extension could not handle it
+
+- The tool card and the transcript container are built-in interactive components.
+
+### Expected merge conflict zones
+
+- MEDIUM: `ToolExecutionImages` (rewritten), `ToolExecutionComponent.updateResult`, and the retained ranges of `ProgressiveTranscriptContainer`.
+
 ## 2026-12-29 - "Do not trust" chosen with `/trust` holds from then on
 
 ### What changed

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.30] - 2026-12-30
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Storing a tool result no longer copies its image payloads ([#9949](https://github.com/code-yeongyu/senpi/pull/9949))
 
 ### Removed
 

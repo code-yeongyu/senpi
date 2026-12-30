@@ -1,5 +1,23 @@
 # senpi-codemode fork changes
 
+## 2026-12-28 - The eval card keeps its images as previews (senpi#9949)
+
+### What changed
+
+- `packages/senpi-codemode/src/index.ts`, `packages/senpi-codemode/src/tool/eval-tool.ts`, `packages/senpi-codemode/src/tool/eval-tool-options.ts`: the eval tool sets `renderResultWithoutImageData`.
+
+### Why
+
+- `renderEvalResult` names an image by its type only. Without the flag an eval card, which has its own result renderer, would keep every screenshot of a cell whole for the life of the card: in three real sessions 42, 88 and 149 of the images came from eval.
+
+### Why an extension could not handle it
+
+- The flag is part of the tool's own definition.
+
+### Expected merge conflict zones
+
+- LOW: one property where the renderers are attached.
+
 ## 2026-12-29 - A background cell its process left running is named at the next opening (senpi#10052)
 
 ### What changed
