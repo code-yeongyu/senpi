@@ -63,7 +63,7 @@ run-name: Release ${{ inputs.version || 'auto' }}${{ inputs.publish-only && ' pu
         required: false
         type: string
         default: ''
-      # senpi#9103: the shell mode. Only the shell path runs after pool selection, scripts/shell-release-guard.mjs admits the dispatch.
+      # senpi#9103: the shell mode. Only the shell path runs, scripts/shell-release-guard.mjs admits the dispatch.
       shell_run_id:
         description: 'Publish the bundled Windows shell packages from this green shell-prebuild run on main; only dry_run and pool may also be set.'
         required: false
@@ -81,6 +81,8 @@ concurrency:
 
 jobs:
   pool:
+    # Only the propagation wait needs the pool in publish-only and shell modes.
+    if: ${{ inputs.dry_run != true || (inputs.publish-only != true && inputs.shell_run_id == '') }}
     permissions:
       actions: write
       contents: read
@@ -89,11 +91,9 @@ jobs:
       pool: ${{ inputs.pool || 'auto' }}
 
   require-version:
-    needs: pool
-    # Runs before everything else in publish-only, so an empty version fails here with a clear message instead of as a
-    # checkout of refs/tags/v in native-prebuilds (which would also skip the release job and any later guard).
-    if: ${{ inputs.publish-only == true && inputs.shell_run_id == '' }}
-    runs-on: ${{ needs.pool.outputs.pool == 'instabox' && 'instabox-small' || 'ubuntu-latest' }}
+    # Report invalid input without queuing a guard job on the valid path.
+    if: ${{ inputs.publish-only == true && inputs.shell_run_id == '' && (inputs.version == '' || inputs.hotfix_prs != '') }}
+    runs-on: ubuntu-latest
     # 3-5 s in its recent runs.
     timeout-minutes: 5
     # It only checks an input, so it gets read-only contents and nothing else (least privilege, senpi#6642).
@@ -115,8 +115,7 @@ jobs:
           }
 
   native-prebuilds:
-    needs: require-version
-    if: ${{ inputs.publish-only == true }}
+    if: ${{ inputs.publish-only == true && inputs.shell_run_id == '' && inputs.version != '' && inputs.hotfix_prs == '' }}
     uses: ./.github/workflows/native-prebuilds.yml
     with:
       # The native addons ship in the same npm tarball, so they are built from the same tagged commit as the JS.
@@ -501,7 +500,6 @@ jobs:
   # npm accepted for one arch only is abandoned, and the guard refuses its next dispatch (specs/tla/shell-pin-chain.tla.ts).
   shell-pack:
     name: Pack bundled shell
-    needs: pool
     if: ${{ inputs.shell_run_id != '' }}
     runs-on: ubuntu-latest
     permissions:
@@ -710,18 +708,19 @@ jobs:
         env:
           NPM_PUBLISH_VERSION: ${{ inputs.version }}
           NPM_PUBLISH_TAG: latest
+          NPM_PUBLISH_INTEGRITIES: ${{ needs.release.outputs.integrities }}
           NPM_PUBLISH_READBACK_DEADLINE_MS: ${{ vars.NPM_PUBLISH_READBACK_DEADLINE_MS || '2700000' }}
           NPM_PUBLISH_READBACK_POLL_INTERVAL_MS: ${{ vars.NPM_PUBLISH_READBACK_POLL_INTERVAL_MS || '10000' }}
         # senpi#9326: this run is dispatched on refs/tags/v<version>, so the checkout holds the tag; every package's
         # provenance must name the commit it points at.
         run: |
           set -euo pipefail
-          NPM_PUBLISH_GIT_COMMIT="$(git rev-parse --verify "refs/tags/v${NPM_PUBLISH_VERSION}^{commit}")" node scripts/verify-npm-publish.mjs
+          NPM_PUBLISH_GIT_COMMIT="$(git rev-parse --verify "refs/tags/v${NPM_PUBLISH_VERSION}^{commit}")" node scripts/verify-npm-publish.mjs --require-integrity
 
   # The hosted checks independently read npm using the publisher's SHA-512 values.
   verify-npm-readback:
     needs: [release, wait-npm-propagation]
-    if: ${{ inputs.publish-only == true && inputs.dry_run != true && needs.release.result == 'success' }}
+    if: ${{ inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id == '' && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -729,12 +728,15 @@ jobs:
     steps:
       - *readback-checkout
       - *readback-node
-      - name: Compare npm packages with the uploaded tarballs
+      - &compare-npm
+        name: Compare npm packages with the uploaded tarballs
+        id: compare
+        timeout-minutes: 5
         env:
           NPM_PUBLISH_VERSION: ${{ inputs.version }}
           NPM_PUBLISH_INTEGRITIES: ${{ needs.release.outputs.integrities }}
           NPM_PUBLISH_READBACK_DEADLINE_MS: '5000'
-          NPM_PUBLISH_READBACK_POLL_INTERVAL_MS: '5000'
+          NPM_PUBLISH_READBACK_POLL_INTERVAL_MS: '1000'
         run: |
           set -euo pipefail
           NPM_PUBLISH_GIT_COMMIT="$(git rev-parse --verify "refs/tags/v${NPM_PUBLISH_VERSION}^{commit}")" node scripts/verify-npm-publish.mjs --require-integrity
@@ -755,7 +757,7 @@ jobs:
           NPM_PUBLISH_VERSION: ${{ needs.shell-release.outputs.version }}
           NPM_PUBLISH_INTEGRITIES: ${{ needs.shell-release.outputs.integrities }}
           NPM_PUBLISH_READBACK_DEADLINE_MS: '5000'
-          NPM_PUBLISH_READBACK_POLL_INTERVAL_MS: '5000'
+          NPM_PUBLISH_READBACK_POLL_INTERVAL_MS: '1000'
         run: node scripts/verify-npm-publish.mjs --require-integrity --shell --git-commit "$GITHUB_SHA"
 
   # The stamp never sees a push credential. Keep caches restore-only and upload no artifact but the
@@ -1150,8 +1152,8 @@ jobs:
   # are done, it publishes the draft GitHub Release (or opens the smoke rollback issue, or runs the draft cleanup);
   # otherwise Build Binaries' finalize-release job does that when they finish. It never gets id-token or the push token.
   finalize-github-release:
-    needs: [release, verify-npm-readback]
-    if: ${{ inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id != '' && needs.release.result == 'success' && needs.verify-npm-readback.result == 'success' }}
+    needs: [release, wait-npm-propagation]
+    if: ${{ inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id != '' && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     concurrency:
       group: release-finalize-v${{ inputs.version }}
@@ -1169,8 +1171,12 @@ jobs:
           sparse-checkout: scripts
           sparse-checkout-cone-mode: true
 
+      - *readback-node
+      - *compare-npm
       - name: Finish the release once npm and the binaries are both done
+        if: ${{ steps.compare.outcome == 'success' }}
         env:
+          READBACK_RESULT: ${{ steps.compare.outcome }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: v${{ inputs.version }}

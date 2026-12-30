@@ -162,6 +162,31 @@ esac`,
 		}
 	});
 
+	// senpi#10065: both completion orders require the hosted comparison for this publish run.
+	it("accepts the local comparison in the publish job and waits for that job on the binary side", () => {
+		const release = job("release", "completed", "success");
+		const manual = job("verify-npm-readback", "completed", "skipped");
+		const check = (status, conclusion, env, comparison = "success") => finalize({
+			publishJobs: [release, manual, {
+				...job("finalize-github-release", status, conclusion),
+				steps: [job("Compare npm packages with the uploaded tarballs", "completed", comparison)],
+			}], env,
+		});
+		const local = { GITHUB_RUN_ID: "22", READBACK_RESULT: "success" };
+		const remote = { ...local, GITHUB_RUN_ID: "11", DISPATCH_RESULT: "success" };
+		for (const env of [remote, { ...local, GITHUB_RUN_ID: "11" }, { ...local, READBACK_RESULT: "failure" }]) {
+			assert.deepEqual(check("in_progress", null, env).did("release edit"), []);
+		}
+		for (const result of ["failure", "skipped", "cancelled"]) {
+			assert.deepEqual(check("completed", result, remote).did("release edit"), []);
+			assert.deepEqual(check("completed", "success", remote, result).did("release edit"), []);
+		}
+		for (const run of [check("in_progress", null, local), check("completed", "success", remote)]) {
+			assert.equal(run.result.status, 0, run.output);
+			assert.deepEqual(run.did("release edit"), ["release edit v2026.11.16-1 --draft=false"]);
+		}
+	});
+
 	it("publish side, staging not done yet: does nothing, leaving it to Build Binaries", () => {
 		const run = finalize({ buildJobs: [job("build", "completed", "success"), job("smoke-test-binaries (macos-latest)", "queued")], publishJobs: [job("release", "completed", "success")] });
 		assert.equal(run.result.status, 0, run.output);

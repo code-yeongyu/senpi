@@ -19,7 +19,7 @@ on:
     outputs:
       ready:
         description: "'true' when every target's prebuild was reused or built in this run (see job ready)"
-        value: ${{ jobs.ready.outputs.ready }}
+        value: ${{ jobs.ready.outputs.ready || jobs.plan.outputs.reused_all }}
   workflow_dispatch:
     inputs:
       native_package_dir:
@@ -92,6 +92,7 @@ jobs:
       run:
         shell: bash
     outputs:
+      reused_all: ${{ job.status == 'success' && steps.select.outputs.missing_count == '0' && 'true' || 'false' }}
       keys: ${{ steps.keys.outputs.keys }}
       rustc: ${{ steps.keys.outputs.rustc }}
       reused: ${{ steps.select.outputs.reused }}
@@ -620,15 +621,16 @@ jobs:
 
   # A caller cannot read this workflow's result from needs.<job>.result: when every target is reused,
   # build and save are skipped, and a skipped job inside a called workflow can surface to the caller as
-  # a non-success result. This job always runs and states the outcome as an output instead.
+  # a non-success result. A release with every target reused reports readiness directly from the
+  # completed plan. Keep the named check for direct runs and validate every other outcome below.
   ready:
     name: Native prebuilds ready
     needs: [plan, build]
-    if: ${{ always() }}
+    if: ${{ always() && (inputs.ref == '' || needs.plan.result != 'success' || needs.plan.outputs.missing_count != '0' || needs.build.result != 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      ready: ${{ steps.result.outputs.ready }}
+      ready: ${{ steps.result.outputs.ready || 'false' }}
     steps:
       - name: Check plan and build results
         id: result

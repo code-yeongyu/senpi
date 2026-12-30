@@ -21,7 +21,8 @@
  *   node scripts/release-finalize.mjs
  *
  * Env: RELEASE_TAG (vX), GH_REPO, BUILD_RUN_ID, PUBLISH_RUN_ID (empty when the dispatch failed before finding it),
- * DISPATCH_RESULT (Build Binaries' publish-npm job result; set only on the Build Binaries side).
+ * DISPATCH_RESULT (Build Binaries' publish-npm job result, only on the Build Binaries side),
+ * READBACK_RESULT (the preceding hosted comparison step, only on the publish side).
  */
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -31,6 +32,8 @@ const scriptsDir = fileURLToPath(new URL(".", import.meta.url));
 const STAGE_JOB = "stage-github-release";
 const PUBLISH_JOB = "release";
 const READBACK_JOB = "verify-npm-readback";
+const FINALIZE_JOB = "finalize-github-release";
+const COMPARE_STEP = "Compare npm packages with the uploaded tarballs";
 const SMOKE_JOB = /^smoke-test-binaries \(/;
 
 /** Staging's result, or `pending` while it can still run. A finished run without the job never staged a draft. */
@@ -64,8 +67,10 @@ export function npmState({ dispatchResult, publishRunId, jobs, runStatus }) {
  * file can be downloaded. The job appears once `release` is done; a finished run without it checked nothing.
  */
 export function npmServes(jobs) {
-	const readback = jobs.find((job) => job.name === READBACK_JOB);
-	return readback?.status === "completed" && readback.conclusion === "success";
+	const passed = (entry) => entry?.status === "completed" && entry.conclusion === "success";
+	const finalize = jobs.find((job) => job.name === FINALIZE_JOB);
+	if (finalize) return passed(finalize) && passed(finalize.steps?.find((step) => step.name === COMPARE_STEP));
+	return passed(jobs.find((job) => job.name === READBACK_JOB));
 }
 
 /** What to do once: `wait`, `publish`, `report`, `cleanup` or `none`, and the exit code. */
@@ -126,10 +131,13 @@ function main() {
 	let served = false;
 	if (npm !== "failure") {
 		const publishJobs = runJobs(GH_REPO, PUBLISH_RUN_ID);
-		const done = publishJobs.some((job) => job.name === READBACK_JOB && job.status === "completed");
+		const done = publishJobs.some((job) => job.name === PUBLISH_JOB && job.status === "completed");
 		const publishStatus = done ? "" : runStatus(GH_REPO, PUBLISH_RUN_ID);
 		npm = npmState({ dispatchResult: DISPATCH_RESULT, publishRunId: PUBLISH_RUN_ID, jobs: publishJobs, runStatus: publishStatus });
-		served = npmServes(publishJobs);
+		// The publish job is still running here. Its peer waits for the completed hosted job.
+		served = !DISPATCH_RESULT && process.env.GITHUB_RUN_ID === PUBLISH_RUN_ID
+			? process.env.READBACK_RESULT === "success"
+			: npmServes(publishJobs);
 	}
 	const decision = finalizeDecision({ npm, served, stage, smoke });
 	process.stdout.write(`${RELEASE_TAG}: npm ${npm}${npm === "success" && !served ? " (file not served yet)" : ""}, staging ${stage}, smoke ${smoke} -> ${decision.action}\n`);

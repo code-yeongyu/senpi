@@ -60,7 +60,7 @@ jobs:
   # senpi#7902: the standalone archives ship the PTY addons CI builds from the source commit, the same
   # native-prebuild-* artifacts the npm publish stages, never the checked-in packages/pty prebuild.
   native-prebuilds:
-    needs: pool
+    if: ${{ !inputs.probe_only }}
     permissions:
       contents: read
     uses: ./.github/workflows/native-prebuilds.yml
@@ -73,7 +73,7 @@ jobs:
   build:
     needs: [native-prebuilds, pool]
     # native-prebuilds skips its build jobs when every target is reused (senpi#6622), so its readiness is read from
-    # the output its ready job sets, not from the call's result (as publish-npm.yml does).
+    # the workflow output, not from the call's result (as publish-npm.yml does).
     if: ${{ always() && needs.native-prebuilds.outputs.ready == 'true' }}
     runs-on: ${{ needs.pool.outputs.pool == 'instabox' && 'instabox-large' || 'ubuntu-latest' }}
     # 1.6-3.4 min on 8 cores (runs 49298027262, 49287071499, 49256404771); the hosted runner has 4.

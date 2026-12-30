@@ -135,6 +135,38 @@ describe("npm publish registry readback", () => {
 		});
 	});
 
+	// senpi#10065: neither the initial lookup nor an earlier attempt can supply the readback.
+	it("rechecks fresh URLs through several 404s, missing integrity and a retry after the deadline", async () => {
+		let clock = 0;
+		const sri = "sha512-" + Buffer.alloc(64).toString("base64");
+		const requests = [];
+		const fetchImpl = async (url, options) => {
+			requests.push({ url, options });
+			const reply = (status, body) => ({ ok: status === 200, status, json: async () => body });
+			if (url.includes("/attestations/")) return reply(200, provenance(tagCommit));
+			if (url.includes("/file.tgz")) return reply(200);
+			if (url.includes("/?")) return reply(200, { "dist-tags": { latest: version } });
+			if (clock < 300_000) return reply(404);
+			return reply(200, { dist: { integrity: clock === 300_000 ? undefined : sri, tarball: "https://example.org/file.tgz" } });
+		};
+		const input = {
+			packages: [packageName], version, gitCommit: tagCommit, integrities: { [packageName]: sri },
+			fetchImpl, now: () => clock, sleepImpl: async ms => { clock += ms; }, log: () => {},
+			deadlineMs: 240_000, pollIntervalMs: 60_000,
+		};
+		await assert.rejects(verifyNpmPublish({ ...input, deadlineMs: 120_000 }), /deadline expired/);
+		assert.equal(clock, 120_000);
+		assert.equal((await verifyNpmPublish(input)).attempts, 5);
+		assert.equal(clock, 360_000);
+		await verifyNpmPublish(input);
+		assert.equal(new Set(requests.map(r => r.url)).size, requests.length);
+		for (const { url, options } of requests) {
+			assert.ok(new URL(url).searchParams.has("_senpi_readback"));
+			assert.equal(options.cache, "no-store");
+			assert.ok(["GET", "HEAD"].includes(options.method ?? "GET"));
+		}
+	});
+
 	it("allows one short propagation retry, never retries a mismatch", async () => {
 		let clock = 0;
 		const sri = "sha512-" + Buffer.alloc(64).toString("base64");
@@ -147,9 +179,11 @@ describe("npm publish registry readback", () => {
 		assert.equal((await verifyNpmPublish(input)).attempts, 2);
 		await assert.rejects(verifyNpmPublish({ ...input, fetchImpl: async () => ({ ok: false, status: 404 }) }), /deadline/);
 		assert.equal(clock, 10000);
+		await assert.rejects(verifyNpmPublish({ ...input, integrities: { [packageName]: "sha512-" + Buffer.alloc(64, 1).toString("base64") } }), /integrity mismatch/);
+		assert.equal(clock, 10000);
 	});
 
-	it("wires readback as a separate fail-closed job before finalization", () => {
+	it("keeps propagation separate from upload and checks integrity before finalization", () => {
 		const workflow = readFileSync(new URL("../.github/workflows/publish-npm.yml", import.meta.url), "utf8");
 		const releaseJob = workflow.match(/  release:[\s\S]*?(?=\n  [a-z-]+:)/)?.[0];
 		const waitJob = workflow.match(/  wait-npm-propagation:[\s\S]*?(?=\n  [a-z-]+:)/)?.[0];
@@ -158,6 +192,8 @@ describe("npm publish registry readback", () => {
 		assert.ok(releaseJob && readbackJob && finalizeJob, "expected release, readback, and finalize jobs");
 		assert.doesNotMatch(releaseJob, /- name: Verify npm registry readback/);
 		assert.match(waitJob, /needs: \[release, pool\]/);
+		assert.match(waitJob, /NPM_PUBLISH_INTEGRITIES: .*needs\.release\.outputs\.integrities/);
+		assert.match(waitJob, /--require-integrity/);
 		assert.match(readbackJob, /needs: \[release, wait-npm-propagation\]/);
 		assert.match(readbackJob, /runs-on: ubuntu-latest/);
 		assert.match(readbackJob, /NPM_PUBLISH_INTEGRITIES: .*needs\.release\.outputs\.integrities/);
@@ -170,7 +206,8 @@ describe("npm publish registry readback", () => {
 		assert.equal(timeoutMinutes, 50);
 		assert.equal(deadlineMs, 2_700_000);
 		assert.ok(timeoutMinutes * 60_000 > deadlineMs, "job timeout must exceed the default readback deadline");
-		assert.match(finalizeJob, /needs: \[release, verify-npm-readback\]/);
-		assert.match(finalizeJob, /needs\.verify-npm-readback\.result == 'success'/);
+		assert.match(finalizeJob, /needs: \[release, wait-npm-propagation\]/);
+		assert.match(finalizeJob, /\*compare-npm[\s\S]*?steps\.compare\.outcome == 'success'/);
+		for (const job of [waitJob, readbackJob, finalizeJob]) assert.doesNotMatch(job, /id-token:|npm publish|publish-tarballs/);
 	});
 });

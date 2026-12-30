@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { independentlyPublishedPackages, registryPackageNames } from "./registry-packages.mjs";
 
@@ -33,24 +34,25 @@ function parseArgs(argv) {
 	};
 }
 
-function metadataUrl(registry, packageName, suffix, attempt) {
-	const base = registry.replace(/\/+$/, "");
-	return `${base}/${encodeURIComponent(packageName)}/${suffix}?_senpi_readback=${Date.now()}-${attempt}`;
+// Give each GET and HEAD a fresh cache key, including the first poll of a retried job.
+export function fetchReadback(fetchImpl, url, method = "GET") {
+	const fresh = new URL(url);
+	fresh.searchParams.set("_senpi_readback", randomUUID());
+	return fetchImpl(fresh.href, {
+		method, cache: "no-store", headers: { accept: "application/json", "cache-control": "no-cache" },
+		signal: AbortSignal.timeout(10_000),
+	});
 }
 
 async function readJson(fetchImpl, url) {
-	const response = await fetchImpl(url, { cache: "no-store", headers: { accept: "application/json" } });
+	const response = await fetchReadback(fetchImpl, url);
 	if (!response.ok) return { ok: false, status: response.status };
-	try {
-		return { ok: true, status: response.status, body: await response.json() };
-	} catch {
-		return { ok: false, status: response.status, invalidJson: true };
-	}
+	return { ok: true, status: response.status, body: await response.json() };
 }
 
-export async function fileStatus(fetchImpl, url, attempt) {
+export async function fileStatus(fetchImpl, url) {
 	if (typeof url !== "string") return "unnamed";
-	const response = await fetchImpl(`${url}?_senpi_readback=${Date.now()}-${attempt}`, { method: "HEAD", cache: "no-store" });
+	const response = await fetchReadback(fetchImpl, url, "HEAD");
 	return response.status;
 }
 
@@ -58,9 +60,9 @@ export async function fileStatus(fetchImpl, url, attempt) {
  * The commit a published version's SLSA provenance names as its source, or null while npm serves no provenance yet.
  * senpi#9326: a publish-only run dispatched on main attested main's head, not the release tag; the readback refuses that.
  */
-async function provenanceGitCommit(fetchImpl, registry, packageName, version, attempt) {
+async function provenanceGitCommit(fetchImpl, registry, packageName, version) {
 	const base = registry.replace(/\/+$/, "");
-	const url = `${base}/-/npm/v1/attestations/${encodeURIComponent(`${packageName}@${version}`)}?_senpi_readback=${attempt}`;
+	const url = `${base}/-/npm/v1/attestations/${encodeURIComponent(`${packageName}@${version}`)}`;
 	const result = await readJson(fetchImpl, url);
 	if (!result.ok) return null;
 	for (const attestation of result.body?.attestations ?? []) {
@@ -97,51 +99,45 @@ export async function verifyNpmPublish({
 		if (Object.keys(integrities).length !== packages.length) throw new Error("Unexpected package in packed integrities");
 	}
 	const started = now();
-	let attempt = 0;
-	let lastPending = [];
-	while (true) {
-		attempt += 1;
-		lastPending = [];
-		const mismatches = [];
-		for (const packageName of packages) {
-			const versionResult = await readJson(fetchImpl, metadataUrl(registry, packageName, encodeURIComponent(version), attempt));
-			const tagsResult = await readJson(fetchImpl, metadataUrl(registry, packageName, "", attempt));
-			const served = versionResult.ok && versionResult.status === 200;
-			const latest = tagsResult.ok && tagsResult.body?.["dist-tags"]?.[tag] === version;
+	const base = registry.replace(/\/+$/, "");
+	async function inspect(name) {
+		const url = `${base}/${encodeURIComponent(name)}/`;
+		try {
+			const entry = await readJson(fetchImpl, url + encodeURIComponent(version));
+			const dist = entry.body?.dist;
+			if (integrities) log(`${name}@${version}: npm ${dist?.integrity ?? "unavailable"}, packed ${integrities[name]}`);
+			if (!entry.ok || entry.status !== 200) return { pending: `${name} (version HTTP ${entry.status})` };
 			if (integrities) {
-				const actual = versionResult.body?.dist?.integrity;
-				log(`${packageName}@${version}: npm ${actual ?? "unavailable"}, packed ${integrities[packageName]}`);
-				if (served && actual !== integrities[packageName]) {
-					mismatches.push(packageName);
-					continue;
-				}
+				if (!dist?.integrity) return { pending: `${name} (integrity unavailable)` };
+				if (dist.integrity !== integrities[name]) return { mismatch: name };
 			}
-			if (!served || !latest) {
-				lastPending.push(`${packageName} (version HTTP ${versionResult.status ?? "error"}, ${tag}=${tagsResult.body?.["dist-tags"]?.[tag] ?? "unavailable"})`);
-				continue;
+			const tags = await readJson(fetchImpl, url);
+			const current = tags.body?.["dist-tags"]?.[tag];
+			if (current !== version) return { pending: `${name} (${tag}=${current ?? "unavailable"})` };
+			const status = await fileStatus(fetchImpl, dist?.tarball);
+			if (status !== 200) return { pending: `${name} (listed, tarball HTTP ${status})` };
+			if (gitCommit) {
+				const attested = await provenanceGitCommit(fetchImpl, registry, name, version);
+				if (attested === null) return { pending: `${name} (no provenance yet)` };
+				if (attested !== gitCommit) return { pending: `${name}@${version} provenance names commit ${attested}, not the release tag's ${gitCommit}` };
 			}
-			// senpi#9256: npm names a version minutes before it serves the file, and an install fails in between.
-			const tarballStatus = await fileStatus(fetchImpl, versionResult.body?.dist?.tarball, attempt);
-			if (tarballStatus !== 200) {
-				lastPending.push(`${packageName} (listed, tarball HTTP ${tarballStatus})`);
-				continue;
-			}
-			if (!gitCommit) continue;
-			const attested = await provenanceGitCommit(fetchImpl, registry, packageName, version, attempt);
-			if (attested === null) {
-				lastPending.push(`${packageName} (no provenance yet)`);
-			} else if (attested !== gitCommit) {
-				throw new Error(`${packageName}@${version} provenance names commit ${attested}, not the release tag's ${gitCommit}`);
-			}
+			return {};
+		} catch (error) {
+			return { pending: `${name} (registry read failed: ${error.message})` };
 		}
+	}
+	for (let attempt = 1; ; attempt++) {
+		const results = await Promise.all(packages.map(inspect));
+		const mismatches = results.map(result => result.mismatch).filter(Boolean);
 		if (mismatches.length) throw new Error(`npm integrity mismatch: ${mismatches.join(", ")}`);
+		const lastPending = results.map(result => result.pending).filter(Boolean);
 		if (lastPending.length === 0) {
 			log(`npm registry readback verified ${packages.length} package(s) at ${version} (${tag}) after ${attempt} poll(s)`);
 			return { attempts: attempt, version, tag, packages: [...packages] };
 		}
 		const elapsed = now() - started;
 		if (elapsed >= deadlineMs) {
-			throw new Error(`npm registry readback deadline expired after ${elapsed}ms; pending: ${lastPending.join("; ")}`);
+			throw new Error(`npm registry readback deadline expired after ${elapsed}ms; pending: ${lastPending.join("; ")}. Re-run failed jobs to resume readback without publishing.`);
 		}
 		log(`npm registry readback pending (poll ${attempt}, ${elapsed}ms): ${lastPending.join("; ")}`);
 		await sleepImpl(Math.min(pollIntervalMs, Math.max(0, deadlineMs - elapsed)));

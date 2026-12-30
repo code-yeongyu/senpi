@@ -112,7 +112,7 @@ describe("release runner and event guard", () => {
 		assert.equal(prebuilds.with.release_pool, undefined);
 		assert.equal(native.on.workflow_call.inputs.release_pool, undefined);
 		const expected = {
-			"require-version": "instabox-small",
+			"require-version": "ubuntu-latest",
 			pack: "ubuntu-latest",
 			stamp: "ubuntu-latest",
 			"push-release": "ubuntu-latest",

@@ -4,6 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import { parse } from "yaml";
+import { evaluateExpression } from "./workflow-text.test-support.mjs";
 import { loadTargets } from "./native-prebuild-key.mjs";
 import { recordFileName, writeRecord } from "./native-prebuild-record.mjs";
 
@@ -188,7 +190,8 @@ describe("native-prebuilds.yml reuse wiring", () => {
 
 	it("reports ready only when plan succeeded and build ran exactly when targets were missing", () => {
 		const ready = job("ready");
-		assert.match(ready, /if: \$\{\{ always\(\) \}\}/);
+		const { on, jobs } = parse(workflow);
+		assert.match(jobs.ready.if, /always\(\)/);
 		const script = ready.match(/run: \|\n([\s\S]*)/)?.[1].replace(/^ {10}/gm, "") ?? assert.fail("ready script");
 		const readyFor = (plan, build, missing) => {
 			const outputFile = join(scratch(), "github-output");
@@ -196,7 +199,19 @@ describe("native-prebuilds.yml reuse wiring", () => {
 				encoding: "utf8",
 				env: { PATH: process.env.PATH, GITHUB_OUTPUT: outputFile, PLAN_RESULT: plan, BUILD_RESULT: build, MISSING_COUNT: missing },
 			});
-			return result.status === 0 && readFileSync(outputFile, "utf8") === "ready=true\n";
+			const checked = result.status === 0 && readFileSync(outputFile, "utf8") === "ready=true\n";
+			const needs = { plan: { result: plan, outputs: { missing_count: missing } }, build: { result: build } };
+			const checks = (ref) => evaluateExpression(jobs.ready.if.slice(3, -2), { needs, inputs: { ref } });
+			assert.equal(checks(""), true, "direct runs retain the readiness check");
+			const runs = checks("refs/tags/v1");
+			assert.equal(runs, !(plan === "success" && missing === "0" && build === "skipped"));
+			const evaluate = (expression, context) => evaluateExpression(expression.slice(3, -2), context);
+			needs.plan.outputs.reused_all = evaluate(jobs.plan.outputs.reused_all, { job: { status: plan }, steps: { select: needs.plan } });
+			const resultStep = { outputs: checked ? { ready: "true" } : {} };
+			const outputs = runs ? { ready: evaluate(jobs.ready.outputs.ready, { steps: { result: resultStep } }) } : {};
+			const value = evaluateExpression(on.workflow_call.outputs.ready.value.slice(3, -2), { jobs: { ...needs, ready: { outputs } } });
+			assert.equal(value === "true", checked, "workflow output must agree with the readiness check");
+			return checked;
 		};
 		assert.equal(readyFor("success", "skipped", "0"), true, "every target reused");
 		assert.equal(readyFor("success", "success", "2"), true, "missing targets built");

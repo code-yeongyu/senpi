@@ -74,7 +74,9 @@ test("only the owning release events can dispatch a probe, and the probe can nev
 		}
 	}
 	assert.equal(evaluateExpression(jobs.pool.if.slice(3, -2), { inputs }), false);
-	assert.equal(jobs["native-prebuilds"].needs, "pool");
+	assert.equal(jobs["native-prebuilds"].needs, undefined);
+	assert.equal(evaluateExpression(jobs["native-prebuilds"].if.slice(3, -2), { inputs }), false);
+	assert.equal(evaluateExpression(jobs["native-prebuilds"].if.slice(3, -2), { inputs: {} }), true);
 	assert.equal(evaluateExpression(jobs.build.if.slice(3, -2), { inputs, needs: {} }), false);
 	for (const name of ["stage-github-release", "publish-npm", "finalize-release"]) {
 		assert.equal(evaluateExpression(jobs[name].if.slice(3, -2), { inputs, needs: {} }), false);
