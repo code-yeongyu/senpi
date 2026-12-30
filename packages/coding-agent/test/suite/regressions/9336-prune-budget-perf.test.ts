@@ -1,17 +1,15 @@
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { serializeForEstimate } from "../../../src/core/compaction/estimate-cache-key.ts";
 import { estimateTokens } from "../../../src/core/compaction/index.ts";
 import {
 	boundSummarizationInput,
-	cjkExtraChars,
 	estimateTotalTokens,
 	pruneOldMessagesToBudget,
 	summarizationHistoryBudget,
 } from "../../../src/core/compaction/overflow-retry.ts";
+import { cjkExtraChars } from "../../../src/core/compaction/wire-tokens.ts";
+import { messageEdited } from "../../../src/core/message-facts.ts";
 
 /**
  * senpi#9336: `pruneOldMessagesToBudget` used to validate its per-message estimate cache by
@@ -44,11 +42,13 @@ function toolPair(step: number, imageChars = 0): AgentMessage[] {
 	];
 }
 
+/** Fields a message holds for this machine only; everything else reaches a provider. */
+const LOCAL_FIELDS = new Set(["details", "timestamp", "usage", "stopReason", "api", "provider", "model"]);
+
 /** The wire estimate as it was computed before senpi#9336: base plus CJK over serialized JSON. */
 function referenceWireTokens(message: AgentMessage): number {
-	const serialized = serializeForEstimate(message);
-	const base = estimateTokens(message);
-	return serialized === undefined ? base : base + Math.ceil(cjkExtraChars(serialized) / 4);
+	const serialized = JSON.stringify(message, (key, value) => (LOCAL_FIELDS.has(key) ? undefined : value));
+	return estimateTokens(message) + Math.ceil(cjkExtraChars(serialized) / 4);
 }
 
 function withRoleVisits(message: AgentMessage, visits: { count: number }): AgentMessage {
@@ -248,10 +248,11 @@ describe("senpi#9336 summarization pruning avoids JSON re-serialization and quad
 			expect(estimateTotalTokens([message])).toBe(referenceWireTokens(message));
 		}
 
-		// And same-length in-place edits invalidate the snapshot cache.
+		// And a declared in-place edit of the same length is priced again.
 		const mutable: AgentMessage = { role: "user", content: "word ".repeat(800), timestamp: 11 };
 		const before = estimateTotalTokens([mutable]);
 		mutable.content = "한".repeat(4_000);
+		messageEdited(mutable);
 		expect(estimateTotalTokens([mutable])).toBe(referenceWireTokens(mutable));
 		expect(estimateTotalTokens([mutable])).toBeGreaterThan(before);
 
@@ -263,6 +264,7 @@ describe("senpi#9336 summarization pruning avoids JSON re-serialization and quad
 		const call = assistant.content[0];
 		if (call?.type !== "toolCall") throw new Error("expected a tool call");
 		call.arguments = { path: "/a", offset: 7_000_000_000 };
+		messageEdited(assistant);
 		expect(estimateTotalTokens([assistant])).toBe(referenceWireTokens(assistant));
 	});
 
@@ -277,11 +279,12 @@ describe("senpi#9336 summarization pruning avoids JSON re-serialization and quad
 		);
 		expect(estimateTotalTokens([nested])).toBe(referenceWireTokens(nested));
 
-		// When its data is mutated in place, the snapshot must not treat it as an opaque image block.
+		// When its data is mutated in place, the estimate must not treat it as an opaque image block.
 		const before = estimateTotalTokens([nested]);
 		const nestedCall = nested.content[0];
 		if (nestedCall?.type !== "toolCall") throw new Error("expected a tool call");
 		nestedCall.arguments = { type: "image", data: "x".repeat(400_000) };
+		messageEdited(nested);
 		expect(estimateTotalTokens([nested])).toBe(referenceWireTokens(nested));
 		expect(estimateTotalTokens([nested])).toBeGreaterThan(before);
 
@@ -321,44 +324,6 @@ describe("senpi#9336 summarization pruning avoids JSON re-serialization and quad
 			timestamp: 1,
 		} as unknown as AgentMessage;
 		expect(estimateTotalTokens([withUndefinedKey])).toBe(referenceWireTokens(withUndefinedKey));
-	});
-
-	it("re-estimates when a lone surrogate is swapped for U+FFFD under Bun's text digests", () => {
-		const assistant = fauxAssistantMessage([fauxToolCall("read", { x: "\ud800".repeat(100) }, { id: "ls" })], {
-			stopReason: "toolUse",
-			timestamp: 1,
-		});
-		const before = estimateTotalTokens([assistant]);
-		expect(before).toBe(referenceWireTokens(assistant));
-		const call = assistant.content[0];
-		if (call?.type !== "toolCall") throw new Error("expected a tool call");
-		call.arguments = { x: "\ufffd".repeat(100) };
-		expect(estimateTotalTokens([assistant])).toBe(referenceWireTokens(assistant));
-		expect(estimateTotalTokens([assistant])).not.toBe(before);
-
-		// Bun's UTF-8 string hashes map lone surrogates to U+FFFD; run the same swap under bun
-		// so the digest branch (inactive under Node's vitest process) is pinned too.
-		const script = `
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { estimateTotalTokens } from "./packages/coding-agent/src/core/compaction/overflow-retry.ts";
-const message = fauxAssistantMessage([fauxToolCall("read", { x: "\\ud800".repeat(100) }, { id: "ls" })], { stopReason: "toolUse", timestamp: 1 });
-const before = estimateTotalTokens([message]);
-const call = message.content[0];
-call.arguments = { x: "\\ufffd".repeat(100) };
-const after = estimateTotalTokens([message]);
-process.stdout.write(JSON.stringify({ before, after, hash: typeof Bun.hash?.xxHash3 }));
-`;
-		const run = spawnSync("bun", ["-e", script], {
-			cwd: fileURLToPath(new URL("../../../../../", import.meta.url)),
-			encoding: "utf8",
-			timeout: 30_000,
-		});
-		expect(run.status, run.stderr).toBe(0);
-		const result = JSON.parse(run.stdout) as { before: number; after: number; hash: string };
-		expect(result.hash).toBe("function");
-		expect(result.before).toBe(before);
-		expect(result.after).toBe(estimateTotalTokens([assistant]));
-		expect(result.after).not.toBe(result.before);
 	});
 });
 

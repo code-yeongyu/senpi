@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AssistantMessage, ImageContent, Message, ToolResultMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { REQUIRED_COMPACTION_ERROR_MESSAGE, RequiredCompactionError } from "../src/core/required-compaction-error.ts";
@@ -21,6 +24,7 @@ type FakeExtensionRunner = {
 };
 
 type FakeSession = {
+	agentDir?: string;
 	sessionManager: { getHeader: () => object | undefined };
 	agent: { waitForIdle: () => Promise<void>; subscribe: ReturnType<typeof vi.fn> };
 	state: { messages: Message[] };
@@ -115,6 +119,32 @@ afterEach(() => {
 });
 
 describe("runPrintMode", () => {
+	// #10009: a rejected prompt has no assistant message to keep the diagnostic.
+	it("saves a thrown reset in the session log and prints only the next step", async () => {
+		const runtime = createRuntimeHost([]);
+		const root = mkdtempSync(join(tmpdir(), "print-reset-"));
+		try {
+			runtime.session.agentDir = root;
+			const raw =
+				"ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch() / Connection error.";
+			runtime.session.prompt.mockRejectedValue(new Error(raw));
+			const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+
+			const code = await runPrintMode(runtime as unknown as Parameters<typeof runPrintMode>[0], {
+				mode: "text",
+				initialMessage: "Hello",
+			});
+
+			expect(code).toBe(1);
+			expect(stderr).toHaveBeenCalledExactlyOnceWith(
+				"The connection to the provider dropped before the reply finished. Check your connection and try again.",
+			);
+			expect(readFileSync(join(root, "logs", "session.log"), "utf8")).toContain(raw);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("emits session_shutdown in text mode", async () => {
 		const runtimeHost = createRuntimeHost(createAssistantMessage({ text: "done" }));
 		const { session } = runtimeHost;

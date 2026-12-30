@@ -1,5 +1,6 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { convertToLlm } from "../../../messages.ts";
+import { BUILTIN_PATH_PREFIX } from "../../../source-info.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../types.ts";
 import { ANTHROPIC_SUBSCRIPTION_PROVIDER_ID } from "./account-management.ts";
 import { restoreColdSeedCalibration } from "./cold-seed-budget.ts";
@@ -38,7 +39,16 @@ import {
 	releaseSessionWhenIdle,
 	switchSessionModel,
 } from "./session-registry.ts";
+import { forgetClaudeCodeOwnership, sentOncePerRequest } from "./sent-once.ts";
 import { sentMessageHashes, sentMessages } from "./session-sync.ts";
+
+/** This extension's id in the builtin list, which keeps the old name (AGENTS.md, NAMES). */
+const LANE_EXTENSION_ID = "claude-sdk-oauth";
+
+/** The builtin list loads it as `<builtin:id>`; `-e builtin:id` loads it under that path when settings disable it. */
+function isLaneExtensionPath(path: string): boolean {
+	return path === `<builtin:${LANE_EXTENSION_ID}>` || path === `${BUILTIN_PATH_PREFIX}${LANE_EXTENSION_ID}`;
+}
 
 const commitBoundary = new AssistantCommitBoundary();
 
@@ -94,7 +104,7 @@ export function registerSessionRegistry(
 		if (!sessionFile) return;
 		// A restart carries the ledger, not the process maps: the newest binding record
 		// says whether a cause is still pending (invalidation) or was retired (marker).
-		const branch = await ctx.sessionManager.getBranch();
+		const branch = await ctx.sessionManager.getBranch(undefined, { withoutImages: true });
 		rememberBindingInvalidation(sessionId, invalidationReasonFromBranch(branch));
 		restoreColdSeedCalibration(sessionId, branch);
 		const stored = await readStoredBinding(sessionFile);
@@ -113,6 +123,7 @@ export function registerSessionRegistry(
 	pi.on("session_compact", async (event, ctx) => {
 		if (!event.accepted) return;
 		recordPendingFork(ctx.sessionManager.getSessionId(), "compaction");
+		forgetClaudeCodeOwnership(ctx.sessionManager.getSessionId());
 		await invalidateBinding(pi, ctx, "compaction");
 	});
 	pi.on("session_tree", async (event, ctx) => {
@@ -175,7 +186,8 @@ export function registerSessionRegistry(
 		const sessionFile = ctx.sessionManager.getSessionFile?.();
 		if (!sessionFile || !pi.appendEntry) return;
 		const context = await ctx.sessionManager.buildSessionContext();
-		const hashes = sentMessageHashes(sentMessages({ ...context, messages: convertToLlm(context.messages) }));
+		const sent = sentOncePerRequest(convertToLlm(context.messages), sessionId, ctx.cwd);
+		const hashes = sentMessageHashes(sentMessages({ ...context, messages: sent }));
 		const committedAssistantHash = assistantContentHash(event.message);
 		const recordFor = (markerEntryId: string) => {
 			const anchor = {
@@ -226,6 +238,9 @@ export function registerSessionRegistry(
 		releaseSessionWhenIdle(sessionId, "child_settled");
 	});
 	pi.on("session_extensions_removed", async (event, ctx) => {
+		// Another extension going away matters only through the prompt and tools it gave, and the next turn's
+		// fingerprint check compares those by content. Without this extension no later turn runs that check.
+		if (!event.removed.some((extension) => isLaneExtensionPath(extension.path))) return;
 		closeSession(ctx.sessionManager.getSessionId(), "extensions_removed");
 		await invalidateBinding(pi, ctx, "extensions_removed");
 		// A replacement already ended the session in session_shutdown; only the ledger record above outlives it.

@@ -160,6 +160,10 @@ export function installModernRequestAdapter(
 				/* Abort reaches the active attempt and consent. */
 			}
 		});
+		// A background credential resync can dispose the client before the resend dispatch guard runs.
+		const offClientClose = onMcpClientClose(client, () => {
+			if (readCredential() !== credential) stop("MCP_MRTR_CONTEXT_CHANGED");
+		});
 		sdkOptions.signal?.addEventListener("abort", onCallerAbort, { once: true });
 		origin?.signal.addEventListener("abort", onOwnerAbort, { once: true });
 		origin?.presentation?.signal.addEventListener("abort", onPresentationLost, { once: true });
@@ -414,6 +418,7 @@ export function installModernRequestAdapter(
 			continuation = {};
 			clock.cancel(timer);
 			off?.();
+			offClientClose();
 			offTaskClose?.();
 			sdkOptions.signal?.removeEventListener("abort", onCallerAbort);
 			origin?.signal.removeEventListener("abort", onOwnerAbort);

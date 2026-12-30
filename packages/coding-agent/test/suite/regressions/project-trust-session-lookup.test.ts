@@ -85,7 +85,7 @@ describe("N1: the session-id trust lookup", () => {
 		}
 	});
 
-	it("the cursor lane reads the project's kill switch under the bound session's trust", () => {
+	it("the cursor lane reads the project's kill switch under the bound session's trust", async () => {
 		// Global: plan mode (eligible). Project: the verbatim kill switch, read only under trust.
 		writeFileSync(
 			join(agentDir, "settings.json"),
@@ -95,15 +95,27 @@ describe("N1: the session-id trust lookup", () => {
 			join(project, CONFIG_DIR_NAME, "settings.json"),
 			JSON.stringify({ cursorCliOauthProvider: { enabled: false } }),
 		);
-		const lane = register((pi) =>
-			registerCursorCliOauthExtension(pi, {
-				cwd: project,
-				agentDir,
-				store: new InMemoryCredentialStore(),
-				resolveExecutable: () => "/usr/bin/false",
-			}),
-		);
-		expect(lane.provider.fallbackEligible?.()).toBe(true);
+		const registerLane = () =>
+			register((pi) =>
+				registerCursorCliOauthExtension(pi, {
+					cwd: project,
+					agentDir,
+					store: new InMemoryCredentialStore(),
+					resolveExecutable: () => "/usr/bin/false",
+				}),
+			);
+		const bareLane = registerLane();
+		expect(bareLane.provider.fallbackEligible?.()).toBe(true);
+		const bareSession = nextSessionId();
+		const unregisterBare = registerSessionProjectTrust(bareSession, () => true);
+		try {
+			bareLane.start(bareSession);
+			expect(bareLane.provider.fallbackEligible?.()).toBe(true);
+		} finally {
+			unregisterBare();
+		}
+		await new ProjectTrustStore(agentDir).set(project, true);
+		const lane = registerLane();
 		const sessionId = nextSessionId();
 		const unregister = registerSessionProjectTrust(sessionId, () => true);
 		try {

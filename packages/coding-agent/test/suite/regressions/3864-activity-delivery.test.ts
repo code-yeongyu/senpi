@@ -122,7 +122,7 @@ it.each([false, true])(
 			]);
 			const event = { type: "session_lifecycle", sessionId: "worker", lifecycle };
 			const cached = `${JSON.stringify(event)}\n`;
-			fanout.rememberSnapshot("worker", event, cached);
+			fanout.rememberSnapshot("worker", event);
 			for (const [index, id] of ["first", "reconnect"].entries()) {
 				clock.mockReturnValue(Date.parse("2026-10-25T01:00:00.000Z") + (index + 1) * 1000);
 				const sink = makeSink();
@@ -139,7 +139,8 @@ it.each([false, true])(
 				}
 			}
 			expect(lifecycle).toEqual(original);
-			expect(fanout.replay["lifecycleSnapshots"].get("worker")?.line).toBe(cached);
+			const snapshot = fanout.replay["lifecycleSnapshots"].get("worker");
+			expect(snapshot?.kind === "record" ? snapshot.text : undefined).toBe(cached);
 			const { activityRevision: _activityRevision, ...legacy } = lifecycle;
 			expect(observeLifecycleDelivery({ type: "session_lifecycle", lifecycle: legacy })).toEqual({
 				type: "session_lifecycle",

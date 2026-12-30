@@ -3,6 +3,7 @@ import { processBootAtMs } from "./process-identity.ts";
 import { loadedPty, loadPty } from "./pty.lazy.ts";
 import type { TerminalRuntimeOptions, TerminalRuntimeSession } from "./runtime-session.ts";
 import { DEFAULT_MAX_SESSIONS } from "./shared.ts";
+import { stoppedSession, type TerminalStopResult } from "./stop-result.ts";
 
 export type { SessionRegistryCapacityError };
 
@@ -102,6 +103,7 @@ export class TerminalManager {
 			this.refuseWhileClosing();
 		}
 		const runtime = new TerminalRuntimeSession(command, runtimeOptions, bootAtMs);
+		await runtime.session.whenStarted();
 		let entry: { id: string };
 		try {
 			entry = await registry.create({ command, session: runtime.session });
@@ -163,12 +165,13 @@ export class TerminalManager {
 	}
 
 	/** Tree-kill one session; the exited entry is kept for a final output read until swept. */
-	async stop(id: string): Promise<boolean> {
-		const registry = this.registry;
-		if (!registry) return false;
-		const stopped = await registry.stop(id);
+	async stop(id: string): Promise<TerminalStopResult> {
+		const runtime = this.runtimes.get(id);
+		if (!this.registry || !runtime) return { kind: "not_found" };
+		const shell = runtime.exited ? "had already ended" : "was ended";
+		const stopped = await this.registry.stop(id);
 		this.reconcileRuntimes();
-		return stopped;
+		return stopped ? stoppedSession(runtime, shell) : { kind: "not_found" };
 	}
 
 	/**

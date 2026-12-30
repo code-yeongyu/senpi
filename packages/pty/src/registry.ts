@@ -137,10 +137,7 @@ export class SessionRegistry<TSession extends SessionRegistrySession = SessionRe
 			if (entry.state !== "exited") continue;
 			await this.cleanupDetachedChildren(entry);
 			sweptIds.push(entry.id);
-			if (!options.remove) continue;
-			// Forgetting the session must not strand what it left running in its process group (senpi#6201).
-			await entry.session.stopLeftover?.();
-			this.removeEntry(entry.id);
+			if (options.remove) await this.evict(entry);
 		}
 		return sweptIds;
 	}
@@ -201,6 +198,7 @@ export class SessionRegistry<TSession extends SessionRegistrySession = SessionRe
 			unsubscribeExit: null,
 			stopPromise: null,
 			detachedCleanupPromise: null,
+			evictionPromise: null,
 			forceKilled: false,
 		};
 		entry.unsubscribeExit =
@@ -227,28 +225,48 @@ export class SessionRegistry<TSession extends SessionRegistrySession = SessionRe
 		return count;
 	}
 
+	/**
+	 * Free slots until this create's reservation fits. Everything is counted again after each wait: another create can
+	 * reserve a slot meanwhile, and a slot that is already being freed is waited for instead of evicting one more session.
+	 */
 	private async enforceCapacityForCreate(): Promise<void> {
-		this.refreshExitedStates();
-		await this.pruneExitedUntilAtMost(this.maxSessions - this.pendingCreates);
-		if (this.entries.size + this.pendingCreates > this.maxSessions) {
-			throw new SessionRegistryCapacityError(this.maxSessions);
+		for (;;) {
+			this.refreshExitedStates();
+			const overflow = this.entries.size + this.pendingCreates - this.maxSessions;
+			if (overflow <= 0) return;
+			const evictions = [...this.entries.values()].flatMap((entry) => entry.evictionPromise ?? []);
+			const entry = overflow > evictions.length ? this.findLeastRecentlyUsedExited() : null;
+			if (entry) await this.evict(entry);
+			else if (evictions.length === 0) throw new SessionRegistryCapacityError(this.maxSessions);
+			// A failed eviction is its owner's error; this create then finds the entry unclaimed and tries it itself.
+			else await Promise.race(evictions).catch(() => undefined);
 		}
 	}
 
-	private async pruneExitedUntilAtMost(maxSize: number): Promise<void> {
-		while (this.entries.size > maxSize) {
-			const entry = this.findLeastRecentlyUsedExited();
-			if (!entry) return;
+	/** Clean up an exited entry and drop it. Concurrent callers share one run; a failed run can be tried again. */
+	private evict(entry: StoredSessionRegistryEntry<TSession>): Promise<void> {
+		entry.evictionPromise ??= this.evictOnce(entry);
+		return entry.evictionPromise;
+	}
+
+	private async evictOnce(entry: StoredSessionRegistryEntry<TSession>): Promise<void> {
+		try {
 			await this.cleanupDetachedChildren(entry);
+			// Forgetting the session must not strand what it left running in its process group (senpi#6201).
 			await entry.session.stopLeftover?.();
 			this.removeEntry(entry.id);
+		} catch (error) {
+			entry.detachedCleanupPromise = null;
+			entry.evictionPromise = null;
+			throw error;
 		}
 	}
 
+	/** The least recently used exited entry that no eviction has claimed. */
 	private findLeastRecentlyUsedExited(): StoredSessionRegistryEntry<TSession> | null {
 		let selected: StoredSessionRegistryEntry<TSession> | null = null;
 		for (const entry of this.entries.values()) {
-			if (entry.state !== "exited") continue;
+			if (entry.state !== "exited" || entry.evictionPromise) continue;
 			if (!selected || entry.lastUsedAt < selected.lastUsedAt) selected = entry;
 			else if (selected.lastUsedAt === entry.lastUsedAt && entry.createdAt < selected.createdAt) selected = entry;
 		}
@@ -266,7 +284,10 @@ export class SessionRegistry<TSession extends SessionRegistrySession = SessionRe
 				const graceMs = Math.max(this.stopExitGraceMs, entry.session.stopLookupMs ?? 0);
 				if (await waitForTerminalSessionStop(entry.session, graceMs)) this.markExited(entry);
 				else await this.forceKillEntry(entry);
-			} else await entry.session.settlePrograms?.(this.stopExitGraceMs);
+			} else {
+				await entry.session.stopLeftover?.();
+				await entry.session.settlePrograms?.(this.stopExitGraceMs);
+			}
 		} catch (error) {
 			stopError = error;
 			hasStopError = true;

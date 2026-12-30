@@ -64,6 +64,11 @@ export type GoalContinuationInput = {
 	 * neither the continuation cap nor the no-progress budget (senpi#4085).
 	 */
 	readonly limitWait?: boolean;
+	/**
+	 * A timed look at a wait with a live channel. Waiting is not a stall either: the looks may go on for days, and the
+	 * delivery that ends the wait must still find the cap unspent (senpi#3877).
+	 */
+	readonly waitLook?: boolean;
 };
 
 export type GoalContinuationVerdict =
@@ -144,8 +149,9 @@ export function evaluateGoalContinuation(input: GoalContinuationInput): GoalCont
 	if (isIdleReplyLoop(input)) return { kind: "deny", reason: "idle" };
 	if (isUnansweredQuestionWait(input)) return { kind: "deny", reason: "awaiting-input" };
 	const limitWait = (input.path === "providerRecovery" || input.path === "sessionStart") && input.limitWait === true;
-	if (!limitWait && isNoProgressBudgetExhausted(input)) return { kind: "deny", reason: "no-progress" };
-	if (!limitWait && input.consecutiveContinuations >= GOAL_CONTINUATION_CAP) {
+	const waits = limitWait || input.waitLook === true;
+	if (!waits && isNoProgressBudgetExhausted(input)) return { kind: "deny", reason: "no-progress" };
+	if (!waits && input.consecutiveContinuations >= GOAL_CONTINUATION_CAP) {
 		return { kind: "deny", reason: "cap" };
 	}
 	if (
@@ -271,6 +277,18 @@ export function toolEffectFingerprint(messages: readonly AgentMessage[]): string
 		}
 	}
 	return succeeded ? hashAssistantText(parts.join("\u0000")) : undefined;
+}
+
+/** The calls of a turn in which something succeeded, numbers masked as in `toolEffectFingerprint`; results are left out. */
+export function toolCallSignatures(messages: readonly AgentMessage[]): readonly string[] {
+	if (toolEffectFingerprint(messages) === undefined) return [];
+	return messages.flatMap((message) =>
+		message?.role !== "assistant"
+			? []
+			: message.content.flatMap((content) =>
+					content.type === "toolCall" ? [`${content.name}:${callArguments(content.name, content.arguments)}`] : [],
+				),
+	);
 }
 
 export function continuationTurnUsedTools(messages: readonly AgentMessage[]): boolean {

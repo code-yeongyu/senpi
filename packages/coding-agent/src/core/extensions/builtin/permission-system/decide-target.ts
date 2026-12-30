@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import { networkRoot } from "../../../../utils/network-root.ts";
 import { isPresetRule, lastMatchNarrowed, RESTRICTIVENESS } from "./config.ts";
-import { currentPathFacts, type PathFacts } from "./path-facts.ts";
+import { currentPathFacts, longestLookup, type PathFacts } from "./path-facts.ts";
 import { evaluate, evaluateExternalSpelling, evaluateWithIdentity, type IdentityMatcher } from "./evaluate.ts";
 import { type IdentityInput, PATH_PERMISSIONS } from "./identity-decision.ts";
 import type { PermissionPresetLayer, PermissionPresetName, Rule, Ruleset } from "./types.ts";
@@ -18,6 +18,8 @@ export interface DecisionOptions {
 	readonly ruleAliases?: readonly string[] | undefined;
 	readonly originalPaths?: readonly string[] | undefined;
 	readonly identity?: IdentityInput | undefined;
+	/** The path class an own-name request was copied from (read, edit, list or grep). */
+	readonly identityClass?: string | undefined;
 	/** The call's path facts, fetched off the host thread; absent, every path probe reads as pending (senpi#4565). */
 	readonly facts?: PathFacts | undefined;
 }
@@ -64,7 +66,7 @@ export function decideTarget(
 	canonicalCase?: (value: string) => string,
 ): Decision {
 	const identity = permission === "external_directory" ? undefined : options.identity;
-	const matchesIdentity = context.identityMatcher(permission, identity);
+	const matchesIdentity = context.identityMatcher(options.identityClass ?? permission, identity);
 	// An untrusted project's rules only narrow the layers before them (senpi#8333).
 	const evaluateTarget = (ruleset: Ruleset) =>
 		lastMatchNarrowed(ruleset, (rules) =>
@@ -78,7 +80,7 @@ export function decideTarget(
 			: evaluateWithIdentity(permission, approvedTarget, approvedRuleset, matchesIdentity);
 	// 6.1.3 / 6.5.1: an unresolvable or alias-involved request while a DENY of its class exists or is
 	// timed out is refused with the synthetic rule; a plain request never is.
-	if (identity && PATH_PERMISSIONS.has(permission)) {
+	if (identity && PATH_PERMISSIONS.has(options.identityClass ?? permission)) {
 		const code = identity.failClosed ? "ETIMEDOUT" : identity.unresolvable;
 		const denyExists = [...context.staticRuleset, ...context.approved].some(
 			(rule) => rule.action === "deny" && Wildcard.match(permission, rule.permission),
@@ -168,8 +170,11 @@ function canonicalForCompare(value: string): string | undefined {
 	if (!value.includes("/") && !value.includes(path.sep)) return undefined;
 	const fold = (real: string) => (process.platform === "darwin" ? real.toLowerCase() : real);
 	const facts = currentPathFacts();
-	let existing = path.resolve(value);
-	const missing: string[] = [];
+	const resolved = path.resolve(value);
+	// The `realpath` of glibc goes name by name and takes any length. More than the start can resolve only if that does.
+	const start = longestLookup(resolved);
+	let existing = facts.resolves(start) ? resolved : start;
+	const missing = [resolved.slice(existing.length)];
 	for (;;) {
 		try {
 			// Read from the call's prefetched facts: a synchronous realpath here parked a host on a macOS /home (senpi#4565).

@@ -5,6 +5,7 @@ import { MachineOpError } from "../errors.ts";
 import { LOOKUP_PROGRAM } from "./automount-realpath.ts";
 import { depthWithin, segmentsOf } from "./automount-trigger.ts";
 import { readMountTable } from "./mount-table.ts";
+import { RUNTIME_CHILD_ENV, runtimeChildFolder } from "./runtime-child.ts";
 
 /** What a lookup tells about a file: the part of `fs.Stats` that crosses the pipe. */
 export interface FileFacts {
@@ -24,6 +25,12 @@ export interface SmallFile {
 	readonly text?: string;
 }
 
+/** The device and inode of a file, exact and as decimal text. */
+export interface FileIdentityText {
+	readonly dev: string;
+	readonly ino: string;
+}
+
 /** The answer each lookup gives. A failed one rejects with an error that carries the filesystem's own code. */
 export interface LookupAnswers {
 	canonical: string;
@@ -32,6 +39,7 @@ export interface LookupAnswers {
 	stat: FileFacts;
 	lstat: FileFacts;
 	read: SmallFile;
+	identity: FileIdentityText;
 }
 
 export interface LookupHelper {
@@ -84,7 +92,7 @@ async function mountOf(path: string): Promise<string> {
 const doesNotAnswer = (mount: string): MachineOpError =>
 	new MachineOpError("policy_denied", `the file system at ${mount} does not answer`);
 
-type Answer = { readonly value?: unknown; readonly code?: string; readonly dead?: string };
+type Answer = { readonly value?: unknown; readonly code?: string; readonly dead?: string; readonly own?: true };
 
 /** One helper process and the one request it works on. */
 class HelperProcess {
@@ -97,8 +105,9 @@ class HelperProcess {
 
 	constructor() {
 		const child = spawn(process.execPath, ["-e", LOOKUP_PROGRAM], {
+			cwd: runtimeChildFolder(),
 			stdio: ["pipe", "pipe", "ignore"],
-			env: { BUN_BE_BUN: "1", ELECTRON_RUN_AS_NODE: "1" },
+			env: RUNTIME_CHILD_ENV,
 			windowsHide: true,
 		});
 		this.child = child;
@@ -216,7 +225,13 @@ export function createLookupHelper(options: LookupHelperOptions = {}): LookupHel
 		return root;
 	};
 	const start = (): HelperProcess => {
-		const helper = new HelperProcess();
+		let helper: HelperProcess;
+		try {
+			helper = new HelperProcess();
+		} catch (cause) {
+			// A synchronous spawn failure is not a filesystem answer about the requested path (senpi#9608).
+			throw new MachineOpError("policy_denied", "the lookup helper could not be started", { cause });
+		}
 		// One that ends between two requests answers nothing any more; the next lookup starts another.
 		void helper.gone.then(() => {
 			if (running === helper) running = undefined;
@@ -237,6 +252,8 @@ export function createLookupHelper(options: LookupHelperOptions = {}): LookupHel
 			throw doesNotAnswer(await giveUp(helper, helper.at));
 		}
 		if (answer.dead !== undefined) throw doesNotAnswer(answer.dead);
+		if (answer.own)
+			throw new MachineOpError("policy_denied", `${path} names the process that asks; only that process can answer`);
 		if (answer.code !== undefined) throw Object.assign(new Error(answer.code), { code: answer.code });
 		return answer.value;
 	};

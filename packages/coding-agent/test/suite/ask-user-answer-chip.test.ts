@@ -172,7 +172,7 @@ describe("ask-user answer chips", () => {
 			(await delivery.harness.sessionManager.getEntries())
 				.filter((entry) => entry.type === "custom" && entry.customType === "ask-user:question")
 				.map((entry) => (entry.type === "custom" ? entry.data : undefined)),
-		).toEqual([{ requestId: "chip-request", headers: ["Auth"] }]);
+		).toEqual([{ requestId: "chip-request", headers: ["Auth"], asked: expect.anything() }]);
 		expect((await delivery.harness.sessionManager.buildSessionContext()).messages).toEqual(before);
 		response.resolve(answered);
 		await settled;

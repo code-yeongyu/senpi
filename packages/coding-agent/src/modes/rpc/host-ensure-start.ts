@@ -2,12 +2,14 @@ import { flushStartupCompileCache } from "../../compile-cache.ts";
 /** Starting a fresh generation for `ensureHost`: settings first, then the supervisor, its pidfile, its readiness. */
 import { spawn } from "node:child_process";
 import { spawnWithPrivateFds } from "../../private-fd-spawn.ts";
+import { startInOwnFolder } from "../../start-folder.ts";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { open, readFile } from "node:fs/promises";
 import { keepPreviousDaemonLog } from "./host-daemon-log.ts";
 import { hostLogPrefix, prefixLines } from "./host-supervisor-log.ts";
 import { engineBuildIdentity } from "../../core/engine-build-identity.ts";
+import { recordExactStart } from "../../utils/process-start-identity.ts";
 import { type DaemonPidFile, readProcessStartTime, waitForStartTime } from "../../utils/process-identity.ts";
 import { generationPaths, type HostDaemonPaths } from "./host-daemon-paths.ts";
 import { clearHostRegistration, writeHostRegistration } from "./host-daemon-registration.ts";
@@ -118,6 +120,7 @@ export async function startHost(
 			generation,
 			attempt: nonce,
 			coordinated: "reportsStartup" in launch && launch.reportsStartup === true,
+			registrationReport: true,
 			...(testOptions?.readinessTimeoutMs ? { decisionBudgetMs: testOptions.readinessTimeoutMs } : {}),
 			...(options.onStartupMark === undefined ? {} : { onMark: options.onStartupMark }),
 		});
@@ -138,11 +141,12 @@ export async function startHost(
 			}),
 			...attempt.env,
 		};
-		const placed = await placeHostLaunch(launch, instanceId, env);
+		const start = startInOwnFolder(launch.command, launch.args, { env });
+		const placed = await placeHostLaunch({ command: launch.command, args: start.args }, instanceId, env);
 		child = spawnWithPrivateFds(spawn, placed.command, [...placed.args], {
 			detached: true,
 			windowsHide: true,
-			env,
+			...start.options,
 			stdio,
 		});
 		if (options.presenterBootstrap)
@@ -177,7 +181,7 @@ export async function startHost(
 		// registered WITHOUT an ownership guard instead of being torn down for a starved probe. A
 		// guard-less record never claims ownership and never authorizes a signal - every later caller
 		// reads it as unknown - so the worst case is a fresh host next time, not a killed healthy one.
-		pidFile = { pid: child.pid, processStartTime: processStartTime ?? null };
+		pidFile = { pid: child.pid, processStartTime: processStartTime ?? null, ...recordExactStart(child.pid) };
 		await writeStartupIntent(paths.dir, {
 			attempt: attempt.binding.attempt,
 			instanceId,
@@ -195,6 +199,7 @@ export async function startHost(
 			launchProfileId: hostLaunchProfile(hostChildArgv(options.hostArgs ?? []), process.cwd()).profile_id,
 			build: engineBuildIdentity(),
 		});
+		await attempt.reportRegistration(child);
 		child.unref();
 	} catch (error: unknown) {
 		// Whether the child died on its own decides which diagnostic is true, and the

@@ -1,3 +1,258 @@
+## 2026-12-30 - A terminal command stopped during the shell look-up does not start (senpi#10005)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/spawn.ts`: a spawn request takes the call's `signal`, and refuses when it was aborted before the shell was known.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/bash.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/tools/monitor.ts`: pass it, for foreground, background and monitor commands.
+
+### Why
+
+- The first look at a new shell takes seconds, and a stop in that time started the command all the same.
+
+### Why an extension could not handle it
+
+- The terminal tools start the command themselves.
+
+### Expected merge conflict zones
+
+- LOW: these files exist only in this fork.
+
+## 2026-12-28 - Mark foreground commands in the spawn record (#9977)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/bash.ts` and `packages/coding-agent/src/core/extensions/builtin/terminal/tools/spawn.ts` identify foreground launches before releasing the shell.
+
+### Why
+
+- Only a command that a call waits for belongs to an interrupted call. Background sessions and monitors have their own records.
+
+### Why an extension could not handle it
+
+- This is the terminal builtin itself. It owns the foreground launch and the gate before the command starts.
+
+### Expected merge conflict zones
+
+- LOW: foreground spawn options.
+
+## 2026-12-28 - Terminal sessions reach Git Bash whole (senpi#9822)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/spawn.ts`: starts the shell with `shellInvocation`.
+
+### Why
+
+- Git Bash parses its command line again: it cut a command over about 8 KB, exited with 0, and turned `\\` into `\`.
+
+### Why an extension could not handle it
+
+- The terminal extension is built in; this is its own start code.
+
+### Expected merge conflict zones
+
+- LOW: `spawnCommandSession`.
+
+## 2026-12-26 - A reload ends a recorded age notice's wait, and the lost-source wake does not repeat it (senpi#9759)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/extension.ts`: after a reload, `session_start` ends with the goal timer read as gone and calls `wakeForLostSource`. A goal that goes on starts after the terminal extension and arms its timer again within the grace time, so it adds no wake.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/extension-state.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/notify.ts`: the wake for a lost source goes through `wakeForRecordedAges`, which names the sessions and points at the notice already in the history.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/session-bundle.ts`: `unseenAge` is gone; the ids are enough.
+
+### Why
+
+- On a reload this extension stops listening before the goal retires its timer. When the goal did not go on, the timer read as armed until the next goal timer, and a recorded notice waited up to 30 minutes.
+- The wake sent the same notice a second time.
+
+### Why an extension could not handle it
+
+- This is the built-in terminal extension.
+
+### Expected merge conflict zones
+
+- LOW: the end of the `session_start` handler in `extension.ts`, `wakeForLostSource` in `extension-state.ts`.
+
+## 2026-12-26 - Windows sessions without the native terminal run in a job object (senpi#9474, senpi#9480)
+
+### What changed
+
+- `manager.ts`, `runtime-session.ts`, `tools/spawn.ts`: wait for the shell pid that the job helper reports, and log a session that could not use a job (`bash_windows_job_fallback`).
+- `packages/pty`: the session owns the programs of its shell through a kill-on-close job object. Without Bun it keeps the process look-up, which now reads the exit code of `taskkill` and lists again after ending programs.
+
+### Why
+
+- Finding the programs through the start time of the shell and a process listing could take longer than a stop or a quit waits, and the programs kept running.
+
+### Why an extension could not handle it
+
+- This is the built-in terminal extension and the `packages/pty` runtime under it. The job must own the shell before its first instruction runs.
+
+### Expected merge conflict zones
+
+- LOW: the Windows start path in `packages/pty/src/pipe-fallback.ts` and the stop around it.
+
+## 2026-12-25 - A failed WSL launcher names the bundled shell in the terminal (senpi#9497)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/runtime-session.ts`, `tools/spawn.ts` and `tools/bash.ts`: a terminal session keeps the resolver's `failureHint` for a kept WSL launcher. The bash tool names it on a nonzero exit only when `wslLauncherFailed` says the launcher itself failed, `spawnCommandSession` names it when the session cannot be created, and `exitResult.error` of a session whose shell did not start carries it in its message.
+
+### Why
+
+- A registered WSL distribution can be broken and kept first without a probe; a failing command inside a working WSL must not get the hint, while a launcher failure names `SENPI_WINDOWS_SHELL=bundled`.
+
+### Why an extension could not handle it
+
+- The terminal tools resolve the shell and own the session exit text.
+
+### Expected merge conflict zones
+
+- LOW: session create options in `spawn.ts`, the nonzero-exit text in `tools/bash.ts` and the `exitResult` getter in `runtime-session.ts`.
+
+## 2026-12-25 - Every stop report says when programs may still be running (senpi#9795)
+
+### What changed
+
+- `stop-result.ts` (new): the typed result of a stop, and the one sentence that reports its doubt.
+- `manager.ts`: `stop()` returns that result instead of a boolean.
+- `stop-all.ts`, `extension.ts`, `tools/kill-bash.ts`: a full stop pairs each item with its result, and one function turns that into the report.
+- `tools/background-auto-reap.ts`, `session-bundle.ts`, `notify.ts`, `tools/context.ts`: the exit report must name what its stop could not account for.
+- `tools/child-placement.ts`, `packages/coding-agent/src/modes/rpc/tool-child/terminal-jobs.ts`: the tool child sends that warning to the server.
+- `tools/bash.ts`, `extension-state.ts`: an aborted command says what may remain, in its answer and in a notice for the next turn.
+- `command-monitor-source.ts`: a monitor's summary waits for its stop and carries the warning.
+- `tools/spawn.ts`: a refused launch adds the warning to its error.
+- `tools/spawn.ts`, `tools/bash.ts`, `tools/bash-output.ts`, `tools/kill-bash.ts`, `notify.ts`, `command-monitor-source.ts`, `durable-command.ts`: a shell that could not be started is reported as `start_error` with the reason (senpi#9796).
+- `../monitor-state-event.ts`: the `reaped` event gains the optional `programsWarning`.
+
+### Why
+
+- The session stop, auto-reap, the background exit notice, an aborted command and a monitor's deadline reported nothing although programs may still have been running.
+
+### Why an extension could not handle it
+
+- This is the built-in terminal extension and its tool-child job.
+
+### Expected merge conflict zones
+
+- LOW: `stopAllTerminalWork` in `stop-all.ts` and the exit listener in `tools/background-auto-reap.ts`.
+
+## 2026-12-26 - Terminal owner look-ups without a PowerShell module (senpi#3070)
+
+### What changed
+
+- `process-start-probe.ts`, `orphan-reaper.ts`: the shared commands from `utils/process-identity.ts`.
+
+### Why
+
+- The same search for a module can hang there.
+
+### Why an extension could not handle it
+
+- These look-ups belong to the core and to the RPC host.
+
+### Expected merge conflict zones
+
+- LOW: the win32 readers.
+
+## 2026-12-25 - A timed-out command's programs are ended on Windows, or reported (senpi#9691)
+
+### What changed
+
+- `packages/pty/src/pipe-fallback.ts`: the timeout calls `kill()` instead of ending only the shell, so on Windows it looks up and ends the programs too.
+- `tools/bash.ts`: on the Windows pipe fallback, a timed-out result says when programs may still be running, and why. The answer is still due 5 seconds after the timeout.
+- `tools/kill-bash.ts`: exports the sentence both tools use.
+
+### Why
+
+- A command that reached its timeout left its programs running, and the result did not say so.
+
+### Why an extension could not handle it
+
+- This is the built-in terminal extension, and the timeout belongs to the `packages/pty` runtime under it.
+
+### Expected merge conflict zones
+
+- LOW: the timed-out branch of `runForeground` in `tools/bash.ts`.
+
+## 2026-12-26 - A background age notice waits for a wake that is coming (senpi#9759)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/extension-state.ts`: `ageNoticeStartsTurn` decides whether a `running` age notice starts a turn. In an idle session with an unpaused monitor or an armed goal timer it does not, unless the session's previous notice was also recorded and no turn has started since. A running turn, a remote hand and `reap_failed` keep the old delivery. `wakeForLostSource` wakes the session once when the last monitor or the goal timer goes away and starts no turn itself.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/extension.ts`: follows `goal_continuation_timer_state`; `agent_start` clears the recorded notices.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/session-bundle.ts`: `unseenAgeIds` and `goalTimerArmed` live on the bundle, so a reload neither forgets a recorded notice nor reads as a cancelled timer.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/notify.ts`: a delivery with `startTurn: false` is recorded in the history without a turn.
+
+### Why
+
+- The notice woke an idle model at 10, 40, 70 minutes although a monitor or the goal was about to wake it, and there was usually nothing to do.
+- `deliverAs: "nextTurn"` is not used because only a person's prompt consumes it; an unattended session would never see the notice.
+
+### Why an extension could not handle it
+
+- This is the built-in terminal extension.
+
+### Expected merge conflict zones
+
+- LOW: `onMonitorState` and `onBackgroundAge` in `extension-state.ts`, `notifyAge` in `notify.ts`, the `session_start` and `agent_start` handlers in `extension.ts`.
+
+## 2026-12-25 - File watches stay open when a quit ends the process (senpi#9646)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/file-monitor-source.ts`: a settled file monitor and a cancelled registration close their watch through `closeWatcher`.
+
+### Why
+
+- On macOS a watch closed right before `process.exit` makes Bun's exit wait for fseventsd, so the shell prompt came back seconds after the resume line.
+
+### Why an extension could not handle it
+
+- This is the builtin extension's own watch.
+
+### Expected merge conflict zones
+
+- LOW: `cleanupRegistration` and `#settleFile` in `file-monitor-source.ts`.
+
+## 2026-12-24 - Kept command output is cut once per quarter limit, not once per chunk (senpi#9579)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/session-output-buffer.ts`: new `SessionOutputBuffer`, the last 1,000,000 chars of a session and the count of the chars dropped before them. It may hold a quarter more between cuts; every read cuts first.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/runtime-session.ts`: `TerminalRuntimeSession` keeps its output there and cuts it once more on exit.
+
+### Why
+
+- Past the limit every PTY chunk cut and copied the whole kept text again.
+
+### Why an extension could not handle it
+
+- This is the built-in terminal extension.
+
+### Expected merge conflict zones
+
+- LOW: `ingest()`, `readDelta()` and `fullOutput()` in `runtime-session.ts`.
+
+## 2026-12-24 - A finished foreground command carries its duration in the result details (senpi#9577)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/bash.ts`: `runForeground` sets `details.durationMs` on every result that reached an exit code, zero or not, as the shared shell core does. The text the model reads does not change. A failed command without a trust annotation now has `details`; it had none.
+
+### Why
+
+- Interactive sessions run this `bash`, not the one built from the shared shell core. Its live card painted `Took` from its own clock, a replayed card had no row, and a run with a bash call never went dormant.
+
+### Why an extension could not handle it
+
+- This is the built-in terminal extension.
+
+### Expected merge conflict zones
+
+- LOW: the end of `runForeground` in `tools/bash.ts`.
+
 ## 2026-12-23 - kill_bash reports a stopped monitor as killed when its state dir cannot be removed (senpi#2883)
 
 ### What changed

@@ -10,7 +10,7 @@ import {
 	type TerminalCapabilities,
 } from "./terminal-capabilities.ts";
 import { sanitizeTerminalLabel, shortenImagePath } from "./terminal-text.ts";
-import { decideTmuxImageCapability, parseTmuxKittyTerminalOverride } from "./tmux-image-capability.ts";
+import { decideTmuxImageCapability, isRexTermName, parseTmuxKittyTerminalOverride } from "./tmux-image-capability.ts";
 import { probeTmuxImageState } from "./tmux-image-probe.ts";
 import { isOldWindowsWezTerm, WEZTERM_WINDOWS_IMAGES_HINT } from "./wezterm-windows-images.ts";
 
@@ -42,6 +42,11 @@ export interface ImageRenderOptions {
 	imageId?: number;
 	/** Whether Kitty should apply its default cursor movement after placement. */
 	moveCursor?: boolean;
+	/**
+	 * The pixels the image is laid out for, when they are not its own: a preview is given the cells of the picture it
+	 * was made from. The image's own pixels still say what a terminal decodes and where a crop cuts it.
+	 */
+	layoutDimensions?: ImageDimensions;
 }
 
 const cachedCapabilities: {
@@ -144,6 +149,10 @@ function detectCapabilitiesFromEnvironment(
 		return { images: "kitty", trueColor: true, hyperlinks: true };
 	}
 
+	if (termProgram === "rex" || isRexTermName(term)) {
+		return { images: "kitty", trueColor: true, hyperlinks: true };
+	}
+
 	if (process.env.WEZTERM_PANE || termProgram === "wezterm") {
 		return isOldWindowsWezTerm(process.env.TERM_PROGRAM_VERSION, process.platform)
 			? { images: null, trueColor: true, hyperlinks: true, imageHint: WEZTERM_WINDOWS_IMAGES_HINT }
@@ -220,19 +229,39 @@ function withoutImageHint<T extends TerminalCapabilities>(caps: T): Omit<T, "ima
 	return rest;
 }
 
+/** What PI_IMAGE_PROTOCOL asks for: a protocol, null for none, undefined when it says nothing. */
+function imagesAskedForByEnvironment(): ImageProtocol | null | undefined {
+	const imageProtocol = process.env.PI_IMAGE_PROTOCOL?.toLowerCase();
+	return imageProtocol === "kitty" || imageProtocol === "iterm2"
+		? imageProtocol
+		: imageProtocol === "none" || imageProtocol === "0"
+			? null
+			: undefined;
+}
+
+/**
+ * True when this terminal draws no images for the rest of the run, so nothing has to be kept for a picture: images
+ * are turned off by a setting or the environment, or the terminal has no image protocol. False while they are off
+ * only for now: set aside by a fullscreen renderer (`setCapabilities`), or inside tmux or herdr, where what a pane
+ * can show changes with the screen in use, the pane's visibility and the answer to a probe.
+ */
+export function imagesStayOff(): boolean {
+	if (getCapabilities().images) return false;
+	const asked = capabilityOverrides.images !== undefined ? capabilityOverrides.images : imagesAskedForByEnvironment();
+	if (asked !== undefined) return asked === null;
+	const termProgram = process.env.TERM_PROGRAM?.toLowerCase();
+	if (process.env.TMUX || process.env.TERM?.toLowerCase().startsWith("tmux")) return false;
+	if (termProgram === "herdr" || process.env.HERDR_ENV === "1") return false;
+	return detectCapabilitiesFromEnvironment(() => false, false).images === null;
+}
+
 export function detectCapabilities(
 	tmuxForwardsHyperlink?: () => boolean,
 	tmuxPassthroughState?: () => TmuxPassthroughState,
 ): DetectedTerminalCapabilities {
 	if (!tmuxForwardsHyperlink || !tmuxPassthroughState) {
 		const hyperlinks = parseBooleanCapabilityOverride(process.env.PI_HYPERLINKS);
-		const imageProtocol = process.env.PI_IMAGE_PROTOCOL?.toLowerCase();
-		const images =
-			imageProtocol === "kitty" || imageProtocol === "iterm2"
-				? imageProtocol
-				: imageProtocol === "none" || imageProtocol === "0"
-					? null
-					: undefined;
+		const images = imagesAskedForByEnvironment();
 		const requested = capabilityOverrides.images === undefined ? images : capabilityOverrides.images;
 		const allowPlaceholders =
 			cachedCapabilities.regularScreens > 0 &&
@@ -540,6 +569,8 @@ export interface KittyImageMetadata extends ImageCellSize {
 	imageId: number;
 	widthPx: number;
 	heightPx: number;
+	/** Names the transmitted data (`payloadFingerprint`). The same data under the same id is the same transmission. */
+	content?: string;
 }
 
 interface RegisteredKittyImageMetadata extends KittyImageMetadata {
@@ -553,15 +584,43 @@ export interface KittyImagePlacement {
 	estimatedDecodedBytes: number;
 	sequence: string;
 	replacementLine: string;
+	/** Where the transmission sits in the line. */
+	transfer: readonly [start: number, end: number];
 }
 
 const kittyImageMetadata = new Map<number, RegisteredKittyImageMetadata>();
 let kittyTransmissionGeneration = 0;
 
+const FINGERPRINT_SAMPLE = 64;
+
+/**
+ * Tells one payload from another without reading all of it: its length and a hash of five samples. Not the samples
+ * themselves, because a slice of a string keeps the whole string in memory.
+ */
+export function payloadFingerprint(data: string): string {
+	let hash = 0x811c9dc5;
+	for (const at of [0, 0.25, 0.5, 0.75, 1]) {
+		const start = Math.floor(Math.max(0, data.length - FINGERPRINT_SAMPLE) * at);
+		const end = Math.min(data.length, start + FINGERPRINT_SAMPLE);
+		for (let index = start; index < end; index++) hash = Math.imul(hash ^ data.charCodeAt(index), 0x01000193);
+	}
+	return `${data.length}:${(hash >>> 0).toString(36)}`;
+}
+
 export function registerKittyImageMetadata(metadata: KittyImageMetadata): void {
-	kittyTransmissionGeneration += 1;
+	const known = kittyImageMetadata.get(metadata.imageId);
+	// A component that renders the same image again (a card released and painted again) has not sent anything new: a
+	// terminal that holds the image is asked to place it, not sent megabytes it already has.
+	const same =
+		known !== undefined &&
+		metadata.content !== undefined &&
+		known.content === metadata.content &&
+		known.widthPx === metadata.widthPx &&
+		known.heightPx === metadata.heightPx;
+	if (!same) kittyTransmissionGeneration += 1;
+	const transmissionGeneration = same ? known.transmissionGeneration : kittyTransmissionGeneration;
 	kittyImageMetadata.delete(metadata.imageId);
-	kittyImageMetadata.set(metadata.imageId, { ...metadata, transmissionGeneration: kittyTransmissionGeneration });
+	kittyImageMetadata.set(metadata.imageId, { ...metadata, transmissionGeneration });
 	if (kittyImageMetadata.size > 1000) {
 		const oldestImageId = kittyImageMetadata.keys().next().value;
 		if (oldestImageId !== undefined) kittyImageMetadata.delete(oldestImageId);
@@ -647,6 +706,7 @@ export function getKittyImagePlacement(line: string): KittyImagePlacement | unde
 		estimatedDecodedBytes: metadata.widthPx * metadata.heightPx * 4,
 		sequence,
 		replacementLine: `${line.slice(0, transfer.start)}${sequence}${line.slice(transfer.end)}`,
+		transfer: [transfer.start, transfer.end],
 	};
 }
 
@@ -713,9 +773,12 @@ export function calculateImageCellSize(
 	return { columns, rows };
 }
 
+/** Enough base64 for the PNG signature and the IHDR size; decoding a whole picture for them cost its size again. */
+const PNG_HEADER_CHARS = 64;
+
 export function getPngDimensions(base64Data: string): ImageDimensions | null {
 	try {
-		const buffer = Buffer.from(base64Data, "base64");
+		const buffer = Buffer.from(base64Data.slice(0, PNG_HEADER_CHARS), "base64");
 
 		if (buffer.length < 24) {
 			return null;
@@ -854,6 +917,24 @@ export function getImageDimensions(base64Data: string, mimeType: string): ImageD
 	return null;
 }
 
+/** The cells `renderImage` gives an image of these dimensions on a terminal with `caps`. */
+export function renderedImageCellSize(
+	imageDimensions: ImageDimensions,
+	options: ImageRenderOptions = {},
+	caps: TerminalCapabilities = getCapabilities(),
+): ImageCellSize {
+	// Reduce Kitty's cell-aligned distortion without shrinking iTerm2 reservations.
+	const size = calculateImageCellSize(
+		imageDimensions,
+		options.maxWidthCells ?? 80,
+		options.maxHeightCells,
+		getCellDimensions(),
+		caps.images === "kitty",
+	);
+	if (caps.images !== "kitty" || !caps.kittyUnicodePlaceholders) return size;
+	return { columns: Math.min(size.columns, KITTY_PLACEHOLDER_MAX), rows: Math.min(size.rows, KITTY_PLACEHOLDER_MAX) };
+}
+
 export function renderImage(
 	base64Data: string,
 	imageDimensions: ImageDimensions,
@@ -865,23 +946,14 @@ export function renderImage(
 		return null;
 	}
 
-	const maxWidth = options.maxWidthCells ?? 80;
-	// Reduce Kitty's cell-aligned distortion without shrinking iTerm2 reservations.
-	const size = calculateImageCellSize(
-		imageDimensions,
-		maxWidth,
-		options.maxHeightCells,
-		getCellDimensions(),
-		caps.images === "kitty",
-	);
+	const size = renderedImageCellSize(options.layoutDimensions ?? imageDimensions, options, caps);
 
 	if (caps.images === "kitty" && caps.kittyUnicodePlaceholders) {
 		// Virtual placement: transmit once, then show the image with plain-text
 		// placeholder cells. Under tmux the placeholder cells move/clip with the
 		// pane, so split layouts render correctly.
 		const imageId = options.imageId ?? allocateImageId();
-		const columns = Math.min(size.columns, KITTY_PLACEHOLDER_MAX);
-		const rows = Math.min(size.rows, KITTY_PLACEHOLDER_MAX);
+		const { columns, rows } = size;
 		const sequence = encodeKitty(base64Data, { columns, rows, imageId, virtual: true });
 		const lines: string[] = [];
 		for (let row = 0; row < rows; row++) {
@@ -899,6 +971,7 @@ export function renderImage(
 				rows: size.rows,
 				widthPx: imageDimensions.widthPx,
 				heightPx: imageDimensions.heightPx,
+				content: payloadFingerprint(base64Data),
 			});
 		}
 		const sequence = encodeKitty(base64Data, {
@@ -935,6 +1008,9 @@ export function renderImage(
 export function hyperlink(text: string, url: string): string {
 	return url.length > 8192 ? text : `\x1b]8;;${url}\x1b\\${text}\x1b]8;;\x1b\\`;
 }
+
+/** Shown in an image's first row while its data is not on the terminal yet; the image's other rows stay blank. */
+export const IMAGE_LOADING_LABEL = "[Image Loading...]";
 
 export function imageFallback(mimeType: string, dimensions?: ImageDimensions, filename?: string): string {
 	const parts: string[] = [];

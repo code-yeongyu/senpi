@@ -1,5 +1,6 @@
 import { createSessionLogger } from "../../../session-log.ts";
 import type { AgentEndEvent, ExtensionAPI, ExtensionContext } from "../../types.ts";
+import { readGoalBranchFacts } from "./branch-facts.ts";
 import { lastAssistantText } from "./lifecycle-helpers.ts";
 import type { MonitorAwareGoalContinuation } from "./monitor-continuation.ts";
 import { providerRetryAt } from "./provider-retry.ts";
@@ -54,7 +55,7 @@ export async function collectTurnEndLivenessInput(
 	state: TurnEndLivenessState,
 ): Promise<TurnEndLivenessInput> {
 	const { goal, todoOutcome, monitor } = state;
-	const openTodos = openTodoTaskContents(await ctx.sessionManager.getBranch()).length;
+	const openTodos = openTodoTaskContents((await readGoalBranchFacts(ctx.sessionManager)).todo.phases).length;
 	const openWork: OpenWork =
 		goal?.status === "active"
 			? { kind: "active-goal", goalId: goal.id }
@@ -106,7 +107,11 @@ export async function reportTurnEndLiveness(
 	const input = await collectTurnEndLivenessInput(ctx, event, state);
 	const verdict = evaluateTurnEndLiveness(input);
 	publishGoalContinuationEvent(pi, TURN_END_LIVENESS_EVENT, { sessionId: ctx.sessionManager.getSessionId(), verdict });
-	if (verdict.kind !== "stalled" || repeatsLastStall(await ctx.sessionManager.getBranch(), verdict)) return;
+	if (
+		verdict.kind !== "stalled" ||
+		repeatsLastStall(await ctx.sessionManager.getBranch(undefined, { withoutImages: true }), verdict)
+	)
+		return;
 	const logger = createSessionLogger(ctx.agentDir);
 	try {
 		pi.appendEntry(TURN_END_LIVENESS_ENTRY_TYPE, { verdict, openWork: input.openWork });

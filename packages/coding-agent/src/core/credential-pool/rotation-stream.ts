@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { type AssistantMessageEvent, sanitizeProviderDiagnostic } from "@earendil-works/pi-ai";
 import { credentialPoolBlockedDiagnostic } from "@earendil-works/pi-ai/utils/provider-diagnostic-vocabulary";
+import { isProviderReplaySuppressed } from "@earendil-works/pi-ai/utils/retry";
 import type { SlotHasher } from "@earendil-works/pi-ai/auth/pool/select";
 import type { PooledCredential } from "@earendil-works/pi-ai/auth/pool/slots";
 import {
@@ -26,6 +27,7 @@ import {
 	type SlotPickPolicy,
 } from "./session-slot.ts";
 import { type CredentialSlotState, KNOWN_SLOT_STATE_FIELDS } from "./state-store.ts";
+import { isAccountUsageLimitText } from "./usage-limit.ts";
 
 export { listRotationSlots, type RotationLane, type RotationSlot, type RotationSources } from "./rotation-slots.ts";
 
@@ -147,6 +149,18 @@ function withPoolRetryAt(event: AssistantMessageEvent, retryAt: number): Assista
 	return providerDiagnostic === undefined ? event : { ...event, error: { ...event.error, providerDiagnostic } };
 }
 
+function markPoolRetryAvailable(event: AssistantMessageEvent, remainingSlots: number): AssistantMessageEvent {
+	if (event.type !== "error" || remainingSlots <= 0) return event;
+	if (isProviderReplaySuppressed(event.error)) return event;
+	if (event.error.content.some((block) => block.type === "toolCall")) return event;
+	const isUsageLimit =
+		event.error.errorCause?.type === "usage_limit" ||
+		event.error.providerDiagnostic?.category === "quota" ||
+		isAccountUsageLimitText(event.error.errorMessage ?? "");
+	if (!isUsageLimit) return event;
+	return { ...event, error: { ...event.error, credentialPoolRemainingSlots: remainingSlots } };
+}
+
 function failoverReason(block: CredentialBlock): SdkErrorKind {
 	return block.reason === "account_disabled" ? "billing" : block.reason;
 }
@@ -247,6 +261,7 @@ export function streamWithCredentialRotation(
 		isStreamStart: isRotationStreamStart,
 		errorFromEvent: rotationErrorFromEvent,
 		withPoolRetryAt,
+		markPoolRetryAvailable,
 		classify: (error, context) =>
 			classifyCredentialFailure(error, {
 				...context,
@@ -328,6 +343,7 @@ export function streamWithCredentialRotation(
 						: {}),
 					...(error === undefined ? {} : { excerpt: redactBlockExcerpt(credentialFailureText(error)) }),
 				});
+			return written !== STORE_BUSY;
 		},
 		providerId: sources.providerId,
 		now,

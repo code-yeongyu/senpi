@@ -14,7 +14,7 @@ export async function handleMcpAuthCommand(
 	service: McpService,
 ): Promise<void> {
 	const name = args[0] ?? "";
-	const target = service.getAuthTarget(name);
+	const target = service.getAuthTarget(name, pi);
 	if (name.length === 0 || target === undefined) {
 		ctx.ui.notify(`Unknown MCP server: ${name || "<missing>"}`, "error");
 		return;

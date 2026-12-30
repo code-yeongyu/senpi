@@ -41,6 +41,7 @@ const uiResponseFrame = {
 	uiRequestId: OptId,
 	answerId: OptId,
 	answerKey: OptStr,
+	expectedDurableSessionId: OptId,
 };
 
 const openProperties = {
@@ -117,6 +118,7 @@ export const HOST_RECORD_SCHEMAS = {
 			moveId: Id,
 			target: Id,
 			droppedUserMessages: Opt(Strings),
+			forkSessionId: OptId,
 			inline: Opt(Type.Literal(true)),
 			inlineMaxBytes: OptNum,
 		}),
@@ -129,7 +131,13 @@ export const HOST_RECORD_SCHEMAS = {
 			sessionDir: OptPath,
 			open: Opt(Type.Union([Type.Literal(true), Type.Object(moveImportOpenProperties)])),
 		}),
-		move({ op: Type.Literal("finish"), sessionPath: PathStr, moveId: Id, answer: Type.Unknown() }),
+		move({
+			op: Type.Literal("finish"),
+			sessionPath: PathStr,
+			moveId: Id,
+			answer: Type.Unknown(),
+			forkSessionId: OptId,
+		}),
 		move({ op: Type.Literal("revoke"), sessionPath: PathStr, moveId: Id }),
 		move({ op: Type.Literal("ownership"), sessionPath: PathStr, moveId: Id }),
 		move({ op: Type.Literal("copy"), sessionPath: PathStr, sessionId: Id, sessionDir: OptPath }),
@@ -157,6 +165,13 @@ export const HOST_RECORD_SCHEMAS = {
 	}),
 	detach_connection: command("detach_connection", {}),
 	find_session: command("find_session", { durableSessionId: Id }),
+	list_remembered_permissions: command("list_remembered_permissions", { cwd: Type.String() }),
+	remove_remembered_permission: command("remove_remembered_permission", {
+		cwd: Type.String(),
+		permission: Opt(Type.String()),
+		pattern: Opt(Type.String()),
+		all: Opt(Type.Literal(true)),
+	}),
 	retire_session: command("retire_session", { durableSessionId: Id }),
 	get_subscription_limits: command("get_subscription_limits", { observe: OptBool }),
 	list_sessions: command("list_sessions", { include_workers: OptBool, observe: OptBool }),
@@ -213,11 +228,13 @@ export const HOST_RECORD_SCHEMAS = {
 		comment: OptStr,
 		sessionId: OptId,
 		answerKey: OptStr,
+		expectedDurableSessionId: OptId,
 	}),
 	host_response: Type.Object({
 		type: Type.Literal("host_response"),
 		id: Id,
 		sessionId: OptId,
+		expectedDurableSessionId: OptId,
 		data: Opt(Type.Unknown()),
 		error: OptStr,
 	}),

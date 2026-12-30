@@ -1,6 +1,15 @@
 #!/usr/bin/env node
-var __rewriteRelativeImportExtension = (this && this.__rewriteRelativeImportExtension) || function (path, preserveJsx) {
+var __rewriteRelativeImportExtension = (this && this.__rewriteRelativeImportExtension) || function (path, preserveJsx, extraExtensions, ignoreCase) {
     if (typeof path === "string" && /^\.\.?\//.test(path)) {
+        if (extraExtensions) {
+            for (var extension in extraExtensions) {
+                var suffix = path.slice(-extension.length);
+                if (suffix === extension || ignoreCase && suffix.toLowerCase() === extension.toLowerCase()) {
+                    var output = extraExtensions[extension];
+                    return output === extension ? path : path.slice(0, -extension.length) + output;
+                }
+            }
+        }
         return path.replace(/\.(tsx)$|((?:\.d)?)((?:\.[^./]+?)?)\.([cm]?)ts$/i, function (m, tsx, d, ext, cm) {
             return tsx ? preserveJsx ? ".jsx" : ".js" : d && (!ext || !cm) ? m : (d + ext + "." + cm.toLowerCase() + "js");
         });
@@ -22,6 +31,7 @@ import { existsSync, fstatSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { processBunRuntimeOptions, resolveBunReexec } from "./bun-runtime.js";
+import { startInOwnFolder } from "./start-folder.js";
 import { isFifoMode } from "./utils/inherited-duplex.js";
 import { captureStdout, exitAfterOutput, printThenExit } from "./cli/print-then-exit.js";
 import { dispatchAgentDirectoryCommand } from "./cli/agent-dir-command.js";
@@ -111,13 +121,15 @@ function reexecUnderBunIfNeeded() {
     if (decision.action === "stay") {
         return false;
     }
+    const start = startInOwnFolder(decision.bunPath, [scriptRealPath, ...process.argv.slice(2)], { env: process.env });
     const transfer = preparePrivateFdSpawn({
+        ...start.options,
         stdio: reexecStdio(),
         windowsHide: true,
     });
     const result = (() => {
         try {
-            return spawnSync(decision.bunPath, [scriptRealPath, ...process.argv.slice(2)], transfer.options);
+            return spawnSync(decision.bunPath, start.args, transfer.options);
         }
         finally {
             transfer.close();
@@ -141,9 +153,8 @@ if (reexecUnderBunIfNeeded()) {
 const args = process.argv.slice(2);
 await dispatchAgentDirectoryCommand(args);
 await dispatchSessionOfPidCommand(args);
-// Must run before cli-main is loaded, by either path: it caches the engine graph this process
-// imports on the fast path below, and it publishes NODE_COMPILE_CACHE so a spawned cli-main child
-// inherits this process's cache directory instead of resolving and re-filling its own.
+// Must run before cli-main is loaded: it caches the engine graph this process imports on the fast path below. A
+// spawned cli-main child turns the same directory on itself.
 bindPrepareChildToParentLifetime();
 const compileCacheEnabled = await enableStartupCompileCache();
 process.title = APP_NAME;
@@ -211,8 +222,11 @@ async function spawnFullCli() {
     // a re-entered cli.ts loads the agent in process instead of spawning again.
     const childEnvironment = { ...process.env, [ISOLATED_CHILD_ENV]: "1" };
     return await new Promise((resolve, reject) => {
-        const child = spawnWithPrivateFds(spawn, process.execPath, [...runtimeExecArgv(), fullCliPath, ...args], {
+        const start = startInOwnFolder(process.execPath, [...runtimeExecArgv(), fullCliPath, ...args], {
             env: childEnvironment,
+        });
+        const child = spawnWithPrivateFds(spawn, process.execPath, start.args, {
+            ...start.options,
             stdio: reexecStdio(),
         });
         child.on("error", (error) => {

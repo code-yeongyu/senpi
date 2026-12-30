@@ -1,6 +1,6 @@
 # Windows Setup
 
-Senpi runs commands in Bash. On Windows it uses the Bash you already have. If you have none, it uses the Bash that comes with it, called the bundled shell. You do not need [Git for Windows](https://git-scm.com/download/win), but you can install it, and senpi then prefers it.
+Senpi runs commands in Bash. On Windows it uses the Bash that comes with it, called the bundled shell, also when you have Git Bash. If the bundled shell cannot run, senpi uses the Bash you have. You do not need [Git for Windows](https://git-scm.com/download/win). To use your own Bash first, see [Environment Variables](#environment-variables).
 
 ## Which Shell Runs
 
@@ -8,10 +8,9 @@ The `bash` tool, terminal sessions, and the `!` and `!!` editor commands use the
 
 1. The `shellPath` setting in `~/.senpi/agent/settings.json`. See [Custom Bash Path](#custom-bash-path).
 2. The path in the `SENPI_GIT_BASH_PATH` environment variable.
-3. The bundled shell, if `SENPI_WINDOWS_SHELL` is `bundled`.
+3. The bundled shell.
 4. Git Bash: `Git\bin\bash.exe` in `C:\Program Files`, then in `C:\Program Files (x86)`.
-5. `bash.exe` on PATH, for example from Cygwin or MSYS2. Only the first one counts. If it is `C:\Windows\System32\bash.exe`, which starts WSL, see [WSL](#wsl).
-6. The bundled shell.
+5. `bash.exe` on PATH, for example from Cygwin or MSYS2. Senpi uses the first match that is not a WSL launcher: `C:\Windows\System32\bash.exe` (or `Sysnative`), or the Microsoft Store alias `%LOCALAPPDATA%\Microsoft\WindowsApps\bash.exe`. If only WSL launchers are on PATH, see [WSL](#wsl).
 
 If nothing matches, the command fails, and the error lists what you can do.
 
@@ -19,24 +18,35 @@ If `shellPath` or `SENPI_GIT_BASH_PATH` points to a missing file, the command fa
 
 ### WSL
 
-Windows can have `C:\Windows\System32\bash.exe` without any Linux distribution, and then it cannot run a command. If it is the first `bash.exe` on PATH, senpi uses it only when WSL has a distribution, and the bundled shell otherwise. This holds even if another `bash.exe` comes later on PATH; to use that one, set `shellPath`.
+Windows can have `C:\Windows\System32\bash.exe` (or the Store alias in `%LOCALAPPDATA%\Microsoft\WindowsApps\bash.exe`) without any Linux distribution, and then it cannot run a command. A real `bash.exe` later on PATH wins over both launchers. When every match on PATH is a WSL launcher, senpi uses the first one only when WSL has a distribution.
 
-To find out, senpi reads the default distribution of your Windows user from the registry, once per process. This does not start WSL. If senpi cannot read the registry, or if there is no bundled shell to use instead, it uses WSL. If you install your first distribution while senpi runs, restart senpi.
+To find out, senpi reads the default distribution of your Windows user from the registry, once per process. This does not start WSL. If senpi cannot read the registry, it uses WSL. A WSL that is known to have no distribution counts as no shell: if the bundled shell cannot be used either, the command fails with the bundled shell recovery message. If you install your first distribution while senpi runs, restart senpi.
+
+With `SENPI_WINDOWS_SHELL` set to `installed`, senpi keeps a registered WSL launcher before the bundled shell and does not probe it, since starting WSL starts its virtual machine. If the launcher itself fails and a usable bundled shell is installed, the error names `SENPI_WINDOWS_SHELL=bundled`; set it to use the bundled shell. A failing command inside a working WSL does not get that hint.
 
 ### Environment Variables
 
 | Variable | Value | Effect |
 |----------|-------|--------|
 | `SENPI_GIT_BASH_PATH` | Path to a `bash.exe` | Uses that shell, unless `shellPath` is set |
-| `SENPI_WINDOWS_SHELL` | `auto` (default) | Uses the list above and skips step 3 |
-| `SENPI_WINDOWS_SHELL` | `bundled` | Uses the bundled shell even if Git Bash or another Bash is installed |
+| `SENPI_WINDOWS_SHELL` | `auto` (default) | Uses the list above |
+| `SENPI_WINDOWS_SHELL` | `installed` | Moves the bundled shell to the end of the list, after the Bash you have |
+| `SENPI_WINDOWS_SHELL` | `bundled` | Uses only the bundled shell |
 
-`shellPath` and `SENPI_GIT_BASH_PATH` still win over `bundled`. Without them, senpi never switches to another shell: if the bundled shell is missing or cannot start, you get an error. A value other than `auto` or `bundled` is an error too.
+`shellPath` and `SENPI_GIT_BASH_PATH` win over all three values. With `bundled`, senpi never switches to another shell: if the bundled shell is missing or cannot start, you get an error. Any other value is an error too.
 
-To try the bundled shell from PowerShell:
+To use Git Bash first, set `shellPath` to `system` in `~/.senpi/agent/settings.json`. It means the same as `installed` and wins over the variable:
+
+```json
+{
+  "shellPath": "system"
+}
+```
+
+Or for one session, from PowerShell:
 
 ```powershell
-$env:SENPI_WINDOWS_SHELL = "bundled"
+$env:SENPI_WINDOWS_SHELL = "installed"
 senpi
 ```
 
@@ -77,7 +87,9 @@ You can upgrade with npm, bun or pnpm while a bundled shell is running. The inst
 
 The bundled programs are not signed. Antivirus software can move them to quarantine, and Smart App Control can refuse to start them. Senpi itself still starts.
 
-If a file is gone, the error names it, for example `Missing bash.exe; antivirus software may have quarantined the file`. If Windows refuses to start the shell, the error says `refused to start` and ends like this:
+If a file is gone, the error names it, for example `Missing bash.exe; antivirus software may have quarantined the file`. If a file was changed or damaged, the error names it too, and senpi does not start the shell. Senpi compares the files with their checksums before it uses the shell for the first time, and again after one of them changed. That reads about 76 MB. It keeps the result in `.senpi-verified` in the shell folder. If it cannot write there, it checks once each time senpi runs.
+
+If Windows refuses to start the shell, senpi runs the command in Git Bash or another Bash you have. If there is none, or `SENPI_WINDOWS_SHELL` is `bundled`, the error says `refused to start` and ends like this:
 
 ```text
 Your antivirus software or Smart App Control may have blocked <path>\bash.exe; install Git for Windows or set shellPath to avoid the bundled shell.
@@ -85,7 +97,7 @@ Your antivirus software or Smart App Control may have blocked <path>\bash.exe; i
 
 The error lists the ways out for your kind of install. If you choose another Bash on PATH or Git for Windows while `SENPI_WINDOWS_SHELL` is `bundled`, also remove that variable.
 
-Senpi remembers a refusal until it exits. If you allow the program in your security software, restart senpi.
+Senpi keeps a successful start for the rest of the process. If Windows refuses to start the shell, senpi tries again on the next command, so allowing the program in your security software works without a restart.
 
 ## Config Commands
 
@@ -149,7 +161,7 @@ If senpi cannot find out within 2 seconds whether the data folder has moved, it 
 
 A bare `bash` or `sh` started from an `eval` cell (`Bun.$`, `Bun.spawn`, Python `subprocess`, `%%bash`) uses the same list, so it normally runs the shell that the `bash` tool uses. The bundled shell works here too.
 
-There is one difference: senpi never picks `C:\Windows\System32\bash.exe`, which starts WSL, for a cell. If that is your only installed Bash and WSL has a distribution, cells use the bundled shell while the `bash` tool uses WSL. Set `SENPI_WINDOWS_SHELL` to `bundled` to use the bundled shell in both.
+There is one difference: senpi never picks `C:\Windows\System32\bash.exe`, which starts WSL, for a cell. If that is your only installed Bash, WSL has a distribution and `SENPI_WINDOWS_SHELL` is `installed`, cells use the bundled shell while the `bash` tool uses WSL. With the default, both use the bundled shell.
 
 If `shellPath` or `SENPI_GIT_BASH_PATH` names a missing file, `cmd.exe` or PowerShell, senpi does not choose a shell for cells.
 

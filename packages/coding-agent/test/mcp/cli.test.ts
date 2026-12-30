@@ -10,6 +10,7 @@ import { McpTokenStore } from "../../src/core/extensions/builtin/mcp/auth/token-
 import { type McpCliDeps, runMcpCli } from "../../src/core/extensions/builtin/mcp/cli.ts";
 import { loadMcpConfig } from "../../src/core/extensions/builtin/mcp/config.ts";
 import { getMcpService, resetMcpServiceForTests } from "../../src/core/extensions/builtin/mcp/service.ts";
+import { MrtrScript, startMrtrServer } from "./fixtures/mrtr-2026-server.ts";
 import { cleanups, followAuthorize, idp } from "./fixtures/oauth-headless-harness.ts";
 import { cleanupRoots, makeRoot, setConfig, stdioServer, type TestRoot } from "./fixtures/service-lifecycle.ts";
 
@@ -109,6 +110,25 @@ describe("senpi mcp CLI", () => {
 
 		const report = JSON.parse(recorded.stdout.join("\n")) as { servers: unknown[]; errors: string[] };
 		expect(report.servers).toEqual([expect.objectContaining({ name: "ok", state: "connected", tools: 2 })]);
+		expect(code).toBe(0);
+	});
+
+	it("lists the tools of a server whose outputSchema is a type array or a bare oneOf (senpi#6407)", async () => {
+		const script = new MrtrScript([]);
+		script.tools = [
+			{ name: "nullable", inputSchema: { type: "object" }, outputSchema: { type: ["object", "null"] } },
+			{ name: "union", inputSchema: { type: "object" }, outputSchema: { oneOf: [{ type: "object" }] } },
+		];
+		const fixture = await startMrtrServer(script);
+		cleanupTasks.push(fixture.close);
+		const root = makeRoot("cli-list-modern", cleanupTasks);
+		setConfig(root, { modern: { type: "http", url: fixture.url, auth: false } });
+		const recorded = cliDeps(root);
+
+		const code = await runMcpCli(["list", "--json"], recorded.deps);
+
+		const report = JSON.parse(recorded.stdout.join("\n")) as { servers: unknown[] };
+		expect(report.servers).toEqual([expect.objectContaining({ name: "modern", state: "connected", tools: 2 })]);
 		expect(code).toBe(0);
 	});
 

@@ -43,6 +43,13 @@ export function createAllToolRenderers(): Record<ToolName, ToolRenderers> {
 	};
 }
 
+/** Whether `renderer` is a built-in result renderer. Those read a result's text and the size of its images, never their data. */
+export function isBuiltInResultRenderer(renderer: ToolRenderers["renderResult"]): boolean {
+	return [readRenderers, editRenderers, writeRenderers, grepRenderers, findRenderers, lsRenderers].some(
+		(builtIn) => builtIn.renderResult === renderer,
+	);
+}
+
 /**
  * Merge built-in renderers into a tool definition that does not supply its own.
  *

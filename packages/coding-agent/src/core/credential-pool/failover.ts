@@ -59,8 +59,12 @@ export type RunCredentialFailoverOptions<TEvent, TSlot extends RunSlot> = {
 	 * error that would erase them.
 	 */
 	errorFromEvent?: (event: TEvent) => unknown | undefined;
-	/** Persisted BEFORE a replacement slot is selected so a crash never forgets a block. */
-	persistBlock: (slot: TSlot, block: CredentialBlock, error?: unknown) => void | Promise<void>;
+	/**
+	 * Persisted BEFORE a replacement slot is selected so a crash never forgets a block.
+	 * Returning `false` reports that persistence was skipped (e.g. a busy store), so the
+	 * session layer does not retry into an unblocked slot.
+	 */
+	persistBlock: (slot: TSlot, block: CredentialBlock, error?: unknown) => void | boolean | Promise<void | boolean>;
 	onRotate?: (event: CredentialFailoverEvent<TSlot>) => void | Promise<void>;
 	onSuccess?: (slot: TSlot) => void | Promise<void>;
 	/**
@@ -69,6 +73,12 @@ export type RunCredentialFailoverOptions<TEvent, TSlot extends RunSlot> = {
 	 * (senpi#3975).
 	 */
 	withPoolRetryAt?: (event: TEvent, retryAt: number) => TEvent;
+	/**
+	 * Marks a post-commit terminal event when this slot's rate-limit block committed and `remainingSlots`
+	 * untried usable slots remain on the same provider, so the session layer can synchronously decide to
+	 * retire the partial and retry on the pool before falling back (senpi#9994).
+	 */
+	markPoolRetryAvailable?: (event: TEvent, remainingSlots: number) => TEvent;
 	/**
 	 * Called once when the request leaves a selected slot without a verdict on it: neither a success
 	 * nor a persisted block (an abort, a request-scoped failure, exhausted same-slot retries, or the
@@ -323,7 +333,7 @@ export async function* runCredentialFailover<TEvent, TSlot extends RunSlot>(
 				}
 
 				unsettled = undefined;
-				await options.persistBlock(slot, action.block, error);
+				const persisted = await options.persistBlock(slot, action.block, error);
 				attempted.add(slot.name);
 				const failure = new CredentialFailoverError(action, error);
 				lastError = failure;
@@ -335,6 +345,14 @@ export async function* runCredentialFailover<TEvent, TSlot extends RunSlot>(
 				});
 				if (committedOutput) {
 					if (terminalEvent !== undefined) {
+						if (persisted !== false && isRateLimitBlock(action) && options.markPoolRetryAvailable !== undefined) {
+							const remainingSlots = await options.listSlots();
+							const remaining = attemptCandidates(remainingSlots, attempted, now());
+							await releaseEach(options.releaseSlot, remainingSlots);
+							if (remaining.length > 0) {
+								terminalEvent = options.markPoolRetryAvailable(terminalEvent, remaining.length);
+							}
+						}
 						yield terminalEvent;
 						return;
 					}

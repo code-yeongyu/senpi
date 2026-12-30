@@ -79,9 +79,16 @@ export class ExplorationTranscriptContainer extends Container implements Transcr
 	/** While `materializeAll` rebuilds the whole transcript, nothing is made dormant. */
 	private releasesHeld = 0;
 
+	private readonly requestRender: () => void;
+
 	constructor(options: ProgressiveTranscriptOptions) {
 		super();
+		this.requestRender = options.requestRender;
 		this.display = new ProgressiveTranscriptContainer(options);
+	}
+
+	private stopGroupAnimations(children: readonly Component[] = this.display.children): void {
+		for (const child of children) if (child instanceof ExplorationGroup) child.stopAnimation();
 	}
 
 	/**
@@ -155,7 +162,7 @@ export class ExplorationTranscriptContainer extends Container implements Transcr
 			const call = child instanceof ToolExecutionComponent ? this.explorationCallOf(child) : undefined;
 			if (child instanceof ToolExecutionComponent && call) {
 				if (!group) {
-					group = this.groups.get(child) ?? new ExplorationGroup();
+					group = this.groups.get(child) ?? new ExplorationGroup(this.requestRender);
 					this.groups.set(child, group);
 					projected.push(group);
 					starts.push(index);
@@ -181,6 +188,10 @@ export class ExplorationTranscriptContainer extends Container implements Transcr
 			}
 		}
 		closeGroup();
+		if (memo !== undefined) {
+			const current = new Set(projected);
+			this.stopGroupAnimations(memo.projected.filter((shown) => !current.has(shown)));
+		}
 		this.projection = { source: [...children], clock: currentRenderRevision(), projected, marks, starts };
 		return projected;
 	}
@@ -349,6 +360,7 @@ export class ExplorationTranscriptContainer extends Container implements Transcr
 			const next = displayAt < 0 ? undefined : this.display.children[displayAt + 1];
 			const shownBefore = this.display.children.length;
 			this.children.splice(index, 1, ...children);
+			this.materializer?.landed(run.source);
 			this.projection = undefined;
 			this.display.children = this.project();
 			if (displayAt >= 0) {
@@ -388,15 +400,18 @@ export class ExplorationTranscriptContainer extends Container implements Transcr
 	}
 
 	override clear(): void {
+		this.stopGroupAnimations();
 		this.display.detachAll();
 		this.groups = new WeakMap();
 		this.projection = undefined;
 		this.restoreQueue = [];
 		this.settleAllLandings();
 		super.clear();
+		this.materializer?.cleared();
 	}
 
 	override detachAll(): void {
+		this.stopGroupAnimations();
 		this.display.detachAll();
 		this.groups = new WeakMap();
 		this.projection = undefined;
@@ -406,6 +421,7 @@ export class ExplorationTranscriptContainer extends Container implements Transcr
 	}
 
 	override dispose(): void {
+		this.stopGroupAnimations();
 		this.display.detachAll();
 		this.display.dispose();
 		this.restoreQueue = [];

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
-import { evaluateExpression, isTruthy } from "./workflow-text.test-support.mjs";
+import { evaluateExpression, isTruthy, runnerFor } from "./workflow-text.test-support.mjs";
 
 const source = readFileSync(new URL("../.github/workflows/publish-npm.yml", import.meta.url), "utf8");
 const { stamp, release, pack, "push-release": pusher } = parse(source).jobs;
@@ -14,13 +14,14 @@ const prepare = step(stamp, "Run release");
 const bundle = step(stamp, "Bundle release refs");
 const upload = step(stamp, "Upload release refs");
 const fetch = step(pusher, "Fetch release refs from the bundle");
+const guard = step(pusher, "Verify the release commit");
 const push = step(pusher, "Push release refs");
 const publish = step(release, "Publish prepared version");
 const main = "refs/heads/main";
 const marker = "test-only-push-marker";
 
 // senpi#6645: even a dispatch naming a main SHA must not write from another ref. senpi#7894: the token lives only in
-// the GitHub-hosted push-release job, which pushes the refs the InstaBox stamp job bundled after its checks.
+// the GitHub-hosted push-release job, which pushes the refs the hosted stamp job bundled after its checks.
 test("only a live stamp on main receives the push token, and only after the checks", () => {
 	assert.ok(stamp.steps.indexOf(bundle) > stamp.steps.indexOf(prepare));
 	// A dry run packs only after release.mjs checked the working tree: packing rewrites build output, and an earlier
@@ -40,13 +41,23 @@ test("only a live stamp on main receives the push token, and only after the chec
 	// success() skipped the push with them and the release ended green with no tag (2026.12.15-2).
 	assert.match(pusher.if, /^\$\{\{ always\(\) && /);
 	assert.match(stamp.if, /^\$\{\{ always\(\) && /);
-	// The stamp never waits for InstaBox: every job it needs is GitHub-hosted.
+	// Every prerequisite falls back to GitHub when no pool was selected.
 	const { jobs } = parse(source);
-	for (const need of stamp.needs) assert.equal(jobs[need]["runs-on"], "ubuntu-latest", `stamp waits on ${need}`);
+	for (const need of stamp.needs) {
+		assert.equal(runnerFor(jobs[need], {}), "ubuntu-latest", `stamp waits on ${need}`);
+	}
 	assert.equal(pusher["runs-on"], "ubuntu-latest");
 	assert.deepEqual(pusher.permissions, { contents: "read" });
 	assert.equal(step(pusher, "Checkout").with["persist-credentials"], false);
-	assert.ok(pusher.steps.indexOf(fetch) < pusher.steps.indexOf(push));
+	assert.ok(pusher.steps.indexOf(fetch) < pusher.steps.indexOf(guard));
+	assert.ok(pusher.steps.indexOf(guard) < pusher.steps.indexOf(push));
+	assert.equal(guard.env.BASE_SHA, "${{ needs.preflight.outputs.base_sha }}");
+	assert.equal(guard.env.PINNED_SHA, "${{ inputs.sha }}");
+	assert.equal(guard.env.HOTFIX_BASE, "${{ needs.preflight.outputs.hotfix_base }}");
+	assert.equal(guard.env.HOTFIX_PARENT, "${{ needs.stamp.outputs.hotfix_parent }}");
+	assert.equal(stamp.outputs.hotfix_parent, "${{ steps.stamp.outputs.hotfix_parent }}");
+	assert.equal(guard.env.TAG_COMMIT, fetch.env.TAG_COMMIT);
+	assert.equal(guard.env.COMMIT, fetch.env.COMMIT);
 	assert.equal(push.if, undefined, "the push runs whenever its job does");
 	assert.equal(push.env.BRANCH, "${{ needs.stamp.outputs.branch }}");
 	assert.equal(push.env.TAG, "${{ needs.stamp.outputs.tag }}");
@@ -104,13 +115,12 @@ test("only a live stamp on main receives the push token, and only after the chec
 	}
 });
 
-test("the stamp VM uploads no dependency caches and no artifact but the release refs bundle", () => {
+test("the stamp VM uses no dependency caches and uploads only the release refs bundle", () => {
 	assert.equal(step(stamp, "Setup Bun").with["no-cache"], true);
 	assert.equal(step(stamp, "Setup Node.js").with["package-manager-cache"], false);
-	assert.equal(step(stamp, "Cache Rust").with["save-if"], "false");
 	for (const candidate of stamp.steps) {
 		if (candidate === upload) continue;
-		assert.doesNotMatch(candidate.uses ?? "", /^actions\/(upload-artifact|cache)(@|\/save@)/);
+		assert.doesNotMatch(candidate.uses ?? "", /^(?:actions\/(?:upload-artifact|cache)|Swatinem\/rust-cache)(?:@|\/)/i);
 	}
 	assert.match(upload.uses, /^actions\/upload-artifact@[0-9a-f]{40}$/);
 	assert.equal(upload.with.path, "${{ runner.temp }}/release-refs/release.bundle");
@@ -132,12 +142,20 @@ for (const hotfix of [false, true]) {
 		git(root, "init", "-q", "--bare", "-b", "main", remote);
 		const seed = join(root, "seed");
 		git(root, "init", "-q", "-b", "main", seed);
-		git(seed, ...identity, "commit", "-qm", "base", "--allow-empty");
+		writeFileSync(join(seed, "package-lock.json"), "base");
+		git(seed, "add", "package-lock.json");
+		git(seed, ...identity, "commit", "-qm", "base");
+		const base = git(seed, "rev-parse", "HEAD");
 		git(seed, "push", "-q", remote, "main");
 		const stamped = join(root, "stamped");
 		git(root, "clone", "-q", remote, stamped);
-		if (hotfix) git(stamped, "checkout", "-q", "-b", branch);
-		git(stamped, ...identity, "commit", "-qm", "stamp", "--allow-empty");
+		if (hotfix) {
+			git(stamped, "checkout", "-q", "-b", branch);
+			git(stamped, ...identity, "commit", "-qm", "hotfix pick", "--allow-empty");
+		}
+		const parent = git(stamped, "rev-parse", "HEAD");
+		writeFileSync(join(stamped, "package-lock.json"), "stamp");
+		git(stamped, ...identity, "commit", "-qam", "stamp");
 		git(stamped, "tag", tag);
 		const remoteRefs = () => git(root, "ls-remote", "--refs", remote).split("\n").map((row) => row.split("\t")[1]);
 		assert.deepEqual(remoteRefs(), ["refs/heads/main"]);
@@ -178,6 +196,26 @@ for (const hotfix of [false, true]) {
 		const fetchResult = fetched({});
 		assert.equal(fetchResult.status, 0, fetchResult.stderr);
 
+		// senpi#10065: check the fetched release on the push side before any credential is used.
+		if (hotfix) git(pushing, "tag", "v2026.12.12", base);
+		const verify = (overrides = {}) => spawnSync("bash", ["-e", "-c", guard.run.replace("scripts/release-stamp-guard.mjs", new URL("./release-stamp-guard.mjs", import.meta.url).pathname)], {
+			cwd: pushing, encoding: "utf8",
+			env: { ...fetchEnv, BASE_SHA: base, HOTFIX_BASE: hotfix ? "v2026.12.12" : "", HOTFIX_PARENT: hotfix ? parent : "", ...overrides },
+		});
+		const good = verify();
+		assert.equal(good.status, 0, good.stderr);
+		assert.match(verify(hotfix ? { HOTFIX_PARENT: base } : { BASE_SHA: outputs.commit }).stderr, /parent/);
+		if (!hotfix) {
+			assert.equal(verify({ PINNED_SHA: parent }).status, 0);
+			assert.notEqual(verify({ PINNED_SHA: outputs.commit }).status, 0);
+		}
+		git(pushing, "checkout", "-q", "--detach", parent);
+		writeFileSync(join(pushing, "app.js"), "other");
+		git(pushing, "add", "app.js");
+		git(pushing, ...identity, "commit", "-qm", "unexpected file");
+		const unexpected = git(pushing, "rev-parse", "HEAD");
+		assert.match(verify({ COMMIT: unexpected, TAG_COMMIT: unexpected }).stderr, /app\.js/);
+
 		const run = (overrides) => spawnSync("bash", ["-ex", "-c", push.run], {
 			cwd: pushing,
 			encoding: "utf8",
@@ -197,3 +235,90 @@ for (const hotfix of [false, true]) {
 		assert.equal(git(root, "--git-dir", remote, "rev-parse", `refs/tags/${tag}^{commit}`), outputs.tag_commit);
 	});
 }
+
+// Run 52746509194: a pull request merged one minute after the dispatch stopped the release as "Unexpected release change".
+test("a merge into main between the dispatch and the stamp is no foreign release change", () => {
+	const root = mkdtempSync(join(tmpdir(), "release-moved-main-"));
+	const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+	const commit = (cwd, file, message) => {
+		writeFileSync(join(cwd, file), message);
+		git(cwd, "add", file);
+		git(cwd, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", message);
+		return git(cwd, "rev-parse", "HEAD");
+	};
+	try {
+		const remote = join(root, "remote.git");
+		const stamped = join(root, "stamped");
+		const pushing = join(root, "pushing");
+		git(root, "init", "-q", "--bare", "-b", "main", remote);
+		git(root, "clone", "-q", remote, stamped);
+		const base = commit(stamped, "package-lock.json", "base");
+		git(stamped, "push", "-q", "origin", "HEAD:refs/heads/main");
+		git(root, "clone", "-q", remote, pushing);
+		commit(stamped, "app.js", "merged after the dispatch");
+		git(stamped, "push", "-q", "origin", "HEAD:refs/heads/main");
+		const moved = git(stamped, "rev-parse", "HEAD");
+		git(stamped, "checkout", "-q", "--detach", base);
+		const tagCommit = commit(stamped, "package-lock.json", "stamp");
+		git(stamped, "-c", "user.name=Test", "-c", "user.email=test@example.com", "merge", "-q", "--no-edit", moved);
+		const run = (tip) => {
+			git(pushing, "fetch", "-q", stamped, tip);
+			const script = guard.run.replace("scripts/release-stamp-guard.mjs", new URL("./release-stamp-guard.mjs", import.meta.url).pathname);
+			return spawnSync("bash", ["-e", "-c", script], {
+				cwd: pushing, encoding: "utf8",
+				env: { PATH: process.env.PATH, BASE_SHA: base, PINNED_SHA: base, TAG_COMMIT: tagCommit, COMMIT: tip },
+			});
+		};
+		const good = run(git(stamped, "rev-parse", "HEAD"));
+		assert.equal(good.status, 0, good.stderr);
+		const foreign = run(commit(stamped, "foreign.js", "never on main"));
+		assert.notEqual(foreign.status, 0);
+		assert.match(foreign.stderr, /Unexpected release change: A foreign\.js/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("a release stops before any push when main cannot be fetched", () => {
+	const root = mkdtempSync(join(tmpdir(), "release-no-main-"));
+	const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+	try {
+		const remote = join(root, "remote.git");
+		const pushing = join(root, "pushing");
+		git(root, "init", "-q", "--bare", "-b", "main", remote);
+		git(root, "clone", "-q", remote, pushing);
+		const commit = (message) => {
+			writeFileSync(join(pushing, "package-lock.json"), message);
+			git(pushing, "add", "package-lock.json");
+			git(pushing, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", message);
+			return git(pushing, "rev-parse", "HEAD");
+		};
+		const base = commit("base");
+		git(pushing, "push", "-q", "origin", "HEAD:refs/heads/main");
+		git(pushing, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main");
+		const stamp = commit("stamp");
+		const script = guard.run.replace("scripts/release-stamp-guard.mjs", new URL("./release-stamp-guard.mjs", import.meta.url).pathname);
+		const run = () => spawnSync("bash", ["-e", "-c", script], {
+			cwd: pushing, encoding: "utf8",
+			env: { PATH: process.env.PATH, BASE_SHA: base, PINNED_SHA: base, TAG_COMMIT: stamp, COMMIT: stamp },
+		});
+		assert.equal(run().status, 0, "the same release passes while main can be fetched");
+		const refs = () => git(root, "ls-remote", "--refs", remote);
+
+		// The old copy of main is still there and would let the release pass; it must not be used.
+		git(root, "--git-dir", remote, "update-ref", "-d", "refs/heads/main");
+		const withoutMain = run();
+		assert.notEqual(withoutMain.status, 0);
+		assert.doesNotMatch(withoutMain.stdout, /Checked release/);
+		assert.equal(refs(), "");
+		git(pushing, "remote", "set-url", "origin", join(root, "gone.git"));
+		assert.notEqual(run().status, 0);
+
+		// A failed check ends the job: nothing after it runs in spite of a failure.
+		assert.ok(pusher.steps.indexOf(guard) < pusher.steps.indexOf(push));
+		assert.equal(guard["continue-on-error"], undefined);
+		assert.equal(push.if, undefined);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});

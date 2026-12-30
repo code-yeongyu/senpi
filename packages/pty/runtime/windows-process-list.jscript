@@ -9,8 +9,9 @@ function createdAt(date) {
 }
 
 try {
-	var one = WScript.Arguments.length > 0;
-	var query = "SELECT ProcessId, ParentProcessId, CreationDate, Name FROM Win32_Process";
+	var withSession = WScript.Arguments.length > 0 && WScript.Arguments(0) === "--with-session";
+	var one = WScript.Arguments.length > 0 && !withSession;
+	var query = "SELECT ProcessId, ParentProcessId, CreationDate, " + (withSession ? "SessionId, " : "") + "Name FROM Win32_Process";
 	if (one) query += " WHERE " + WScript.Arguments(0);
 	var lines = [];
 	var rows = new Enumerator(GetObject("winmgmts:\\\\.\\root\\cimv2").ExecQuery(query));
@@ -18,7 +19,8 @@ try {
 		var row = rows.item();
 		var created = createdAt(row.CreationDate);
 		// StdOut refuses a character that is not in the console's code page.
-		lines.push(one ? created : [row.ProcessId, row.ParentProcessId, created, String(row.Name).replace(/[^\x20-\x7e]/g, "?")].join(" "));
+		var name = String(row.Name).replace(/[^\x20-\x7e]/g, "?");
+		lines.push(one ? created : withSession ? [row.ProcessId, row.ParentProcessId, created, row.SessionId, name].join(" ") : [row.ProcessId, row.ParentProcessId, created, name].join(" "));
 	}
 	if (one && lines.length === 0) lines.push("0");
 	WScript.StdOut.WriteLine(lines.join("\r\n"));

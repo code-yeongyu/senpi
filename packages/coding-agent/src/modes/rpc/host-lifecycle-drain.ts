@@ -11,7 +11,13 @@ import { type ChildPresenceProbe, HostChildIdentity, signalProvenChild } from ".
 import { type HostStopSender, recordHostCrash } from "./host-crash-record.ts";
 import type { HostGenerationPaths } from "./host-daemon-paths.ts";
 import { handoffGraceMs, handoffRetireMs } from "./host-lifecycle-policy.ts";
-import { supervisorDrainRelayFile, watchDrainRequest, writeDrainRequest, writeDrainWatch } from "./host-stop-intent.ts";
+import {
+	type HostChildFinished,
+	supervisorDrainRelayFile,
+	watchDrainRequest,
+	writeDrainRequest,
+	writeDrainWatch,
+} from "./host-stop-intent.ts";
 import { type SupersessionPointer, watchForSupersession } from "./host-supersession.ts";
 import { errorMessage, supervisorLog } from "./host-supervisor-log.ts";
 import type { SocketFileIdentity } from "./socket-ownership.ts";
@@ -124,16 +130,32 @@ export class SupervisorDrain {
 	/**
 	 * The signal-free drain request (#3653): armed BEFORE it is advertised, so an asker that finds the
 	 * marker never writes into a generation that is not yet reading. A marker that cannot be written
-	 * only leaves this generation reachable by the POSIX signal, as before.
+	 * only leaves this generation reachable by the POSIX signal, as before. The child's last report lands in the same
+	 * directory, so the one watch hears it too (senpi#8453). `onStop` hears a hard stop from a caller that may not signal
+	 * this process (senpi#8595).
 	 */
-	async acceptRequests(generation: HostGenerationPaths): Promise<() => void> {
-		const stop = watchDrainRequest(generation.drainRequestFile, (request) => {
-			supervisorLog(`drain requested (${request.reason})`);
-			this.drain();
-		});
-		await writeDrainWatch(generation.drainWatchFile, { pid: process.pid, reportsHeld: true }).catch((cause) => {
-			supervisorLog(`cannot advertise the drain request: ${errorMessage(cause)}`);
-		});
+	async acceptRequests(
+		generation: HostGenerationPaths,
+		onFinished: (finished: HostChildFinished) => void,
+		onStop: () => void,
+	): Promise<() => void> {
+		const stop = watchDrainRequest(
+			generation.drainRequestFile,
+			(request) => {
+				if (request.stop === true) {
+					supervisorLog(`stop requested (${request.reason})`);
+					return onStop();
+				}
+				supervisorLog(`drain requested (${request.reason})`);
+				this.drain();
+			},
+			{ finished: { file: generation.childFinishedFile, onFinished } },
+		);
+		await writeDrainWatch(generation.drainWatchFile, { pid: process.pid, reportsHeld: true, stops: true }).catch(
+			(cause) => {
+				supervisorLog(`cannot advertise the drain request: ${errorMessage(cause)}`);
+			},
+		);
 		return stop;
 	}
 

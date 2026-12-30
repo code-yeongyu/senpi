@@ -108,6 +108,8 @@ export type RpcExtensionUIRequest =
 			method: "notify";
 			message: string;
 			notifyType?: "info" | "warning" | "error";
+			/** Stable client-readable code for notices a client may word itself. */
+			code?: string;
 	  }
 	| {
 			type: "extension_ui_request";
@@ -157,6 +159,7 @@ export type RpcExtensionUIResponseFrame = {
 	answerId?: string;
 	/** The run's answer key, for an answer sent on a connection that is not the run's answerer (senpi#7572). */
 	answerKey?: string;
+	expectedDurableSessionId?: string;
 };
 
 export type RpcSecretInputSettledEvent = {
@@ -182,6 +185,7 @@ export type RpcExtensionUIProgress = {
 	sessionId?: string;
 	/** As on `extension_ui_response` (senpi#7572). */
 	answerKey?: string;
+	expectedDurableSessionId?: string;
 };
 
 /** Outbound deadline refresh for an open `question` request. */

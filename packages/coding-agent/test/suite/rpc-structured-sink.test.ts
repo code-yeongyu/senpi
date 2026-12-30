@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import type { AgentSessionEvent } from "../../src/core/agent-session.ts";
 import { AgentSessionRuntime } from "../../src/core/agent-session-runtime.ts";
 import * as connectionHandler from "../../src/modes/rpc/connection-handler.ts";
+import { withoutRepeatedMessage } from "../../src/modes/rpc/session-event-writer-compaction.ts";
 import * as eventBuffer from "../../src/modes/rpc/event-output-buffer.ts";
 import { MEDIA_PLACEHOLDERS_CAPABILITY } from "../../src/modes/rpc/custom-capability.ts";
 import { omitInlineMedia } from "../../src/modes/rpc/media-placeholders.ts";
@@ -85,8 +86,8 @@ it("delivers faux streaming records by reference before the event output buffer"
 				);
 				workerSizingBytes += Buffer.byteLength(stringify(record));
 			}
-			// Reference bytes: the pre-S01 binding normalized a tagged record before enqueue.
-			const normalized: object = JSON.parse(stringify(record));
+			// Reference bytes: the pre-S01 binding normalized a tagged record before enqueue; the message goes out once.
+			const normalized: object = JSON.parse(stringify(withoutRepeatedMessage(record)));
 			expected.push(`${stringify({ ...normalized, sessionId })}\n`);
 			inWriter = true;
 			try {

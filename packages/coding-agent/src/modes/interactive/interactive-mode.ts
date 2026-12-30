@@ -10,11 +10,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
+	type AccountLoginReceipt,
 	type AuthEvent,
 	type AuthPrompt,
 	contentText,
 	legacyProviderIdRejection,
 	modelsAreEqual,
+	providerErrorDetail,
+	transportErrorText,
 } from "@earendil-works/pi-ai";
 import type { AssistantMessage, ImageContent, Message, Model, Usage } from "@earendil-works/pi-ai/compat";
 import type { PromptMedia } from "../../core/tools/media-file.ts";
@@ -56,6 +59,7 @@ import {
 	type Ticker,
 	TruncatedText,
 	type TUI,
+	TRANSCRIPT_RENDER,
 	TuiAltScreen,
 	TuiMainScreen,
 	tickerClock,
@@ -68,7 +72,6 @@ import {
 	APP_NAME,
 	APP_TITLE,
 	BRAND,
-	CONFIG_DIR_NAME,
 	DISPLAY_VERSION,
 	expandTildePath,
 	getAgentDir,
@@ -90,6 +93,7 @@ import { formatNoModelsAvailableMessage } from "../../core/auth-guidance.ts";
 import { isApiKeyLoginProvider, loginRowStatus } from "../../core/auth-providers.ts";
 import { describeCredentialReplacement } from "../../core/auth-storage.ts";
 import { markModeCrashHandler } from "../../core/bootstrap-crash-listeners.ts";
+import { compactionTransportNotice } from "../../core/compaction-failure-text.ts";
 import { envValue } from "../../core/brand.ts";
 import {
 	CACHE_TTL_MS,
@@ -120,7 +124,7 @@ import { askUserRenderers } from "../../core/extensions/builtin/ask-user/render.
 import type {
 	AutocompleteProviderFactory,
 	EditorFactory,
-	ExtensionCommandContext,
+	ExtensionCommandContextActions,
 	ExtensionContext,
 	ExtensionRunner,
 	ExtensionUIContext,
@@ -143,6 +147,7 @@ import { FooterDataProvider, type ReadonlyFooterDataProvider } from "../../core/
 import {
 	admitSessionHolders,
 	describeSessionHolders,
+	hostAttachSocket,
 	SESSION_HOLDER_LOOKUP_FAILED,
 	type SessionAdmission,
 	sessionHolderWarning,
@@ -158,6 +163,15 @@ import { attachMcpGrantPresentation } from "../../core/mcp-grant-presentations.t
 import { registerMcpMrtrPresentation } from "../../core/mcp-mrtr-presentations.ts";
 import { markMcpFormPresented } from "../../core/mcp-form-types.ts";
 import { type LocalMcpPresenter, registerLocalMcpPresenter } from "./mcp-local-presenter.ts";
+import {
+	endHostSessionOnHost,
+	HOST_TAKEBACK_BUSY_CHOICE,
+	HOST_TAKEBACK_CANCEL,
+	HOST_TAKEBACK_CHOICE,
+	type HostTakebackTarget,
+	probeHostSession,
+	waitForHostHoldersGone,
+} from "./host-session-takeover.ts";
 import { raceTerminalSecretInput } from "./terminal-sealed-secrets.ts";
 import { createCompactionSummaryMessage, createCustomMessage } from "../../core/messages.ts";
 import type { ModelChangeOrigin } from "../../core/model-change-origin.ts";
@@ -172,6 +186,7 @@ import {
 } from "../../core/model-resolver.ts";
 import { CredentialSynchronizationError } from "../../core/model-runtime.ts";
 import { customModelCommand } from "./custom-model-command.ts";
+import { isDeliveryProjection } from "../../core/pending-input-projection.ts";
 import { tuiInputId } from "../../core/pending-input-session.ts";
 import { formatProviderFailure } from "../../core/provider-failure.ts";
 import { failureAlreadyDescribed, headNoticeShownElsewhere } from "./provider-error-description.ts";
@@ -198,6 +213,8 @@ import { formatThinkingClampWarning } from "../../core/thinking-levels.ts";
 import { formatTimings, resetTimings, time } from "../../core/timings.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
+import { isFullAccessChosen, untrustedProjectNotice } from "../../core/project-trust.ts";
+import { clearPersonTrustedFolder } from "../../core/session-project-trust.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
 import { buildDeadlineStoppedStatus } from "../../core/turn-deadline.ts";
 import { UnknownCommandError } from "../../core/unknown-command.ts";
@@ -211,6 +228,7 @@ import { getNewEntries, normalizeChangelogLinks, parseChangelog } from "../../ut
 import { signalSpawnedChild } from "../../utils/child-signal.ts";
 import { copyToClipboard, readClipboardFilePaths, readClipboardText } from "../../utils/clipboard.ts";
 import { readClipboardImage } from "../../utils/clipboard-image.ts";
+import { leaveWatchesToProcessExit } from "../../utils/fs-watch.ts";
 import { parseGitUrl } from "../../utils/git.ts";
 import { processImage } from "../../utils/image-process.ts";
 import { getCwdRelativePath } from "../../utils/paths.ts";
@@ -239,6 +257,7 @@ import {
 } from "./components/ask-user-async-widget.ts";
 import { AskUserQuestionComponent } from "./components/ask-user-question.ts";
 import { formatCountdownLabel, type QuestionDraft } from "./components/ask-user-question-state.ts";
+import { AnimatedStatusText } from "./components/animated-status-text.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
 import { BashExecutionView } from "./components/bash-execution.ts";
 import { BorderedLoader } from "./components/bordered-loader.ts";
@@ -327,6 +346,7 @@ import {
 	type ScopedResource,
 } from "./loaded-resource-scopes.ts";
 import { getConfigValueEnvVarNames, isCommandConfigValue } from "../../core/resolve-config-value.ts";
+import type { AuthStorage } from "../../core/auth-storage.ts";
 import { verifyApiKey } from "../../core/verify-api-key.ts";
 import { describeApiKeyVerification, describeLoginFailure, type LoginFailureNotice } from "./login-outcome.ts";
 import {
@@ -382,7 +402,7 @@ import { buildFavoriteCycleStatusMessage } from "./tips/favorite-messages.ts";
 import { TIP_DEFINITIONS } from "./tips/registry.ts";
 import { appendStartupHeader } from "./tips/startup-header.ts";
 import { resolveStartupTips } from "./tips/startup-tips.ts";
-import { appendTipLine } from "./tips/tip-line.ts";
+import { WorkingTipRow } from "./tips/tip-line.ts";
 import { resolveWorkingTipLine, WorkingTipCache, type WorkingTipLine } from "./tips/working-tip.ts";
 import { buildTmuxSetupWarning } from "./tmux-setup.ts";
 import { ToolArgsRevealController } from "./tool-args-reveal.ts";
@@ -394,12 +414,11 @@ import { reportUnknownCommand, submitsCommandAsText } from "./unknown-command-fe
 import { formatDisplayVersion } from "./version-label.ts";
 import {
 	formatActiveToolWorkingLabel,
-	formatToolHookStatusMessageFrame,
-	formatWorkingStatusMessageFrame,
 	largeSessionWorkingStatusInterval,
 	sanitizeWorkingStatusPlainText,
 	WorkingStatusShimmer,
 } from "./working-status.ts";
+import { hookStatusAnimation, workingStatusAnimation } from "./working-status-animation.ts";
 
 /** Footer statuses the host owns: an extension UI reset (e.g. /reload) keeps them. */
 const HOST_STATUS_KEYS: ReadonlySet<string> = new Set([LIFECYCLE_STATUS_KEY]);
@@ -470,22 +489,24 @@ function embedStatusIndicatorInEditor(
 // An embedded spinner lives in the editor border, leaving only the tip in the status row.
 function renderStatusRow(
 	container: Container,
-	spinner: StatusIndicator | undefined,
-	tip: WorkingTipLine | undefined,
+	ui: TUI,
+	{ spinner, tip }: { spinner: StatusIndicator | undefined; tip: WorkingTipLine | undefined },
 ): void {
 	container.clear();
-	if (!spinner) {
-		if (tip) appendTipLine(container, theme.fg("dim", tip.line));
-		return;
-	}
-	if (!tip) {
-		container.addChild(spinner);
-		return;
-	}
-	const wrapper = new Container();
-	wrapper.addChild(spinner);
-	appendTipLine(wrapper, theme.fg("dim", tip.line));
-	container.addChild(wrapper);
+	if (tip) container.addChild(new WorkingTipRow(ui, theme.fg("dim", tip.line), spinner));
+	else if (spinner) container.addChild(spinner);
+}
+
+/** The key of one saved account; without a name the one in use. */
+function storedApiKey(
+	authStorage: Pick<AuthStorage, "get" | "listSlots">,
+	providerId: string,
+	account: string | undefined,
+): string | undefined {
+	const credential = authStorage.get(providerId);
+	if (credential?.type !== "api_key") return undefined;
+	if (account === undefined) return credential.key;
+	return authStorage.listSlots(providerId).find((slot) => slot.name === account)?.key;
 }
 
 function isBareSkillNamespace(text: string): boolean {
@@ -939,6 +960,8 @@ interface PendingMessageRow {
 	readonly text: string;
 	readonly mode: "steer" | "followUp";
 	readonly status?: string;
+	/** The message of another session: it stays its sender's, so it is shown but not offered for editing. */
+	readonly foreign?: boolean;
 }
 
 /** Coordinates render-only user echoes with AgentSession's canonical input lifecycle. */
@@ -1213,6 +1236,8 @@ export class InteractiveMode {
 	/** Reassigned only while a dormant transcript run replays in its sandbox (`replayInSandbox`). */
 	private continuityNotices = new ContinuityNoticeTracker();
 	private readonly turnWorkingTip = new WorkingTipCache();
+	/** Per provider the saved account whose API key `/login`'s check refused, with that key. */
+	private readonly rejectedApiKeys = new Map<string, { readonly account: string; readonly key: string }>();
 	private saveWorkingTip?: () => void;
 	private hookStatusContainer: Container;
 	private defaultEditor: CustomEditor;
@@ -1283,7 +1308,8 @@ export class InteractiveMode {
 	private programStatusClosed = false;
 	private programResume: ProgramResumeReporter | undefined;
 
-	private lastSigintTime = 0;
+	/** Set while another Ctrl+C quits. */
+	private quitPressTimer: NodeJS.Timeout | undefined;
 	private lastEscapeTime = 0;
 	/** The last refused unknown-command text; submitting it again unchanged sends it as a message. */
 	private refusedUnknownCommandText: string | undefined;
@@ -1318,6 +1344,12 @@ export class InteractiveMode {
 	private pendingTools = new Map<string, ToolExecutionComponent>();
 	private requestStreamingRender(): void {
 		this.ui.requestRender();
+	}
+	/** Fullscreen reveals streamed text at the rate it renders; the main screen at the configured one. */
+	private streamingRevealFps(): number {
+		return this.renderer instanceof TuiAltScreen
+			? this.renderer.maxRenderFps
+			: this.settingsManager.getSmoothStreamingFps();
 	}
 	private applySmoothStreamingRenderFps(): void {
 		const fps = this.settingsManager.getSmoothStreaming()
@@ -1491,19 +1523,19 @@ export class InteractiveMode {
 		this.ui = createInteractiveTuiReference(() => this.renderer);
 		this.streamingReveal = new StreamingRevealController({
 			getSmoothStreaming: () => this.settingsManager.getSmoothStreaming(),
-			getSmoothStreamingFps: () => this.settingsManager.getSmoothStreamingFps(),
+			getSmoothStreamingFps: () => this.streamingRevealFps(),
 			getHideThinkingBlock: () => this.hideThinkingBlock,
-			requestRender: () => this.ui.requestRender(),
+			requestRender: () => this.ui.requestRender(false, TRANSCRIPT_RENDER),
 		});
 		this.toolArgsReveal = new ToolArgsRevealController({
 			getSmoothStreaming: () => this.settingsManager.getSmoothStreaming(),
-			getSmoothStreamingFps: () => this.settingsManager.getSmoothStreamingFps(),
-			requestRender: () => this.ui.requestRender(),
+			getSmoothStreamingFps: () => this.streamingRevealFps(),
+			requestRender: () => this.ui.requestRender(false, TRANSCRIPT_RENDER),
 		});
 		this.toolResultReveal = new ToolResultRevealController({
 			getSmoothStreaming: () => this.settingsManager.getSmoothStreaming(),
-			getSmoothStreamingFps: () => this.settingsManager.getSmoothStreamingFps(),
-			requestRender: () => this.ui.requestRender(),
+			getSmoothStreamingFps: () => this.streamingRevealFps(),
+			requestRender: () => this.ui.requestRender(false, TRANSCRIPT_RENDER),
 		});
 		this.applySmoothStreamingRenderFps();
 		this.ui.setClearOnShrink(this.settingsManager.getClearOnShrink());
@@ -1515,7 +1547,7 @@ export class InteractiveMode {
 		const transcript = new ExplorationTranscriptContainer({
 			tailBudget: DEFAULT_TAIL_BUDGET,
 			warmChunkSize: DEFAULT_WARM_CHUNK_SIZE,
-			requestRender: () => this.ui.requestRender(),
+			requestRender: () => this.ui.requestRender(false, TRANSCRIPT_RENDER),
 			historyMarker: (hidden) => theme.fg("muted", ` ${defaultHistoryMarker(hidden)}`),
 			viewport: () => this.transcriptViewport(),
 		});
@@ -1525,7 +1557,16 @@ export class InteractiveMode {
 			segmentOf: (child) => this.releasableSegmentOf(child),
 			rebuild: (source) => this.rebuildTranscriptRun(source),
 			released: (source) => {
-				if (source instanceof ReplaySegment) source.children = undefined;
+				if (!(source instanceof ReplaySegment)) return;
+				this.shiftLiveRun(1 - (source.children?.length ?? 1));
+				source.children = undefined;
+			},
+			landed: (source) => {
+				if (source instanceof ReplaySegment) this.shiftLiveRun((source.children?.length ?? 1) - 1);
+			},
+			// A rebuild in the middle of a run (a compaction, `/tree`) drops the children the run's start counted.
+			cleared: () => {
+				this.liveRun = undefined;
 			},
 		});
 		this.transcript = transcript;
@@ -1899,6 +1940,7 @@ export class InteractiveMode {
 		nextUi.invalidate();
 		nextUi.setFocus(focus);
 		if (!startRenderer) return true;
+		this.applySmoothStreamingRenderFps();
 		nextUi.start();
 		this.resumeQuestionMouseCapture();
 		this.themeController.rebindTui();
@@ -3333,6 +3375,7 @@ export class InteractiveMode {
 		if (extensionHint) {
 			this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", extensionHint), this.outputPad, 0));
 		}
+		leaveWatchesToProcessExit();
 		stopThemeWatcher();
 		this.stop("transcript");
 		process.exit(1);
@@ -3566,18 +3609,10 @@ export class InteractiveMode {
 				nextRevealInMs = nextRevealInMs === undefined ? revealInMs : Math.min(nextRevealInMs, revealInMs);
 				continue;
 			}
-			const elapsedSeconds = Math.floor(elapsedMs / 1000);
 			this.hookStatusContainer.addChild(
-				new Text(
-					formatToolHookStatusMessageFrame(
-						hook.hookName,
-						hook.statusMessage,
-						elapsedSeconds,
-						elapsedMs,
-						workingStatusFrameStyle(),
-					),
-					1,
-					0,
+				new AnimatedStatusText(
+					() => this.ui.requestRender(),
+					hookStatusAnimation(hook.hookName, hook.statusMessage, hook.startedAt, workingStatusFrameStyle),
 				),
 			);
 		}
@@ -3735,18 +3770,15 @@ export class InteractiveMode {
 				theme.getColorMode() === "truecolor"
 					? (frame, elapsedMs) => workingStatusShimmer.frameShimmer()(frame, elapsedMs)
 					: undefined,
-			messageFormatter: (message, animationElapsedMs) =>
-				formatWorkingStatusMessageFrame(
-					message,
-					this.getWorkingElapsedSeconds(),
-					keyText("app.interrupt"),
-					animationElapsedMs,
-					workingStatusFrameStyle(),
+			...workingStatusAnimation(
+				() => this.getWorkingElapsedSeconds(),
+				keyText("app.interrupt"),
+				workingStatusFrameStyle,
+				largeSessionWorkingStatusInterval(
+					sessionEntryCount,
+					DEFAULT_WORKING_STATUS_MESSAGE_ANIMATION_INTERVAL_MS,
+					LARGE_SESSION_WORKING_STATUS_MESSAGE_INTERVAL_MS,
 				),
-			messageIntervalMs: largeSessionWorkingStatusInterval(
-				sessionEntryCount,
-				DEFAULT_WORKING_STATUS_MESSAGE_ANIMATION_INTERVAL_MS,
-				LARGE_SESSION_WORKING_STATUS_MESSAGE_INTERVAL_MS,
 			),
 		};
 	}
@@ -3761,7 +3793,7 @@ export class InteractiveMode {
 		this.activeWorkingIndicatorEmbedded = embedded;
 
 		const workingTip = indicator.kind === "working" ? this.resolveTurnWorkingTip() : undefined;
-		renderStatusRow(this.statusContainer, embedded ? undefined : indicator, workingTip);
+		renderStatusRow(this.statusContainer, this.ui, { spinner: embedded ? undefined : indicator, tip: workingTip });
 	}
 
 	private resolveTurnWorkingTip(): WorkingTipLine | undefined {
@@ -4150,7 +4182,7 @@ export class InteractiveMode {
 		this.mcpMrtrPresentationLifetime ??= new AbortController();
 		if (this.isShuttingDown) this.mcpMrtrPresentationLifetime.abort();
 		const context: ExtensionUIContext = {
-			capabilities: { secretInput: true },
+			capabilities: { secretInput: true, singleDialog: true },
 			select: (title, options, opts) =>
 				this.withBlockedHostDialog(
 					crypto.randomUUID(),
@@ -5053,7 +5085,7 @@ export class InteractiveMode {
 		// so they work correctly regardless of which editor is active
 		this.defaultEditor.onEscape = () => {
 			this.refusedUnknownCommandText = undefined;
-			if (this.session.isStreaming || this.session.retryAttempt > 0) {
+			if (this.session.isStreaming || this.session.retryAttempt > 0 || this.session.hasScheduledContinuation) {
 				void this.abortAndFireQueuedMessages().catch((error) =>
 					this.showError(error instanceof Error ? error.message : String(error)),
 				);
@@ -5748,7 +5780,6 @@ export class InteractiveMode {
 				break;
 
 			case "entry_appended":
-				this.noteAppendedEntry?.(event.entry);
 				if (this.entriesRenderedByBoundaryCompaction.delete(event.entry.id)) break;
 				if (event.entry.type === "custom") {
 					this.addCustomEntryToChat(event.entry);
@@ -5939,6 +5970,11 @@ export class InteractiveMode {
 					);
 					if (isRetryableProviderMessage(renderedMessage, this.session)) {
 						this.getProviderErrors().record(renderedMessage.errorMessage ?? "", this.toolOutputExpanded);
+					} else if (renderedMessage.stopReason === "error") {
+						// A refusal after a dropped attempt owns its own row, not the previous retry's notice.
+						this.providerErrors?.clear(
+							renderedMessage.content.at(-1)?.type === "toolCall" ? undefined : renderedMessage.errorMessage,
+						);
 					} else if (renderedMessage.stopReason === "stop" || renderedMessage.stopReason === "toolUse") {
 						this.providerErrors?.clear();
 						this.clearStatusIndicator("retry");
@@ -6148,7 +6184,7 @@ export class InteractiveMode {
 				if (this.activeStatusIndicator?.kind !== "compaction") break;
 				const nextText =
 					event.text !== undefined ? event.text : `${this.autoCompactionProgressText}${event.delta ?? ""}`;
-				if (!nextText) break;
+				if (!nextText && event.text === undefined) break;
 				this.autoCompactionProgressText = nextText;
 				const preview = nextText.length > 4_000 ? `...${nextText.slice(nextText.length - 4_000)}` : nextText;
 				this.activeStatusIndicator.setProgressText(sanitizeTerminalLabel(preview));
@@ -6259,16 +6295,20 @@ export class InteractiveMode {
 					this.footer?.setCompactionDelegated?.(false);
 				} else if (event.errorMessage) {
 					const errorMessage = sanitizeTerminalLabel(event.errorMessage);
+					const notice = compactionTransportNotice(errorMessage);
 					// The quiet provider-retry banner's finish() closes out a retry recorded in the CURRENT
 					// episode. A terminal compaction failure after an episode that already finished (or one
 					// that never retried) must always surface as an error, even when its message looks
 					// transient ("timeout", "truncated generator").
-					if (isRetryableProviderError(errorMessage) && this.providerErrors?.awaitingRetryFinish === true) {
+					const retried = this.providerErrors?.awaitingRetryFinish === true;
+					if (!notice && retried && isRetryableProviderError(errorMessage)) {
 						this.getProviderErrors().finish(errorMessage);
-					} else if (event.reason === "manual") {
-						this.showError(errorMessage);
 					} else {
-						this.chatContainer.addChild(new Text(theme.fg("error", errorMessage), 1, 0));
+						// Compaction owns its recovery step even when the summary request was retried.
+						if (notice && retried) this.providerErrors?.clear();
+						const display = notice ?? transportErrorText(errorMessage);
+						if (event.reason === "manual") this.showError(display);
+						else this.chatContainer.addChild(new Text(theme.fg("error", display), 1, 0));
 					}
 				} else if (event.accepted === false) {
 					// Exhaustive fallback per plan Section 1: compaction_end must never fall
@@ -6476,7 +6516,11 @@ export class InteractiveMode {
 				}
 				this.clearStatusIndicator("retry");
 				// Show error only on final failure (success shows normal response)
-				if (event.success || event.finalError === "Retry cancelled") {
+				if (
+					event.success ||
+					event.finalError === "Retry cancelled" ||
+					this.providerErrors?.alreadyShown(event.finalError)
+				) {
 					this.providerErrors?.clear();
 				} else if (this.providerErrors?.hasActiveRetry === true || isRetryableProviderError(event.finalError)) {
 					this.getProviderErrors().finish(event.finalError, event.attempt);
@@ -7241,13 +7285,14 @@ export class InteractiveMode {
 		return this.replayInSandbox(source, items);
 	}
 
-	/** A live run from `agent_start` on: where its children start, the replay state there, and the entries it appended. */
+	/** A live run from `agent_start` on: where its children start, the replay state there, and the session leaf before it. */
 	private liveRun:
 		| {
-				readonly start: number;
+				/** Moves when history above the run goes dormant or is rebuilt while the run is still writing (`shiftLiveRun`). */
+				start: number;
 				readonly chatHadChildren: boolean;
 				readonly copilotNoticeSessionId: string | undefined;
-				readonly entries: { readonly id: string; readonly userPrompt: boolean }[];
+				readonly leafId: string | null;
 		  }
 		| undefined;
 
@@ -7257,8 +7302,25 @@ export class InteractiveMode {
 			start: children.length,
 			chatHadChildren: children.length > 0,
 			copilotNoticeSessionId: this.copilotToolLimitNoticeSessionId,
-			entries: [],
+			leafId: this.sessionManager.getLeafId(),
 		};
+	}
+
+	/** A segment above the live run was replaced by `delta` more (or fewer) transcript children: the run starts that much later. */
+	private shiftLiveRun(delta: number): void {
+		if (this.liveRun !== undefined) this.liveRun.start += delta;
+	}
+
+	/**
+	 * The entries the session appended after `leafId`, oldest first, as the branch structure holds them (ids and roles,
+	 * no content). The session publishes `entry_appended` to RPC clients only, so a TUI run reads its entries here. None
+	 * when that leaf is no longer on the branch.
+	 */
+	private entriesAppendedAfter(leafId: string | null): readonly SessionEntry[] {
+		const branch = this.sessionManager.getBranchStructure();
+		if (leafId === null) return branch;
+		const at = branch.findLastIndex((entry) => entry.id === leafId);
+		return at < 0 ? [] : branch.slice(at + 1);
 	}
 
 	/**
@@ -7270,13 +7332,20 @@ export class InteractiveMode {
 	private settleLiveRun(): void {
 		const run = this.liveRun;
 		this.liveRun = undefined;
-		const children = run === undefined ? [] : this.chatContainer.children.slice(run.start);
+		const children = run === undefined || run.start < 0 ? [] : this.chatContainer.children.slice(run.start);
 		if (run === undefined || children.length === 0) return;
 		const first = children.find((child) => !(child instanceof Spacer));
 		const promptInside = first instanceof UserMessageComponent || first instanceof SkillInvocationMessageComponent;
+		const entries = this.entriesAppendedAfter(run.leafId);
+		// A prompt echoed above the run is not part of it: the run's entries start after the last prompt before the reply.
 		let leading = 0;
-		while (!promptInside && run.entries[leading]?.userPrompt === true) leading++;
-		const entryIds = run.entries.slice(leading).map((entry) => entry.id);
+		for (let index = 0; !promptInside && index < entries.length; index++) {
+			const entry = entries[index];
+			if (entry?.type !== "message") continue;
+			if (entry.message.role !== "user") break;
+			leading = index + 1;
+		}
+		const entryIds = entries.slice(leading).map((entry) => entry.id);
 		if (entryIds.length === 0) return;
 		const segment = new ReplaySegment(entryIds, run.chatHadChildren, run.copilotNoticeSessionId, children);
 		void this.verifyLiveRun(segment, children).catch(() => {});
@@ -7333,14 +7402,6 @@ export class InteractiveMode {
 			this.lastStatusSpacer = lastStatusSpacer;
 		}
 		return sandbox.children.filter((child) => child !== lead);
-	}
-
-	/** Notes a just-appended entry for the live run (`settleLiveRun`). */
-	private noteAppendedEntry(entry: SessionEntry): void {
-		this.liveRun?.entries.push({
-			id: entry.id,
-			userPrompt: entry.type === "message" && entry.message.role === "user",
-		});
 	}
 
 	/**
@@ -7546,27 +7607,16 @@ export class InteractiveMode {
 	}
 
 	private renderProjectTrustWarningIfNeeded(): void {
-		if (
-			this.settingsManager.isProjectTrusted() ||
-			!hasTrustRequiringProjectResources(this.sessionManager.getCwd(), this.runtimeHost.services.agentDir)
-		) {
-			return;
-		}
+		if (this.settingsManager.isProjectTrusted()) return;
+		const cwd = this.sessionManager.getCwd();
+		const { agentDir } = this.runtimeHost.services;
+		if (!hasTrustRequiringProjectResources(cwd, agentDir)) return;
+		const notice = untrustedProjectNotice(cwd, agentDir);
 
 		if (this.chatContainer.children.length > 0) {
 			this.chatContainer.addChild(new Spacer(1));
 		}
-		this.chatContainer.addChild(
-			new ThemedText(
-				() =>
-					theme.fg(
-						"warning",
-						`This project is not trusted. Project ${CONFIG_DIR_NAME} resources and packages are ignored, except skills that are only text. Use /trust to save a trust decision, then restart pi.`,
-					),
-				1,
-				0,
-			),
-		);
+		this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", notice), 1, 0));
 	}
 
 	async getUserInput(): Promise<InteractiveUserInput> {
@@ -7648,13 +7698,20 @@ export class InteractiveMode {
 	// =========================================================================
 
 	private handleCtrlC(): void {
-		const now = Date.now();
-		if (now - this.lastSigintTime < 500) {
+		// The first press emptied the editor, so input in it now came between the presses: this press clears it.
+		if (this.quitPressTimer !== undefined && this.editor.getText() === "") {
 			void this.shutdown();
-		} else {
-			this.clearEditor();
-			this.lastSigintTime = now;
+			return;
 		}
+		clearTimeout(this.quitPressTimer);
+		this.clearEditor();
+		// Timers close the window, not the clock: a second press made while the event loop was blocked is read late and
+		// still quits. The overdue first timer can run before that press is read, so a short second one closes the window.
+		this.quitPressTimer = setTimeout(() => {
+			this.quitPressTimer = setTimeout(() => {
+				this.quitPressTimer = undefined;
+			}, 50);
+		}, 500);
 	}
 
 	private handleCtrlD(): void {
@@ -7672,6 +7729,7 @@ export class InteractiveMode {
 	private async shutdown(options?: { fromSignal?: boolean; exitCode?: number }): Promise<void> {
 		if (this.isShuttingDown) return;
 		this.isShuttingDown = true;
+		leaveWatchesToProcessExit();
 		this.mcpMrtrPresentationLifetime?.abort();
 		// Keep signal handlers registered until terminal cleanup has completed.
 		// `signal-exit` checks the listener list during the same SIGTERM/SIGHUP
@@ -8213,10 +8271,12 @@ export class InteractiveMode {
 			this.ui.requestRender();
 			return;
 		}
+		// Only the envelope above identifies a provider. A local operation can report the same socket code.
+		const display = providerErrorDetail(errorMessage);
 		this.chatContainer.addChild(new Spacer(1));
 		this.chatContainer.addChild(
 			new ThemedText(
-				() => theme.fg("error", `Error: ${sanitizeTuiErrorMessage(interactiveErrorText(errorMessage))}`),
+				() => theme.fg("error", `Error: ${sanitizeTuiErrorMessage(interactiveErrorText(display))}`),
 				1,
 				0,
 			),
@@ -8316,9 +8376,15 @@ export class InteractiveMode {
 			...recorded
 				.filter(
 					(input) =>
-						(input.state === "sending" || input.state === "failed") && !queuedIds.has(input.clientMessageId),
+						(input.state === "sending" || input.state === "failed" || isDeliveryProjection(input)) &&
+						!queuedIds.has(input.clientMessageId),
 				)
-				.map((input) => ({ text: input.text, mode: input.requestedMode, status: input.statusText })),
+				.map((input) => ({
+					text: input.text,
+					mode: input.requestedMode,
+					status: input.statusText,
+					foreign: isDeliveryProjection(input),
+				})),
 			...queued.map(({ text, mode, clientMessageId }) => {
 				const input = clientMessageId === undefined ? undefined : byId.get(clientMessageId);
 				return input === undefined ? { text, mode } : { text: input.text, mode, status: input.statusText };
@@ -8344,7 +8410,8 @@ export class InteractiveMode {
 			enqueueOrder: number;
 		}>;
 	} {
-		const clearedNative = this.session.clearQueue(options);
+		// Only what was typed here comes back; other sessions' messages and notices stay queued (senpi#9591).
+		const clearedNative = this.session.clearQueue({ ...options, inputOnly: true });
 		const { steering, followUp } = clearedNative;
 		const nativeMessages = clearedNative.ordered ?? [
 			...steering.map((text, enqueueOrder) => ({
@@ -8406,9 +8473,11 @@ export class InteractiveMode {
 				if (status !== undefined && status !== rows[index + 1]?.status)
 					this.pendingMessagesContainer.addChild(new TruncatedText(theme.fg("dim", status), 3, 0));
 			}
-			const dequeueHint = this.getAppKeyDisplay("app.message.dequeue");
-			const hintText = theme.fg("dim", `↳ ${dequeueHint} to edit all queued messages`);
-			this.pendingMessagesContainer.addChild(new TruncatedText(hintText, 1, 0));
+			if (rows.some((row) => !row.foreign)) {
+				const dequeueHint = this.getAppKeyDisplay("app.message.dequeue");
+				const hintText = theme.fg("dim", `↳ ${dequeueHint} to edit all queued messages`);
+				this.pendingMessagesContainer.addChild(new TruncatedText(hintText, 1, 0));
+			}
 		}
 		// Input buffered behind the main loop starts the next turn; the dequeue hint above does not cover it.
 		if (this.pendingUserInputs.length > 0 && rows.length === 0) this.pendingMessagesContainer.addChild(new Spacer(1));
@@ -8879,13 +8948,12 @@ export class InteractiveMode {
 					},
 					onSmoothStreamingFpsChange: (fps) => {
 						this.settingsManager.setSmoothStreamingFps(fps);
+						// The reveals read the renderer's rate, so it changes first.
+						this.applySmoothStreamingRenderFps();
 						this.toolArgsReveal.refresh();
 						this.toolResultReveal.refresh();
-						if (this.settingsManager.getSmoothStreaming()) {
-							this.applySmoothStreamingRenderFps();
-							if (this.streamingMessage) {
-								this.streamingReveal.setTarget(this.streamingMessage);
-							}
+						if (this.settingsManager.getSmoothStreaming() && this.streamingMessage) {
+							this.streamingReveal.setTarget(this.streamingMessage);
 						}
 					},
 					onMermaidRenderingModeChange: (mode) => {
@@ -8911,7 +8979,7 @@ export class InteractiveMode {
 						this.setStartupTipVisible?.(this.settingsManager.getTipsEnabled());
 						if (this.activeStatusIndicator?.kind === "working") {
 							const spinner = this.activeWorkingIndicatorEmbedded ? undefined : this.activeStatusIndicator;
-							renderStatusRow(this.statusContainer, spinner, this.resolveTurnWorkingTip());
+							renderStatusRow(this.statusContainer, this.ui, { spinner, tip: this.resolveTurnWorkingTip() });
 						}
 						this.ui.requestRender();
 					},
@@ -9344,7 +9412,15 @@ export class InteractiveMode {
 		if (!trustNeededDecision || this.settingsManager.isProjectTrusted()) return;
 		const trustStore = new ProjectTrustStore(this.runtimeHost.services.agentDir);
 		if (trustStore.get(this.sessionManager.getCwd()) !== null) return;
-		this.showTrustSelector();
+		// Full access asks nothing (#2465); the line that names what did not load stands in for the question.
+		if (
+			isFullAccessChosen(
+				this.session.extensionRunner.getFlagValues().get("permission-preset"),
+				this.settingsManager.getRawPermissionPreset("global"),
+			)
+		)
+			this.renderProjectTrustWarningIfNeeded();
+		else this.showTrustSelector();
 	}
 
 	private showTrustSelector(): void {
@@ -9359,10 +9435,14 @@ export class InteractiveMode {
 				onSelect: (selection) => {
 					done();
 					trustStore.setMany(selection.updates).then(
-						() =>
+						() => {
+							if (!selection.trusted) clearPersonTrustedFolder(cwd, this.runtimeHost.services.agentDir);
 							this.showStatus(
-								`Saved trust decision: ${selection.trusted ? "trusted" : "untrusted"}. Restart ${APP_NAME} for this to take effect.`,
-							),
+								selection.trusted
+									? `Saved trust decision: trusted. Restart ${APP_NAME} for this to take effect.`
+									: `Saved trust decision: untrusted. It holds from now on; restart ${APP_NAME} to end what the project already started.`,
+							);
+						},
 						(error: unknown) =>
 							this.showWarning(
 								`Could not save trust decision: ${error instanceof Error ? error.message : String(error)}`,
@@ -9904,24 +9984,38 @@ export class InteractiveMode {
 
 	private async handleResumeSession(
 		sessionPath: string,
-		options?: Parameters<ExtensionCommandContext["switchSession"]>[1],
+		options?: Parameters<ExtensionCommandContextActions["switchSession"]>[1],
 	): Promise<{ cancelled: boolean }> {
+		// Before the target is claimed and a question about its holder is shown: this switch would be cancelled anyway.
+		if (this.runtimeHost.isReplacing(options?.startedBy)) return { cancelled: true };
 		this.clearStatusIndicator();
 		// A session another live process holds must not get a second writer here (senpi#5744): the restored
 		// lifecycle would read that process's live run as interrupted and the next input would run it again. The check
 		// claims the session first (senpi#5988), so a start racing this resume finds one of the two as the holder.
 		const admission = await admitSessionHolders(sessionPath);
+		const handedBack: string[] = [];
 		try {
-			return await this.resumeAdmittedSession(sessionPath, admission, options);
+			return await this.resumeAdmittedSession(sessionPath, admission, handedBack, options);
 		} finally {
+			this.tellHandedBack(handedBack);
 			await admission.release();
 		}
+	}
+
+	/** Messages a host took out of its queue and that didn't reach the editor: nobody else holds them any more. */
+	private tellHandedBack(handedBack: string[]): void {
+		const texts = handedBack.splice(0);
+		if (texts.length === 0) return;
+		this.showWarning(
+			`The host handed back queued messages: ${texts.map((text) => JSON.stringify(text)).join(", ")}. They have not been sent.`,
+		);
 	}
 
 	private async resumeAdmittedSession(
 		sessionPath: string,
 		admission: SessionAdmission,
-		options?: Parameters<ExtensionCommandContext["switchSession"]>[1],
+		handedBack: string[],
+		options?: Parameters<ExtensionCommandContextActions["switchSession"]>[1],
 	): Promise<{ cancelled: boolean }> {
 		const holderCheck = admission.check;
 		const stillOpen = "Not resumed: the session is still open in another process; quit it there, then /resume again.";
@@ -9932,38 +10026,96 @@ export class InteractiveMode {
 			return { cancelled: true };
 		}
 		if ("holders" in holderCheck && holderCheck.holders.length > 0) {
-			const takeOver = "Take over (stop it there)";
-			const refusal = takeOverRefusal(holderCheck.holders);
-			const choice = await this.showExtensionSelector(
-				`This session is open in another process (${describeSessionHolders(holderCheck.holders)}).\nResuming it here while it runs would start a second run of the same session.${refusal === undefined ? "" : `\n${refusal}`}`,
-				refusal === undefined ? ["Cancel", takeOver] : ["Cancel"],
-			);
-			if (choice !== takeOver) {
-				this.showStatus("Not resumed: the session is open in another process");
-				return { cancelled: true };
+			const holders = holderCheck.holders;
+			const base = `This session is open in another process (${describeSessionHolders(holders)}).\nResuming it here while it runs would start a second run of the same session.`;
+			let hostTarget: HostTakebackTarget | undefined;
+			let hostAttach: string | undefined;
+			const hostSocket = hostAttachSocket(holders);
+			if (hostSocket !== undefined) {
+				const probe = await probeHostSession(hostSocket, sessionPath);
+				if (probe.kind === "verified") {
+					hostTarget = probe.target;
+					hostAttach = probe.attachCommand;
+				} else {
+					const refusal = takeOverRefusal(holders);
+					await this.showExtensionSelector(
+						`${base}\n${refusal ?? "It is open in a multi-session host; close it there, then /resume again."}\nCould not verify the host session: ${probe.reason}.`,
+						[HOST_TAKEBACK_CANCEL],
+					);
+					this.showStatus("Not resumed: the session is open in another process");
+					return { cancelled: true };
+				}
 			}
-			let stopped: boolean;
-			try {
-				stopped = await stopSessionHolders(sessionPath, holderCheck.holders);
-			} catch (error: unknown) {
-				this.showWarning(
-					`Not resumed: could not stop the other process (${error instanceof Error ? error.message : String(error)}).`,
+			if (hostTarget !== undefined && hostAttach !== undefined) {
+				const endChoice = hostTarget.isStreaming ? HOST_TAKEBACK_BUSY_CHOICE : HOST_TAKEBACK_CHOICE;
+				const choice = await this.showExtensionSelector(
+					`${base}\nIt is open in a multi-session host. Ending it there stops only this session; other sessions on the host keep running.\nTo keep it running instead, attach from another terminal:\n  ${hostAttach}`,
+					[HOST_TAKEBACK_CANCEL, endChoice],
 				);
-				return { cancelled: true };
-			}
-			if (!stopped || !(await admission.retake())) {
-				this.showWarning(stillOpen);
-				return { cancelled: true };
+				if (choice !== endChoice) {
+					this.showStatus("Not resumed: the session is open in another process");
+					return { cancelled: true };
+				}
+				const released = await endHostSessionOnHost(hostTarget);
+				handedBack.push(...released.droppedUserMessages);
+				if (released.kind === "failed") {
+					this.showWarning(
+						`Not resumed: could not end the session on the host (${released.reason}). It is open in a multi-session host; close it there, then /resume again, or attach with: ${hostAttach}`,
+					);
+					return { cancelled: true };
+				}
+				const gone = await waitForHostHoldersGone(sessionPath);
+				if (!gone.gone || !(await admission.retake())) {
+					this.showWarning(
+						gone.gone
+							? stillOpen
+							: `Not resumed: the session is still held (${gone.remaining}); close it there, then /resume again, or attach with: ${hostAttach}`,
+					);
+					return { cancelled: true };
+				}
+			} else {
+				const takeOver = "Take over (stop it there)";
+				const refusal = takeOverRefusal(holders);
+				const choice = await this.showExtensionSelector(
+					`${base}${refusal === undefined ? "" : `\n${refusal}`}`,
+					refusal === undefined ? [HOST_TAKEBACK_CANCEL, takeOver] : [HOST_TAKEBACK_CANCEL],
+				);
+				if (choice !== takeOver) {
+					this.showStatus("Not resumed: the session is open in another process");
+					return { cancelled: true };
+				}
+				let stopped: boolean;
+				try {
+					stopped = await stopSessionHolders(sessionPath, holders);
+				} catch (error: unknown) {
+					this.showWarning(
+						`Not resumed: could not stop the other process (${error instanceof Error ? error.message : String(error)}).`,
+					);
+					return { cancelled: true };
+				}
+				if (!stopped || !(await admission.retake())) {
+					this.showWarning(stillOpen);
+					return { cancelled: true };
+				}
 			}
 		}
+		// As with an interrupted queue, the person decides whether these are sent.
+		const restoreHostMessages = (): void => {
+			const texts = handedBack.splice(0);
+			if (texts.length === 0) return;
+			this.editor.setText([...texts, this.editor.getText()].filter((text) => text.trim()).join("\n\n"));
+			this.showWarning("Messages that were still waiting on the host are in the editor; they have not been sent.");
+		};
 		try {
 			const result = await this.runtimeHost.switchSession(sessionPath, {
 				withSession: options?.withSession,
+				startedBy: options?.startedBy,
 				projectTrustContextFactory: (cwd) => this.createProjectTrustContext(cwd),
 			});
 			if (result.cancelled) {
 				return result;
 			}
+			restoreHostMessages();
 			const warning =
 				"lookupFailed" in holderCheck
 					? SESSION_HOLDER_LOOKUP_FAILED
@@ -9984,11 +10136,13 @@ export class InteractiveMode {
 				const result = await this.runtimeHost.switchSession(sessionPath, {
 					cwdOverride: selectedCwd,
 					withSession: options?.withSession,
+					startedBy: options?.startedBy,
 					projectTrustContextFactory: (cwd) => this.createProjectTrustContext(cwd),
 				});
 				if (result.cancelled) {
 					return result;
 				}
+				restoreHostMessages();
 				const warning =
 					"lookupFailed" in holderCheck
 						? SESSION_HOLDER_LOOKUP_FAILED
@@ -10000,6 +10154,7 @@ export class InteractiveMode {
 				this.showStatus("Resumed session in current cwd");
 				return result;
 			}
+			this.tellHandedBack(handedBack);
 			return this.handleFatalRuntimeError("Failed to resume session", error);
 		}
 	}
@@ -10434,10 +10589,11 @@ export class InteractiveMode {
 		};
 
 		try {
-			await this.loginProvider(dialog, providerId, "api_key");
+			const rejected = this.rejectedApiKeyAccount(providerId);
+			const account = await this.loginProvider(dialog, providerId, "api_key", rejected);
 			restoreEditor();
 			await this.completeProviderAuthentication(providerId, providerName, "api_key", previousModel);
-			void this.reportApiKeyVerification(providerId, providerName);
+			void this.reportApiKeyVerification(providerId, providerName, account);
 		} catch (error: unknown) {
 			restoreEditor();
 			this.showLoginFailure(describeLoginFailure(error, providerName, "api_key"));
@@ -10532,11 +10688,15 @@ export class InteractiveMode {
 	/**
 	 * Asks the provider whether the key `/login` just saved is accepted (senpi#2725) and says so. Only a literal key is
 	 * checked: a `!command` or `$ENV` reference names where the secret lives, and is resolved per request instead.
+	 * `account` is the saved account the login wrote; a provider can hold several keys (senpi#10078).
 	 */
-	private async reportApiKeyVerification(providerId: string, providerName: string): Promise<void> {
-		const credential = this.session.modelRegistry.authStorage.get(providerId);
-		if (credential?.type !== "api_key" || credential.key === undefined) return;
-		const key = credential.key;
+	private async reportApiKeyVerification(
+		providerId: string,
+		providerName: string,
+		account: AccountLoginReceipt | undefined,
+	): Promise<void> {
+		const key = storedApiKey(this.session.modelRegistry.authStorage, providerId, account?.name);
+		if (key === undefined) return;
 		if (isCommandConfigValue(key) || getConfigValueEnvVarNames(key).length > 0) return;
 		const verification = await verifyApiKey({
 			models: this.session.modelRegistry.getAll(),
@@ -10544,16 +10704,29 @@ export class InteractiveMode {
 			key,
 			signal: AbortSignal.timeout(15_000),
 		});
-		this.showLoginFailure(describeApiKeyVerification(verification, providerName));
+		const rejected = !verification.ok && verification.reason === "rejected" && verification.status === 401;
+		if (rejected && account !== undefined) this.rejectedApiKeys.set(providerId, { account: account.name, key });
+		const added = account !== undefined && account.origin !== "replaced" && account.name !== "default";
+		this.showLoginFailure(describeApiKeyVerification(verification, providerName, added));
+	}
+
+	/** The account whose key the last check refused, while it still holds that key: the next `/login` replaces it. */
+	private rejectedApiKeyAccount(providerId: string): string | undefined {
+		const rejected = this.rejectedApiKeys.get(providerId);
+		if (rejected === undefined) return undefined;
+		const held = storedApiKey(this.session.modelRegistry.authStorage, providerId, rejected.account);
+		return held === rejected.key ? rejected.account : undefined;
 	}
 
 	private async loginProvider(
 		dialog: LoginDialogComponent,
 		providerId: string,
 		method: "api_key" | "oauth",
-	): Promise<void> {
+		replaceAccount?: string,
+	): Promise<AccountLoginReceipt | undefined> {
 		// A replacement recorded by another login path must not be reported as this one's.
 		this.session.modelRegistry.authStorage.takeReplacement(providerId);
+		let account: AccountLoginReceipt | undefined;
 		await this.session.modelRuntime.login(
 			providerId,
 			method,
@@ -10561,12 +10734,16 @@ export class InteractiveMode {
 				signal: dialog.signal,
 				prompt: (prompt) => this.showAuthPrompt(dialog, prompt),
 				notify: (event) => this.notifyAuthDialog(dialog, event),
+				onAccountCommitted: (receipt) => {
+					account = receipt;
+				},
 			},
-			{ getDeviceId: () => this.settingsManager.getOrCreateDeviceId() },
+			replaceAccount === undefined ? undefined : { reauthorizeSlot: replaceAccount },
 		);
 		// A login of the other kind replaced the stored one: say where it went (senpi#3448).
 		const replacement = this.session.modelRegistry.authStorage.takeReplacement(providerId);
 		if (replacement) this.showWarning(describeCredentialReplacement(providerId, replacement));
+		return account;
 	}
 
 	private async showLoginDialog(providerId: string, providerName: string): Promise<void> {
@@ -10622,7 +10799,8 @@ export class InteractiveMode {
 			return;
 		}
 
-		const reloadBox = new Container();
+		const typed: string[] = [];
+		const reloadBox = Object.assign(new Container(), { handleInput: (data: string) => void typed.push(data) });
 		const borderColor = (s: string) => theme.fg("border", s);
 		reloadBox.addChild(new DynamicBorder(borderColor));
 		reloadBox.addChild(new Spacer(1));
@@ -10647,6 +10825,7 @@ export class InteractiveMode {
 			this.editorContainer.clear();
 			this.editorContainer.addChild(editor);
 			this.ui.setFocus(editor);
+			for (const data of typed) editor.handleInput?.(data);
 			this.ui.requestRender();
 		};
 

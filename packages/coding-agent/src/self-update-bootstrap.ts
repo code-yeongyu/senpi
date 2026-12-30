@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import {
 	APP_NAME,
@@ -118,7 +119,7 @@ function readConfiguredNpmCommand(): string[] | undefined {
 
 async function runCommand(step: SelfUpdateBootstrapCommand): Promise<void> {
 	await new Promise<void>((resolve, reject) => {
-		const child = spawn(step.command, step.args, { stdio: "inherit", windowsHide: true });
+		const child = spawn(step.command, step.args, { cwd: homedir(), stdio: "inherit", windowsHide: true });
 		child.on("error", (error) => {
 			reject(error);
 		});

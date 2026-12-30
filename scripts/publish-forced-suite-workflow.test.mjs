@@ -24,7 +24,6 @@ const SHARED_SETUP = [
 	"Build all workspaces (so husky pre-commit type check resolves)",
 	"Reset auto-generated and npm-install drift files (not part of release diff)",
 	"Setup Rust",
-	"Cache Rust",
 	"Build native grep addon",
 ];
 const PREFLIGHT_SETUP = ["Setup Node.js"];
@@ -197,10 +196,7 @@ describe("forced-suite matrix jobs (senpi#6642)", () => {
 
 	it("sets up the shard, rest and preflight jobs from the stamp job's own step definitions (no drift)", () => {
 		const release = workflowJob(workflow, "stamp");
-		// Only the stamp VM disables cache writes. All other setup must still match.
-		const releaseStep = (name) => jobStep(release, name)
-			.replace("\n          no-cache: true", "")
-			.replace("\n        with:\n          save-if: 'false'", "");
+		const releaseStep = (name) => jobStep(release, name);
 		for (const name of TESTED_JOBS) {
 			const job = workflowJob(workflow, name);
 			for (const step of SHARED_SETUP) assert.equal(jobStep(job, step), releaseStep(step), `${name}: ${step} drifted`);

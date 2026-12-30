@@ -7,6 +7,7 @@ import {
 	DEFAULT_RUN_BUDGET_SECONDS,
 } from "../config/settings.ts";
 import type { WakeSourceState } from "../extension/wake-source-state.ts";
+import { DEFAULT_MAX_PAUSE_GRACE_MS } from "../timeouts/idle-timeout.ts";
 import type { CellDeadlineExpiry } from "./cell-deadlines.ts";
 import type {
 	EvalDetachedCellManagerOptions,
@@ -45,6 +46,8 @@ export class EvalDetachedCellManager {
 	readonly #detached = new Map<string, ManagedCell>();
 	/** Ended cells whose final result is still settling, by id; a new cell under the id supersedes the old one. */
 	readonly #amending = new Map<string, ManagedCell>();
+	/** Ended detached cells whose completion notice was not handed to the notifier yet, with the time each ended. */
+	readonly #unannounced = new Map<ManagedCell, number>();
 	readonly #settling = new SettlingCells<ManagedCell>(() => this.#emitWakeSourceState([...this.#detached.values()]));
 	readonly #terminalSnapshots: TerminalSnapshotStore;
 	readonly #notificationQueue: DetachedNotificationQueue;
@@ -55,6 +58,7 @@ export class EvalDetachedCellManager {
 	readonly #registerRunJob: EvalDetachedCellManagerOptions["registerRunJob"];
 	/** The release of each detached cell's turn job, dropped once the cell ended. */
 	readonly #runJobs = new Map<string, () => void>();
+	readonly #ledger: EvalDetachedCellManagerOptions["ledger"];
 
 	constructor(options: EvalDetachedCellManagerOptions = {}) {
 		this.#onStatusChange = options.onStatusChange;
@@ -65,6 +69,7 @@ export class EvalDetachedCellManager {
 		this.#runBudgetSeconds = options.runBudgetSeconds ?? DEFAULT_RUN_BUDGET_SECONDS;
 		this.#maxDetachedCells = options.maxDetachedCells ?? DEFAULT_MAX_DETACHED_CELLS;
 		this.#registerRunJob = options.registerRunJob;
+		this.#ledger = options.ledger;
 		const artifactsDir = options.artifactsDir;
 		this.#terminalSnapshots = new TerminalSnapshotStore({
 			byteBudget: options.retainedResultsBytes ?? DEFAULT_RETAINED_RESULTS_MB * 1024 * 1024,
@@ -148,6 +153,11 @@ export class EvalDetachedCellManager {
 		cell.detached = true;
 		cell.wasDetached = true;
 		this.#detached.set(cell.cellId, cell);
+		this.#ledger?.add({
+			cellId: cell.cellId,
+			language: cell.input.language,
+			...(cell.input.summary ? { summary: cell.input.summary } : {}),
+		});
 		const release = this.#registerRunJob?.({
 			kind: "eval_cell",
 			id: cell.cellId,
@@ -157,6 +167,11 @@ export class EvalDetachedCellManager {
 		if (release !== undefined) this.#runJobs.set(cell.cellId, release);
 		this.#emitStatus();
 		return true;
+	}
+
+	/** Resolves once every detached cell is remembered on disk; at once for a session that keeps no ledger. */
+	async ledgerWritten(): Promise<void> {
+		await this.#ledger?.flush();
 	}
 
 	/**
@@ -248,6 +263,20 @@ export class EvalDetachedCellManager {
 		return { live: this.liveCells(), recent: this.#terminalSnapshots.list() };
 	}
 
+	/**
+	 * Cells a teardown would cut short: live, being interrupted, or ended with their completion notice still owed. An
+	 * ended cell counts for a bounded time only: a write hook that never returns would keep its notice back forever.
+	 */
+	unfinishedCells(): readonly { readonly cellId: string; readonly language: EvalLanguage }[] {
+		const live = [...this.#cells.values()].filter((cell) => detachedCellIsActive(cell.state));
+		const owed = [...this.#unannounced]
+			.filter(([, endedAtMs]) => this.#now() - endedAtMs < DEFAULT_MAX_PAUSE_GRACE_MS)
+			.map(([cell]) => cell);
+		return [...new Set([...live, ...this.#interrupting.values(), ...owed])]
+			.sort((a, b) => a.startedAtMs - b.startedAtMs)
+			.map((cell) => ({ cellId: cell.cellId, language: cell.input.language }));
+	}
+
 	/** The cell's final snapshot: once it ended and its result has its written files. */
 	async waitForTerminal(cellId: string): Promise<EvalDetachedCellSnapshot> {
 		const cell = this.#cells.get(cellId) ?? this.#amending.get(cellId);
@@ -260,6 +289,7 @@ export class EvalDetachedCellManager {
 	async dispose(): Promise<void> {
 		await this.stopAllDetached("Session ended; detached eval cell cancelled", { notice: "wake" });
 		await this.#notificationQueue.flush();
+		await this.ledgerWritten();
 		this.#cells.clear();
 		this.#terminalSnapshots.clear();
 	}
@@ -290,20 +320,25 @@ export class EvalDetachedCellManager {
 			this.#runJobs.get(cell.cellId)?.();
 			this.#runJobs.delete(cell.cellId);
 			this.#detached.delete(cell.cellId);
-			const settling =
-				cell.finalResult === undefined || cell.notificationQueued
-					? undefined
-					: { ready: cell.finalResult, onDelivered: this.#settling.hold(cell) };
+			const ready = cell.notificationQueued ? undefined : cell.finalResult;
+			const release = ready === undefined ? undefined : this.#settling.hold(cell);
 			this.#emitStatus();
-			if (!cell.notificationQueued) {
+			if (cell.notificationQueued) this.#ledger?.settle(cell.cellId);
+			else {
 				cell.notificationQueued = true;
+				this.#unannounced.set(cell, this.#now());
 				this.#notificationQueue.enqueue({
 					snapshot: async () => {
 						await cell.interruptOutcome?.promise;
 						return this.#snapshot(cell);
 					},
 					nextTurn: () => cell.noticeNextTurn,
-					...settling,
+					...(ready === undefined ? {} : { ready }),
+					onDelivered: () => {
+						this.#unannounced.delete(cell);
+						this.#ledger?.settle(cell.cellId);
+						release?.();
+					},
 				});
 			}
 		}

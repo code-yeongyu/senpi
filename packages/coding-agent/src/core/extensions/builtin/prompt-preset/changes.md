@@ -1,3 +1,23 @@
+## 2026-12-29 - Gemini 4 Neon preset (senpi#8279)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/prompt-preset/gemini-4-neon.ts` (new): the default core in full wording with its own terminal routing line, a handoff for open work only, and its own ask and final-message rules. Working the Task, Verification and Policies are the shared text. The file header holds the evidence for each change.
+- `matchers.ts`, `contract.ts`, `settings.ts`, `presets.ts`: `gemini-4-neon` with its `-fast`, `:batch` and effort-suffixed forms and the rolling `gemini-neon-latest` resolve to it. `HandoffCueKind` gains `progress-block`. Carbon, Hydrogen and bare `gemini-4` keep the default prompt.
+- `gemini-4-argon.ts`: exports its search-grounding text for Neon; its prompt is byte-identical.
+
+### Why
+
+- In 272 local sessions Neon worked well on the default prompt, but 26.0% of its replies to a person named internal ids (Opus 5.5: 2.7%), its opening line had a 303-character median, and 52.9% of its closing Now/Next slots only said that no task remains. The new wording has not been A/B tested on the live model.
+
+### Why an extension could not handle it
+
+- The preset table and its builders are this builtin extension.
+
+### Expected merge conflict zones
+
+- LOW: the touched lines only.
+
 ## 2026-12-23 - Opus 5.6 waits stay inside the requested work (#9505, senpi#9504)
 
 ### What changed

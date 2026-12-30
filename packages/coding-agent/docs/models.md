@@ -637,6 +637,14 @@ Run `senpi --list-models gpt-6.3-astra` to check both IDs. If you added them bef
 
 For providers or proxies using `api: "anthropic-messages"`, use `compat` to control Anthropic-specific request compatibility.
 
+On a slow uplink, a large conversation can spend much of the provider wait uploading the request. Senpi compresses request bodies of 4,096 characters or more by default for `api.anthropic.com`. For a proxy that accepts gzip request bodies, merge this setting into its provider entry in `models.json`.
+
+```json
+{ "compat": { "supportsGzipRequestBody": true } }
+```
+
+Use a JSON boolean. A model can override the provider setting with `"supportsGzipRequestBody": false`. If the endpoint refuses the encoding (for example, HTTP 415), Senpi retries once without compression and keeps compression off for that origin for the rest of the process.
+
 By default senpi sends per-tool `eager_input_streaming: true`. If a proxy or Anthropic-compatible backend rejects that field, set `supportsEagerToolInputStreaming` to `false`. Senpi will omit `tools[].eager_input_streaming` and send the legacy `fine-grained-tool-streaming-2025-05-14` beta header for tool-enabled requests instead.
 
 Some Anthropic models require adaptive thinking (`thinking.type: "adaptive"` plus `output_config.effort`) instead of the legacy budget-based thinking payload. Built-in models set this automatically. For custom providers or aliases that route to those models, set `forceAdaptiveThinking` to `true`.

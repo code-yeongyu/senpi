@@ -1,5 +1,10 @@
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import {
+	processStartTimeMs,
+	windowsPowerShell,
+	windowsProcessCommandLineCommand,
+} from "../../../../utils/process-identity.ts";
 import { type ChildProcessIdentity, type OwnBootReader, sameBootAsOwn } from "./process-identity.ts";
 import { readProcessStartMs } from "./process-start-probe.ts";
 
@@ -86,16 +91,16 @@ export async function readDarwinEvidence(
 }
 
 async function readWindowsEvidence(pid: number): Promise<ProcessEvidence | undefined> {
-	const script = `Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" | ForEach-Object { $_.CreationDate.ToUniversalTime().ToString('o') + '|' + $_.CommandLine }`;
+	const script = windowsProcessCommandLineCommand(pid);
 	const text = (
-		await execText("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], {
+		await execText(await windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-Command", script], {
 			...process.env,
 			LC_ALL: "C",
 		})
 	).trim();
 	const separator = text.indexOf("|");
 	if (separator < 0) return undefined;
-	return { startedAtMs: new Date(text.slice(0, separator)).getTime(), argv: text.slice(separator + 1).trim() };
+	return { startedAtMs: processStartTimeMs(text.slice(0, separator)), argv: text.slice(separator + 1).trim() };
 }
 
 function defaultEvidenceReader(platform: NodeJS.Platform): (pid: number) => Promise<ProcessEvidence | undefined> {

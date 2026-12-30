@@ -10,7 +10,7 @@ import {
 	readRepositoryIdentity,
 } from "./repository-identity.ts";
 import { withSessionMoveLock } from "./session-holders.ts";
-import { getDefaultSessionDir, loadEntriesFromFileAsync } from "./session-manager.ts";
+import { type FileEntry, getDefaultSessionDir, loadEntriesFromFileAsync } from "./session-manager.ts";
 import { encodedSessionId } from "./session-sidecar-store.ts";
 import { pathExists } from "./tools/path-utils.ts";
 
@@ -20,8 +20,12 @@ interface SessionHeaderLine {
 }
 
 export async function readRecordedRepositoryIdentity(sessionFile: string): Promise<RepositoryIdentity | undefined> {
+	return recordedRepositoryIdentity(await loadEntriesFromFileAsync(sessionFile));
+}
+
+export function recordedRepositoryIdentity(entries: readonly FileEntry[]): RepositoryIdentity | undefined {
 	let recorded: RepositoryIdentity | undefined;
-	for (const entry of await loadEntriesFromFileAsync(sessionFile)) {
+	for (const entry of entries) {
 		if (entry.type === "custom" && entry.customType === REPOSITORY_IDENTITY_ENTRY_TYPE) {
 			recorded = parseRepositoryIdentity(entry.data) ?? recorded;
 		}

@@ -11,6 +11,7 @@ import {
 	resolveMaxDetachedCells,
 	resolveRunBudgetSeconds,
 } from "./config/settings.ts";
+import { DetachedCellLedger, lostCellNotification } from "./extension/detached-cell-ledger.ts";
 import { registerEvalCellsRpc } from "./extension/eval-cells-rpc.ts";
 import { type EvalNotificationContent, EvalNotifier } from "./extension/eval-notifier.ts";
 import { EVAL_CELLS_STATUS_KEY } from "./extension/eval-status.ts";
@@ -58,6 +59,7 @@ type SessionLifecycleEvent = (typeof SESSION_LIFECYCLE_EVENTS)[number];
 
 type CodemodeEvent =
 	| SessionLifecycleEvent
+	| "session_before_reload"
 	| "session_stop"
 	| "model_select"
 	| "turn_start"
@@ -135,6 +137,8 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		renderCall: renderEvalCall,
 		renderResult: (...[result, options, theme, context]: Parameters<typeof renderEvalResult>) =>
 			renderEvalResult(result, options, theme, context, registeredRenderers(pi)),
+		// It names an image by its type only, and a cell's screenshots are megabytes each.
+		renderResultWithoutImageData: true,
 	};
 	const bunSkillPath = activeBunSkillPath();
 	let activeRuntime: SessionRuntime | undefined;
@@ -236,6 +240,7 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		bindings?.close();
 		const cells = activeCells;
 		const handles = activeHandles;
+		const runtime = activeRuntime;
 		activeRuntime = undefined;
 		activeModelId = undefined;
 		activeCells = undefined;
@@ -248,7 +253,7 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		} finally {
 			// Bare session disposal can invalidate the host before cells publish their last wake state.
 			activeContext = undefined;
-			await manager.dispose();
+			await manager.dispose().finally(() => runtime?.writtenFiles.close());
 		}
 	};
 	const startupExecuteTool = createExecuteTool(pi);
@@ -296,12 +301,13 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 
 	const startSession = async (event: unknown, ctx: ExtensionContext): Promise<void> => {
 		bindings?.close();
+		const previousRuntime = activeRuntime;
 		const previousCells = activeCells;
 		const previousHandles = activeHandles;
 		activeCells = undefined;
 		activeHandles = undefined;
 		previousHandles?.dispose();
-		await previousCells?.dispose();
+		await previousCells?.dispose().finally(() => previousRuntime?.writtenFiles.close());
 		const generation = manager.beginReplacement();
 		const handles = new HandleRegistry({ ownerSessionId: ctx.sessionManager.getSessionId() });
 		const runtime = await createRuntime(
@@ -326,6 +332,7 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		const replaced = await manager.replace(generation, runtime.manager);
 		if (!replaced) {
 			handles.dispose();
+			runtime.writtenFiles.close();
 			return;
 		}
 		bindings?.start(
@@ -335,9 +342,13 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		);
 		notifier.reset();
 		activeContext = ctx;
+		const ledger = await DetachedCellLedger.open(
+			ctx.sessionManager.getSessionFile() === undefined ? undefined : runtime.artifactsDir,
+		);
 		const cellManager = new EvalDetachedCellManager({
 			artifactsDir: runtime.artifactsDir,
 			notifier,
+			ledger,
 			maxDetachedCells: resolveMaxDetachedCells(runtime.settings),
 			retainedResultsBytes: resolveRetainedResultsBytes(runtime.settings),
 			retainedImagesBytes: resolveRetainedImagesBytes(runtime.settings),
@@ -355,8 +366,20 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		activeRuntime = runtime;
 		activeModelId = ctx.model?.id;
 		registerEvalForRuntime(runtime, activeModelId, cellManager, handles);
+		if (ledger.inherited.length > 0 && notifier.notifyLost(ledger.inherited.map(lostCellNotification)))
+			ledger.settleInherited();
 	};
 	pi.on("session_start", async (event, ctx) => await recovery.runStart(event, ctx));
+	// A reload disposes every kernel, so it would cut a running cell between two of its side effects.
+	pi.on("session_before_reload", () => {
+		const cells = activeCells?.unfinishedCells() ?? [];
+		if (cells.length === 0) return undefined;
+		const names = cells.map((cell) => `${cell.cellId} (${cell.language})`).join(", ");
+		return {
+			cancel: true,
+			reason: `${cells.length} eval cell(s) not finished: ${names} - wait for them to finish or stop them (eval action "stop") before reloading.`,
+		};
+	});
 	pi.on("session_shutdown", async (event) => {
 		if (isReloadShutdownEvent(event)) recovery.sessionReloadShutdown();
 		else recovery.sessionEnded();

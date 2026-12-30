@@ -4,6 +4,13 @@ import { canonicalizePathStrict, resolvePath } from "../utils/paths.ts";
 
 type SavedDecision = boolean | null | "no_inherit";
 
+/** A saved word that ends the person's trust in a folder. */
+export type TrustWithdrawal = false | "no_inherit";
+
+export function withdrawalIn(saved: SavedDecision): TrustWithdrawal | undefined {
+	return saved === false || saved === "no_inherit" ? saved : undefined;
+}
+
 /**
  * The decisions saved through `ProjectTrustStore` in this realm, by any engine copy, newest per store key, so a settings
  * manager learns of a saved "Do not trust" at its next read without touching the disk.
@@ -61,14 +68,49 @@ export function recordTrustStoreWrites(
 }
 
 /**
- * True when the nearest folder at or above `key` (a `projectTrustKey`) that this realm saved a decision for was saved
- * "Do not trust" after `since`. The walk stops at that folder, as the store's nearest-entry lookup does.
+ * The entry this realm saved after `since` that decides for a folder now, or `undefined` when none is known to. `keys` are
+ * what the store looks at, in its order: the folder's own `projectTrustKey` and, in a linked worktree, its main checkout's.
+ * `decidedAt` is the folder whose entry decided at `since` (`null`: nothing was saved); that entry hides whatever is saved
+ * above or behind it. Without it (`undefined`: not known) the nearest entry this realm saved itself does so.
  */
-export function trustWithdrawnSince(key: string, since: number): boolean {
+export function decidingWriteSince(
+	keys: readonly string[],
+	since: number,
+	decidedAt: string | null | undefined,
+): { readonly path: string; readonly decision: SavedDecision } | undefined {
+	if (since === writeLog.sequence()) return undefined;
+	for (const key of keys) {
+		for (const dir of foldersUpFrom(key)) {
+			const write = writeLog.latest(dir);
+			const saved = write !== undefined && write.decision !== null;
+			if (write !== undefined && write.sequence > since) {
+				if (saved) return { path: dir, decision: write.decision };
+			} else if (decidedAt === undefined ? saved : dir === decidedAt) {
+				return undefined;
+			}
+		}
+	}
+	return undefined;
+}
+
+/** Whether this realm saved anything but a yes, or removed an entry, at or above one of `keys` after `since`. */
+export function trustTouchedSince(keys: readonly string[], since: number): boolean {
 	if (since === writeLog.sequence()) return false;
+	return keys.some((key) => {
+		for (const dir of foldersUpFrom(key))
+			if (writeLog.latest(dir)?.decision !== true && writtenSince(dir, since)) return true;
+		return false;
+	});
+}
+
+/** Whether this realm saved or removed the entry of the folder `path` itself after `since`. */
+export function writtenSince(path: string, since: number): boolean {
+	return (writeLog.latest(path)?.sequence ?? since) > since;
+}
+
+function* foldersUpFrom(key: string): Generator<string> {
 	for (let dir = key; ; dir = dirname(dir)) {
-		const write = writeLog.latest(dir);
-		if (write !== undefined) return write.sequence > since && write.decision === false;
-		if (dirname(dir) === dir) return false;
+		yield dir;
+		if (dirname(dir) === dir) return;
 	}
 }

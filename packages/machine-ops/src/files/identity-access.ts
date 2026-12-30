@@ -1,13 +1,15 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { constants, type BigIntStats } from "node:fs";
+import { constants } from "node:fs";
 import { readdir, stat, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { hasFunctions, realmRegistry } from "@earendil-works/pi-realm-registry";
 import { MachineOpError } from "../errors.ts";
 import { canonicalizeFilesystemPath } from "../policy/filesystem.ts";
-import { isMissingPathError } from "./bounded-realpath.ts";
-import { filesystemAnswer, openAnswered } from "./filesystem-answer.ts";
+import { isMissingPathError, RESOLUTION_TIMED_OUT } from "./bounded-realpath.ts";
+import { FILESYSTEM_ANSWER_DEADLINE_MS, FilesystemNotAnsweringError, openAnswered } from "./filesystem-answer.ts";
+import type { FileIdentityText } from "./lookup-helper.ts";
+import { answerOffPool } from "./off-pool-lookup.ts";
 
 interface IdentityDirectoryScope {
 	current(): string | undefined;
@@ -94,25 +96,56 @@ export async function identityFilesForNativeSearch(): Promise<string[]> {
 	return paths;
 }
 
-async function metadata(path: string): Promise<BigIntStats | undefined> {
+/** Device and inode, which name one file whatever path leads to it. */
+interface FileIdentity {
+	readonly dev: bigint;
+	readonly ino: bigint;
+}
+
+const identityText = async (path: string): Promise<FileIdentityText> => {
+	const { dev, ino } = await stat(path, { bigint: true });
+	return { dev: String(dev), ino: String(ino) };
+};
+
+async function metadata(path: string): Promise<FileIdentity | undefined> {
 	try {
-		return await filesystemAnswer(stat(path, { bigint: true }), path);
+		const answer = await answerOffPool(identityText(path), "identity", path, FILESYSTEM_ANSWER_DEADLINE_MS);
+		if (answer === RESOLUTION_TIMED_OUT) throw new FilesystemNotAnsweringError(path, FILESYSTEM_ANSWER_DEADLINE_MS);
+		return { dev: BigInt(answer.dev), ino: BigInt(answer.ino) };
 	} catch (error) {
 		if (isMissingPathError(error)) return undefined;
 		throw error;
 	}
 }
 
+/**
+ * An unanswered lookup before `path` is opened refuses `path`, because it may be the identity under another name. The
+ * refusal is about `path`, so it names it, and says that nothing happened yet.
+ */
+async function askedBeforeOpen<T>(lookup: Promise<T>, name: string, path: string): Promise<T> {
+	try {
+		return await lookup;
+	} catch (error) {
+		if (!(error instanceof MachineOpError)) throw error;
+		throw new MachineOpError(
+			error.code,
+			`${path} was refused: the lookup of the protected ${name} was not answered in time, so whether they are the same file is unknown. Nothing was opened; the same call can be sent again.`,
+			{ cause: error },
+		);
+	}
+}
+
 /** Metadata only. Volume semantics, not the platform name, determine case and aliases. */
-export async function checkIdentityAccess(path: string, opened?: BigIntStats): Promise<void> {
+export async function checkIdentityAccess(path: string, opened?: FileIdentity): Promise<void> {
 	const canonical = await canonicalizeFilesystemPath(path);
 	const info = opened ?? (await metadata(canonical));
+	const ask = <T>(lookup: Promise<T>, name: string) => (opened ? lookup : askedBeforeOpen(lookup, name, path));
 	for await (const name of protectedNames(canonical, info !== undefined)) {
-		if (resolve(name) === canonical || (!info && (await canonicalizeFilesystemPath(name)) === canonical)) {
+		if (resolve(name) === canonical || (!info && (await ask(canonicalizeFilesystemPath(name), name)) === canonical)) {
 			throw new MachineOpError("policy_denied", `IDENTITY_FILE_REFUSED ${name}`);
 		}
 		if (info) {
-			const identity = await metadata(name);
+			const identity = await ask(metadata(name), name);
 			if (identity && identity.dev === info.dev && identity.ino === info.ino)
 				throw new MachineOpError("policy_denied", `IDENTITY_FILE_REFUSED ${name}`);
 		}

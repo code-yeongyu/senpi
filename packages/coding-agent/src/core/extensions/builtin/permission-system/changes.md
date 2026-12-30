@@ -1,5 +1,183 @@
 # Permission System Builtin Extension
 
+## 2026-12-30 - A stopped call withdraws only its own permission request (senpi#9963)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/pending-requests.ts`, `packages/coding-agent/src/core/extensions/builtin/permission-system/service.ts`: `withdraw` ends one request and leaves the others.
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/index.ts`: a call that is stopped while its prompt is open, or while it waits for its turn, withdraws its request.
+
+### Why
+
+- A dismissed prompt counted as "Deny", which refuses every waiting call of the session. The user had denied nothing.
+
+### Why an extension could not handle it
+
+- This is the built-in permission extension.
+
+### Expected merge conflict zones
+
+- LOW: the prompt branch of `authorizeToolCall`.
+
+## 2026-12-29 - Permission prompts take turns in the terminal (senpi#9963)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/index.ts`: where the UI shows one dialog, a prompt waits until the one before it is answered. A request that another answer already settled is not shown.
+
+### Why
+
+- Calls of one eval cell can ask at the same time. In the terminal a new dialog closes the one on screen, and a closed prompt counted as "Deny", which refuses every waiting call of the session.
+
+### Why an extension could not handle it
+
+- This is the built-in permission extension.
+
+### Expected merge conflict zones
+
+- LOW: the prompt branch of `authorizeToolCall`.
+
+## 2026-12-29 - Rules may use the tools' names
+
+### What changed
+
+- `config.ts`: one tool-name table maps `write` to the `edit` class and `glob`, `find`, `ls` to `list`; `deny` and `ask` count for the class, a full deny of `glob`, `find` or `ls` stays on that one tool, an `allow` under a tool name is ignored with a notice naming the class, and such a rule only narrows what the entries under the class decide, wherever it stands in the file. Each tool name is a narrow-only group of its own (the mark of senpi#8333), and `lastMatchNarrowed` takes any number of groups. The CLI flag and settings files pass through the same table, and the refusal names the tool name the person wrote.
+- `parsers.ts`, `service.ts`, `dispatch-policy.ts`, `cell-decision.ts`, `index.ts`: a deny or ask under any tool's own name is checked at the call site in addition to the tool's class request, so it applies directly, with `--tools`, to `tool.*` calls in an eval cell and on a remote hand. It touches only the calls it names: the others run or ask as without the rule. A tool whose call names no permission of its own (`todo`, `bash_output`) is asked about as a whole. A path pattern under a tool's own name matches the file's real path when the tool reports a path, and the request remembers its path class; a state tool that reports no path gets a start notice instead.
+- `config.ts`, `settings.ts`, `index.ts`: a known tool name includes `bash_input` and the built-in state tools; a rule name close to a known one, with underscores or hyphens included, produces a start notice saying it may not be in effect, with a suggestion. Any other unknown name, and a registered extension or MCP tool with a close name, stays silent. Notices go to stderr in print and JSON modes; `notice-text.ts` (new) shows every name, pattern and value from a settings file with its control characters visible and shortened to 80 characters.
+
+- What this means for the rules in a settings file you have: a `deny` or `ask` under the name of a bookkeeping tool such as `todo` counts. `"write": "deny"` or `"ask"` covers `edit`, `apply_patch` and `multiedit` as well; a path or an `"ask"` under `glob`, `find` or `ls` covers every tool of the `list` class. An `"ask"` refuses the call where nobody can answer, for example in print mode. A trusted project or the command line loosens such a rule through `edit` or `list`, not through an `"ask"` under a tool's name. In an eval cell a rule covers the calls of `tool.*`.
+
+### Why
+
+- People write rules with the names they see in the tool list.
+
+### Why an extension could not handle it
+
+- The permission system and its rule table live in the engine; the tool-name check must happen at each permission decision.
+
+### Expected merge conflict zones
+
+- MEDIUM: `config.ts` rule parsing, `settings.ts` notice assembly, and the request parsers' permission decision path.
+
+## 2026-12-29 - A bash rule that names more than the command gets a notice
+
+### What changed
+
+- `bash-rule-notice.ts` (new), `settings.ts`: a `deny` or `ask` under `bash` that names an option, an argument or a path produces a notice at the start, with the spelling that is compared. `bashCommandRequests` in `parsers.ts`, which shortens the commands, answers it; it is exported for that.
+
+### Why
+
+- Bash rules are compared with the command itself (`rm`, `git push`). The person who writes a longer one sees which spelling to use.
+
+### Why an extension could not handle it
+
+- The shortened form of a command and the rule table live in the permission system.
+
+### Expected merge conflict zones
+
+- LOW: the list of notices in `settings.ts`.
+
+## 2026-12-29 - Approvals in a project's folder count once the person trusted the project
+
+### What changed
+
+- `storage.ts`, `settings.ts`: `loadApproved` takes over `<project>/.senpi/permissions-approved.jsonl`, the place of remembered answers before the agent folder, only for a project the person trusted: saved, `--approve`, or "this session only". Until then the file stays as it is, unread and unmarked. Once the person has a remembered answer of their own for the project, the file isn't read.
+- `packages/coding-agent/src/modes/rpc/remembered-permissions.ts`: `list_remembered_permissions` and `remove_remembered_permission` follow the same decision.
+- `packages/coding-agent/src/modes/rpc/remembered-permissions.ts`: removing one rule before the first load takes the other lines over the way a load does, marker included. In a process started with `--no-approve` nothing taken over is listed. The saved decision is read without blocking (`readSavedProjectTrust` in `packages/coding-agent/src/core/trust-manager.ts`).
+- `storage.ts`, `service.ts`, `index.ts`: a store that once took such a file in counts on the same condition, and senpi asks again until the person trusts the project. When a trust is taken back, the permission rules and the imported answers of every open session of that project follow from the next tool call on. While such a store doesn't count, an "Always" answer holds for its session and is stored when the session ends.
+
+### Why
+
+- Remembered answers are the person's. The file lies in the project's folder, so the person's trust in the project decides whether it speaks for them.
+
+### Why an extension could not handle it
+
+- The remembered answers and their old place belong to the permission system.
+
+### Expected merge conflict zones
+
+- LOW: `loadApproved` in `storage.ts` and its callers.
+
+## 2026-12-29 - Path rules take either separator on Windows
+
+### What changed
+
+- `path-identity.ts`: on Windows, a permission rule with a path and a wildcard matches whether it is written with `/` or `\`. This holds for `deny`, `ask` and `allow` alike.
+
+### Why
+
+- Settings files are shared between systems, and `/` is what the documentation shows.
+
+### Why an extension could not handle it
+
+- Rules are compared inside the permission system.
+
+### Expected merge conflict zones
+
+- LOW: `canonicalRule` in `path-identity.ts`.
+
+## 2026-12-25 - Remembered permission rules can be listed and removed (senpi#8870)
+
+### What changed
+
+- `storage.ts`: every write of a project's store, the import of the legacy file included, takes one file lock; `appendApproved` writes only rules that would load again and returns them.
+- `storage.ts`: `clearApproved` and `compactApproved`, which nothing called, are gone.
+- `service.ts`, `index.ts`: a session drops its own copy of an answer once the store has it, notes the store's version before it reads the rules, and carries unstored answers over a preset change as answers. So a removed rule asks again everywhere, also when it goes while a session starts.
+
+### Why
+
+- A client must show a person the "Always allow" rules of a project and take them back, without editing the store file.
+
+### Why an extension could not handle it
+
+- The store and the sessions' copies belong to the permission system, and host commands are the engine's own.
+
+### Expected merge conflict zones
+
+- LOW: `persistAlways` and the shutdown handler in `index.ts`.
+
+## 2026-12-25 - A long quoted argument costs lookups only up to the longest path the system takes (senpi#9642)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/path-facts.ts`: `longestLookup` cuts a path at the length no system call goes beyond, between two names. `PathFacts.resolves` says whether `realpath` answers.
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/external-dir.ts`, `packages/coding-agent/src/core/extensions/builtin/permission-system/decide-target.ts`: the climbs to the existing ancestors in `resolveExternalPath` and `canonicalForCompare` start there and not at the end of the path. When that start resolves, `canonicalForCompare` still climbs from the full text, because the `realpath` of glibc takes a text of any length. The climbs themselves do not change.
+
+### Why
+
+- A quoted argument that starts with `/` is read as one path. Each climb made one lookup per name, and each lookup kept the whole text up to that name, although no system call takes a path that long. The memory of one command grew with the number of names times its length.
+
+### Why an extension could not handle it
+
+- This is the built-in permission extension.
+
+### Expected merge conflict zones
+
+- LOW: the first lines of the two climbs.
+
+## 2026-12-25 - Command rules and the outside-folder question read a shell command with one reader
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts`: the lexer reads a nested command in place, up to its closing sign, and splits words by the shell's own rules. Where shells differ on a text, `analyzeBashCommand()` answers `unparsed`. `readBashWords()` returns every word of a command, with expansions kept apart, within a fixed number of steps.
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/shell-path-words.ts` (new): turns those words into the paths they can name, within a fixed amount of work. A command that cannot be read to its end, or is too long for that, names `/`, so it asks.
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/external-dir.ts`: `extractExternalPaths()` uses them. An "Allow always" on `/` remembers `/` alone.
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/parsers.ts`: an "Allow always" is not remembered for a folder whose name holds a `*` or `?`. Rules saved earlier stay as they are.
+- `specs/tla/shell-path-question.tla.ts` (new): the property the question has to keep.
+
+### Why
+
+- Both checks have to see the words the shell sees.
+- The question reads what a command names; it does not follow what a program or a script computes while it runs.
+
+### Why an extension could not handle it
+
+- The command rules and the outside-folder question are part of the built-in `bash`, `bash_input` and `monitor` parsers.
+
+### Expected merge conflict zones
+
+- HIGH: `Lexer` in `bash-command-segments.ts`; LOW: the end of `external-dir.ts`, `withExternalDirectoryRequests()` in `parsers.ts`.
+
 ## 2026-12-23 - Full access no longer asks for a path the user cannot look up (senpi#6825)
 
 ### What changed

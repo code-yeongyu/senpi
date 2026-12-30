@@ -1,5 +1,219 @@
 # changes — senpi-monorepo root
 
+## 2026-12-29 - TLA-ts model for host-held /resume take-back (senpi#9979)
+
+### What changed
+
+- `specs/tla/resume-host-takeback.tla.ts`: bounded model of `/resume` taking back a host-held session with target S, other session O, racing terminal T2, one client message C, and host crash/timeout.
+- `specs/tla/manifest.json`: registers `resume-host-takeback` with deadlock checking and its watched files.
+- `specs/tla/MUTATIONS.md`: records the model's bounded scenario, host critical-section boundary, and planted faults.
+
+### Why
+
+- The take-back races the host's per-session release, holder records, the start claim, a second terminal and queued input; the model checks no two writers, other sessions surviving, no host signal, queued text restored once, the claim owned or released, and settlement.
+
+### Why an extension could not handle it
+
+- The model covers the interactive `/resume` admission + host `release_session` protocol in core and interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the end of the model list in `specs/tla/manifest.json`.
+- LOW: the `faults["resume-host-takeback"]` array before model loading in `scripts/check-tla-mutations.mjs`.
+
+## 2026-12-29 - The bundled shell candidate moves to omp v19.8.16 (senpi#10006)
+
+### What changed
+
+- `native/shell/pin.json`: `candidate` names commit 83588ff44170f7d425c20e3d09a708fb8ee18a76 (tag v19.8.16), version 1.1.0.
+
+### Why
+
+- Ten patch releases of the upstream shell engine since the published v19.8.6 carry fixes for overlapping-shell jobs, shared pipe/here-doc input on Windows and macOS, nested-script PATH lookup, minimized-chain variables and several builtins.
+
+### Why an extension could not handle it
+
+- The shell bytes are built and shipped before any extension runs.
+
+### Expected merge conflict zones
+
+- LOW: the `candidate` block in `native/shell/pin.json`.
+
+## 2026-12-29 - A plain Windows command runs in a Job Object (senpi#9952)
+
+### What changed
+
+- `packages/machine-ops/src/process/exec-child.ts`: new. Starts one command and waits for it. On Windows it uses the pipe session of `packages/pty`, which owns a Job Object; elsewhere it uses a process group as before.
+- `packages/machine-ops/src/process/exec.ts`: uses it, and stops a command through one abort signal.
+- `packages/pty/src/pipe-fallback.ts`: names the stream of each chunk, and can wait for output that still arrives after the shell's exit.
+- `packages/pty/runtime/windows-job-supervisor.mjs`: says why a program could not start as Node does (`errno`), so a missing shell is still reported as a missing file.
+
+### Why
+
+- Git Bash starts programs whose parent exits at once. The search by parent missed them, so they kept running after a timeout or an abort.
+
+### Why an extension could not handle it
+
+- The operation layer starts and stops the process.
+
+### Expected merge conflict zones
+
+- LOW: `packages/machine-ops` exists only in this fork.
+
+## 2026-12-29 - node-forge moves to 1.5.0 (senpi#10051)
+
+### What changed
+
+- `package.json` `overrides`: the scoped `node-forge` pins under `@anthropic-ai/sandbox-runtime` and `@earendil-works/gondolin` 1.4.5 -> 1.5.0. `package-lock.json`, `bun.lock` and the locks of the two example extensions (sandbox, gondolin) follow.
+
+### Why
+
+- Seven advisories cover `node-forge` up to 1.4.5, two of them high, so `scripts/npm-audit-gate.mjs` failed on `main`. 1.5.0 is the first release outside all seven, inside the ranges both parents declare (`^1.4.0`, `^1.3.3`).
+
+### Why an extension could not handle it
+
+- Dependency resolution for the monorepo is set by the root manifest.
+
+### Expected merge conflict zones
+
+- LOW: the two `node-forge` lines in the root `overrides`; the lockfiles regenerate on any conflict.
+
+## 2026-12-29 - Model the short-frame growth scrollback boundary (senpi#9985)
+
+### What changed
+
+- `specs/tla/tui-footer-scroll.tla.ts`: bounded model of short/medium frames, transcript growth/queue batches, detach, content updates, resize, hold and scroll replay, with `noContentBelowFooter` and `liveAreaStaysOnScreen`.
+- `specs/tla/manifest.json` and `specs/tla/MUTATIONS.md`: register the model with its watched renderer files and bounded scenario.
+- `specs/tla/FooterScroll.tla` and `specs/tla/FooterScroll.cfg`: check the history and screen directly in TLC, including held history and a switch to reproduce the old scroll.
+
+### Why
+
+- A short frame can grow past the screen. The checked bounds cover the point where the first rows enter history.
+
+### Why an extension could not handle it
+
+- The model checks the pi-tui main-screen frame/scrollback transition, which is internal to the renderer.
+
+### Expected merge conflict zones
+
+- LOW: the TUI entries in `specs/tla/manifest.json`.
+- LOW: the `tui-footer-scroll` row in `specs/tla/MUTATIONS.md`.
+
+## 2026-12-26 - Windows pipe sessions own their programs through a job object (senpi#9474, senpi#9480)
+
+### What changed
+
+- `packages/pty/src`, `packages/pty/runtime`: a session without the native terminal module starts its shell inside a kill-on-close job object. Without Bun it keeps the process look-up, which now reads the exit code of `taskkill` and lists again after ending programs.
+- `specs/tla`: models of the start, the stop and the quit.
+
+### Why
+
+- The look-up could take longer than a stop or a quit waits, and the programs kept running.
+
+### Why an extension could not handle it
+
+- `packages/pty` starts the shell; no extension runs before that.
+
+### Expected merge conflict zones
+
+- LOW: the Windows start path in `packages/pty/src/pipe-fallback.ts`.
+
+## 2026-12-25 - One version of each HTML parsing dependency (senpi#9748)
+
+### What changed
+
+- `package.json`, `package-lock.json`, `bun.lock`: overrides set `htmlparser2` to 12.0.0 and `domutils` to 4.1.2.
+
+### Why
+
+- The lockfiles held two versions of `domutils`.
+
+### Why an extension could not handle it
+
+- The root manifest decides the versions of the workspace.
+
+### Expected merge conflict zones
+
+- LOW: the `overrides` list and the lockfiles.
+
+## 2026-12-24 - Share the slow lookup race with the moved-path guard (senpi#9608)
+
+### What changed
+
+- `packages/machine-ops/src/files/off-pool-lookup.ts` and `packages/machine-ops/src/index.ts`: expose the race used by `answerOffPool` separately from the choice of helper and deadline.
+- `packages/machine-ops/src/files/lookup-helper.ts`: distinguish a synchronous helper launch failure from a filesystem error on the requested path.
+
+### Why
+
+- A caller with its own helper must not start another or mistake a missing executable for a missing file.
+
+### Why an extension could not handle it
+
+- The operation layer owns helper startup and the race.
+
+### Expected merge conflict zones
+
+- LOW: `answerOffPool` and `createLookupHelper`.
+
+## 2026-12-24 - A verified PTY prebuild is not probed again for each command (senpi#9609)
+
+### What changed
+
+- `packages/pty/src/quarantine.ts`: `isQuarantinedNativeFile()` remembers the device, inode, size and ctime of a file whose `xattr` probe found no quarantine mark, and skips the probe while they are unchanged. A mark, a failed probe, a file with a `._` file beside it and a file that changed less than 2 s ago are never remembered.
+- `scripts/realm-census.json`: classifies the new `unmarkedFiles` binding.
+
+### Why
+
+- Every `TerminalSession` ran `spawnSync("/usr/bin/xattr")`, which blocked the thread at the start of each shell command on macOS.
+
+### Why an extension could not handle it
+
+- The probe runs inside the PTY loader, before any extension hook.
+
+### Expected merge conflict zones
+
+- LOW: `packages/pty/` is fork-only.
+
+## 2026-12-24 - A busy thread pool no longer refuses file operations as if a mount were silent (senpi#9596)
+
+### What changed
+
+- `packages/machine-ops/src/files/off-pool-lookup.ts` (new): `answerOffPool()` asks the lookup helper process too when a lookup of this process takes longer than 250 ms, and takes the first answer. One helper per realm, ended a second after its last use.
+- `packages/machine-ops/src/policy/filesystem.ts`: the first walk of `canonicalizeFilesystemPath()` goes through it. The open(2)-free walk and both deadlines stay for the case that the helper has no answer.
+- `packages/machine-ops/src/files/identity-access.ts`: device and inode are asked the same way. An unanswered lookup of a protected name still refuses the call; the refusal names the file, and says that nothing was opened and that the call can be sent again.
+- `packages/machine-ops/src/files/automount-realpath.ts`, `packages/machine-ops/src/files/lookup-helper.ts`: the helper answers `identity`, device and inode as text, because a JSON number rounds a 64-bit inode. It gives no answer for a name of the asking process (`/proc/self`, `/proc/thread-self`, `/dev/fd/N`, links that lead there); the lookup in the process itself answers those.
+
+### Why
+
+- A lookup also waits for a free thread of the runtime's shared pool. With that pool busy, ordinary writes were refused after a few seconds, naming a protected file that has nothing to do with them.
+
+### Why an extension could not handle it
+
+- The lookups run inside the file operations, before any extension sees the call.
+
+### Expected merge conflict zones
+
+- LOW: `canonicalizeFilesystemPath` in `filesystem.ts`, `metadata` and `checkIdentityAccess` in `identity-access.ts`.
+
+## 2026-12-24 - Terminal sessions started together no longer fail at the session cap (senpi#9595)
+
+### What changed
+
+- `packages/pty/src/registry.ts`, `packages/pty/src/registry-types.ts`: `enforceCapacityForCreate` recounts after every wait. Each create claims an exited entry that no one evicts yet, waits when running evictions already cover the need, and refuses only when neither is left. `evict()` runs the cleanup of an entry once for every create and `sweepExited({ remove: true })` that wants its slot; a failed run can be tried again. `pruneExitedUntilAtMost` is folded into it.
+- `specs/tla/pty-registry-lifecycle.tla.ts`: two slots, live, exited and evicting entries, concurrent creates and a sweep. New invariants: `admittedCreateIsNeverRefused` and `liveNeverOvercommitted`.
+
+### Why
+
+- Each `create()` fixed how far it would prune before it waited for a cleanup. A second `create()` that reserved a slot during that wait made the first one's last check fail, so it was refused although every slot held an exited session.
+
+### Why an extension could not handle it
+
+- `SessionRegistry` owns the slots and the order of the prune.
+
+### Expected merge conflict zones
+
+- LOW: `enforceCapacityForCreate`, `evict` and `sweepExited` in `packages/pty/src/registry.ts`.
+
 ## 2026-12-22 - The Windows stop test opens ping without Get-Process (senpi#9486)
 
 ### What changed

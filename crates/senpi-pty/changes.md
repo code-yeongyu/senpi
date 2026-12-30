@@ -1,3 +1,44 @@
+## 2026-12-29 - A terminal reports its exit beside a program that holds its output (senpi#10005)
+
+### What changed
+
+- `crates/senpi-pty/src/session_reader_unix.rs`: new, for Linux and macOS. One thread asks the terminal for unread output, reads and delivers. Once the shell has ended and nothing is unread, the session stops waiting when the terminal has stood still for 250 ms, or after 1 s when another program goes on writing. It delivers nothing after the exit, and the other program keeps running.
+- `crates/senpi-pty/src/session_reader_windows.rs`: the Windows reader, moved out of `session_threads.rs` without a change.
+
+### Why
+
+- A program started with `setsid`, or one that ignores the hangup, held the output for as long as it ran. The exit was never reported, and the timeout had already ended with the shell.
+- A first version (#10063) stopped waiting by the clock alone and could lose the shell's last output on a busy machine.
+
+### Why an extension could not handle it
+
+- The native addon reads the terminal.
+
+### Expected merge conflict zones
+
+- LOW: this crate exists only in this fork.
+
+## 2026-12-29 - A Windows terminal ends its programs through a Job Object (senpi#9956)
+
+### What changed
+
+- `crates/senpi-pty/src/windows_job.rs`: new. Holds the command and everything it starts in a job.
+- `crates/senpi-pty/src/session.rs`: a stop and a timeout terminate that job. Without one they end the command alone, as before.
+- `crates/senpi-pty/src/session_threads.rs`: after the console is closed, output that stands still for 1 s means a program ignores the close. The job is ended then, and the session reports its exit.
+- `crates/senpi-pty/Cargo.toml`: `windows-sys` on Windows, at the version already in the lock file.
+
+### Why
+
+- Closing a pseudo console only asks its programs to end. One that stays, `ping` for example, kept the console host and the output open, so the exit was never reported.
+
+### Why an extension could not handle it
+
+- The native addon owns the process and the console.
+
+### Expected merge conflict zones
+
+- LOW: this crate exists only in this fork.
+
 ## 2026-12-23 - The timeout thread ends when the command ends (senpi#9525)
 
 ### What changed

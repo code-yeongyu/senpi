@@ -6,7 +6,7 @@
 import { type FSWatcher, watch } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { canonicalWatchPath, probeDirectoryOpenable } from "../../../../utils/fs-watch.ts";
+import { canonicalWatchPath, closeWatcher, probeDirectoryOpenable } from "../../../../utils/fs-watch.ts";
 import { realpathWithoutOpenAsync } from "../permission-system/path-facts.ts";
 import { checkFileOnce } from "./file-monitor-check.ts";
 import { RegistrationGuard } from "./file-monitor-guard.ts";
@@ -122,7 +122,7 @@ export class FileMonitorSource {
 		};
 		const cleanupRegistration = () => {
 			if (registrationCleaned) return;
-			watcher.close();
+			closeWatcher(watcher);
 			finishRegistration();
 			this.#guard.finish(pending);
 		};
@@ -214,7 +214,7 @@ export class FileMonitorSource {
 		record.settled = true;
 		record.watch.stop();
 		clearTimeout(record.deadline);
-		record.watcher.close();
+		closeWatcher(record.watcher);
 		record.release();
 		this.#files.delete(record.id);
 		this.#host.changed();

@@ -18,9 +18,11 @@ import { reclaimSession, releaseAttachment } from "./session-attachment-commands
 import { answerAttachSession } from "./session-attach-wake.ts";
 import { attachmentGate } from "./session-attachment-gate.ts";
 import { answererGate, withoutAnswerKey } from "./prompt-answerer-gate.ts";
+import { identityGate } from "./session-identity-guard.ts";
 import { runWithSessionAttribution } from "./session-attribution.ts";
 import { dispatchSessionBinding } from "./session-held.ts";
 import { findSession } from "./find-session.ts";
+import { answerRememberedPermissions } from "./remembered-permissions.ts";
 import { retireSessionById } from "./retire-session.ts";
 import { routeMoveSession } from "./session-move-router.ts";
 import { releaseSession } from "./session-release.ts";
@@ -28,6 +30,7 @@ import { otherAttachments, releaseConnection } from "./session-router-attachment
 import { liveIncarnation } from "./session-router-relocation.ts";
 import { close, tearDownUnloaded } from "./session-router-close.ts";
 import type { RouterContext } from "./session-router-context.ts";
+import { sessionBinding } from "./session-router-starting-binding.ts";
 import { claimDormantEnd, clearRetiredParks, type DormantEnd } from "./session-router-dormant.ts";
 import { code, detail, error } from "./session-router-errors.ts";
 import { answerListSessions, answerProtocolInfo, answerSubscriptionLimits } from "./session-router-host-reads.ts";
@@ -63,11 +66,15 @@ function admitted(host: RouterContext, command: RpcCommand, end?: DormantEnd): P
 	if (routed) return routed;
 	if ("sessionId" in command && command.sessionId !== undefined && host.registry.peek(command.sessionId)?.speculative)
 		return Promise.resolve(error(command.id, command.type, "unknown_session"));
-	if (command.type === "park_session") return parkSession(host, command);
+	if (command.type === "park_session") {
+		const refused = identityGate(host, command, undefined);
+		return refused ? Promise.resolve(refused) : parkSession(host, command);
+	}
 	// Only a park has no attachment to release. An open that took the handle meanwhile gets the normal gates.
 	if (end && "sessionId" in command && command.sessionId && host.registry.peek(command.sessionId)) end = undefined;
 	const refusal =
 		(end ? undefined : attachmentGate(host, command)) ??
+		identityGate(host, command, end?.park) ??
 		answererGate(host, command) ??
 		compactAdmissionGate(host, command);
 	if (refusal) return Promise.resolve(refusal);
@@ -164,6 +171,8 @@ async function dispatch(
 			{ agentDir: host.registry.agentDir ?? host.defaults.agentDir, hosted: () => host.registry.list() },
 			command,
 		);
+	if (command.type === "list_remembered_permissions" || command.type === "remove_remembered_permission")
+		return answerRememberedPermissions(host.registry.agentDir ?? host.defaults.agentDir, command);
 	if (command.type === "retire_session") {
 		const retired = await retireSessionById(
 			{ agentDir: host.registry.agentDir ?? host.defaults.agentDir, hosted: () => host.registry.list() },
@@ -255,7 +264,7 @@ async function dispatch(
 		await dispatchSessionBinding(
 			command,
 			entry,
-			host.bindings.get(sessionId),
+			sessionBinding(host, sessionId),
 			() => acknowledgePrompt(host, command.id, sessionId),
 			(observedStarts) => host.registry.holderPids?.(observedStarts) ?? Promise.resolve([]),
 		);

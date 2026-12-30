@@ -15,7 +15,7 @@ import { networkPathProblem } from "./network-paths.ts";
 import { currentPathPlatform, type PathPlatform } from "./path-match.ts";
 import { networkRoot } from "../../../../utils/network-root.ts";
 import { offThisMachine } from "./resolve.ts";
-import { failedReply, movedFolderWalk, movedPathWalk, type ResolverStep } from "./walk.ts";
+import { failedReply, type FirstMissing, movedFolderWalk, movedPathWalk, type ResolverStep } from "./walk.ts";
 
 /** How long opening a session waits to learn whether its file moved. */
 export const CALL_DEADLINE_MS = 2000;
@@ -208,7 +208,13 @@ export function createMovedPathProbe(
 		const { root } = parse(path);
 		let at = root;
 		let missing: string | undefined;
-		for (const name of namesBelow(root, path)) {
+		const names = namesBelow(root, path);
+		const lastUp = names.lastIndexOf("..");
+		for (const [index, name] of names.entries()) {
+			if (missing !== undefined && index > lastUp) {
+				at = join(at, names.slice(index).join(sep));
+				break;
+			}
 			if (name === "..") {
 				if (missing === undefined) at = await followed(at + sep + name);
 				else {
@@ -231,11 +237,14 @@ export function createMovedPathProbe(
 		return { location: ((await shared({ op: "canonical", path: at })) as string | undefined) ?? at };
 	};
 	const whereMoved = async (
-		walk: ReturnType<typeof movedPathWalk>,
+		walkFrom: (firstMissing: FirstMissing) => ReturnType<typeof movedPathWalk>,
 		guess: boolean,
 	): Promise<MovedPath | undefined> => {
 		// Kept for this path only: the other paths of the call read their breadcrumbs themselves.
 		let missing: string | undefined;
+		const walk = walkFrom((canonical) =>
+			missing !== undefined && canonical.startsWith(missing + sep) ? missing : undefined,
+		);
 		const reply = async (step: ResolverStep): Promise<unknown> => {
 			const isMissing = (): boolean =>
 				step.op === "json" && missing !== undefined && step.file.startsWith(missing + sep);
@@ -261,7 +270,8 @@ export function createMovedPathProbe(
 			// Programs that tidy a path first see the folded text, the kernel sees the other: neither may have moved.
 			const asKernel = guess ? async (text: string) => (await locationOfGuess(text)).location : followed;
 			for (const reading of goesUp(path) ? [resolve, asKernel] : [resolve]) {
-				const moved = await whereMoved(movedPathWalk(await reading(path), platform), guess);
+				const location = await reading(path);
+				const moved = await whereMoved((firstMissing) => movedPathWalk(location, platform, firstMissing), guess);
 				if (moved) return moved;
 			}
 			return undefined;

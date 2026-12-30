@@ -61,3 +61,18 @@ export function registerPendingQuestion(sessionId: string, entry: PendingQuestio
 		if (entries.size === 0) sessions.delete(sessionId);
 	};
 }
+
+/** Sessions whose blocking, gating question was open when the previous process ended, until that question is settled. */
+const restoredAnswers = new Map<string, Promise<boolean>>();
+
+/** `settled` tells whether the question ended with an outcome; the session closing over it is none. */
+export function awaitRestoredAnswer(sessionId: string, settled: Promise<boolean>): void {
+	const waiting = settled.finally(() => {
+		if (restoredAnswers.get(sessionId) === waiting) restoredAnswers.delete(sessionId);
+	});
+	restoredAnswers.set(sessionId, waiting);
+}
+
+export function restoredAnswer(sessionId: string): Promise<boolean> | undefined {
+	return restoredAnswers.get(sessionId);
+}

@@ -23,10 +23,13 @@ export interface McpConnectFailureDiagnosticOptions extends McpStdioDiagnosticOp
 }
 
 /**
- * The diagnostic reruns of one connection, by failure cause. A rerun starts the server once more, so a failure that
- * repeats across automatic reconnects reuses the first result.
+ * The diagnostic rerun of one connection. A rerun starts the server once more, so failures that repeat across automatic
+ * reconnects share the first result, however each of them is worded: one crash is a timeout or a closed connection,
+ * depending on how fast the machine is.
  */
-export type McpDiagnosticReruns = Map<string, Promise<string | null>>;
+export interface McpDiagnosticReruns {
+	result?: Promise<string | null>;
+}
 
 interface ExecResult {
 	readonly error: Error | null;
@@ -75,11 +78,8 @@ async function maybeDiagnoseStdioFailure(
 	if (captured.length > 0) return boundDiagnostic(captured);
 	const command = options.config.command;
 	if (command === undefined || command.trim().length === 0) return null;
-	const known = reruns.get(options.cause.message);
-	if (known !== undefined) return known;
-	const rerun = rerunForDiagnostic(command, options);
-	reruns.set(options.cause.message, rerun);
-	return rerun;
+	reruns.result ??= rerunForDiagnostic(command, options);
+	return reruns.result;
 }
 
 async function rerunForDiagnostic(command: string, options: McpStdioDiagnosticOptions): Promise<string | null> {

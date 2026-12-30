@@ -204,7 +204,7 @@ export function createMcpExtension(service: McpService, sessionOwned = true): Ex
 			"session_shutdown",
 			wrapAsync(
 				"mcp.session_shutdown",
-				async (event) => {
+				async (event, ctx) => {
 					if (event.reason === "quit" || event.reason === "reload") releaseNativeSearch();
 					promptCommands.dispose();
 					if (sessionOwned) {
@@ -218,7 +218,10 @@ export function createMcpExtension(service: McpService, sessionOwned = true): Ex
 					disposeControlInventory();
 					// The shared service outlives any one session: release only this session's binding,
 					// and dispose only when the last live session quits (#2514).
-					await service.releaseSession(pi, event.reason === "quit" ? "quit" : undefined);
+					await service.releaseSession(pi, event.reason === "quit" ? "quit" : undefined, {
+						sessionId: ctx.sessionManager?.getSessionId?.(),
+						reloading: event.reason === "reload",
+					});
 				},
 				sink,
 			),

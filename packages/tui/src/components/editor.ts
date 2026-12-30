@@ -2762,14 +2762,30 @@ export class Editor implements Component, Focusable {
 	): Promise<void> {
 		if (!this.autocompleteProvider) return;
 
+		const isCurrent = () =>
+			this.isAutocompleteRequestCurrent(requestId, controller, snapshotText, snapshotLine, snapshotCol);
+		const listState = options.force ? "force" : "regular";
+		let partialDefault: AutocompleteItem | null | undefined;
+		const onPartial = (partial: AutocompleteSuggestions) => {
+			if (!isCurrent() || partial.items.length === 0) return;
+			this.applyAutocompleteSuggestions(partial, listState);
+			partialDefault = this.autocompleteList?.getSelectedItem();
+			this.tui.requestRender();
+		};
+
 		const suggestions = await this.autocompleteProvider.getSuggestions(
 			this.state.lines,
 			this.state.cursorLine,
 			this.state.cursorCol,
-			{ signal: controller.signal, force: options.force },
+			{
+				signal: controller.signal,
+				force: options.force,
+				// An explicit Tab or accept can insert a match unseen, so it waits for all of them.
+				onPartial: options.explicitTab ? undefined : onPartial,
+			},
 		);
 
-		if (!this.isAutocompleteRequestCurrent(requestId, controller, snapshotText, snapshotLine, snapshotCol)) {
+		if (!isCurrent()) {
 			return;
 		}
 
@@ -2826,7 +2842,12 @@ export class Editor implements Component, Focusable {
 			return;
 		}
 
-		this.applyAutocompleteSuggestions(suggestions, options.force ? "force" : "regular");
+		const selected = partialDefault && this.autocompleteList?.getSelectedItem();
+		this.applyAutocompleteSuggestions(
+			suggestions,
+			listState,
+			selected && selected !== partialDefault ? selected : undefined,
+		);
 		this.tui.requestRender();
 	}
 
@@ -2846,19 +2867,28 @@ export class Editor implements Component, Focusable {
 		);
 	}
 
-	private applyAutocompleteSuggestions(suggestions: AutocompleteSuggestions, state: "regular" | "force"): void {
+	/** Show `suggestions` with their best match selected, or with `chosen`, the row the user moved to in a partial list. */
+	private applyAutocompleteSuggestions(
+		suggestions: AutocompleteSuggestions,
+		state: "regular" | "force",
+		chosen?: AutocompleteItem,
+	): void {
+		const listed = !chosen || suggestions.items.some((item) => item.value === chosen.value);
+		const items = listed ? suggestions.items : [...suggestions.items, chosen];
 		this.autocompletePrefix = suggestions.prefix;
 		this.autocompleteListSnapshot = {
 			text: this.getText(),
 			line: this.state.cursorLine,
 			col: this.state.cursorCol,
 		};
-		this.autocompleteItems = suggestions.items;
-		this.autocompleteList = this.createAutocompleteList(suggestions.prefix, suggestions.items);
+		this.autocompleteItems = items;
+		this.autocompleteList = this.createAutocompleteList(suggestions.prefix, items);
 
-		const bestMatchIndex = this.getBestAutocompleteMatchIndex(suggestions.items, suggestions.prefix);
-		if (bestMatchIndex >= 0) {
-			this.autocompleteList.setSelectedIndex(bestMatchIndex);
+		const selectedIndex = chosen
+			? items.findIndex((item) => item.value === chosen.value)
+			: this.getBestAutocompleteMatchIndex(items, suggestions.prefix);
+		if (selectedIndex >= 0) {
+			this.autocompleteList.setSelectedIndex(selectedIndex);
 		}
 
 		this.autocompleteState = state;

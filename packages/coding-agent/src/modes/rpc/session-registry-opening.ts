@@ -6,7 +6,6 @@
 import { existsSync } from "node:fs";
 import { ProviderScope } from "@earendil-works/pi-ai/node/provider-scope";
 import type { SessionStartEvent } from "../../core/extensions/types.ts";
-import type { PreparableRuntimeFactory } from "./host-warm.ts";
 import { createEntrySwitchSession } from "./session-registry-switch.ts";
 import {
 	frozenProfile,
@@ -30,9 +29,7 @@ export function buildOpeningEntry(input: {
 	readonly requestedDurableId: string | undefined;
 	readonly options: RpcSessionOpenOptions | undefined;
 	readonly now: number;
-	readonly createRuntime: PreparableRuntimeFactory;
 	readonly sync: () => void;
-	readonly follow: (entry: RpcSessionEntry) => void;
 	readonly reserveSwitchTarget: (entry: RpcSessionEntry, sessionPath: string) => Promise<() => void>;
 }): OpeningEntry {
 	const { profile, sessionPath, requestedDurableId, options } = input;
@@ -80,12 +77,8 @@ export function buildOpeningEntry(input: {
 		lifecycleMutex: Promise.resolve(),
 		openCompletion,
 	};
-	entry.switchSession = createEntrySwitchSession(
-		entry,
-		input.createRuntime,
-		input.sync,
-		() => input.follow(entry),
-		(target) => input.reserveSwitchTarget(entry, target),
+	entry.switchSession = createEntrySwitchSession(entry, input.sync, (target) =>
+		input.reserveSwitchTarget(entry, target),
 	);
 	// Recorded before the first await so the synchronous collision guard sees an open that is still
 	// being built. `manager.getSessionId()` overwrites it later with the authoritative value, which on

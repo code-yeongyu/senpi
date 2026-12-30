@@ -1,4 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { isAbsolute, sep } from "node:path";
+import { RUNTIME_CHILD_ENV, runtimeChildFolder } from "./runtime-child.ts";
 
 /** How long a path under an automount trigger may take to mount and resolve before it counts as unanswered. */
 const AUTOMOUNT_RESOLUTION_DEADLINE_MS = 5000;
@@ -75,6 +77,7 @@ const within = (root, file) => {
 };
 // Touches the names on the way one by one and says which one is next, so the parent knows where a lookup hangs. Links are
 // read here and their target is compared first: the mount in request.dead that the path leads into is never touched.
+const ownProcess = new Error("the path names the asking process");
 function firstDead(request) {
 	const split = (text) => text.split(process.platform === "win32" ? /[\\\\/]+/ : "/").filter((name) => name && name !== ".");
 	const follow = request.op !== "lstat" && request.op !== "read";
@@ -86,6 +89,8 @@ function firstDead(request) {
 		const next = path.join(at, name);
 		const dead = request.dead.find((root) => within(root, next));
 		if (dead !== undefined) return dead;
+		// A name of the asking process is resolved by that process.
+		if (next === "/proc/self" || next === "/proc/thread-self") throw ownProcess;
 		say({ at: next });
 		let target;
 		try {
@@ -109,6 +114,11 @@ const lookups = {
 	stat: (request) => facts(fs.statSync(request.path)),
 	lstat: (request) => facts(fs.lstatSync(request.path)),
 	read: (request) => read(request.path, request.maxBytes),
+	// As text: a JSON number would round a 64-bit inode.
+	identity: (request) => {
+		const { dev, ino } = fs.statSync(request.path, { bigint: true });
+		return { dev: String(dev), ino: String(ino) };
+	},
 };
 if (process.argv[1] !== undefined) {
 	let answer;
@@ -131,7 +141,7 @@ if (process.argv[1] !== undefined) {
 				const dead = firstDead(request);
 				answer = dead === undefined ? { value: lookups[request.op](request) } : { dead };
 			} catch (error) {
-				answer = { code: codeOf(error) };
+				answer = error === ownProcess ? { own: true } : { code: codeOf(error) };
 			}
 			say(answer);
 		}
@@ -168,11 +178,16 @@ function parseAnswer(text: string): AutomountRealpath {
  * share, so the answer is where the following I/O will really land.
  */
 export function realpathOutOfProcess(path: string, options: AutomountRealpathOptions = {}): Promise<AutomountRealpath> {
-	const { command, args } = (options.command ?? resolverCommand)(path);
+	// The child has a working folder of its own, so a relative path gets this process's. Joined, not normalized: only the
+	// kernel knows where `..` behind a symlink leads.
+	const { command, args } = (options.command ?? resolverCommand)(
+		isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`,
+	);
 	return new Promise((settle) => {
 		const child = spawn(command, args, {
+			cwd: runtimeChildFolder(),
 			stdio: ["ignore", "pipe", "ignore"],
-			env: { BUN_BE_BUN: "1", ELECTRON_RUN_AS_NODE: "1" },
+			env: RUNTIME_CHILD_ENV,
 			windowsHide: true,
 		});
 		options.onSpawn?.(child);

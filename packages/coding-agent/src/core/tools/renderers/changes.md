@@ -1,5 +1,41 @@
 # core/tools/renderers changes
 
+## 2026-12-28 - The built-in result renderers can be told apart (senpi#9949)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/renderers/index.ts`: `isBuiltInResultRenderer` says whether a `renderResult` is one of the built-in ones (read, edit, write, grep, find, ls).
+
+### Why
+
+- The interactive card keeps a result's images whole for a tool that brings its own `renderResult`, which may read them, and as previews for the built-in renderers, which read only an image's size.
+
+### Why an extension could not handle it
+
+- The renderers are built-in objects.
+
+### Expected merge conflict zones
+
+- LOW: one function beside `withBuiltInRenderers`.
+
+## 2026-12-24 - The shell card paints the duration its result carries (senpi#9577)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/renderers/bash.ts`: a finished card paints `Took` from `result.details.durationMs`, live and replayed. A result without it keeps the live card's own clock, and a replayed one has no row, as before.
+
+### Why
+
+- The live card and the replayed card of one command must paint the same lines for the run to go dormant.
+
+### Why an extension could not handle it
+
+- The renderer is part of the built-in shell tool definition.
+
+### Expected merge conflict zones
+
+- LOW: the end of `rebuildBashResultRenderComponent`.
+
 ## 2026-12-17 - Read result type (#8834)
 ### What changed
 - `packages/coding-agent/src/core/tools/renderers/read.ts` accepts the shared input union.

@@ -42,7 +42,27 @@ export interface PollAccount {
 	readonly account: string;
 	/** Named by an auth.json read without its lock: shown with readings already in the cache, never asked about. */
 	readonly displayOnly?: true;
+	/** The token comes from the process environment, so `/login` cannot replace it (senpi#8540). */
+	readonly fromEnv?: true;
 	access(signal: AbortSignal): Promise<AccessResult>;
+	/** Whether the stored token is past its expiry, where that can be told without asking. */
+	expired?(): boolean;
+}
+
+/** Why a signed-in account has no reading to show. */
+export type UnreadReason =
+	| "reading"
+	| "no_limits"
+	| "token_expired"
+	| "keychain_unreadable"
+	| "sign_in_required"
+	| "no_token";
+
+/** A stored account that no poll can ask about. */
+export interface UnaskableAccount {
+	readonly provider: UsageProvider;
+	readonly account: string;
+	readonly reason: Extract<UnreadReason, "sign_in_required" | "no_token">;
 }
 
 export interface AccountSources {
@@ -56,6 +76,8 @@ export interface AccountSources {
 }
 
 export const SIGN_IN_NEEDED = "auth stale - run /login";
+/** A refused env token: only a different `CLAUDE_CODE_OAUTH_TOKEN` can change the answer, not `/login`. */
+export const ENV_TOKEN_REFUSED = "limits unavailable for this token";
 
 export async function listPollAccounts(sources: AccountSources): Promise<PollAccount[]> {
 	const [claude, chatgpt] = await Promise.all([
@@ -65,14 +87,41 @@ export async function listPollAccounts(sources: AccountSources): Promise<PollAcc
 	return [...claudeAccounts(claude, sources), ...chatgptAccounts(chatgpt, sources.now)];
 }
 
+/** The stored accounts `listPollAccounts` leaves out, each with the reason. */
+export async function listUnaskableAccounts(sources: AccountSources): Promise<UnaskableAccount[]> {
+	const [claude, chatgpt] = await Promise.all([
+		sources.store.read("anthropic-subscription"),
+		sources.store.read("chatgpt-subscription"),
+	]);
+	const claudeSlots = listAccounts(claudeCredential(claude), sources.env).flatMap((slot): UnaskableAccount[] => {
+		if (isEnvSlot(slot)) return [];
+		if (slot.signInRequired !== undefined)
+			return [{ provider: "anthropic-subscription", account: slot.name, reason: "sign_in_required" }];
+		return sources.agentDir === undefined || !isValidAccountDirId(slot.dirId)
+			? [{ provider: "anthropic-subscription", account: slot.name, reason: "no_token" }]
+			: [];
+	});
+	const chatgptSlots = chatgpt?.type === "oauth" ? listSlots(chatgpt as PooledCredential) : [];
+	return [
+		...claudeSlots,
+		...chatgptSlots.flatMap((slot): UnaskableAccount[] =>
+			slot.access ? [] : [{ provider: "chatgpt-subscription", account: slot.name, reason: "no_token" }],
+		),
+	];
+}
+
+function claudeCredential(stored: Credential | undefined): AnthropicSubscriptionCredential {
+	return stored?.type === "oauth" ? (stored as AnthropicSubscriptionCredential) : emptyCredential();
+}
+
 function claudeAccounts(stored: Credential | undefined, sources: AccountSources): PollAccount[] {
-	const credential = stored?.type === "oauth" ? (stored as AnthropicSubscriptionCredential) : emptyCredential();
-	return listAccounts(credential, sources.env).flatMap((slot): PollAccount[] => {
+	return listAccounts(claudeCredential(stored), sources.env).flatMap((slot): PollAccount[] => {
 		if (isEnvSlot(slot)) {
 			return [
 				{
 					provider: "anthropic-subscription",
 					account: slot.name,
+					fromEnv: true,
 					async access() {
 						const token = envSlotToken(sources.env, slot.name);
 						return token === undefined ? undefined : { access: token };
@@ -105,19 +154,19 @@ function claudeAccounts(stored: Credential | undefined, sources: AccountSources)
 
 function chatgptAccounts(stored: Credential | undefined, now: () => number): PollAccount[] {
 	if (stored?.type !== "oauth") return [];
-	return listSlots(stored as PooledCredential).flatMap((slot) =>
-		slot.access === undefined || slot.access === ""
-			? []
-			: [
-					{
-						provider: "chatgpt-subscription" as const,
-						account: slot.name,
-						async access() {
-							return slot.expires !== undefined && now() >= slot.expires
-								? undefined
-								: { access: slot.access ?? "" };
-						},
-					},
-				],
-	);
+	return listSlots(stored as PooledCredential).flatMap((slot) => {
+		const { access, expires } = slot;
+		if (access === undefined || access === "") return [];
+		const expired = () => expires !== undefined && now() >= expires;
+		return [
+			{
+				provider: "chatgpt-subscription" as const,
+				account: slot.name,
+				expired,
+				async access() {
+					return expired() ? undefined : { access };
+				},
+			},
+		];
+	});
 }

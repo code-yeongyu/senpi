@@ -1,5 +1,41 @@
 # todotools Fork Tracker
 
+## 2026-12-29 - Closing cue without a handoff block (senpi#8279)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/todotools/todo-format.ts`: under the `progress-block` cue kind the all-closed cue asks for the result itself. The list-created and phase-closed cues stay the default ones.
+
+### Why
+
+- The default closing cue asks for a Now and Next saying no task remains, which contradicts a prompt that ends with the result.
+
+### Why an extension could not handle it
+
+- The cue is part of the builtin todo tool's result.
+
+### Expected merge conflict zones
+
+- LOW: the touched lines only.
+
+## 2026-12-24 - The branch reader can continue from a known todo state (senpi#9607)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/todotools/todo-storage.ts`: `getLatestTodoStateFromBranchEntries` takes an optional `before` state, the state of the branch its entries continue.
+
+### Why
+
+- The goal builtin follows appended entries instead of reading the whole branch for every question.
+
+### Why an extension could not handle it
+
+- This is the todo builtin's own reader.
+
+### Expected merge conflict zones
+
+- LOW: `getLatestTodoStateFromBranchEntries`.
+
 ## 2026-12-21 - Compact todo schema, description and receipts, and hook-safe receipt projection (senpi#9355)
 
 ### What changed

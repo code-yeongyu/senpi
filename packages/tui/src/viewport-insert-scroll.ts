@@ -39,6 +39,11 @@ export function planViewportInsertScroll(
 	const maxViewportTop = Math.max(0, newLines.length - height);
 	const viewportTop = Math.min(maxViewportTop, prevViewportTop + lineCountDelta);
 	if (viewportTop <= prevViewportTop) return undefined;
+	// The scroll moves the region by lineCountDelta rows into the terminal's history, so the viewport top must advance
+	// by the same amount. When the previous frame was shorter than the screen (or its top was kept after a shrink),
+	// the screen advances by less and scrolling by lineCountDelta would push the old live area (editor, footer) into
+	// the scrollback below its own footer.
+	if (viewportTop - prevViewportTop !== lineCountDelta) return undefined;
 
 	const previousVisible = viewportRows(previousLines, prevViewportTop, height);
 	const nextVisible = viewportRows(newLines, viewportTop, height);
@@ -61,7 +66,7 @@ export function planViewportInsertScroll(
 	}
 
 	const regionHeight = height - stableSuffixRows;
-	if (regionHeight <= 0 || regionHeight < lineCountDelta) return undefined;
+	if (regionHeight <= lineCountDelta) return undefined;
 
 	const mutatedRows: Array<{ screenRow: number; content: string }> = [];
 	for (let row = 0; row < regionHeight - lineCountDelta; row++) {

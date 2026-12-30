@@ -310,3 +310,79 @@ it.each(["is loading", "has loaded"])(
 		expect(successor.registry.peek(rows[0]?.sessionId ?? "")?.attachments).toBe(2);
 	},
 );
+
+/** Lets `run` happen while the next session of `host` is loading, and that load go on once the sessions were listed. */
+function whileLoading(host: ParkHost, run: () => void): void {
+	const trust = ProjectTrustStore.prototype.set;
+	vi.spyOn(ProjectTrustStore.prototype, "set").mockImplementationOnce(async function (
+		this: ProjectTrustStore,
+		...args
+	) {
+		const listed = Promise.withResolvers<void>();
+		const list = host.registry.list.bind(host.registry);
+		vi.spyOn(host.registry, "list").mockImplementation(() => {
+			listed.resolve();
+			return list();
+		});
+		run();
+		await listed.promise;
+		return trust.apply(this, args);
+	});
+}
+
+it.each(["the host's own restore", "an open_session"])(
+	"answers an attach while %s is loading the session",
+	async (loader) => {
+		const { dir, socket, daemonDir, paths } = await killedPredecessor();
+		const successor = await restore(dir, socket, daemonDir, "76090000-successor");
+		const index = RESIDENTS.findIndex((resident) => resident.name === "done");
+		const park = (await readHandoverParkedSessions(daemonDir)).find((entry) => entry.sessionPath === paths[index]);
+		if (park === undefined) throw new Error("the session is not parked");
+		const attach = {
+			type: "attach_session",
+			id: "late",
+			sessionId: "rpc-999",
+			durableSessionId: durableId(index),
+		} as const;
+		let late: ReturnType<ParkHost["send"]> | undefined;
+		whileLoading(successor, () => {
+			late = successor.send(attach, "client");
+		});
+
+		// An open answers over its connection; both leave one loaded session behind.
+		if (loader === "an open_session")
+			await successor.send({ type: "open_session", id: "open", sessionPath: park.sessionPath, cwd: dir }, "opener");
+		else expect(await successor.router.reopenParked(park)).toBeUndefined();
+
+		const rows = successor.registry.list().filter((row) => row.sessionPath === paths[index]);
+		expect(rows).toHaveLength(1);
+		expect(await late).toMatchObject({ success: true, data: { sessionId: rows[0]?.sessionId, attached: true } });
+	},
+);
+
+it("still refuses an attach when the load it waited for fails", async () => {
+	const { dir, socket, daemonDir } = await killedPredecessor();
+	const successor = await restore(dir, socket, daemonDir, "76090000-successor");
+	const index = RESIDENTS.findIndex((resident) => resident.name === "done");
+	const park = (await readHandoverParkedSessions(daemonDir)).find(
+		(entry) => entry.durableSessionId === durableId(index),
+	);
+	if (park === undefined) throw new Error("the session is not parked");
+	const attach = {
+		type: "attach_session",
+		id: "late",
+		sessionId: "rpc-999",
+		durableSessionId: durableId(index),
+	} as const;
+	let late: ReturnType<ParkHost["send"]> | undefined;
+	whileLoading(successor, () => {
+		late = successor.send(attach, "client");
+		vi.spyOn(successor.registry, "getForCommand").mockImplementationOnce(() => {
+			throw new Error("the load fails");
+		});
+	});
+
+	expect(await successor.router.reopenParked(park)).toMatchObject({ success: false });
+
+	expect(await late).toMatchObject({ success: false });
+});

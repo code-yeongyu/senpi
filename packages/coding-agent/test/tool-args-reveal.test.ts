@@ -166,18 +166,18 @@ describe("ToolArgsRevealController", () => {
 	test("#given an active reveal #when the configured fps changes #then refresh replaces the interval with the new PR3 cadence", () => {
 		vi.useFakeTimers();
 		let fps = 30;
-		const intervalSpy = vi.spyOn(globalThis, "setInterval");
+		const timerSpy = vi.spyOn(globalThis, "setTimeout");
 		const component = new RecordingArgsComponent();
 		const { controller } = makeController({ getSmoothStreamingFps: () => fps });
 		const first = makePartial("seed");
 		controller.update("call-1", component, first);
 		controller.update("call-1", component, `${first}${"x".repeat(256)}`);
 
-		expect(intervalSpy.mock.calls.at(-1)?.[1]).toBeCloseTo(1000 / 30);
+		expect(timerSpy.mock.calls.at(-1)?.[1]).toBe(Math.round(1000 / 30));
 		fps = 120;
 		controller.refresh();
 
-		expect(intervalSpy.mock.calls.at(-1)?.[1]).toBeCloseTo(1000 / 120);
+		expect(timerSpy.mock.calls.at(-1)?.[1]).toBe(Math.round(1000 / 120));
 		controller.stop();
 	});
 });

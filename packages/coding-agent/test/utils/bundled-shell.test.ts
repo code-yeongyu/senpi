@@ -13,71 +13,101 @@ import * as bunBinary from "../../src/bun-global-launcher.ts";
 import * as pin from "../../src/utils/bundled-shell-pin.generated.ts";
 import { createStartProbe, locateBundledWindowsShell, shellFailureLogFields } from "../../src/utils/bundled-shell.ts";
 import { getShellConfig } from "../../src/utils/shell.ts";
+import { answerStarts } from "./bundled-shell-starts.ts";
 
-const failure = (code: string) => ({ error: Object.assign(new Error(`spawn ${code}`), { code }) });
+const own = ["platform", "arch", "execPath"].map(
+	(key) => [key, Object.getOwnPropertyDescriptor(process, key)] as const,
+);
+let root: string | undefined;
+afterEach(() => {
+	for (const [key, descriptor] of own) if (descriptor) Object.defineProperty(process, key, descriptor);
+	vi.unstubAllEnvs();
+	vi.restoreAllMocks();
+	syncBuiltinESMExports();
+	if (root) rmSync(root, { recursive: true, force: true });
+	root = undefined;
+});
+
+const CMD = join("C:\\Windows", "System32", "cmd.exe");
 
 describe("start probe (senpi#9395)", () => {
-	it.each(["EACCES", "UNKNOWN"])("counts a spawn error %s as a refusal", (code) => {
-		expect(createStartProbe(() => failure(code))("bash.exe")).toEqual({ ok: false, code });
-	});
+	it.each(["error", "throw"] as const)(
+		"counts a start that ends in an %s as a refusal, with its code",
+		async (how) => {
+			answerStarts((file) => (file === CMD ? 1 : { how, code: "UNKNOWN" }));
+			expect(await createStartProbe()("bash.exe")).toEqual({ ok: false, code: "UNKNOWN" });
+		},
+	);
 
 	it.each([
-		["a normal exit", {}],
-		["a slow first start", failure("ETIMEDOUT")],
-	])("does not count %s as a refusal", (_name, result) => {
-		expect(createStartProbe(() => result)("bash.exe")).toEqual({ ok: true });
+		["a normal exit", 0],
+		["a slow first start, ended at its deadline", null],
+	])("does not count %s as a refusal", async (_name, exitCode) => {
+		const starts = answerStarts(() => exitCode);
+		expect(await createStartProbe()("bash.exe")).toEqual({ ok: true });
+		expect(starts).toEqual([CMD]);
 	});
 
-	it("starts each path once, hidden and with a deadline, and keeps its answer", () => {
-		const spawn = vi.fn((path: string) => (path === "a" ? failure("EACCES") : {}));
-		const probe = createStartProbe(spawn);
-		expect([probe("a"), probe("b"), probe("a"), probe("b")].map(({ ok }) => ok)).toEqual([false, true, false, true]);
-		const options = { timeout: 10_000, windowsHide: true, stdio: "ignore" };
-		expect(spawn.mock.calls).toEqual([
-			["a", ["-c", "exit 0"], options],
-			["b", ["-c", "exit 0"], options],
+	it("does not count a shell that cmd.exe cannot run and this process can as refused", async () => {
+		const starts = answerStarts((file) => (file === CMD ? 1 : 0));
+		expect(await createStartProbe()("bash.exe")).toEqual({ ok: true });
+		expect(starts).toEqual([CMD, "bash.exe"]);
+	});
+
+	// Windows holds the caller of a start while security software looks at the file, so cmd.exe has to be that caller.
+	it("lets cmd.exe make the first start, hidden and with a deadline", async () => {
+		answerStarts(() => 0);
+		await createStartProbe()("C:\\a b\\bash.exe");
+		expect(vi.mocked(childProcess.spawn).mock.calls).toEqual([
+			[
+				CMD,
+				["/d", "/s", "/c", '""C:\\a b\\bash.exe" -c "exit 0""'],
+				{ timeout: 10_000, windowsHide: true, windowsVerbatimArguments: true, stdio: "ignore" },
+			],
 		]);
+	});
+
+	it("probes a refused start again on the next command and keeps only a good answer", async () => {
+		let allowed = false;
+		const starts = answerStarts((file) => (allowed ? 0 : file === CMD ? 1 : { how: "error", code: "EACCES" }));
+		const probe = createStartProbe();
+		expect(await probe("a")).toEqual({ ok: false, code: "EACCES" });
+		allowed = true;
+		expect(await probe("a")).toEqual({ ok: true });
+		expect(await probe("a")).toEqual({ ok: true });
+		expect(starts).toEqual([CMD, "a", CMD]);
 	});
 });
 
 describe("the production locator", () => {
-	const own = ["platform", "arch", "execPath"].map(
-		(key) => [key, Object.getOwnPropertyDescriptor(process, key)] as const,
-	);
-	let root: string | undefined;
-	afterEach(() => {
-		for (const [key, descriptor] of own) if (descriptor) Object.defineProperty(process, key, descriptor);
-		vi.unstubAllEnvs();
-		vi.restoreAllMocks();
-		syncBuiltinESMExports();
-		if (root) rmSync(root, { recursive: true, force: true });
-	});
-
+	// senpi#9560: every program started from an omo session inherits OMO_NATIVE; only omo's runtime folder has .provisioned.
 	it.each([
-		{ compiled: true, omo: "1", install: "unpacking" },
-		{ compiled: true, omo: undefined, install: "archive" },
-		{ compiled: false, omo: "1", install: "npm" },
-		{ compiled: false, omo: undefined, install: "npm" },
+		{ compiled: true, omo: "1", unpacked: true, install: "unpacking" },
+		{ compiled: true, omo: undefined, unpacked: true, install: "unpacking" },
+		{ compiled: true, omo: "1", unpacked: false, install: "archive" },
+		{ compiled: true, omo: undefined, unpacked: false, install: "archive" },
+		{ compiled: false, omo: "1", unpacked: false, install: "npm" },
+		{ compiled: false, omo: undefined, unpacked: false, install: "npm" },
 	])(
-		"reports a shell directory the system does not let it read as missing ($install: compiled $compiled, OMO_NATIVE $omo)",
-		({ compiled, omo, install }) => {
+		"reports a shell directory the system does not let it read as missing ($install: compiled $compiled, OMO_NATIVE $omo, unpacked by omo $unpacked)",
+		async ({ compiled, omo, unpacked, install }) => {
+			root = mkdtempSync(join(tmpdir(), "bundled-shell-"));
+			if (unpacked) writeFileSync(join(root, ".provisioned"), "manifest-sha\n");
 			vi.spyOn(bunBinary as { isBunBinary: boolean }, "isBunBinary", "get").mockReturnValue(compiled);
 			vi.stubEnv("OMO_NATIVE", omo);
-			for (const [key, value] of Object.entries({ platform: "win32", arch: "x64" }))
+			for (const [key, value] of Object.entries({ platform: "win32", arch: "x64", execPath: join(root, "omo.exe") }))
 				Object.defineProperty(process, key, { configurable: true, value });
 			vi.spyOn(pin as { BUNDLED_SHELL_PIN: unknown }, "BUNDLED_SHELL_PIN", "get").mockReturnValue({
 				version: "1.0.0",
 				artifacts: {},
 			});
-			vi.spyOn(fs, "statSync").mockImplementation(() => {
-				throw Object.assign(new Error("EPERM"), { code: "EPERM" });
-			});
+			vi.spyOn(fs.promises, "stat").mockRejectedValue(Object.assign(new Error("EPERM"), { code: "EPERM" }));
 			syncBuiltinESMExports();
-			expect(locateBundledWindowsShell()).toMatchObject({ kind: "missing", install });
+			expect(await locateBundledWindowsShell()).toMatchObject({ kind: "missing", install });
 		},
 	);
 
-	it("reports a start the system refuses to every caller with the hint, after one probe", () => {
+	it("reports a start the system refuses to every caller with the hint, and uses the shell once it is allowed", async () => {
 		root = mkdtempSync(join(tmpdir(), "bundled-shell-"));
 		const dir = join(root, "native", "shell", "win32-x64");
 		mkdirSync(join(dir, "tools"), { recursive: true });
@@ -94,28 +124,20 @@ describe("the production locator", () => {
 			Object.defineProperty(process, key, { configurable: true, value });
 		vi.stubEnv("SENPI_GIT_BASH_PATH", undefined);
 		vi.stubEnv("SENPI_WINDOWS_SHELL", "bundled");
-		const spawnSync = vi.spyOn(childProcess, "spawnSync").mockImplementation(() => ({
-			...failure("EACCES"),
-			pid: 0,
-			status: null,
-			stdout: "",
-			stderr: "",
-			signal: null,
-			output: [],
-		}));
-		syncBuiltinESMExports();
+		let allowed = false;
+		const starts = answerStarts((file) => (allowed ? 0 : file === CMD ? 1 : { how: "error", code: "EACCES" }));
 
 		const bash = join(dir, "bash.exe");
-		const messages = (["tool", "config"] as const).map((caller) => {
-			try {
-				return getShellConfig(undefined, { caller }).shell;
-			} catch (error) {
-				return error instanceof Error ? error.message : String(error);
-			}
-		});
+		const messages: string[] = [];
+		for (const caller of ["tool", "config"] as const)
+			messages.push(await getShellConfig(undefined, { caller }).then(({ shell }) => shell, String));
 
 		expect(messages.map((message) => message.endsWith(bundledShellBlockedHint(bash)))).toEqual([true, true]);
-		expect(spawnSync.mock.calls.map(([file]) => file)).toEqual([bash]);
+		expect(starts).toEqual([CMD, bash, CMD, bash]);
+		// Once the user allows the shell in their security software, the next command uses it.
+		allowed = true;
+		expect((await getShellConfig(undefined, { caller: "tool" })).shell).toBe(bash);
+		expect(starts).toEqual([CMD, bash, CMD, bash, CMD]);
 	});
 });
 

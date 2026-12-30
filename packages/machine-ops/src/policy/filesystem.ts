@@ -2,7 +2,13 @@ import { lstat, readlink, realpath } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { MachineOpError } from "../errors.ts";
 import { automountTriggerPath, realpathUnderAutomount } from "../files/automount-trigger.ts";
-import { isMissingPathError, RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../files/bounded-realpath.ts";
+import {
+	isMissingPathError,
+	RESOLUTION_DEADLINE_MS,
+	RESOLUTION_TIMED_OUT,
+	withResolutionDeadline,
+} from "../files/bounded-realpath.ts";
+import { answerOffPool } from "../files/off-pool-lookup.ts";
 import { realpathWithoutOpenStrictAsync } from "../files/realpath-without-open.ts";
 
 /** What a built-in file operation is about to do with a path. */
@@ -105,7 +111,13 @@ export async function resolveFilesystemPath(filePath: string): Promise<string> {
 export async function canonicalizeFilesystemPath(filePath: string): Promise<string> {
 	const absolutePath = resolve(filePath);
 	if ((await automountTriggerPath(absolutePath)) !== undefined) return canonicalizeUnderAutomount(absolutePath);
-	const canonicalPath = await withResolutionDeadline(canonicalizeByOpening(absolutePath));
+	// A busy pool is not a silent mount: a slow lookup is also asked of a helper process with a thread of its own.
+	const canonicalPath = await answerOffPool(
+		canonicalizeByOpening(absolutePath),
+		"canonical",
+		absolutePath,
+		RESOLUTION_DEADLINE_MS,
+	);
 	if (canonicalPath !== RESOLUTION_TIMED_OUT) return canonicalPath;
 	// The open(2)-free walk still lstats each component, which a wedged mount can hold just as long: it gets the same
 	// deadline, and a path that resolves within neither is unknown, so it is refused rather than waited on.
