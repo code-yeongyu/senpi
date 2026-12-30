@@ -7,6 +7,7 @@ import type { CodemodeSessionManager } from "../src/extension/session-manager.ts
 import { WAKE_SOURCE_STATE_EVENT, type WakeSourceState } from "../src/extension/wake-source-state.ts";
 import senpiCodemode, { type CodemodeExtensionAPI } from "../src/index.ts";
 import { EvalDetachedCellManager } from "../src/tool/detached-cell-manager.ts";
+import { listEvalCells } from "../src/tool/detached-eval-result.ts";
 import { createEvalTool } from "../src/tool/eval-tool.ts";
 import type { EvalKernel } from "../src/tool/types.ts";
 import { FakeKernel, FakeManager, fakeExtensionContext, result } from "./eval/fakes.ts";
@@ -46,11 +47,12 @@ async function detach(
 	cellId: string,
 	summary: string,
 	language: "js" | "py" = "js",
+	code = "await forever",
 ): Promise<void> {
 	const started = kernel.deferNextRun();
 	const execution = tool.execute(
 		cellId,
-		{ language, code: "await forever", summary, on_timeout: "detach" },
+		{ language, code, summary, on_timeout: "detach" },
 		undefined,
 		undefined,
 		interactiveContext(),
@@ -74,7 +76,14 @@ describe("eval detached cell wake source liveness", () => {
 			{
 				source: "senpi-codemode",
 				activeCount: 1,
-				items: [{ id: "channel-cell", description: "numpy feather rerun", startedAtMs: expect.any(Number) }],
+				items: [
+					{
+						id: "channel-cell",
+						description: "numpy feather rerun",
+						startedAtMs: expect.any(Number),
+						mayWrite: false,
+					},
+				],
 			},
 		]);
 		await manager.stop("channel-cell");
@@ -92,15 +101,19 @@ describe("eval detached cell wake source liveness", () => {
 			["py", py],
 		]);
 
-		await detach(tool, js, "js-cell", "bundle build", "js");
-		await detach(tool, py, "py-cell", "strip repairs", "py");
+		await detach(tool, js, "js-cell", "bundle build", "js", 'await Bun.write("out.txt", "done")');
+		await detach(tool, py, "py-cell", "strip repairs", "py", "print(42)");
+		expect(listEvalCells(manager).map(({ cellId, mayWrite }) => [cellId, mayWrite])).toEqual([
+			["js-cell", true],
+			["py-cell", false],
+		]);
 
 		expect(channel.emissions.at(-1)).toEqual({
 			source: "senpi-codemode",
 			activeCount: 2,
 			items: [
-				{ id: "js-cell", description: "bundle build", startedAtMs: expect.any(Number) },
-				{ id: "py-cell", description: "strip repairs", startedAtMs: expect.any(Number) },
+				{ id: "js-cell", description: "bundle build", startedAtMs: expect.any(Number), mayWrite: true },
+				{ id: "py-cell", description: "strip repairs", startedAtMs: expect.any(Number), mayWrite: false },
 			],
 		});
 
@@ -109,7 +122,7 @@ describe("eval detached cell wake source liveness", () => {
 		expect(channel.emissions.at(-1)).toEqual({
 			source: "senpi-codemode",
 			activeCount: 1,
-			items: [{ id: "py-cell", description: "strip repairs", startedAtMs: expect.any(Number) }],
+			items: [{ id: "py-cell", description: "strip repairs", startedAtMs: expect.any(Number), mayWrite: false }],
 		});
 
 		await manager.stop("py-cell");
@@ -265,7 +278,7 @@ describe("wake source liveness wiring", () => {
 			data: {
 				source: "senpi-codemode",
 				activeCount: 1,
-				items: [{ id: "wire-cell", description: "wire probe", startedAtMs: expect.any(Number) }],
+				items: [{ id: "wire-cell", description: "wire probe", startedAtMs: expect.any(Number), mayWrite: false }],
 			},
 		});
 
@@ -301,7 +314,7 @@ describe("wake source liveness wiring", () => {
 			data: {
 				source: "senpi-codemode",
 				activeCount: 1,
-				items: [{ id: "rpc-cell", description: "rpc probe", startedAtMs: expect.any(Number) }],
+				items: [{ id: "rpc-cell", description: "rpc probe", startedAtMs: expect.any(Number), mayWrite: false }],
 			},
 		});
 
