@@ -20,9 +20,35 @@ export const PROBE_REQUEST_ID = "ensure-host-probe";
 /** One probe's outcome: whether the socket accepted a connection, and the answer if one arrived. */
 export interface ProbeOutcome {
 	readonly connected: boolean;
+	readonly failure?: "absent" | "unreachable" | "no_reply" | "unusable" | "unknown";
 	readonly answer: unknown;
 	/** The answering connection, left open, when the caller asked to keep it. */
 	readonly kept?: Socket;
+}
+
+// Only a connect error proves absence. On Windows a missing secret can fail
+// *before* we even know which pipe to contact.
+function probeFailure(cause: unknown): ProbeOutcome {
+	if (!(cause instanceof Error) || !("rpcSocketConnected" in cause))
+		return { connected: false, answer: undefined, failure: "unknown" };
+	if (cause.rpcSocketConnected === true)
+		return {
+			connected: true,
+			answer: undefined,
+			failure: "rpcUnusableReply" in cause && cause.rpcUnusableReply === true ? "unusable" : "no_reply",
+		};
+	const code = "code" in cause ? cause.code : undefined;
+	const failure =
+		code === "ENOENT"
+			? "absent"
+			: code === "ECONNREFUSED" ||
+				  code === "EHOSTUNREACH" ||
+				  code === "ENETUNREACH" ||
+				  code === "ETIMEDOUT" ||
+				  code === "EACCES"
+				? "unreachable"
+				: "unknown";
+	return { connected: false, answer: undefined, failure };
 }
 
 /** Sends one command and returns its `data`, or `undefined` for any failure to get a usable answer. */
@@ -63,10 +89,7 @@ export async function connectAndAsk(
 		} catch (cause) {
 			// An overloaded host is a live host that did not answer in time: the probe outcome it always was (senpi#7055).
 			if (cause instanceof RpcEndpointAuthError && cause.code !== RPC_HOST_OVERLOADED) throw cause;
-			return {
-				connected: cause instanceof Error && "rpcSocketConnected" in cause && cause.rpcSocketConnected === true,
-				answer: undefined,
-			};
+			return probeFailure(cause);
 		}
 		if (request.type === "get_protocol_info") {
 			const answer = authenticated.protocol.data ?? {};

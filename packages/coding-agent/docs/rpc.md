@@ -2655,13 +2655,30 @@ senpi host gc         [--json] [--agent-dir <dir>]
 senpi host session <open|close|model|prompt|steer|abort|read|state|list|wait> ...   (see "Driving sessions from the CLI")
 ```
 
+A refused stop prints one JSON line (exit 3). It keeps the reason, including `unknown_owner` when the
+registration cannot prove which process to stop. The following fields describe two independent observations:
+
+- `probe` describes the protocol request: `absent` (no endpoint at that address), `unreachable` (connection
+  refused or failed), `no_reply` (accepted but silent or overloaded), `unusable` (no usable host information in
+  the reply), `answered`, or `unknown`. On Windows a missing pipe secret can prevent even resolving the address.
+  That is `unknown`, not proof that the pipe is absent.
+- `registration` explains a failed registration check: `missing`, `unreadable`, `mismatch` (another endpoint),
+  `start_missing`, `start_unreadable`, `process_gone`, `identity_changed`, or `unknown`. A check not reached,
+  conflicting failures across generations, or insufficient evidence yields `unknown`. For example, an answering
+  host can refuse with `sessions_live` before any registration check.
+- `diagnosis` explains the observations. `inventory` gives the configured command, for example
+  `senpi host status --all`. Without `--json`, the CLI also prints the explanation on stderr.
+
+Neither silence nor a list of zero sessions proves ownership. `--force` overrides occupancy, not identity.
+
 `host stop --all [--force]` stops every live generation of the endpoint, not only the one the pointer names, under the
 endpoint lock (senpi#8511). Without `--force` every target generation must be proven empty: a published session
 claim refuses `sessions_live`, and a superseded generation (nothing can ask it) or a current one that does not answer
 its count refuses `sessions_unknown`, because a missing claim never proves a generation empty. The answer is
 `{ action: "stopped_all", stopped: [{ instanceId, pid, current }], unproven: [{ instanceId, pid }], socket }`; a
 generation whose identity cannot be proven is never signalled, and any `unproven` entry makes the answer exit 3
-`unknown_owner`. It takes neither `--drain` nor `--expected-generation`.
+`unknown_owner`. The refusal says `action: "refuse"` and keeps the generation lists. An empty inventory also
+refuses: it cannot show that any engine stopped. `--all` takes neither `--drain` nor `--expected-generation`.
 
 `host stop --immediate` is an owner's stop: the supervisor sends its host child SIGTERM and SIGKILL after the ordinary
 5 s window, without the stall wait it gives a measurably stalled child on any other stop (senpi#7811). It is for a hard

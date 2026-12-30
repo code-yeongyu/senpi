@@ -139,6 +139,31 @@ export async function writeStateFile(path: string, content: unknown): Promise<vo
 	}
 }
 
+export type RegistrationProblem =
+	| "missing"
+	| "unreadable"
+	| "mismatch"
+	| "start_missing"
+	| "start_unreadable"
+	| "process_gone"
+	| "identity_changed"
+	| "unknown";
+export type ReportRegistration = (problem: RegistrationProblem) => void;
+
+// A read failure is not a missing record. Abort the stop rather than
+// falling through to a legacy registration or returning a raw OS error.
+export class RegistrationReadError extends Error {}
+
+export async function registrationText(path: string, report?: ReportRegistration): Promise<string | undefined> {
+	try {
+		return await readFileOrUndefined(path);
+	} catch (error) {
+		if (!report || !(error instanceof Error) || !("code" in error)) throw error;
+		report("unreadable");
+		throw new RegistrationReadError("Cannot read the host registration", { cause: error });
+	}
+}
+
 export async function readFileOrUndefined(path: string): Promise<string | undefined> {
 	try {
 		return await readFile(path, "utf8");

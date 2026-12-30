@@ -8,7 +8,13 @@
  * nobody can prove is never signalled (I1); it is reported as `unproven` so the operator sees what is left.
  */
 import { generationPaths, type HostDaemonPaths } from "./host-daemon-paths.ts";
-import { provenOwner, readGenerationRegistration, releaseGeneration } from "./host-daemon-registration.ts";
+import {
+	provenOwner,
+	readGenerationRegistration,
+	readHostRegistration,
+	releaseGeneration,
+} from "./host-daemon-registration.ts";
+import type { ReportRegistration } from "./host-daemon-state.ts";
 import { type HostGenerationRow, readGenerationRows } from "./host-generations.ts";
 import { provesHost } from "./host-signal-proof.ts";
 import { announceStopIntent } from "./host-stop-intent.ts";
@@ -58,13 +64,19 @@ export function allGenerationsOccupancy(
 export async function stopAllGenerations(
 	paths: HostDaemonPaths,
 	socket: string,
-	options: { readonly immediate?: boolean } = {},
+	options: { readonly immediate?: boolean; readonly report?: ReportRegistration } = {},
 ): Promise<StopAllResult> {
 	const stopped: StoppedGeneration[] = [];
 	const unproven: { instanceId: string; pid: number }[] = [];
 	const denied: { instanceId: string; pid: number }[] = [];
-	for (const row of await readGenerationRows(paths)) {
-		const owner = await provenOwner(await readGenerationRegistration(paths, row.instanceId), socket);
+	const { report } = options;
+	const rows = await readGenerationRows(paths, { report });
+	if (rows.length === 0 && report) {
+		// No live row. Explain the pointer, but never add a signal target from it.
+		await provenOwner(await readHostRegistration(paths, report), socket, report);
+	}
+	for (const row of rows) {
+		const owner = await provenOwner(await readGenerationRegistration(paths, row.instanceId, report), socket, report);
 		const prove = async () => owner !== undefined && provesHost(owner, paths.stderrLog);
 		if (owner === undefined || !(await prove())) {
 			unproven.push({ instanceId: row.instanceId, pid: row.pid });
