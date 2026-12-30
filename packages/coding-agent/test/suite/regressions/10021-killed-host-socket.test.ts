@@ -1,7 +1,7 @@
 // senpi#10021: a refused socket can outlive the supervisor and the host it served.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmod, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { createHostDaemonPaths, generationPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
 import { readProcessStartTime } from "../../../src/utils/process-identity.ts";
@@ -65,6 +65,7 @@ async function deadRecord(sandbox: HostCliSandbox, id: string, omitStart = false
 				processStartTime: omitStart ? null : start,
 			}),
 		);
+		await writeFile(generation.childPidFile, JSON.stringify({ pid, processStartTime: start }));
 	});
 	await writeFile(paths.pointerFile, JSON.stringify({ instance_id: id }));
 	return generation;
@@ -120,36 +121,42 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
 		});
 	});
 
-	it.each(["none", "all_dead", "missing_start", "invalid_start", "live_child", "regular_file"] as const)(
-		"requires every generation and an actual socket: %s",
-		async (scenario) => {
-			const sandbox = await hostCliSandbox("left");
-			if (scenario === "regular_file") await writeFile(sandbox.socket, "not a socket");
-			else await refusingSocket(sandbox.socket);
-			const check = async () => {
-				const result = await runHostCli(sandbox, ["stop", "--all", "--force", "--json"]);
-				const success = scenario === "all_dead";
-				expect(result.exitCode).toBe(success ? 0 : 3);
-				expect(onlyJsonLine(result)).toMatchObject(
-					success
-						? { action: "stopped_all", stopped: [], unproven: [], registration: "process_gone" }
-						: { action: "refuse", reason: "unknown_owner", stopped: [] },
-				);
-			};
-			if (scenario === "none") return check();
-			const older = await deadRecord(sandbox, "older", scenario === "missing_start");
-			if (scenario === "invalid_start") {
-				const record = JSON.parse(await readFile(older.pidFile, "utf8"));
-				await writeFile(older.pidFile, JSON.stringify({ ...record, processStartTime: "not-a-start" }));
-			}
-			await deadRecord(sandbox, "current");
-			if (scenario !== "live_child") return check();
-			await withProcess(async (pid, start) => {
-				await writeFile(older.childPidFile, JSON.stringify({ pid, processStartTime: start }));
-				await check();
-			});
-		},
-	);
+	it.each([
+		"none",
+		"all_dead",
+		"missing_start",
+		"invalid_start",
+		"live_child",
+		"no_child_record",
+		"regular_file",
+	] as const)("requires every generation and an actual socket: %s", async (scenario) => {
+		const sandbox = await hostCliSandbox("left");
+		if (scenario === "regular_file") await writeFile(sandbox.socket, "not a socket");
+		else await refusingSocket(sandbox.socket);
+		const check = async () => {
+			const result = await runHostCli(sandbox, ["stop", "--all", "--force", "--json"]);
+			const success = scenario === "all_dead";
+			expect(result.exitCode).toBe(success ? 0 : 3);
+			expect(onlyJsonLine(result)).toMatchObject(
+				success
+					? { action: "stopped_all", stopped: [], unproven: [], registration: "process_gone" }
+					: { action: "refuse", reason: "unknown_owner", stopped: [] },
+			);
+		};
+		if (scenario === "none") return check();
+		const older = await deadRecord(sandbox, "older", scenario === "missing_start");
+		if (scenario === "invalid_start") {
+			const record = JSON.parse(await readFile(older.pidFile, "utf8"));
+			await writeFile(older.pidFile, JSON.stringify({ ...record, processStartTime: "not-a-start" }));
+		}
+		if (scenario === "no_child_record") await rm(older.childPidFile);
+		await deadRecord(sandbox, "current");
+		if (scenario !== "live_child") return check();
+		await withProcess(async (pid, start) => {
+			await writeFile(older.childPidFile, JSON.stringify({ pid, processStartTime: start }));
+			await check();
+		});
+	});
 
 	it.runIf(process.platform === "linux" && process.getuid?.() !== 0)(
 		"never converts a permission denial to success",

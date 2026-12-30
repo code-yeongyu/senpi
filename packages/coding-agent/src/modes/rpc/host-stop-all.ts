@@ -20,6 +20,7 @@ import {
 import type { StopDiagnostics } from "./host-stop-diagnostics.ts";
 import { type HostGenerationRow, readGenerationRows } from "./host-generations.ts";
 import { provesHost } from "./host-signal-proof.ts";
+import { hostChildAlive } from "./host-stalled-evidence.ts";
 import { announceStopIntent } from "./host-stop-intent.ts";
 import { stopProven } from "./host-stop-proven.ts";
 
@@ -61,8 +62,9 @@ export function allGenerationsOccupancy(
 }
 
 /** This is stricter than GC: even an unrelated live process at the recorded
- * pid prevents a no-op. The inventory has checked the supervisor and child;
- * require a usable start guard for every row, not just the pointer's row. */
+ * pid prevents a no-op. Every row, not just the pointer's, needs a usable start
+ * guard and a recorded child that is gone: with no child record nobody has looked
+ * at the child, and on macOS a full queue refuses a connection as well. */
 async function endedAtRefusedSocket(
 	paths: HostDaemonPaths,
 	rows: readonly HostGenerationRow[],
@@ -86,6 +88,7 @@ async function endedAtRefusedSocket(
 			return false;
 		}
 		if ((await observeProcess(row.pid)).kind !== "gone") return false;
+		if ((await hostChildAlive(generationPaths(paths, row.instanceId))) !== false) return false;
 	}
 	// A refused regular file, an incoming listener, or any other failure is not
 	// evidence of a stale socket. Never unlink: the next ensure owns the bind.
