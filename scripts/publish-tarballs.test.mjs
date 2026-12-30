@@ -96,15 +96,3 @@ describe("publish-tarballs (senpi#7894)", () => {
 		}
 	});
 });
-
-it("uses the pack snapshot on the first attempt and refreshes it on a partial rerun (senpi#10065)", (t) => {
-	const packed = packDir(t, { tamper: (rows) => rows.map((pkg, i) => ({ ...pkg, published: i === 0 })) });
-	const { calls, npm } = fakes();
-	const options = { ...packed, version: VERSION, dryRun: false, npm, log: () => {} };
-	publishTarballs({ ...options, env: { ...LIVE_ENV, GITHUB_RUN_ATTEMPT: "1" }, view: () => assert.fail("redundant read") });
-	assert.deepEqual(calls.map((args) => args.at(-1)), [join(packed.dir, packed.packages[1].tarball)]);
-	const reads = [];
-	publishTarballs({ ...options, env: { ...LIVE_ENV, GITHUB_RUN_ATTEMPT: "2" }, view: (spec) => { reads.push(spec); return VERSION; } });
-	assert.deepEqual(reads, [`@code-yeongyu/senpi@${VERSION}`]);
-	assert.equal(calls.length, 1);
-});

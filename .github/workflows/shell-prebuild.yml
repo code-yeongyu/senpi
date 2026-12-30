@@ -2,6 +2,12 @@ name: Shell prebuild
 
 on:
   workflow_dispatch:
+    inputs:
+      windows_runner:
+        description: Windows runner override for x64 (empty uses SENPI_WINDOWS_RUNNER)
+        required: false
+        type: string
+        default: ''
   push:
     branches: [main]
     paths:
@@ -36,7 +42,7 @@ jobs:
             host: win32-arm64
             machine: ARM64
             artifact: senpi-shell-win32-arm64
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner == 'windows-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER || matrix.runner) || matrix.runner }}
     permissions:
       contents: read
     defaults:

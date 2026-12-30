@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
-import { evaluateExpression, isTruthy, runnerFor } from "./workflow-text.test-support.mjs";
+import { evaluateExpression, isTruthy } from "./workflow-text.test-support.mjs";
 
 const source = readFileSync(new URL("../.github/workflows/publish-npm.yml", import.meta.url), "utf8");
 const { stamp, release, pack, "push-release": pusher } = parse(source).jobs;
@@ -40,12 +40,9 @@ test("only a live stamp on main receives the push token, and only after the chec
 	// success() skipped the push with them and the release ended green with no tag (2026.12.15-2).
 	assert.match(pusher.if, /^\$\{\{ always\(\) && /);
 	assert.match(stamp.if, /^\$\{\{ always\(\) && /);
-	// Every prerequisite falls back to GitHub when no pool was selected.
+	// The stamp never waits for InstaBox: every job it needs is GitHub-hosted.
 	const { jobs } = parse(source);
-	for (const need of stamp.needs) {
-		if (need === "pool") assert.equal(jobs[need].uses, "./.github/workflows/release-pool.yml");
-		else assert.equal(runnerFor(jobs[need], {}), "ubuntu-latest", `stamp waits on ${need}`);
-	}
+	for (const need of stamp.needs) assert.equal(jobs[need]["runs-on"], "ubuntu-latest", `stamp waits on ${need}`);
 	assert.equal(pusher["runs-on"], "ubuntu-latest");
 	assert.deepEqual(pusher.permissions, { contents: "read" });
 	assert.equal(step(pusher, "Checkout").with["persist-credentials"], false);

@@ -14,6 +14,11 @@ name: PTY prebuild refresh
 on:
   workflow_dispatch:
     inputs:
+      macos_runner:
+        description: 'macOS runner for this run only (empty: the SENPI_MACOS_RUNNER repository variable, else macos-latest)'
+        required: false
+        type: string
+        default: ''
       pr:
         description: 'Number of an open pull request from this repository whose branch gets the rebuilt prebuild'
         required: true
@@ -33,7 +38,7 @@ env:
 jobs:
   build:
     name: Build darwin-arm64 PTY prebuild
-    runs-on: macos-latest
+    runs-on: ${{ (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) || 'macos-latest' }}
     timeout-minutes: 45
     permissions:
       contents: read
