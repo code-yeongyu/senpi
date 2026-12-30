@@ -1565,7 +1565,8 @@
         ],
         "timestamp": "<ts:message.timestamp:5>"
        },
-       "inputSource": "rpc"
+       "inputSource": "rpc",
+       "inputAttribution": "agent"
       }
      },
      {
@@ -3779,7 +3780,8 @@
       ],
       "timestamp": "<ts:message.timestamp:1>"
      },
-     "inputSource": "rpc"
+     "inputSource": "rpc",
+     "inputAttribution": "agent"
     },
     {
      "type": "custom_message",
