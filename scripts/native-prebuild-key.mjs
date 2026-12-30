@@ -51,7 +51,7 @@ export function normalizeRustc(verboseVersion) {
 
 // Tracked files of one input, read from disk. Markdown in the crate directories (changelogs,
 // trackers, agent notes) is not compiled and changes at every release cut, so it is left out.
-function trackedFiles(repoRoot, input) {
+export function trackedFiles(repoRoot, input) {
 	const result = spawnSync("git", ["ls-files", "-z", "--", input], { cwd: repoRoot, encoding: "utf8" });
 	if (result.status !== 0) throw new Error(`git ls-files ${input} failed: ${result.stderr}`);
 	const files = result.stdout.split("\0").filter((path) => path !== "" && !path.endsWith(".md"));
@@ -59,11 +59,27 @@ function trackedFiles(repoRoot, input) {
 	return files;
 }
 
+export function nativeInputFiles(repoRoot, target) {
+	return [...new Set(coveredInputs(target).flatMap((input) => trackedFiles(repoRoot, input)))].sort();
+}
+
+// Digest only the source files that shape a native target. This deliberately excludes rustc's
+// resolved version and target metadata, which are carried separately by the build record. It is
+// used to prove that a release stamp changed no native input between the pinned parent and tag.
+export function nativeInputDigest(repoRoot, target) {
+	const hash = createHash("sha256");
+	for (const path of nativeInputFiles(repoRoot, target)) {
+		hash.update(`file ${path}\0`);
+		hash.update(readFileSync(join(repoRoot, path)));
+		hash.update("\0");
+	}
+	return hash.digest("hex");
+}
+
 export function computeKey({ repoRoot, target, rustc }) {
 	const lines = [`key-version ${KEY_VERSION}`, `rustc ${rustc}`];
 	for (const field of TARGET_FIELDS) lines.push(`target ${field}=${JSON.stringify(target[field] ?? null)}`);
-	const files = new Set(coveredInputs(target).flatMap((input) => trackedFiles(repoRoot, input)));
-	for (const path of [...files].sort()) {
+	for (const path of nativeInputFiles(repoRoot, target)) {
 		const digest = createHash("sha256").update(readFileSync(join(repoRoot, path))).digest("hex");
 		lines.push(`file ${path} ${digest}`);
 	}

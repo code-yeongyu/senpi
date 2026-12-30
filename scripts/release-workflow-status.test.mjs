@@ -76,7 +76,7 @@ const cases = [
 		name: "preparation",
 		inputs: { ...defaults },
 		github: { ref: "refs/heads/main" },
-		expected: ["pool", "preflight", "stamp", "push-credential", "push-release"],
+		expected: ["early-native-prebuilds", "pool", "preflight", "stamp", "push-credential", "push-release"],
 	},
 	{
 		name: "dry run",

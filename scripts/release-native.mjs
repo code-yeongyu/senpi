@@ -17,13 +17,7 @@ export function checkNativeSource({ BUILD_RUN_ID: id, GITHUB_REPOSITORY: repo, R
 }
 
 export function nativeDigests(root, manifest) {
-	const targets = loadTargets(join(import.meta.dirname, ".."));
-	const required = targets.flatMap(({ node_platform, node_arch }) => {
-		const host = `${node_platform}-${node_arch}`;
-		const files = ["pty", "grep"].map(addon => `native/prebuilds/${host}/senpi_${addon}.${host}.node`);
-		if (node_platform === "win32") files.push(`native/socket-secret/prebuilds/${host}/senpi_socket_secret.${host}.node`);
-		return files;
-	});
+	const required = requiredNativeFiles(join(import.meta.dirname, ".."));
 	const files = new Set();
 	for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
 		if (entry.isDirectory()) continue;
@@ -42,6 +36,30 @@ export function nativeDigests(root, manifest) {
 		if (expected && expected[path] !== hashes[path]) throw new Error(`Native SHA-256 mismatch: ${path}`);
 	}
 	if (files.size) throw new Error(`Unexpected native file: ${[...files].join(", ")}`);
+	return hashes;
+}
+
+export function requiredNativeFiles(repoRoot = join(import.meta.dirname, "..")) {
+	const targets = loadTargets(repoRoot);
+	return targets.flatMap(({ node_platform, node_arch }) => {
+		const host = `${node_platform}-${node_arch}`;
+		const files = ["pty", "grep"].map(addon => `native/prebuilds/${host}/senpi_${addon}.${host}.node`);
+		if (node_platform === "win32") files.push(`native/socket-secret/prebuilds/${host}/senpi_socket_secret.${host}.node`);
+		return files;
+	});
+}
+
+export function nativeTargetDigests(root, targetArtifact, repoRoot = join(import.meta.dirname, "..")) {
+	const target = loadTargets(repoRoot).find(row => row.artifact === targetArtifact);
+	if (!target) throw new Error(`Unknown native target ${targetArtifact}`);
+	const host = `${target.node_platform}-${target.node_arch}`;
+	const names = [
+		`native/prebuilds/${host}/senpi_pty.${host}.node`,
+		`native/prebuilds/${host}/senpi_grep.${host}.node`,
+	];
+	if (target.node_platform === "win32") names.push(`native/socket-secret/prebuilds/${host}/senpi_socket_secret.${host}.node`);
+	const hashes = {};
+	for (const path of names) hashes[path] = createHash("sha256").update(readFileSync(join(root, path))).digest("hex");
 	return hashes;
 }
 

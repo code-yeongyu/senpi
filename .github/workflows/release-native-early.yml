@@ -1,0 +1,82 @@
+name: Release Native Early
+run-name: Release Native Early ${{ inputs.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Full commit SHA on main to build before the release'
+        required: true
+        type: string
+
+permissions: {}
+
+# GitHub authorizes this dispatch to the bot or to a user/token with write access. The workflow still validates the
+# requested SHA against main and the release later accepts only this workflow's same-repository run and handoff.
+concurrency:
+  group: release-native-early-${{ inputs.sha }}
+  cancel-in-progress: false
+
+jobs:
+  find-existing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      reuse: ${{ steps.find.outputs.reuse }}
+    steps:
+      - name: Checkout main for the native input verifier
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate SHA and find the newest successful handoff
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full 40-character hexadecimal commit"; exit 1; }
+          git merge-base --is-ancestor "$SOURCE_SHA" origin/main || {
+            echo "::error::sha is not an ancestor of main";
+            exit 1;
+          }
+          runs="$RUNNER_TEMP/native-early-runs.json"
+          # workflow_dispatch's head_sha is the tip of the ref used to dispatch, not the input SHA.
+          # The run name binds the requested SHA, while this workflow validates that SHA is on main.
+          gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/release-native-early.yml/runs?event=workflow_dispatch&branch=main&per_page=100" \
+            --jq '.workflow_runs' > "$runs"
+          artifacts="$RUNNER_TEMP/native-early-artifacts.json"
+          printf '{}' > "$artifacts"
+          while IFS= read -r run_id; do
+            metadata="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts" --jq '.artifacts[] | select(.name == "native-handoff")' 2>/dev/null | head -n 1 || true)"
+            if [[ -n "$metadata" ]]; then
+              jq --arg id "$run_id" --argjson artifact "$metadata" '.[$id] = $artifact' "$artifacts" > "$artifacts.tmp"
+              mv "$artifacts.tmp" "$artifacts"
+            fi
+          done < <(jq -r --arg sha "$SOURCE_SHA" '.[] | select(.display_title == ("Release Native Early " + $sha) or .name == ("Release Native Early " + $sha)) | .id' "$runs")
+          node --input-type=module - "$runs" "$artifacts" "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$GITHUB_RUN_ID" <<'NODE'
+          import { appendFileSync, readFileSync } from "node:fs";
+          import { selectWorkflowRun } from "./scripts/release-native-early.mjs";
+          const [file, artifactsFile, repository, sourceSha, currentId] = process.argv.slice(2);
+          const runs = JSON.parse(readFileSync(file, "utf8")).filter(run => String(run.id) !== currentId);
+          const selected = selectWorkflowRun(runs, { repository, sourceSha, artifactsByRunId: JSON.parse(readFileSync(artifactsFile, "utf8")) });
+          console.log(`early handoff lookup: ${selected.state}${selected.run_id ? ` run ${selected.run_id}` : ""}`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `reuse=${selected.state === "ready"}\n`);
+          NODE
+
+  build:
+    needs: find-existing
+    if: ${{ needs.find-existing.outputs.reuse != 'true' }}
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/native-prebuilds.yml
+    with:
+      fresh: true
+      handoff: true
+      ref: ${{ inputs.sha }}
