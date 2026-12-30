@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.30-5] - 2026-12-30
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Classify Anthropic spend-limit errors as `billing` so fallback models stay pinned instead of returning to the spent key ([#9689](https://github.com/code-yeongyu/senpi/pull/9689))
 
 ### Removed
 

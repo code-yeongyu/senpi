@@ -1,3 +1,21 @@
+## 2026-12-25 - Pin Anthropic spend-limit fallbacks as billing (senpi#3637)
+
+### What changed
+
+- `packages/coding-agent/src/core/retry-fallback/billing.ts`: added `enforced_spend_limit_reached`, `reached your specified (?:workspace )?API usage limits`, and `reached your API usage limits` to both `BILLING_ERROR_PATTERN` and `STRONG_BILLING_ERROR_PATTERN`.
+
+### Why
+
+- Keeps fallback pinning aligned with `packages/ai` so spend-limit failures are pinned as `billing` instead of falling back as `hard-error` or `transient`.
+
+### Why an extension could not handle it
+
+- Fallback pinning is decided by the core retry-fallback billing classifier.
+
+### Expected merge conflict zones
+
+- LOW: pattern entries beside `credits[-_ ]required` in `billing.ts`.
+
 ## 2026-12-29 - Retry on a free login before changing models (#9994)
 
 ### What changed
