@@ -49,15 +49,15 @@ describe("release runner and event guard", () => {
 			for (const ready of ["true", ""]) {
 				for (const packed of ["success", "failure", "skipped"]) {
 					const context = {
-						inputs: { "publish-only": publishOnly },
+						inputs: { "publish-only": publishOnly, version: "2026.12.22", hotfix_prs: "", shell_run_id: "" },
 						needs: {
-							"native-prebuilds": { outputs: { ready } },
+							"native-prebuilds": { result: "success", outputs: { ready } },
 							pack: { result: packed },
 							preflight: { result: "success" },
 							"push-credential": { result: "success" },
 						},
 					};
-					assert.equal(evaluateExpression(release.jobs.pack.if.slice(3, -2), context), publishOnly && ready === "true");
+					assert.equal(evaluateExpression(release.jobs.pack.if.slice(3, -2), context), publishOnly);
 					assert.equal(evaluateExpression(publisher.if.slice(3, -2), context), publishOnly && ready === "true" && packed === "success");
 					assert.equal(evaluateExpression(release.jobs.stamp.if.slice(3, -2), context), !publishOnly);
 				}

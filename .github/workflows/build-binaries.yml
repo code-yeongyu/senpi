@@ -52,9 +52,9 @@ jobs:
   # a draft release first; cleanup removes the draft if later publishing fails.
   build:
     needs: native-prebuilds
-    # native-prebuilds skips its build jobs when every target is reused (senpi#6622), so its readiness is read from
-    # the output its ready job sets, not from the call's result (as publish-npm.yml does).
-    if: ${{ always() && needs.native-prebuilds.outputs.ready == 'true' }}
+    # native-prebuilds skips its build jobs when every target is reused (senpi#6622), so the first step reads
+    # its ready output, not the call's result (as publish-npm.yml's pack does).
+    if: ${{ always() && needs.native-prebuilds.result != 'cancelled' }}
     # Like every job of the release path, on GitHub-hosted Ubuntu: this repository is public, so those runners are free,
     # and a release never waits for another pool (scripts/workflow-runner-policy.test.mjs).
     runs-on: ubuntu-latest
@@ -66,6 +66,17 @@ jobs:
       RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
       SOURCE_REF: ${{ github.event.inputs.source_ref || github.event.inputs.tag || github.ref_name }}
     steps:
+      # An expression cannot fail a run, so without this step a lost answer would skip the job and end green, with nothing
+      # built or published. It costs a runner only when something is already wrong.
+      - name: Refuse missing native prebuilds
+        env:
+          NATIVE_PREBUILDS_READY: ${{ needs.native-prebuilds.outputs.ready }}
+        run: |
+          test "$NATIVE_PREBUILDS_READY" = true || {
+            echo "::error::native prebuilds not ready" >&2
+            exit 1
+          }
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
