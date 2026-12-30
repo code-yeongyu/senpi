@@ -2076,6 +2076,8 @@ export class AgentSession {
 	// Retry state
 	private _retryAbortController: AbortController | undefined = undefined;
 	private _retryAttempt = 0;
+	/** Replays on the pool's other logins that one model may still take in this turn; another model starts its own count. */
+	private _poolFailoverRetry: { readonly model: string; left: number } | undefined = undefined;
 	/** Attempt time spent on the current same-model retry sequence and the rung (model and thinking level) it ran on (senpi#9420). */
 	private _sameModelAttemptTimeMs = 0;
 	private _sameModelAttemptSelector: string | undefined = undefined;
@@ -4709,8 +4711,9 @@ export class AgentSession {
 			!lastAssistant ||
 			this._isLocalFailure(lastAssistant) ||
 			lastAssistant.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX) ||
-			(this._forcedToolChoiceRecovery.decide(lastAssistant, this.model, this._manualSwitchAwaitingRequest) !==
-				"recover" &&
+			(!this._canPoolFailoverRetry(lastAssistant) &&
+				this._forcedToolChoiceRecovery.decide(lastAssistant, this.model, this._manualSwitchAwaitingRequest) !==
+					"recover" &&
 				!this._isRetryableError(lastAssistant) &&
 				!this._isHardErrorFallbackEligible(lastAssistant) &&
 				!isCursorZeroTokenResourceExhausted(lastAssistant) &&
@@ -4984,6 +4987,9 @@ export class AgentSession {
 		// providers without a profile.
 		const turnMaxRetries = this._resolveRetryProfile().turn.maxRetries;
 
+		if (this._canPoolFailoverRetry(lastAssistant)) {
+			return true;
+		}
 		if (
 			this._forcedToolChoiceRecovery.decide(lastAssistant, this.model, this._manualSwitchAwaitingRequest) === "recover"
 		) {
@@ -5103,6 +5109,7 @@ export class AgentSession {
 			this._fallbackTurnFailures = [];
 			this._modelPoolRetried.clear();
 			this._forcedToolChoiceRecovery.reset();
+			this._poolFailoverRetry = undefined;
 			const messageText = userMessageText(event.message.content);
 			// Image-only input has no text to match: find it by the message the queue handed to the agent (#3592).
 			const imageOnlyQueued = messageText
@@ -5200,6 +5207,7 @@ export class AgentSession {
 					assistantMsg.stopReason !== "aborted" &&
 					!isClassifierRefusal(assistantMsg);
 				if (succeeded) {
+					this._poolFailoverRetry = undefined;
 					this._retryFallback.noteServed(baseSelector(this._retryFallback.askedModel(assistantMsg)));
 					this._forcedToolChoiceRecovery.recordSuccess(this._modelForMessage(assistantMsg) ?? this.model);
 				}
@@ -5261,10 +5269,14 @@ export class AgentSession {
 			// The one gate for every model-side classifier below (senpi#3890): a failure the session's own bookkeeping
 			// raised (senpi#3866) carries an OS error whose text can read like any provider's wording.
 			const localFailure = this._isLocalFailure(msg);
+			const poolFailoverRetry =
+				!userAbortSuppressedQueuedContinuation &&
+				this.settingsManager.getRetrySettings().enabled &&
+				this._canPoolFailoverRetry(msg);
 			endedInProviderError = msg.stopReason === "error" && !localFailure;
 			if (msg.stopReason !== "error") this._queuedDrainBackoffAttempt = 0;
 			if (msg.stopReason !== "error" && msg.stopReason !== "aborted") this._clearBlockedByHistory();
-			if (endedInProviderError) {
+			if (endedInProviderError && !poolFailoverRetry) {
 				const resetAt = limitResetAt(msg, this._fallbackWallNow());
 				if (resetAt !== undefined) this._runLimitResets.push(resetAt);
 				this._runLimitFailure ||=
@@ -5279,6 +5291,7 @@ export class AgentSession {
 			// whether or not the chain has a candidate left.
 			if (
 				endedInProviderError &&
+				!poolFailoverRetry &&
 				(isHealthExhaustionFailure(msg.errorMessage) || usageLimitScope(msg) === "account") &&
 				this.model
 			) {
@@ -5334,7 +5347,8 @@ export class AgentSession {
 			const retryCanAdmitProvider =
 				!userAbortSuppressedQueuedContinuation &&
 				this.settingsManager.getRetrySettings().enabled &&
-				(forcedToolChoiceRecover ||
+				(poolFailoverRetry ||
+					forcedToolChoiceRecover ||
 					retryableError ||
 					hardErrorFallbackEligible ||
 					cursorZeroTokenRe ||
@@ -5346,7 +5360,7 @@ export class AgentSession {
 				requiredAutoCompaction &&
 				!(requiredAutoCompaction === "threshold" && this._hasPendingPostCompactionUsageExemption(msg))
 			) {
-				this._retireFailedRetryAssistant(msg);
+				await this._retireFailedRetryAssistant(msg);
 				compactedBeforeRetry = await this._runPrePromptCompaction(msg, true, requiredAutoCompaction, true);
 				retryContinuationBlocked =
 					!compactedBeforeRetry && !this._isCompactionDelegated() && !cursorQuotaRe && !hardErrorFallbackEligible;
@@ -5356,7 +5370,15 @@ export class AgentSession {
 			const retryOwnedDeferredQueue = DEFERRED_RETRY_QUEUE_OWNERS.has(this);
 			DEFERRED_RETRY_QUEUE_OWNERS.delete(this);
 			if (!retryContinuationBlocked && !userAbortSuppressedQueuedContinuation) {
-				if (cursorZeroTokenRe) {
+				if (poolFailoverRetry) {
+					const model = `${msg.provider}/${msg.model}`;
+					if (this._poolFailoverRetry?.model !== model) {
+						this._poolFailoverRetry = { model, left: msg.credentialPoolRemainingSlots ?? 0 };
+					}
+					this._poolFailoverRetry.left -= 1;
+					await this._retireFailedRetryAssistant(msg);
+					retryOutcome = await this._handleRetryableError(msg, { sameModelImmediate: true });
+				} else if (cursorZeroTokenRe) {
 					retryOutcome = await this._handleRetryableError(msg, { sameModelRemint: true });
 				} else if (cursorQuotaRe || forcedToolChoiceRecover) {
 					// Mid-turn Cursor errors may retain unpaired tool calls; forced tool_choice stream
@@ -5365,7 +5387,7 @@ export class AgentSession {
 					if (forcedToolChoiceRecover && this.model) {
 						this._forcedToolChoiceRecovery.begin(this.model, msg.errorMessage);
 					}
-					this._retireFailedRetryAssistant(msg);
+					await this._retireFailedRetryAssistant(msg);
 					retryOutcome = await this._handleRetryableError(
 						msg,
 						forcedToolChoiceRecover ? { sameModelImmediate: true } : { hardErrorFallback: true },
@@ -5854,19 +5876,42 @@ export class AgentSession {
 	 * active context branch. Otherwise split-turn compaction keeps the failed
 	 * assistant response verbatim and cannot make progress before a retry.
 	 */
-	private _retireFailedRetryAssistant(message: AssistantMessage): void {
+	private async _retireFailedRetryAssistant(message: AssistantMessage): Promise<void> {
 		const position = this.sessionManager.getMessageEntryPosition(message);
 		if (!position) return;
-		// Only the leaf's type and parent are read: structure, without IO (senpi#3968). A usage row of a summary call that
-		// answered meanwhile (senpi#7686) is no conversation and must not keep the failed answer in the context.
-		const entry = this.sessionManager.getBranchStructure().findLast((candidate) => candidate.type !== "usage");
-		if (entry?.id !== position.entryId || entry.type !== "message") return;
+		// Structure, without IO (senpi#3968).
+		const branch = this.sessionManager.getBranchStructure();
+		const failedAt = branch.findLastIndex((entry) => entry.id === position.entryId);
+		const failed = branch[failedAt];
+		if (failed?.type !== "message") return;
+		// Extensions write their state when a turn ends, and a summary call may have answered meanwhile (senpi#7686).
+		// Neither is conversation, so neither keeps the failed answer in the context (senpi#9994).
+		const after = branch.slice(failedAt + 1);
+		if (after.some((entry) => entry.type !== "usage" && entry.type !== "custom" && entry.type !== "session_info")) return;
+		const state = await Promise.all(
+			after.filter((entry) => entry.type !== "usage").map((entry) => this.sessionManager.getEntry(entry.id)),
+		);
+		// Something was written while the state was read: judge the new end of the branch.
+		if (this.sessionManager.getLeafId() !== branch.at(-1)?.id) return this._retireFailedRetryAssistant(message);
 
-		if (entry.parentId === null) {
+		if (failed.parentId === null) {
 			this.sessionManager.resetLeaf();
 		} else {
-			this.sessionManager.branch(entry.parentId);
+			this.sessionManager.branch(failed.parentId);
 		}
+		// The extensions' state stays on the branch the turn goes on with.
+		const kept: string[] = [];
+		for (const entry of state) {
+			if (entry?.type === "session_info") kept.push(this.sessionManager.appendSessionInfo(entry.name ?? ""));
+			if (entry?.type !== "custom") continue;
+			kept.push(
+				this.sessionManager.appendCustomEntry(entry.customType, entry.data, {
+					startupBookkeeping: entry.startupBookkeeping,
+				}),
+			);
+		}
+		// Told only when all of it stands: a listener's own write must come after it.
+		for (const id of kept) this._emitEntryAppended(id);
 		const messageIndex = this.agent.state.messages.lastIndexOf(message);
 		if (messageIndex !== -1) {
 			this.agent.state.messages = this.agent.state.messages.slice(0, messageIndex);
@@ -11016,6 +11061,7 @@ export class AgentSession {
 			this._fallbackTurnFailures = [];
 			this._modelPoolRetried.clear();
 			this._forcedToolChoiceRecovery.reset();
+			this._poolFailoverRetry = undefined;
 			// The account hold, or a gateway upstream hold on this model's vendor (senpi#4577).
 			const errorMessage = this._retryFallback.spentError(model);
 			// Routing around a remembered failure did not observe another provider failure.
@@ -11040,6 +11086,7 @@ export class AgentSession {
 			this._fallbackTurnFailures = [];
 			this._modelPoolRetried.clear();
 			this._forcedToolChoiceRecovery.reset();
+			this._poolFailoverRetry = undefined;
 			if (!(await this._retryFallback.tryFallback("transient", { errorMessage: heldFamily.errorMessage }, false))) {
 				throw new AccountUsageLimitError(this.model.provider, heldFamily.errorMessage, undefined, [
 					heldFamily.family,
@@ -12068,6 +12115,7 @@ export class AgentSession {
 			this._fallbackTurnFailures = [];
 			this._modelPoolRetried.clear();
 			this._forcedToolChoiceRecovery.reset();
+			this._poolFailoverRetry = undefined;
 			const errorMessage = this._retryFallback.accountError(model.provider);
 			// Routing around a remembered failure did not observe another provider failure.
 			if (!(await this._retryFallback.tryFallback("transient", { errorMessage }, false))) {
@@ -14471,7 +14519,7 @@ export class AgentSession {
 				} else if (this._scheduledContinuationRecompacted) {
 					const tail = this.agent.state.messages.at(-1);
 					if (tail?.role === "assistant" && (tail.stopReason === "error" || tail.stopReason === "aborted")) {
-						this._retireFailedRetryAssistant(tail);
+						await this._retireFailedRetryAssistant(tail);
 						if (this.agent.state.messages.at(-1) === tail) {
 							this.agent.state.messages = this.agent.state.messages.slice(0, -1);
 							this._incrementMessageRevision();
@@ -15940,6 +15988,16 @@ export class AgentSession {
 	 * Check if an error is retryable (overloaded, rate limit, server errors).
 	 * Context overflow errors are NOT retryable (handled by compaction instead).
 	 */
+	private _canPoolFailoverRetry(message: AssistantMessage): boolean {
+		if (message.stopReason !== "error" || this._isLocalFailure(message)) return false;
+		if (isProviderReplaySuppressed(message)) return false;
+		if (message.content.some((block) => block.type === "toolCall")) return false;
+		const remaining = message.credentialPoolRemainingSlots;
+		if (remaining === undefined || remaining <= 0) return false;
+		const counted = this._poolFailoverRetry;
+		return counted?.model !== `${message.provider}/${message.model}` || counted.left > 0;
+	}
+
 	private _isRetryableError(message: AssistantMessage): boolean {
 		return isTurnRetryableFailure(message, (this._modelForMessage(message) ?? this.model)?.contextWindow ?? 0);
 	}

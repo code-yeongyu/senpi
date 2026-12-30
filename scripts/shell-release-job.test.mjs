@@ -56,7 +56,9 @@ test("the availability job can only wait: no OIDC, no publish, and more time tha
 	assert.ok(wait.steps.every(({ run = "" }) => !/npm publish/.test(run)));
 	assert.deepEqual(verify.needs, ["shell-release", "shell-wait"]);
 	assert.equal(verify["runs-on"], "ubuntu-latest");
-	assert.ok(verify["timeout-minutes"] <= 5);
+	// The three-minute comparison plus set-up; the long wait belongs to shell-wait.
+	assert.equal(verify["timeout-minutes"], 10);
+	assert.equal(verify.steps.at(-1).env.NPM_PUBLISH_READBACK_DEADLINE_MS, "180000");
 	assert.equal(verify.steps.at(-1).env.NPM_PUBLISH_INTEGRITIES, "${{ needs.shell-release.outputs.integrities }}");
 	assert.match(verify.steps.at(-1).run, /--require-integrity --shell/);
 	assert.equal(step("Recheck previous shell attempts").if, undefined);

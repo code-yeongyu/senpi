@@ -46,6 +46,7 @@ import {
 import type { BuildSystemPromptOptions } from "../system-prompt.ts";
 import type { VirtualModelDefinition } from "../virtual-models.ts";
 import { goalFilePath } from "./builtin/goal/persistence.ts";
+import { goalControl } from "./builtin/goal/goal-control.ts";
 import { goalStoreRef } from "./builtin/goal/store-ref.ts";
 import { disableServerSearch } from "./builtin/server-search-fallback.ts";
 import { dispatchContextMessages } from "./context-dispatch.ts";
@@ -191,7 +192,7 @@ const RUNTIME_CONTEXT_MEMBERS: ReadonlySet<string> = new Set<keyof ExtensionRunt
 ]);
 
 /** Session identity a context of a runner without a session does not have; dispatchers treat its absence as context-free. */
-const SESSION_IDENTITY_MEMBERS = new Set(["sessionManager", "goalStoreFile"]);
+const SESSION_IDENTITY_MEMBERS = new Set(["sessionManager", "goalStoreFile", "goal"]);
 
 /** What a runner without a session sees of the loop during one loop-hook call on a hand (S33); read-only. */
 export interface LoopHookCallFacts {
@@ -2043,6 +2044,10 @@ export class ExtensionRunner {
 			get goalStoreFile() {
 				runner.assertActive();
 				return goalFilePath(goalStoreRef(runner.boundSessionManager(), runner.cwd));
+			},
+			get goal() {
+				runner.assertActive();
+				return goalControl(runner.boundSessionManager(), runner.cwd);
 			},
 			get browserEngine() {
 				runner.assertActive();

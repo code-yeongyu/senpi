@@ -1,3 +1,22 @@
+## 2026-12-29 - `shellPath: "system"` asks for the shell of the machine (senpi#10005)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `SYSTEM_SHELL` and `shellLookupEnv`.
+- `packages/agent/src/harness/env/shell-config.ts`: `system` is not a path. On Windows it means `SENPI_WINDOWS_SHELL=installed`.
+
+### Why
+
+- The bundled shell comes first now, and a setting has to lead back to the shell of the machine. The value travels wherever `shellPath` does already.
+
+### Why an extension could not handle it
+
+- The engine chooses the shell before an extension sees the command.
+
+### Expected merge conflict zones
+
+- LOW: the first branch of `getShellConfig`.
+
 ## 2026-12-29 - On Windows the bundled shell runs first (senpi#10005)
 
 ### What changed

@@ -2,6 +2,8 @@ import type { SessionMessageEntry } from "../../core/session-manager.ts";
 
 /** Session-owned cell metadata; live and recently settled cells share the same list shape. */
 export interface RpcEvalCell {
+	/** The preflight check found a possible file write. */
+	readonly mayWrite?: boolean;
 	readonly cellId: string;
 	readonly language: "js" | "py" | "rb" | "jl";
 	readonly state: "queued" | "running" | "detached" | "completed" | "failed" | "cancelled";
