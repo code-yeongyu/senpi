@@ -147,7 +147,10 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		stopAgentGoalAccounting,
 		clearAgentGoalAccounting,
 		queueGoalContinuation: (extensionApi, commandCtx, goal) => {
-			void queueGoalContinuationForCurrentSession(extensionApi, commandCtx, goal);
+			void queueGoalContinuationForCurrentSession(extensionApi, commandCtx, goal).catch((error: unknown) => {
+				// The session was closed or replaced meanwhile; the goal goes on when it is opened again.
+				if (!isStaleExtensionContextError(error)) throw error;
+			});
 		},
 		refreshGoalUi,
 	};

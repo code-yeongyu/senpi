@@ -8,6 +8,8 @@ export function transitionGoalStatus(
 	updatedAt: number,
 ): Goal {
 	assertGoalTransition(current.status, status, source);
+	if (source === "extension" && status === "active" && current.status === "paused" && current.pausedBy !== "extension")
+		throw new Error("cannot resume the goal: no extension paused it, and only a person ends a person's pause");
 	if (status === "complete" && reason !== undefined)
 		throw new Error("reason must not be provided when status is complete");
 

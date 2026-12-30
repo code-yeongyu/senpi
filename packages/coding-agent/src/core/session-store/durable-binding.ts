@@ -181,9 +181,10 @@ export class DurableSessionBinding {
 	// Projected appends not yet in the ledger, in file order. A later append's record carries them, so a burst of appends
 	// keeps the ledger's prefix chain even though only the last one's record runs.
 	private unrecordedTails: { readonly key: string; readonly line: string; readonly offset: number }[] = [];
-	// A whole-file write whose ledger record a later append superseded: the chain has no start until a record covers the
-	// whole file, so the next record writes today's whole image instead of the tails.
-	private wholeUnrecorded = false;
+	// The newest whole-file write while the ledger has no record of it: the chain has no start until a record covers the
+	// whole file, so the next record writes today's whole image instead of the tails. Only a record of that very write, or
+	// of a later image, takes it away: a slower record of an older write must not (senpi#6042).
+	private wholeUnrecorded: symbol | undefined;
 
 	private readonly binding: DurableStoreBinding;
 	private readonly handle: SyncSessionHandle;
@@ -283,13 +284,14 @@ export class DurableSessionBinding {
 		this.unrecordedTails.push({ key: entry.key, line: entry.line, offset });
 		this.record(path, async () => {
 			const tails = [...this.unrecordedTails];
-			const whole = this.wholeUnrecorded ? projectionImage(this.handle.header(), this.handle.entries()) : undefined;
+			const unrecorded = this.wholeUnrecorded;
+			const whole = unrecorded ? projectionImage(this.handle.header(), this.handle.entries()) : undefined;
 			const written = await stampOf(path);
 			if (written === undefined) return;
 			if (whole === undefined) await this.importer.recordProjectedTail(path, sessionId, tails, written);
 			else await this.importer.recordProjection(path, whole, written);
 			this.unrecordedTails.splice(0, tails.length);
-			if (whole !== undefined) this.wholeUnrecorded = false;
+			if (unrecorded !== undefined) this.wholeRecorded(unrecorded);
 		});
 	}
 
@@ -298,14 +300,23 @@ export class DurableSessionBinding {
 		const path = resolve(sessionFile);
 		const contents = projectionImage(this.handle.header(), this.handle.entries());
 		this.projectedSize = Buffer.byteLength(contents);
-		this.unrecordedTails = [];
-		this.wholeUnrecorded = true;
+		const write = this.wholeWritten();
 		this.record(path, async () => {
 			const written = await stampOf(path);
 			if (written === undefined) return;
 			await this.importer.recordProjection(path, contents, written);
-			this.wholeUnrecorded = false;
+			this.wholeRecorded(write);
 		});
+	}
+
+	private wholeWritten(): symbol {
+		this.unrecordedTails = [];
+		this.wholeUnrecorded = Symbol("whole-file write");
+		return this.wholeUnrecorded;
+	}
+
+	private wholeRecorded(write: symbol): void {
+		if (this.wholeUnrecorded === write) this.wholeUnrecorded = undefined;
 	}
 
 	/** Marks the projection stale in the store (durable, so a crash before the repair still reprojects on open). */
@@ -353,11 +364,11 @@ export class DurableSessionBinding {
 				this.binding.store.commitSync(this.binding.epoch, [{ op: "delete", key: staleKey(path) }], () => {});
 				this.stale = false;
 				this.projectedSize = Buffer.byteLength(contents);
-				this.unrecordedTails = [];
-				this.wholeUnrecorded = false;
+				const write = this.wholeWritten();
 				const written = await stampOf(path);
 				if (written !== undefined && generation === this.generation) {
 					await this.importer.recordProjection(path, contents, written);
+					this.wholeRecorded(write);
 				}
 			})
 			.catch((error: unknown) => this.projectionFailed(path, error));
