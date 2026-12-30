@@ -245,7 +245,8 @@ jobs:
           persist-credentials: false
       - name: Assert upstream checkout
         run: node scripts/shell-pin.mjs --assert-checkout upstream
-      # The versions of native-prebuilds.yml: Zig links against the glibc 2.17 symbols, which every supported distribution has.
+      # Zig links against the glibc 2.17 symbols, which every supported distribution has. cargo-zigbuild is newer than in
+      # native-prebuilds.yml: upstream's Rust nightly passes an arm64 linker option that 0.23.0 does not take out for Zig.
       - name: Setup Zig and cargo-zigbuild
         if: runner.os == 'Linux'
         run: |
@@ -253,7 +254,7 @@ jobs:
           zig="zig-$(uname -m)-linux-0.14.1"
           curl -fsSL "https://ziglang.org/download/0.14.1/$zig.tar.xz" | tar -xJ -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$zig" >> "$GITHUB_PATH"
-          cargo install cargo-zigbuild --locked --version 0.23.0
+          cargo install cargo-zigbuild --locked --version 0.25.1
       - name: Build shell
         run: |
           set -euo pipefail
