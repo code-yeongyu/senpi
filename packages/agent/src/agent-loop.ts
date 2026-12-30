@@ -897,6 +897,7 @@ async function streamAssistantResponse(
 				responseId: partialMessage?.responseId,
 				diagnostics: partialMessage?.diagnostics,
 				usage: partialMessage?.usage ?? {
+					incomplete: true,
 					input: 0,
 					output: 0,
 					cacheRead: 0,

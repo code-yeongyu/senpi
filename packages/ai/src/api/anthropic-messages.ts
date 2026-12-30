@@ -1412,6 +1412,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			model: model.id,
 			...(providerThinkingLevel === undefined ? {} : { providerThinkingLevel }),
 			usage: {
+				incomplete: true,
 				input: 0,
 				output: 0,
 				cacheRead: 0,
@@ -1925,6 +1926,8 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						}
 						if (event.usage.output_tokens != null) {
 							output.usage.output = event.usage.output_tokens;
+							// The delta's output is the final one; message_start only opens the count.
+							delete output.usage.incomplete;
 						}
 						if (event.usage.cache_read_input_tokens != null) {
 							output.usage.cacheRead = event.usage.cache_read_input_tokens;

@@ -53,6 +53,7 @@ export function combineUsage(first: Usage, second: Usage): Usage {
 			total: first.cost.total + second.cost.total,
 		},
 		...(first.costUnknown || second.costUnknown ? { costUnknown: true } : {}),
+		...(first.incomplete || second.incomplete ? { incomplete: true } : {}),
 	};
 }
 

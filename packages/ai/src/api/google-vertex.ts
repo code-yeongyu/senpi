@@ -86,6 +86,7 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 			provider: model.provider,
 			model: model.id,
 			usage: {
+				incomplete: true,
 				input: 0,
 				output: 0,
 				cacheRead: 0,
@@ -118,6 +119,7 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 			let currentBlock: TextContent | ThinkingContent | null = null;
 			let currentIndex = 0;
 			let groundingMetadataEmitted = false;
+			let usageReported = false;
 			let urlContextMetadataEmitted = false;
 			const blocks = output.content;
 			const blockIndex = () => blocks.length - 1;
@@ -276,6 +278,7 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 
 				if (candidate?.finishReason) {
 					output.rawStopReason = candidate.finishReason;
+					if (usageReported) delete output.usage.incomplete;
 					const refused = policyStopDetails(output.rawStopReason);
 					if (refused) output.stopDetails = refused;
 					output.stopReason = mapStopReason(candidate.finishReason);
@@ -285,8 +288,11 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 				}
 
 				if (chunk.usageMetadata) {
+					usageReported = true;
 					const reasoning = reportedCount(chunk.usageMetadata.thoughtsTokenCount);
 					output.usage = {
+						// Every chunk counts what came so far; the count is final once the finish reason is there.
+						...(output.rawStopReason ? {} : { incomplete: true as const }),
 						input:
 							(chunk.usageMetadata.promptTokenCount || 0) - (chunk.usageMetadata.cachedContentTokenCount || 0),
 						output:

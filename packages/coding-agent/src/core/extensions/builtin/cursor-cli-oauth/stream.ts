@@ -163,6 +163,7 @@ function emptyCursorCliOutput(model: Model<Api>): AssistantMessage {
 		provider: model.provider,
 		model: model.id,
 		usage: {
+			incomplete: true,
 			input: 0,
 			output: 0,
 			cacheRead: 0,
@@ -301,6 +302,7 @@ function applyResultEvent(
 	durationMs: number,
 ): void {
 	const output = mapper.output;
+	delete output.usage.incomplete;
 	output.usage.input = sentPromptTokens;
 	output.usage.output = usage.outputTokens;
 	output.usage.cacheRead = 0;

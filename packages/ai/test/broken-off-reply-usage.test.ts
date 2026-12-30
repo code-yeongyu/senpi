@@ -30,7 +30,42 @@ const responsesFailure = sse({
 	response: { id: "r", status: "failed", error: { code: "invalid_prompt", message: "broken" }, usage: responsesUsage },
 });
 
-const BACKENDS: Record<string, { provider: string; path: string; head: string; failure: string }> = {
+/** How each backend ends a reply, with its final usage or with none at all. */
+const responsesDone = (usage: object | null) =>
+	sse({ type: "response.output_text.done", item_id: "i", output_index: 0, content_index: 0, text: "Hel" }) +
+	sse({
+		type: "response.output_item.done",
+		output_index: 0,
+		item: { ...item, status: "completed", content: [{ type: "output_text", text: "Hel", annotations: [] }] },
+	}) +
+	sse({ type: "response.completed", response: { id: "r", status: "completed", output: [], usage } });
+const zeroResponses = { input_tokens: 0, output_tokens: 0, total_tokens: 0 };
+const anthropicEnd = (usage: object | undefined) =>
+	sse({ type: "content_block_stop", index: 0 }) +
+	sse({ type: "message_delta", delta: { stop_reason: "end_turn" }, ...(usage ? { usage } : {}) }) +
+	sse({ type: "message_stop" });
+const googleEnd = (usageMetadata: object | undefined) =>
+	sse({ candidates: [{ content: { role: "model", parts: [{ text: "lo" }] }, finishReason: "STOP" }], usageMetadata });
+const completionsEnd = (usage: object | undefined) =>
+	sse({ id: "c", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }) +
+	(usage ? sse({ id: "c", choices: [], usage }) : "") +
+	"data: [DONE]\n\n";
+const responsesEnd = {
+	reported: responsesDone({ ...responsesUsage, output_tokens: 7, total_tokens: 518 }),
+	zeros: responsesDone(zeroResponses),
+	none: responsesDone(null),
+	open: responsesHead,
+};
+type Backend = {
+	provider: string;
+	path: string;
+	head: string;
+	failure: string;
+	/** The reply's normal end: with a usage, with one that says zero, and with none; `open` is a head without any usage. */
+	end: { reported: string; zeros: string; none: string; open: string };
+};
+
+const BACKENDS: Record<string, Backend> = {
 	"anthropic-messages": {
 		provider: "anthropic",
 		path: "",
@@ -48,6 +83,24 @@ const BACKENDS: Record<string, { provider: string; path: string; head: string; f
 			sse({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }) +
 			sse({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hel" } }),
 		failure: sse({ type: "error", error: { type: "invalid_request_error", message: "broken" } }),
+		end: {
+			reported: anthropicEnd({ output_tokens: 7 }),
+			zeros: anthropicEnd({ input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0 }),
+			none: anthropicEnd(undefined),
+			open:
+				sse({
+					type: "message_start",
+					message: {
+						id: "m",
+						type: "message",
+						role: "assistant",
+						content: [],
+						usage: { input_tokens: 0, output_tokens: 0 },
+					},
+				}) +
+				sse({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }) +
+				sse({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hel" } }),
+		},
 	},
 	"google-generative-ai": {
 		provider: "google",
@@ -62,6 +115,12 @@ const BACKENDS: Record<string, { provider: string; path: string; head: string; f
 			},
 		}),
 		failure: sse({ error: { code: 400, message: "broken", status: "INVALID_ARGUMENT" } }),
+		end: {
+			reported: googleEnd({ promptTokenCount: 511, cachedContentTokenCount: 500, candidatesTokenCount: 7 }),
+			zeros: googleEnd({ promptTokenCount: 0, candidatesTokenCount: 0, totalTokenCount: 0 }),
+			none: googleEnd(undefined),
+			open: sse({ candidates: [{ content: { role: "model", parts: [{ text: "Hel" }] } }] }),
+		},
 	},
 	"openai-completions": {
 		provider: "openai",
@@ -77,9 +136,35 @@ const BACKENDS: Record<string, { provider: string; path: string; head: string; f
 			},
 		}),
 		failure: sse({ error: { message: "broken", type: "invalid_request_error" } }),
+		end: {
+			reported: completionsEnd({
+				prompt_tokens: 511,
+				completion_tokens: 7,
+				total_tokens: 518,
+				prompt_tokens_details: { cached_tokens: 500 },
+			}),
+			zeros: completionsEnd({ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }),
+			none: completionsEnd(undefined),
+			open: sse({
+				id: "c",
+				choices: [{ index: 0, delta: { role: "assistant", content: "Hel" }, finish_reason: null }],
+			}),
+		},
 	},
-	"openai-responses": { provider: "openai", path: "/v1", head: responsesHead, failure: responsesFailure },
-	"openai-codex-responses": { provider: "openai-codex", path: "", head: responsesHead, failure: responsesFailure },
+	"openai-responses": {
+		provider: "openai",
+		path: "/v1",
+		head: responsesHead,
+		failure: responsesFailure,
+		end: responsesEnd,
+	},
+	"openai-codex-responses": {
+		provider: "openai-codex",
+		path: "",
+		head: responsesHead,
+		failure: responsesFailure,
+		end: responsesEnd,
+	},
 };
 const REPORTED = { input: 11, output: 3, cacheRead: 500 };
 const accountToken = `h.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "a" } })).toString("base64url")}.s`;
@@ -92,15 +177,19 @@ afterEach(() => {
 	}
 });
 
-/** Sends the head of a reply and ends it as asked once its text has arrived. */
-async function breakOff(api: string, ending: "failure" | "cut" | "stop"): Promise<AssistantMessage> {
+/** Sends the head of a reply and ends it as asked once its text has arrived; `open` sends a head without any usage. */
+async function breakOff(
+	api: string,
+	ending: "failure" | "cut" | "stop" | "reported" | "zeros" | "none",
+	head: "head" | "open" = "head",
+): Promise<AssistantMessage> {
 	const backend = BACKENDS[api];
 	if (!backend) throw new Error(`no backend ${api}`);
 	let reply: ServerResponse | undefined;
 	const server = createServer((request, response) => {
 		request.resume();
 		response.writeHead(200, { "content-type": "text/event-stream" });
-		response.write(backend.head);
+		response.write(head === "open" ? backend.end.open : backend.head);
 		reply = response;
 	});
 	servers.push(server);
@@ -123,11 +212,14 @@ async function breakOff(api: string, ending: "failure" | "cut" | "stop"): Promis
 		{ messages: [{ role: "user", content: "hi", timestamp: 1 }] },
 		{ apiKey: accountToken, signal: stop.signal, maxRetries: 0, transport: "sse" },
 	);
+	let ended = false;
 	for await (const event of stream) {
-		if (event.type !== "text_delta") continue;
+		if (event.type !== "text_delta" || ended) continue;
+		ended = true;
 		if (ending === "failure") reply?.end(backend.failure);
 		else if (ending === "cut") reply?.destroy();
-		else stop.abort();
+		else if (ending === "stop") stop.abort();
+		else reply?.end(backend.end[ending]);
 	}
 	return stream.result();
 }
@@ -147,4 +239,43 @@ describe("a reply that breaks off keeps the usage its backend reported (senpi#76
 			expect(await breakOff(api, "stop")).toMatchObject({ stopReason: "aborted", usage: REPORTED });
 		},
 	);
+});
+
+describe("usage that never arrived as final is marked (senpi#9828)", () => {
+	it.each(Object.keys(BACKENDS))("%s: a final usage has no mark, also when it says zero", async (api) => {
+		const reported = await breakOff(api, "reported");
+		expect(reported).toMatchObject({ stopReason: "stop", usage: { input: 11, output: 7, cacheRead: 500 } });
+		expect(reported.usage).not.toHaveProperty("incomplete");
+
+		const zeros = await breakOff(api, "zeros");
+		expect(zeros).toMatchObject({ stopReason: "stop", usage: { input: 0, output: 0, cacheRead: 0 } });
+		expect(zeros.usage).not.toHaveProperty("incomplete");
+	});
+
+	it.each(Object.keys(BACKENDS))("%s: a reply that ends normally without any usage is marked", async (api) => {
+		expect(await breakOff(api, "none", "open")).toMatchObject({
+			stopReason: "stop",
+			usage: { input: 0, output: 0, cacheRead: 0, incomplete: true },
+		});
+	});
+
+	it.each(Object.keys(BACKENDS))("%s: a reply cut before its final usage is marked", async (api) => {
+		for (const [ending, stopReason] of [
+			["cut", "error"],
+			["stop", "aborted"],
+		] as const) {
+			expect(await breakOff(api, ending)).toMatchObject({ stopReason, usage: { incomplete: true } });
+			expect(await breakOff(api, ending, "open")).toMatchObject({
+				stopReason,
+				usage: { input: 0, output: 0, incomplete: true },
+			});
+		}
+	});
+
+	it("a gateway that opens with 0/0 and is cut looks different from one that reported zero", async () => {
+		const cut = await breakOff("anthropic-messages", "cut", "open");
+		const zero = await breakOff("anthropic-messages", "zeros", "open");
+		expect({ ...cut.usage, incomplete: undefined }).toEqual({ ...zero.usage, incomplete: undefined });
+		expect([cut.usage.incomplete, zero.usage.incomplete]).toEqual([true, undefined]);
+	});
 });

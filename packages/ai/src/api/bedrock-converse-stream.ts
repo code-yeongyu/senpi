@@ -174,6 +174,7 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 			provider: model.provider,
 			model: model.id,
 			usage: {
+				incomplete: true,
 				input: 0,
 				output: 0,
 				cacheRead: 0,
@@ -854,6 +855,7 @@ function handleMetadata(
 	output: AssistantMessage,
 ): void {
 	if (event.usage) {
+		delete output.usage.incomplete;
 		output.usage.input = event.usage.inputTokens || 0;
 		output.usage.output = event.usage.outputTokens || 0;
 		output.usage.cacheRead = event.usage.cacheReadInputTokens || 0;

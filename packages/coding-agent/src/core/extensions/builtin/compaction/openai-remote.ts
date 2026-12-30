@@ -586,16 +586,17 @@ function resolveRemoteStreamRunner(
 }
 
 /** The compact endpoint answers OpenAI's own usage shape; its input tokens include the cached ones. */
-function usageFromCompactEndpoint(model: OpenAiRemoteCompactionModel, payload: unknown): Usage | undefined {
-	if (!isRecord(payload) || !isRecord(payload.usage)) return undefined;
+function usageFromCompactEndpoint(model: OpenAiRemoteCompactionModel, payload: unknown): Usage {
+	const reported = isRecord(payload) && isRecord(payload.usage) ? payload.usage : undefined;
 	const count = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
-	const raw = payload.usage;
+	const raw = reported ?? {};
 	const details = isRecord(raw.input_tokens_details) ? raw.input_tokens_details : {};
 	const cacheRead = count(details.cached_tokens);
 	const cacheWrite = count(details.cache_write_tokens ?? details.cache_creation_tokens);
 	const input = Math.max(0, count(raw.input_tokens) - cacheRead - cacheWrite);
 	const output = count(raw.output_tokens);
 	const usage: Usage = {
+		...(reported === undefined ? { incomplete: true as const } : {}),
 		input,
 		output,
 		cacheRead,

@@ -25,10 +25,19 @@ export interface DevinStreamState {
 	toolCalls: Map<string, DevinToolCallState>;
 	/** Chunks after the first arrive without an id; they belong to this call. */
 	activeToolCallId: string | undefined;
+	usageReported: boolean;
+	stopped: boolean;
 }
 
 export function createDevinStreamState(): DevinStreamState {
-	return { textIndex: undefined, thinkingIndex: undefined, toolCalls: new Map(), activeToolCallId: undefined };
+	return {
+		textIndex: undefined,
+		thinkingIndex: undefined,
+		toolCalls: new Map(),
+		activeToolCallId: undefined,
+		usageReported: false,
+		stopped: false,
+	};
 }
 
 export function applyDevinResponse(
@@ -43,8 +52,15 @@ export function applyDevinResponse(
 	if (message.deltaThinking) appendThinking(message, output, events, state);
 	if (message.deltaText) appendText(message.deltaText, output, events, state);
 	for (const call of message.deltaToolCalls) appendToolCall(call, output, events, state);
-	if (message.usage) applyUsage(message, output);
-	if (message.stopReason !== StopReason.UNSPECIFIED) output.stopReason = mapStopReason(message.stopReason);
+	if (message.usage) {
+		applyUsage(message, output);
+		state.usageReported = true;
+	}
+	if (message.stopReason !== StopReason.UNSPECIFIED) {
+		output.stopReason = mapStopReason(message.stopReason);
+		state.stopped = true;
+	}
+	if (state.usageReported && state.stopped) delete output.usage.incomplete;
 }
 
 function appendThinking(

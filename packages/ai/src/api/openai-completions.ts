@@ -564,6 +564,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			provider: model.provider,
 			model: model.id,
 			usage: {
+				incomplete: true,
 				input: 0,
 				output: 0,
 				cacheRead: 0,
@@ -699,6 +700,13 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			let activeBlock: StreamingBlock | null = null;
 			let deferMixedEvents = false;
 			let hasFinishReason = false;
+			let usageReported = false;
+			const reportUsage = (usage: Parameters<typeof parseChunkUsage>[0]): void => {
+				usageReported = true;
+				output.usage = parseChunkUsage(usage, model);
+				// Some servers count along in every chunk; the count is final once the finish reason is there.
+				if (!hasFinishReason) output.usage.incomplete = true;
+			};
 			const deferredTextDeltas: string[] = [];
 			const deferredThinkingDeltas: string[] = [];
 			const deferredToolCallDeltas = new Map<ToolCall, string[]>();
@@ -931,7 +939,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 					output.responseModel ||= chunk.model;
 				}
 				if (chunk.usage) {
-					output.usage = parseChunkUsage(chunk.usage, model);
+					reportUsage(chunk.usage);
 				}
 
 				const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
@@ -941,7 +949,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				// in choice.usage instead of the standard chunk.usage
 				const choiceUsage = (choice as ChatCompletionChoiceWithUsage).usage;
 				if (!chunk.usage && choiceUsage) {
-					output.usage = parseChunkUsage(choiceUsage, model);
+					reportUsage(choiceUsage);
 				}
 
 				if (choice.finish_reason) {
@@ -954,6 +962,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						output.errorMessage = finishReasonResult.errorMessage;
 					}
 					hasFinishReason = true;
+					if (usageReported) delete output.usage.incomplete;
 				}
 
 				if (choice.delta) {
@@ -1087,6 +1096,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			}
 			if (!hasFinishReason && !compat.supportsFinishReason) {
 				output.stopReason = output.content.some((block) => block.type === "toolCall") ? "toolUse" : "stop";
+				if (usageReported) delete output.usage.incomplete;
 			}
 			if (output.stopReason === "error") {
 				if (output.rawStopReason === "error") providerStreamError = true;
