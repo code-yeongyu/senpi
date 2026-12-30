@@ -9,11 +9,7 @@ import {
 	type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
-
-const imageConvertMocks = vi.hoisted(() => ({ convertToPng: vi.fn() }));
-
-vi.mock("../src/utils/image-convert.ts", () => imageConvertMocks);
+import { afterEach, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
 
 import { getReadmePath } from "../src/config.ts";
 import { createEventBus } from "../src/core/event-bus.ts";
@@ -36,6 +32,7 @@ import { ToolExecutionComponent } from "../src/modes/interactive/components/tool
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
+import { type ImagePreview, ImagePreviewRenderer } from "../src/utils/image-resize.ts";
 
 function createBaseToolDefinition(name = "custom_tool"): ToolDefinition {
 	return {
@@ -64,6 +61,26 @@ async function registerReadClassifierThroughExtension(classifier: ReadClassifier
 	expect(api.registerReadClassifier).toBeTypeOf("function");
 	return api.registerReadClassifier(classifier);
 }
+
+/** Holds the image worker's next preview until `finish`; `asked` settles when the worker is asked for it. */
+function heldPreview() {
+	let finish: (preview: ImagePreview | null) => void = () => {};
+	let started: () => void = () => {};
+	const asked = new Promise<void>((resolve) => {
+		started = resolve;
+	});
+	const preview = new Promise<ImagePreview | null>((resolve) => {
+		finish = resolve;
+	});
+	const spy = vi.spyOn(ImagePreviewRenderer.prototype, "render").mockImplementationOnce(() => {
+		started();
+		return preview;
+	});
+	return { asked, finish, restore: () => spy.mockRestore() };
+}
+
+/** Everything a settled preview started has run once this settles. */
+const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 function createFakeTui(): TUI {
 	return {
@@ -166,18 +183,15 @@ describe("ToolExecutionComponent parity", () => {
 	});
 	afterEach(() => {
 		resetCapabilitiesCache();
-		imageConvertMocks.convertToPng.mockReset();
 		vi.useRealTimers();
 	});
 
-	// Issue #8577: ignore conversions that finish after the image was replaced.
-	test("keeps the final tool image when a partial image conversion finishes late", async () => {
+	// Issue #8577: ignore a preview that is finished after its image was replaced.
+	test("keeps the final tool image when a partial image's preview finishes late", async () => {
 		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
-		let finishConversion!: (result: { data: string; mimeType: string }) => void;
-		const conversion = new Promise<{ data: string; mimeType: string }>((resolve) => {
-			finishConversion = resolve;
-		});
-		imageConvertMocks.convertToPng.mockReturnValue(conversion);
+		const held = heldPreview();
+		onTestFinished(held.restore);
+		const stale = Buffer.from("converted-partial");
 		const component = new ToolExecutionComponent(
 			"custom_tool",
 			"tool-image-race",
@@ -192,18 +206,19 @@ describe("ToolExecutionComponent parity", () => {
 			{ content: [{ type: "image", data: "partial-jpeg", mimeType: "image/jpeg" }], isError: false },
 			true,
 		);
+		await held.asked;
 		component.updateResult({
 			content: [{ type: "image", data: "final-png", mimeType: "image/png" }],
 			isError: false,
 		});
 		expect(component.render(120).join("\n")).toContain("final-png");
 
-		finishConversion({ data: "converted-partial", mimeType: "image/png" });
-		await conversion;
+		held.finish({ png: stale, width: 1, height: 1 });
+		await settled();
 
 		const rendered = component.render(120).join("\n");
 		expect(rendered).toContain("final-png");
-		expect(rendered).not.toContain("converted-partial");
+		expect(rendered).not.toContain(stale.toString("base64"));
 	});
 
 	test("stacks custom call and result renderers like the old implementation", () => {
@@ -1480,6 +1495,8 @@ describe("tool card render cache totals (#2561)", () => {
 		);
 		const textResult = { content: [{ type: "text" as const, text: "one\ntwo\nthree" }], isError: false };
 		const imageResult = { content: [{ type: "image" as const, data: "png", mimeType: "image/png" }], isError: false };
+		// The card keeps the result without the image's data: the image rows own the picture.
+		const retainedImageResult = { content: [{ type: "image" as const, data: "", mimeType: "image/png" }] };
 		text.updateResult(textResult);
 		image.updateResult(imageResult);
 		const textLines = text.render(80).length;
@@ -1504,7 +1521,7 @@ describe("tool card render cache totals (#2561)", () => {
 			images: before.images + 1,
 			finishedCards: before.finishedCards + 2,
 			cachedLinesBytes: before.cachedLinesBytes + textBytes + imageBytes,
-			resultBytes: before.resultBytes + resultBytes(textResult) + resultBytes(imageResult),
+			resultBytes: before.resultBytes + resultBytes(textResult) + resultBytes(retainedImageResult),
 		});
 		expect(afterDispose).toEqual({
 			components: before.components + 1,
@@ -1512,7 +1529,7 @@ describe("tool card render cache totals (#2561)", () => {
 			images: before.images + 1,
 			finishedCards: before.finishedCards + 1,
 			cachedLinesBytes: before.cachedLinesBytes + imageBytes,
-			resultBytes: before.resultBytes + resultBytes(imageResult),
+			resultBytes: before.resultBytes + resultBytes(retainedImageResult),
 		});
 		image.dispose();
 		expect(tuiRenderCacheTotals()).toEqual(before);

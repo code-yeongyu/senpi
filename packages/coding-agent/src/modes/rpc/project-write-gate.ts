@@ -96,7 +96,7 @@ export function writableWithoutDecision(session: AgentSession, relative: string)
 export async function projectTrustedForWrite(session: AgentSession): Promise<boolean> {
 	const settings = session.settingsManager;
 	if (!(await settings.refreshProjectTrust())) return false;
-	if (settings.isProjectTrustLocked() || settings.isTrustFromFullAccess()) return true;
+	if (settings.isProjectTrustLocked()) return true;
 	const store = new ProjectTrustStore(session.agentDir);
 	return (await getSavedProjectTrust(store, session.sessionManager.getCwd())) !== false;
 }

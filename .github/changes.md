@@ -1,3 +1,206 @@
+## 2026-12-30 - Select release runners and verify packages on GitHub-hosted Ubuntu (senpi#10065)
+
+### What changed
+
+- `.github/workflows/publish-npm.yml` uses `.github/workflows/release-pool.yml` for preflight, forced tests and registry waits. The default auto selection falls back to hosted after three minutes. The hosted option skips the probe. Rehearsals and probes have independent queues.
+- Release jobs run without Actions caches, including stamping, forced tests, Windows shell builds and shell conformance.
+- `.github/workflows/native-prebuilds.yml` builds all live targets from source without caches. `.github/workflows/build-binaries.yml` builds standalone archives and checksums on hosted Ubuntu and passes the tagged run ID and each native file’s SHA-256 to publication. Hosted jobs stamp releases, check the parent and paths, build and pack the tagged packages, publish with provenance and compare the registry digests after propagation.
+- `.github/workflows/ci.yml`, `.github/workflows/pty-prebuild-refresh.yml`, `.github/workflows/read-summary-binary-parity.yml`, `.github/workflows/shell-conformance.yml`, `.github/workflows/shell-e2e.yml` and `.github/workflows/shell-prebuild.yml` use GitHub-hosted platform labels.
+
+### Why
+
+- Release checks need bounded runner selection and independent rehearsal queues. Package production, publication and verification require GitHub-hosted runners.
+
+### Why an extension could not handle it
+
+- Actions selects runners, concurrency groups and credentials before the program runs.
+
+### Expected merge conflict zones
+
+- Release dependencies, handoff outputs, concurrency groups and platform labels.
+
+## 2026-12-29 - The shell-only build stays package-scoped (senpi#10006)
+
+### What changed
+
+- `.github/workflows/shell-prebuild.yml`, `.github/workflows/shell-notices.yml`: cargo test, build and tree run with `--config 'resolver.feature-unification="package"'`.
+
+### Why
+
+- Upstream v19.8.16 turns on workspace feature unification: another workspace member enables `omp-ast`'s `wasm` feature, so `-p omp-shell` would pull wasmtime and cranelift (and their notices) into the shell-only artifact. The shipped 1.0.0 shell was built without them; package-scoped resolution keeps the artifact and its notices the same.
+
+### Why an extension could not handle it
+
+- The shell bytes are built before any extension runs.
+
+### Expected merge conflict zones
+
+- LOW: the cargo lines in the two shell workflows.
+
+## 2026-12-28 - The Git Bash command tests run on Windows (senpi#9822)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the step "Terminal extension + shell resolution tests" also runs `9822-git-bash-whole-command.test.ts`, on Windows and, as the two steps carry the same command, on macOS.
+
+### Why
+
+- Only a real Git Bash shows whether a long command arrives whole.
+
+### Why an extension could not handle it
+
+- CI configuration only.
+
+### Expected merge conflict zones
+
+- LOW: the `run` line of that step.
+
+## 2026-12-28 - CI and Issue Analysis jobs name their token permissions (senpi#9924)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the workflow grants `contents: read`. Before, 17 of its 19 jobs took the repository's default token rights.
+- `.github/workflows/issue-analysis.yml`: the workflow grants nothing at the top, and its two jobs name the `contents: read` and `issues: write` they already had.
+
+### Why
+
+- A wider repository default, or a job added later, no longer hands out rights that nobody asked for (sisyphuslabs/omo-relay-daemon#31).
+
+### Why an extension could not handle it
+
+- GitHub reads token permissions from the workflow file before any repository code runs.
+
+### Expected merge conflict zones
+
+- LOW: the `permissions` blocks of the two workflows.
+
+## 2026-12-28 - The skill-location tests of the Claude subscription route run on Windows (senpi#9588)
+
+### What changed
+
+- `.github/workflows/ci.yml`: `windows-combined` gains the step `subscription_skill_read` (2-minute cap, job cap 36 to 38 minutes) that runs `test/suite/regressions/6107-subscription-skill-read.test.ts`; `scripts/ci-macos-combined.test.mjs` lists it.
+
+### Why
+
+- Eight of the file's 13 tests failed on Windows and no job ran them there. The tests compared a path spelled with the runner's short folder name to the long one senpi reports.
+
+### Why an extension could not handle it
+
+- CI configuration only.
+
+### Expected merge conflict zones
+
+- LOW: the last suite step of `windows-combined`.
+
+## 2026-12-27 - A hung release download gets a limit and a second try (senpi#9871)
+
+### What changed
+
+- `.github/workflows/build-binaries.yml`: in `stage-github-release` and `smoke-test-binaries`, each try of the release files' download has 4 minutes, and an incomplete one is deleted and tried once more. The job limits go from 15 to 20 and from 10 to 12 minutes.
+
+### Why
+
+- While v2026.12.27-9 was released, that download hung until its job was cancelled, so npm had the version and GitHub had no release.
+
+### Why an extension could not handle it
+
+- It is the repository's release workflow; no extension runs there.
+
+### Expected merge conflict zones
+
+- LOW: the download steps of the two jobs.
+
+## 2026-12-22 - The session worker compile test runs in CI; its switched-off workflow is deleted (PR #9442)
+
+### What changed
+
+- `.github/workflows/ci.yml`: runs `scripts/session-worker-compile.test.ts` in "Node bundle isolation and RPC smoke".
+- `.github/workflows/session-worker-compile.yml`: deleted.
+
+### Why
+
+- The workflow was switched off on 2026-10-30, so its test no longer ran. Its Windows and macOS runs are given up.
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- LOW: `.github/workflows/ci.yml`, the end of the "Node bundle isolation and RPC smoke" step.
+
+## 2026-12-26 - The TLA fault job gets 30 minutes (senpi#9474, senpi#9480)
+
+### What changed
+
+- `.github/workflows/review-evidence.yml`: `TLA fault checks` may run for 30 minutes instead of 15.
+
+### Why
+
+- Two more models make the job longer.
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- NONE: the workflow is fork-only.
+
+## 2026-12-26 - The process look-ups run on real Windows (senpi#3070)
+
+### What changed
+
+- `.github/workflows/ci.yml`: a new step of the Windows build job runs `windows-process-query.win32.test.ts`, listed in `scripts/ci-macos-combined.test.mjs`.
+
+### Why
+
+- Their answers can only be checked against real Windows processes.
+
+### Why an extension could not handle it
+
+- Workflow files are the repository's own.
+
+### Expected merge conflict zones
+
+- LOW: the step after `rpc_process_identity`, and that job's `timeout-minutes`.
+
+## 2026-12-26 - Smaller release archives beside the present ones (senpi#9611)
+
+### What changed
+
+- `.github/workflows/build-binaries.yml`: packs `pi-<platform>.tar.zst` for each platform, lists it in the checksums and the release, and smoke-tests it.
+
+### Why
+
+- The programs download 12 to 15% smaller.
+
+### Why an extension could not handle it
+
+- Workflow files are the repository's own.
+
+### Expected merge conflict zones
+
+- LOW: the asset lists of the build and stage jobs.
+
+## 2026-12-25 - Every pull request checks the TLA faults (senpi#9421)
+
+### What changed
+
+- `.github/workflows/review-evidence.yml`: the new job `TLA fault checks` runs `scripts/check-tla-mutations.mjs`, with a 15 minute limit.
+
+### Why
+
+- No workflow ran the script, so it stayed broken on `main` unnoticed. It takes too long to share the 10 minutes of `Review Evidence`.
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- NONE: the workflow is fork-only.
+
 ## 2026-12-25 - The expired account sign-in tests also run on Windows (senpi#5350)
 
 ### What changed

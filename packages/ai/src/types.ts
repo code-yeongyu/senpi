@@ -234,6 +234,12 @@ export interface ProviderRequestOptions<TModel = Model<Api>> {
 	 */
 	streamKind?: "main" | "auxiliary";
 	/**
+	 * An auxiliary request that is the session's own conversation plus a last message, and must not become part of it.
+	 * A provider that keeps the conversation in a session of its own answers from a fork of that session, and ends the
+	 * stream with an error before sending anything when it cannot. Providers that send the whole conversation ignore it.
+	 */
+	forkSession?: boolean;
+	/**
 	 * Optional fetch implementation for provider HTTP requests.
 	 * Defaults to `globalThis.fetch`. Provider adapters that cannot inject a custom implementation may reject it.
 	 * This does not affect WebSocket transports.
@@ -590,6 +596,8 @@ export interface ToolCall {
 	/** Error explaining why an incomplete tool call could not be recovered. */
 	errorMessage?: string;
 	thoughtSignature?: string; // Google-specific: opaque signature for reusing thought context
+	/** Opaque `extra_content.google.thought_signature` from OpenAI Chat Completions. */
+	openAICompletionsGoogleThoughtSignature?: string;
 	/** OpenAI Responses namespace for calls to dynamically loaded or namespaced tools. */
 	namespace?: string;
 }
@@ -780,6 +788,11 @@ export interface UserMessage {
 	details?: Record<string, unknown>;
 	/** Request-only hint for adapters with explicit prompt-cache breakpoints. */
 	promptCacheBreakpoint?: true;
+	/**
+	 * Set on a compaction summary: how many of the usage-reporting answers after it are older than it.
+	 * Request-only hint for context estimation, which cannot tell this from times once the clock moved back.
+	 */
+	retainedAnswers?: number;
 }
 
 /** A durable Responses configuration change projected into the message stream. */
@@ -863,6 +876,11 @@ export interface AssistantMessage {
 	 * response moments before: an `auth` failure then means the provider refused this request, not the key.
 	 */
 	credentialServedRecently?: true;
+	/**
+	 * Set by the generic credential pool when a mid-stream usage limit blocked the failing login and its block write
+	 * committed with this many untried usable logins still available on the same provider (senpi#9994).
+	 */
+	credentialPoolRemainingSlots?: number;
 	rawStopReason?: string;
 	/**
 	 * Provider indication of whether the model explicitly ended its turn.

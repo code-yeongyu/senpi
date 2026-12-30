@@ -12,6 +12,28 @@ export interface Ticker {
 	stop(): void;
 }
 
+/**
+ * An interval timer that keeps its average rate: each step is due one period after the last was due, not after its timer
+ * fired, so lateness never adds up. A step the event loop blocked for a whole period is skipped.
+ */
+export function steadyInterval(periodMs: number, step: () => void): Ticker {
+	let dueAt = performance.now();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const arm = (): void => {
+		const now = performance.now();
+		dueAt = dueAt + periodMs > now ? dueAt + periodMs : now + periodMs;
+		// Runtimes drop the fraction of a delay, so round to the nearest millisecond here.
+		timer = setTimeout(run, Math.round(Math.min(periodMs, dueAt - now)));
+		timer.unref?.();
+	};
+	const run = (): void => {
+		arm();
+		step();
+	};
+	arm();
+	return { stop: () => clearTimeout(timer) };
+}
+
 interface TickerEntry {
 	readonly periodMs: number;
 	readonly step: () => void;
@@ -40,11 +62,7 @@ export class TickerClock {
 	 * steps fall on that content's own boundaries; by default the first step is one period away, as with `setInterval`.
 	 */
 	every(periodMs: number, step: () => void, phaseMs = 0): Ticker {
-		if (periodMs < TICKER_GRID_MS) {
-			const timer = setInterval(step, periodMs);
-			timer.unref?.();
-			return { stop: () => clearInterval(timer) };
-		}
+		if (periodMs < TICKER_GRID_MS) return steadyInterval(periodMs, step);
 		const now = performance.now();
 		const firstDue = now + periodMs - (((phaseMs % periodMs) + periodMs) % periodMs);
 		if (this.#entries.size === 0) this.#originMs = firstDue;

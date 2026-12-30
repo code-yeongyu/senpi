@@ -1,8 +1,14 @@
 use crate::session_input::PtyInput;
-use crate::session_threads::{finish, spawn_reader, spawn_timeout};
+#[cfg(unix)]
+use crate::session_reader_unix::{spawn_reader, ReaderThread};
+#[cfg(windows)]
+use crate::session_reader_windows::{spawn_reader, ReaderThread};
+use crate::session_threads::{finish, spawn_timeout};
 use crate::signals::{kill_signal, process_group, send_signal, signal_signal};
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use std::fmt::{Display, Formatter};
+#[cfg(unix)]
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -119,7 +125,7 @@ pub struct PtySession {
     input: Arc<PtyInput>,
     child: Option<Box<dyn Child + Send + Sync>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
-    reader_thread: Arc<Mutex<Option<JoinHandle<()>>>>,
+    reader_thread: Arc<Mutex<Option<ReaderThread>>>,
     timeout_thread: Option<Thread>,
     finished: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
@@ -131,10 +137,7 @@ pub struct PtySession {
 }
 
 impl PtySession {
-    pub fn start(
-        opts: PtySessionOptions,
-        mut on_chunk: impl FnMut(&[u8]) + Send + 'static,
-    ) -> PtyResult<Self> {
+    pub fn start(opts: PtySessionOptions, on_chunk: impl FnMut(&[u8]) + Send + 'static) -> PtyResult<Self> {
         let pty_system = portable_pty::native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -168,12 +171,19 @@ impl PtySession {
             .master
             .take_writer()
             .map_err(|error| PtyError::new(error.to_string()))?;
+        // Before the command starts, so that a failure leaves no command behind. `pair.slave` keeps the terminal open.
+        #[cfg(unix)]
+        let reader_thread = spawn_reader(reader, clone_terminal(&*pair.master)?, on_chunk)
+            .map_err(|error| PtyError::new(error.to_string()))?;
         let child = pair
             .slave
             .spawn_command(command)
             .map_err(|error| PtyError::new(error.to_string()))?;
+        #[cfg(windows)]
+        let killer = crate::windows_job::tree_killer(&*child);
+        #[cfg(not(windows))]
         let killer = child.clone_killer();
-        let timeout_killer = child.clone_killer();
+        let timeout_killer = killer.clone_killer();
         let pid = child.process_id();
         let process_group = process_group(&*pair.master).or_else(|| pid.map(|pid| pid as i32));
         let finished = Arc::new(AtomicBool::new(false));
@@ -195,8 +205,10 @@ impl PtySession {
         let mut dsr_tail: Vec<u8> = Vec::new();
         #[cfg(windows)]
         let mut dsr_answered_initial = false;
+        #[cfg(windows)]
+        let mut on_chunk = on_chunk;
+        #[cfg(windows)]
         let reader_thread = spawn_reader(reader, move |chunk| {
-            #[cfg(windows)]
             answer_conpty_cursor_query(
                 chunk,
                 &mut dsr_tail,
@@ -290,7 +302,7 @@ impl PtySession {
             .ok_or_else(|| PtyError::new("pty session is closed"))?;
         let status = child.wait()?;
         finish(&self.finished, self.timeout_thread.as_ref());
-        drain_output(&self.input, &self.master, &self.reader_thread);
+        drain_output(&self.input, &self.master, &self.reader_thread, &mut *self.killer);
         let exit = PtyExit {
             exit_code: Some(status.exit_code() as i32),
             cancelled: self.cancelled.load(Ordering::SeqCst) || self.timed_out.load(Ordering::SeqCst),
@@ -316,11 +328,12 @@ impl PtySession {
         let master = Arc::clone(&self.master);
         let reader_thread = Arc::clone(&self.reader_thread);
         let timeout_thread = self.timeout_thread.clone();
+        let mut programs = self.killer.clone_killer();
 
         Ok(std::thread::spawn(move || {
             let status = child.wait()?;
             finish(&finished, timeout_thread.as_ref());
-            drain_output(&input, &master, &reader_thread);
+            drain_output(&input, &master, &reader_thread, &mut *programs);
             Ok(PtyExit {
                 exit_code: Some(status.exit_code() as i32),
                 cancelled: cancelled.load(Ordering::SeqCst) || timed_out.load(Ordering::SeqCst),
@@ -340,7 +353,8 @@ impl PtySession {
 fn drain_output(
     input: &PtyInput,
     master: &Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
-    reader_thread: &Arc<Mutex<Option<JoinHandle<()>>>>,
+    reader_thread: &Arc<Mutex<Option<ReaderThread>>>,
+    programs: &mut dyn ChildKiller,
 ) {
     if let Ok(guard) = master.lock() {
         if let Some(master) = guard.as_deref() {
@@ -356,8 +370,19 @@ fn drain_output(
     }
     let reader_thread = reader_thread.lock().ok().and_then(|mut guard| guard.take());
     if let Some(reader_thread) = reader_thread {
-        let _ = reader_thread.join();
+        reader_thread.finish(programs);
     }
+}
+
+#[cfg(unix)]
+fn clone_terminal(master: &dyn MasterPty) -> PtyResult<OwnedFd> {
+    let fd = master
+        .as_raw_fd()
+        .ok_or_else(|| PtyError::new("the pty master has no descriptor"))?;
+    // SAFETY: `master` keeps `fd` open for the duration of this call.
+    unsafe { BorrowedFd::borrow_raw(fd) }
+        .try_clone_to_owned()
+        .map_err(|error| PtyError::new(error.to_string()))
 }
 
 /// portable-pty's Unix writer writes `\n` + VEOF into the master when dropped, to hand a live child

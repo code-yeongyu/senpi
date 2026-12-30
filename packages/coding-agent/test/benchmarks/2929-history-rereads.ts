@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
-import { loadEntriesFromFileAsync, SessionLineSplitter } from "../../src/core/session-entry-file.ts";
+import { loadEntriesFromFileAsync, SessionLineBytes } from "../../src/core/session-entry-file.ts";
 import { SessionManager, setSessionEntryLoaderForTesting } from "../../src/core/session-manager.ts";
 import { createHarness, type Harness } from "../suite/harness.ts";
 import { writeCompactedTranscript } from "./3519-compacted-transcript.ts";
@@ -82,23 +82,34 @@ async function run(mb: number) {
 		writeFileSync(join(dir, "settings.json"), JSON.stringify({ disabledBuiltinExtensions: ["ttsr"] }));
 	}
 	const sizeMiB = statSync(file).size / 1048576;
-	// Both full-entry loaders finish a SessionLineSplitter. Count at EOF, excluding the
-	// bounded header and journal readers which use the same splitter for a different job.
+	// Both full-entry loaders finish a SessionLineBytes. Count at EOF, for the readers that started at this file's
+	// header.
 	const input = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
 	const header = (await input[Symbol.asyncIterator]().next()).value;
 	input.close();
 	if (header === undefined) throw new Error("Generated transcript has no header");
-	const targetReaders = new WeakSet<SessionLineSplitter>();
-	const push = SessionLineSplitter.prototype.push;
-	SessionLineSplitter.prototype.push = function (chunk) {
-		if (chunk[0] === 123 && chunk.subarray(0, Buffer.byteLength(header) + 1).toString() === header + "\n")
-			targetReaders.add(this);
-		return push.call(this, chunk);
+	const targetReaders = new WeakSet<SessionLineBytes>();
+	const firstReads = new WeakMap<SessionLineBytes, Buffer | null>();
+	const target = SessionLineBytes.prototype.target;
+	SessionLineBytes.prototype.target = function () {
+		const next = target.call(this);
+		if (!firstReads.has(this)) firstReads.set(this, next.buffer);
+		return next;
 	};
-	const finish = SessionLineSplitter.prototype.finish;
+	const push = SessionLineBytes.prototype.push;
+	SessionLineBytes.prototype.push = function (bytesRead) {
+		const first = firstReads.get(this);
+		if (first) {
+			firstReads.set(this, null);
+			if (first[0] === 123 && first.subarray(0, Buffer.byteLength(header) + 1).toString() === header + "\n")
+				targetReaders.add(this);
+		}
+		return push.call(this, bytesRead);
+	};
+	const finish = SessionLineBytes.prototype.finish;
 	let sync = 0;
 	let sliced = 0;
-	SessionLineSplitter.prototype.finish = function () {
+	SessionLineBytes.prototype.finish = function () {
 		if (!targetReaders.has(this)) return finish.call(this);
 		const stack = new Error().stack ?? "";
 		if (process.env.BENCH_TRACE) console.error(stack);
@@ -168,8 +179,9 @@ async function run(mb: number) {
 		await phase("next turn", turn);
 	} finally {
 		restore();
-		SessionLineSplitter.prototype.finish = finish;
-		SessionLineSplitter.prototype.push = push;
+		SessionLineBytes.prototype.finish = finish;
+		SessionLineBytes.prototype.push = push;
+		SessionLineBytes.prototype.target = target;
 		harness?.cleanup();
 		await harness?.session.whenToolChildClosed();
 		rmSync(dir, { recursive: true, force: true });

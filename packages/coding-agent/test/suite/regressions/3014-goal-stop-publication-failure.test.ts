@@ -100,6 +100,7 @@ describe("senpi#3014 stop publication cannot skip goal lifecycle cleanup", () =>
 		expect(rendered).toEqual({ key: "goal", text: goalStatusText(stopped) });
 		expect(backstop).toHaveBeenCalledTimes(1);
 		expect(backstop).toHaveBeenCalledWith(expect.objectContaining({ goal: stopped }));
+		await expect(backstop.mock.results[0]?.value).resolves.toBe("goal-stopped");
 		// A stale stop leaves the goal active with nothing armed, so the turn-end liveness verdict (#3863) records a stall.
 		expect(attempted).toEqual(
 			reason === "stale"
@@ -108,11 +109,10 @@ describe("senpi#3014 stop publication cannot skip goal lifecycle cleanup", () =>
 		);
 		if (reason === "cap") {
 			expect(stopped).toMatchObject({ status: "blocked", blockedReason: "continuation cap reached" });
-			expect(harness.sent.map((item) => item.message.customType)).toEqual(["senpi.todo-owed"]);
 		} else {
 			expect(stopped.lastStartedAt).toBeUndefined();
-			expect(harness.sent).toEqual([]);
 		}
+		expect(harness.sent).toEqual([]);
 		const records: unknown[] = (await readFile(join(ctx.agentDir, "logs", "session.log"), "utf8"))
 			.trim()
 			.split("\n")

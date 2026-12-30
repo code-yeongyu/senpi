@@ -17,7 +17,7 @@ const ENDED_WATCH_RE = /^No terminal session found with id/u;
  * Teardown runs outside the cell context, so it still works after the cell was stopped; a stopped cell's servers and
  * children are also ended by cell ownership, its temp dirs by the release hook below, its watches by the host.
  */
-export function installScopeHelper({ callTool, emitStatus }) {
+export function installScopeHelper({ callTool, emitStatus, report }) {
 	class CellScope extends AsyncDisposableStack {
 		serve(options) {
 			const server = Bun.serve(options);
@@ -31,7 +31,7 @@ export function installScopeHelper({ callTool, emitStatus }) {
 			const child = Array.isArray(command)
 				? Bun.spawn(command, { ...options, env: options?.env ?? process.env })
 				: Bun.spawn({ ...command, env: command?.env ?? process.env });
-			this.defer(() => runOutsideCell(() => stopChild(child)));
+			this.defer(() => runOutsideCell(() => stopChild(child, report)));
 			return child;
 		}
 
@@ -64,9 +64,9 @@ export function installScopeHelper({ callTool, emitStatus }) {
 	globalThis.scope = () => new CellScope();
 }
 
-async function stopChild(child) {
+async function stopChild(child, report) {
 	if (child.exitCode !== null || child.signalCode !== null) return;
-	await terminateProcessTrees([child.pid], { graceMs: CHILD_STOP_GRACE_MS, settled: child.exited });
+	await terminateProcessTrees([child.pid], { graceMs: CHILD_STOP_GRACE_MS, settled: child.exited, report });
 	await child.exited;
 }
 

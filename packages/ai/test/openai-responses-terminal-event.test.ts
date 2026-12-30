@@ -422,6 +422,7 @@ describe("OpenAI Responses terminal event handling", () => {
 		expect(output.stopReason).toBe("error");
 		expect(output.rawStopReason).toBe("incomplete.content_filter");
 		expect(output.errorMessage).toBe("Response incomplete: content_filter");
+		expect(output.stopDetails).toEqual({ type: "refusal" });
 	});
 
 	it("preserves unknown provider incomplete reasons as non-retryable errors", async () => {

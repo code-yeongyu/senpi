@@ -1,5 +1,6 @@
 import { crc32, deflateSync } from "node:zlib";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { processImage } from "../src/utils/image-process.ts";
 import type { ToolResultContent } from "../src/utils/tool-result-images.ts";
 import { normalizeToolResultImages } from "../src/utils/tool-result-images.ts";
 
@@ -58,6 +59,120 @@ function createTinyBmp1x1Red24bpp(): Buffer {
 function imageBlock(bytes: Buffer, mimeType: string): ToolResultContent {
 	return { type: "image", data: bytes.toString("base64"), mimeType };
 }
+
+/** What normalizing did before it could tell an unchanged image from its header: every image decoded and compared. */
+async function normalizedByDecoding(
+	content: ToolResultContent[],
+	options?: Parameters<typeof normalizeToolResultImages>[1],
+): Promise<ToolResultContent[]> {
+	const normalized: ToolResultContent[] = [];
+	let changed = false;
+	for (const block of content) {
+		if (block.type !== "image") {
+			normalized.push(block);
+			continue;
+		}
+		const processed = await processImage(Buffer.from(block.data, "base64"), block.mimeType, {
+			autoResizeImages: options?.autoResizeImages ?? true,
+			resizeOptions: options?.resizeOptions,
+		});
+		const same =
+			!processed.ok ||
+			(processed.data === block.data && processed.mimeType === block.mimeType && processed.hints.length === 0);
+		if (same) {
+			normalized.push(block);
+			continue;
+		}
+		normalized.push({ type: "image", data: processed.data, mimeType: processed.mimeType });
+		if (processed.hints.length > 0) normalized.push({ type: "text", text: processed.hints.join("\n") });
+		changed = true;
+	}
+	return changed ? normalized : content;
+}
+
+describe("an image that normalizing leaves as it is", () => {
+	const png = createPng(64, 48);
+	const canonical = png.toString("base64");
+	const header = png.subarray(0, 33);
+	const blocks: Record<string, ToolResultContent> = {
+		"a PNG within the limits": imageBlock(png, "image/png"),
+		"a PNG wider than the limit": imageBlock(createPng(2400, 20), "image/png"),
+		"a PNG taller than the limit": imageBlock(createPng(20, 2400), "image/png"),
+		"a PNG labelled as a JPEG": imageBlock(png, "image/jpeg"),
+		"a type written another way": imageBlock(png, "image/PNG"),
+		"a type that is an alias": imageBlock(png, "image/jpg"),
+		"a type with a parameter": imageBlock(png, "image/png; charset=binary"),
+		"base64 with a line break": {
+			type: "image",
+			data: `${canonical.slice(0, 40)}\n${canonical.slice(40)}`,
+			mimeType: "image/png",
+		},
+		"base64 without its padding": { type: "image", data: TINY_PNG_BASE64.replace(/=+$/, ""), mimeType: "image/png" },
+		"base64 with stray bits in its last character": {
+			type: "image",
+			data: TINY_PNG_BASE64.replace("gg==", "gh=="),
+			mimeType: "image/png",
+		},
+		"url-safe base64": {
+			type: "image",
+			data: canonical.replaceAll("+", "-").replaceAll("/", "_"),
+			mimeType: "image/png",
+		},
+		"a PNG header with nothing a decoder reads after it": imageBlock(
+			Buffer.concat([header, Buffer.alloc(300, 7)]),
+			"image/png",
+		),
+		"bytes that are no PNG": imageBlock(Buffer.alloc(300, 9), "image/png"),
+		"a BMP": imageBlock(createTinyBmp1x1Red24bpp(), "image/bmp"),
+		"no data": { type: "image", data: "", mimeType: "image/png" },
+	};
+	const optionSets: Record<string, Parameters<typeof normalizeToolResultImages>[1]> = {
+		"default limits": undefined,
+		"resizing off": { autoResizeImages: false },
+		"a width limit below the height limit": { resizeOptions: { maxWidth: 60, maxHeight: 200 } },
+		"a height limit below the width limit": { resizeOptions: { maxWidth: 200, maxHeight: 40 } },
+		"a size limit the image exceeds": { resizeOptions: { maxBytes: canonical.length } },
+		"a size limit one above the image": { resizeOptions: { maxBytes: canonical.length + 1 } },
+	};
+
+	it.each(Object.keys(optionSets).flatMap((options) => Object.keys(blocks).map((block) => [block, options] as const)))(
+		"gives what decoding and comparing it gave: %s, %s",
+		async (blockName, optionsName) => {
+			// Given
+			const content: ToolResultContent[] = [
+				{ type: "text", text: "before" },
+				blocks[blockName] as ToolResultContent,
+			];
+			const options = optionSets[optionsName];
+
+			// When
+			const result = await normalizeToolResultImages(content, options);
+			const expected = await normalizedByDecoding(content, options);
+
+			// Then
+			expect(result === content).toBe(expected === content);
+			expect(result).toEqual(expected);
+		},
+	);
+
+	it.each([
+		["with resizing on", undefined],
+		["with resizing off", { autoResizeImages: false }],
+	] as const)("is not decoded: %s", async (_name, options) => {
+		// Given
+		const content: ToolResultContent[] = [imageBlock(createPng(1200, 900), "image/png")];
+		const decoded = vi.spyOn(Buffer, "from");
+
+		// When
+		const result = await normalizeToolResultImages(content, options);
+		const whole = decoded.mock.calls.filter(([value]) => typeof value === "string" && value.length > 32).length;
+		decoded.mockRestore();
+
+		// Then
+		expect(result).toBe(content);
+		expect(whole).toBe(0);
+	});
+});
 
 describe("normalizeToolResultImages", () => {
 	it("returns the original array when there are no image blocks", async () => {

@@ -3,6 +3,7 @@ import type {
 	AgentToolUpdateCallback,
 	ExtensionKernelTools,
 	KernelPreludeContribution,
+	RepeatableText,
 } from "@code-yeongyu/senpi";
 import { type TSchema, type TUnsafe, Type } from "typebox";
 import type { KernelMemoryReport } from "../bridge/memory-protocol.ts";
@@ -337,6 +338,8 @@ export type EvalCellResult = {
 };
 
 export interface EvalListedCell {
+	/** The preflight check found a possible file write. */
+	readonly mayWrite?: boolean;
 	readonly cellId: string;
 	readonly language: EvalLanguage;
 	readonly state: "queued" | "running" | "detached" | "completed" | "failed" | "cancelled";
@@ -398,6 +401,8 @@ export interface EvalToolDetails {
 	/** What a kernel death did to this cell's state, when one did. */
 	readonly kernelState?: EvalKernelState;
 	readonly writtenFiles?: EvalWrittenFilesDetails;
+	/** Where a peek or stop result carries the cell's output, which its completion notice repeats. */
+	readonly repeatableText?: readonly RepeatableText[];
 }
 
 export type EvalKernelState = NonNullable<EvalKernelResult["kernelState"]>;

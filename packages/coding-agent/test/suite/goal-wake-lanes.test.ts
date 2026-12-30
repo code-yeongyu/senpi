@@ -293,6 +293,23 @@ describe("/goal-wake lanes (#8684)", () => {
 		expect(harness.sent, "while one child remains").toHaveLength(0);
 	});
 
+	it("asks once when a child can no longer deliver", async () => {
+		const { harness, ctx } = await setup({
+			threadId: "goal-wake-stalled",
+			lanes: true,
+			sources: [["senpi-task", 2]],
+		});
+		await endGoalTurn(harness, ctx);
+
+		emitWakeSource(harness, "senpi-task", 2, { kind: "children", stalled: [{ id: "st_1", reason: "aborted" }] });
+		await harness.events.flush();
+		await vi.advanceTimersByTimeAsync(1_000);
+		await endGoalTurn(harness, ctx);
+		await vi.advanceTimersByTimeAsync(HOUR_MS);
+
+		expect(harness.sent).toHaveLength(1);
+	});
+
 	it("uses exactly one guarded drain recovery when the last child disappears silently", async () => {
 		const { harness, ctx } = await setup({
 			threadId: "goal-wake-dedup-silent",

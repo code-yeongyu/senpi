@@ -9,7 +9,7 @@ import * as truncation from "./tool-truncation.ts";
 
 const EMERGENCY_CONTEXT_TARGET_RATIO = 0.95;
 const EMERGENCY_CONTEXT_RELEASE_RATIO = 0.85;
-export function pruneToolResults(messages: AgentMessage[], contextWindow: number, budgetRatio: number): AgentMessage[] {
+function pruneToolResults(messages: AgentMessage[], contextWindow: number, budgetRatio: number): AgentMessage[] {
 	const toolResults = messages
 		.filter((message) => message.role === "toolResult")
 		.map((message) => ({ content: message.content, details: undefined }));
@@ -23,6 +23,29 @@ export function pruneToolResults(messages: AgentMessage[], contextWindow: number
 		resultIndex++;
 		return pruned ? inheritSessionContextEntryId({ ...message, content: pruned.content }, message) : message;
 	});
+}
+
+/**
+ * Shortens tool results in a summary's input from the oldest on, and only until the whole input fits `targetTokens`, the
+ * budget `boundSummarizationInput` enforces next by dropping whole messages (senpi#9716). Not for live requests: there
+ * every new result would move the point up to which they are shortened, and with it rewrite the cached prompt.
+ */
+export function shortenOldestToolResults(messages: AgentMessage[], targetTokens: number): AgentMessage[] {
+	let total = estimateTotalTokens(messages);
+	if (total <= targetTokens) return messages;
+	const shortened = [...messages];
+	for (const shorten of [truncation.cutToHeadAndTail, truncation.reduceMarkedTextToMarker]) {
+		for (const [index, message] of shortened.entries()) {
+			if (message.role !== "toolResult") continue;
+			const { content } = shorten({ content: message.content, details: undefined });
+			if (content === message.content) continue;
+			const shorter = inheritSessionContextEntryId({ ...message, content }, message);
+			shortened[index] = shorter;
+			total += estimateTotalTokens([shorter]) - estimateTotalTokens([message]);
+			if (total <= targetTokens) return shortened;
+		}
+	}
+	return shortened;
 }
 
 function truncateContextMessages(messages: AgentMessage[]): AgentMessage[] {

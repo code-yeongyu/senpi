@@ -89,7 +89,8 @@ function readReferences(submitted: SDKUserMessage | undefined): number {
 		{ kind: "tool", toolName: READ, toolCallId: "read-0" },
 		{ kind: "user" },
 	)}`;
-	return frameBlocks(submitted).filter((block) => block.type === "text" && block.text === reference).length;
+	const text = frameBlocks(submitted).map((block) => (block.type === "text" ? block.text : ""));
+	return text.join("").split(reference).length - 1;
 }
 
 // These cases assert the flat replay's prompt content; the native-frame replay has its own tests (senpi#1977).

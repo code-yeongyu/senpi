@@ -1,3 +1,192 @@
+## 2026-12-29 - imagesStayOff() tells whether images can come back in this run (senpi#10000)
+
+### What changed
+
+- `packages/tui/src/terminal-image.ts`, `packages/tui/src/index.ts`: `imagesStayOff()` is true when the terminal draws no images and nothing in this run turns them on: `terminal.images` or `PI_IMAGE_PROTOCOL` says none, or the terminal has no image protocol. It is false while images are off only for now: set aside with `setCapabilities` (fullscreen in iTerm2), or inside tmux or herdr, where the screen in use, the pane's visibility and the answer to the graphics probe change what a pane shows. The reading of `PI_IMAGE_PROTOCOL` moved into one function that detection shares.
+
+### Why
+
+- `getCapabilities().images` says what is drawn at this moment. Code that drops an image's data for good needs to know that no later moment draws it.
+
+### Why an extension could not handle it
+
+- Capability detection is engine code.
+
+### Expected merge conflict zones
+
+- LOW: two functions above `detectCapabilities`, and one export.
+
+## 2026-12-28 - Fullscreen images survive a terminal that drops them (senpi#9949)
+
+### What changed
+
+- `packages/tui/src/tui-alt-screen.ts`: a full redraw erases row by row instead of with ED 2 while images are uploaded; a placement by id asks the terminal to answer (`q=1`), and an answer that the image is gone sends it again, at most three times for one transmission and anew after the terminal gets the focus back; only answers about images this screen placed are taken, any other reaches the input listeners; images are checked again when the terminal gets the focus back; the offscreen image cache holds 8 MiB of decoded images instead of 64 MiB.
+- `packages/tui/src/tui-alt-screen.ts`: while the reader scrolls, an image the terminal does not hold is not sent. Its first row shows `[Image Loading...]` (`IMAGE_LOADING_LABEL`) over the rows it will take, and the frame after the view has rested for `imageSettleMs` (default 120, a new `TuiAltScreenOptions` field; 0 turns it off) sends the images then on screen. Output arriving under a view that follows the end delays nothing.
+- `packages/tui/src/terminal-image.ts`: `registerKittyImageMetadata` keeps the transmission of an image whose data (`payloadFingerprint`) and pixel size are unchanged, so a component that renders the same image again is placed by id instead of sent again.
+- `packages/tui/src/tui.ts`: `consumeImageReply` hook for the screen that placed the image.
+- `packages/tui/src/terminal-image.ts`, `packages/tui/src/components/image.ts`, `packages/tui/src/index.ts`: `renderedImageCellSize` and `imageRows` give the cells of an image before its data is there; `ImageOptions.layoutDimensions` and `ImageRenderOptions.layoutDimensions` lay an image out for other pixels than its own, so a preview takes the cells of the picture it was made from while its own pixels still say what a terminal decodes and where a crop cuts; `getPngDimensions` decodes the header only; `isImageLine`, `imageRows`, `payloadFingerprint` and `IMAGE_LOADING_LABEL` are exported.
+
+### Why
+
+- A Ghostty engine frees every image without a placement on ED 2. The fullscreen renderer deleted the placements, sent ED 2 on each resize and then placed the images by id, so every image shown before a resize became blank rows for good.
+- No terminal's retention is a contract: a storage limit, a viewer attached later or a dropped transfer loses images too.
+- Scrolling past a run of screenshots sent every one of them, megabytes the reader never saw, and a card painted again after its output was released sent its image again.
+
+### Why an extension could not handle it
+
+- The fullscreen renderer owns the frame and the terminal replies.
+
+### Expected merge conflict zones
+
+- MEDIUM: the frame writer and `prepareKittyScreen` in `tui-alt-screen.ts`.
+
+## 2026-12-29 - A smaller window keeps the lines that arrive in the same frame (senpi#9898)
+
+### What changed
+
+- `tui.ts`: where the terminal keeps its scrollback, a repaint for a smaller height starts at the row where the terminal's own top is now, so the rows above it are written on their way up. A terminal cuts the rows under the cursor first and scrolls only as far as the cursor needs. A taller window is painted as before. In Termux, a theme change that comes with a new height is painted with the next frame.
+- `viewport-insert-scroll.ts`: rows are inserted by scrolling only when the scrolled region is taller than the rows that arrive.
+
+### Why
+
+- New rows in the same frame as a smaller pane were never written, so the scrollback lacked them.
+- In a pane of four rows, a growing answer lost each new row in the same way.
+
+### Why an extension could not handle it
+
+- The TUI places every frame and owns the terminal's scrollback.
+
+### Expected merge conflict zones
+
+- MEDIUM: the height branch and the pending viewport repaint in `doRender`.
+- LOW: the region check in `planViewportInsertScroll`.
+
+## 2026-12-28 - Theme and appearance repaints keep scrollback in multiplexer panes and on Windows (senpi#9960)
+
+### What changed
+
+- `packages/tui/src/tui.ts`: `TuiBase.requestThemeRepaint()` repaints only the visible viewport in regular mode where scrollback is preserved (multiplexer panes and win32), keeping the frame, frame marks and pending resize placement; direct non-Windows terminals and fullscreen keep the full render. The pending viewport branch uses `preserveScrollbackOnResize`, placement keeps a pending theme repaint for the next frame, and that repaint covers every visible row. Rows added in the same frame as a theme change or a regained focus are written on their way up, so the scrollback keeps each of them once.
+
+### Why
+
+- Each light/dark report or theme change forced a full render, which cleared the visible screen and printed the whole transcript again into multiplexer scrollback (and win32), cutting off the previous copy (senpi#9960).
+- A repaint after a regained focus overwrote rows that arrived in the same frame, so they never reached the scrollback.
+- Two limits stay as they were: with a picture on the screen the whole transcript is printed again, and rows that arrive in the same frame as a smaller pane are still lost (senpi#9898).
+
+### Why an extension could not handle it
+
+- The theme controller owns terminal color reports and committed theme changes; the TUI owns scrollback-preserving rendering and resize placement.
+
+### Expected merge conflict zones
+
+- LOW: `TuiBase.requestThemeRepaint` near `requestRender`, and the pending-viewport branches in `doRender`.
+
+## 2026-12-29 - Keep the live area out of scrollback on a short-frame growth (senpi#9989)
+
+### What changed
+
+- `packages/tui/src/viewport-insert-scroll.ts`: `planViewportInsertScroll` no longer accepts a growth plan unless the visible viewport top advances by exactly `lineCountDelta`, falling back to the ordinary differential render otherwise.
+- `packages/tui/test/regression-9985-footer-below-scrollback.test.ts`: virtual-terminal regression and seeded interleaving property test for the footer/live-area invariant.
+
+### Why
+
+- When the previous frame was shorter than the terminal (or its top was kept after a shrink), the insert-scroll path scrolled by `lineCountDelta` while the viewport advanced less, pushing the old editor and footer into native scrollback below the old footer.
+
+### Why an extension could not handle it
+
+- The renderer's frame diff and insert-scroll plan are owned by pi-tui; no extension sees frame rows or terminal scroll regions.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/viewport-insert-scroll.ts` guard near the viewport-top calculation.
+
+## 2026-11-12 - Loader can animate cached message presentation (senpi#6537)
+
+### What changed
+
+- `packages/tui/src/components/loader.ts`: add optional presentation formatter/interval options, reuse an existing timer when its cadence matches, and stop the independent presentation timer with the loader.
+
+### Why
+
+- `packages/tui/src/components/loader.ts`: long-session status colors must move between slower message-content updates without speeding up decorative frames or rebuilding status content.
+
+### Why an extension could not handle it
+
+- `packages/tui/src/components/loader.ts`: the loader owns its message cache, decorative frames and timer lifecycle; a caller needs a presentation callback at that boundary.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/components/loader.ts`: indicator options, timer restart/stop, and display composition. Existing callers without presentation options retain their previous behavior.
+
+## 2026-12-28 - A resized multiplexer pane neither repeats nor loses text (oh-my-openagent#18077)
+
+### What changed
+
+- `packages/tui/src/resize-placement.ts`: from the cursor position the terminal reports after a resize, finds which rows of the last frame are still on the screen and where the new frame goes on. It replaces `tmux-reflow.ts`, which read the pane of tmux only.
+- `packages/tui/src/pane-text.ts`: in tmux, reads the pane and its latest history after a resize and goes on after the last row that is really there. tmux resizes a pane up to 250 ms before its program hears of it, and sometimes reports a wrong cursor after wide characters.
+- `packages/tui/src/terminal.ts`: `queryResizedCursor()` sends the standard cursor report request, followed by a status request that marks the end of the answer, and waits at most 250 ms.
+- `packages/tui/src/tui.ts`: inside a multiplexer, a frame after any size change waits for that answer and paints from the place found. Rows above it are left as they are; before, they were repainted or cleared. Free rows of a taller pane stay below the text. Without an answer, the visible part is repainted as before.
+- `packages/tui/src/tui.ts`, `packages/tui/src/utils.ts`: rows of the main screen are written without trailing spaces that show nothing.
+
+### Why
+
+- herdr-core keeps old rows in its history when a pane grows, tmux pulls them back. The renderer assumed one of the two, so text was repeated in one and lost in the other. Trailing spaces wrapped into empty rows.
+
+### Why an extension could not handle it
+
+- The renderer owns the screen and the terminal's input.
+
+### Expected merge conflict zones
+
+- MEDIUM: `#render()`, `doRender()` and `renderMuxViewportRepaint()` in `tui.ts`.
+
+## 2026-12-23 - Fullscreen paints at the display's refresh rate, with less work per frame
+
+### What changed
+
+- `packages/tui/src/frame-scheduler.ts`, `packages/tui/src/tui.ts`: `FrameScheduler` replaces the five paths that each kept the render flags and timer. Frames that follow each other sit on a fixed grid, so late timers no longer add up. A forced frame also waits for the terminal to take earlier output. In fullscreen, a frame for typed input waits for its slot.
+- `packages/tui/src/tui-alt-screen.ts`, `packages/tui/src/display-refresh-rate.ts`: fullscreen paints at the refresh rate of the display the terminal is on. It reads the rate at start, on focus, on a resize and at most every five seconds while keys arrive. `setMaxRenderFps` is an upper limit over SSH and does not apply otherwise; `maxRenderFps` reports the resulting rate. An unknown rate (SSH, Linux, Windows) counts as 60Hz.
+- `packages/tui/src/scroll-region.ts`: a scroll has the terminal move the rows it already shows and writes only the others. Frames with images keep the full write.
+- `packages/tui/src/layout.ts`, `packages/tui/src/tui.ts`: `requestRender(false, TRANSCRIPT_RENDER)` asks for a frame that changes only the primary scroll view; everything around it keeps what it rendered last. Any other request renders everything.
+- `packages/tui/src/components/markdown.ts`: a reply that grows lexes only the text after its settled blocks. Link definitions, tabs, display math and stateful HTML tags lex the whole text as before.
+- `packages/tui/src/ticker-clock.ts`: `steadyInterval`, an interval timer whose lateness does not add up. The clock's tickers faster than its grid use it.
+- `packages/tui/src/native-platform.ts`: the helper type gains `getDisplayRefreshRate`.
+- `packages/tui/src/index.ts`: exports `TRANSCRIPT_RENDER` and `steadyInterval`.
+- `packages/tui/src/wheel-scroll.ts`: the SSH check moved to `ssh-session.ts`.
+
+### Why
+
+- Frames were out of step with displays other than 60Hz and 120Hz, and a scroll rewrote every transcript row and rendered the whole dock again.
+
+### Why an extension could not handle it
+
+- The render scheduler, the alternate screen and the Markdown lexer are internal to the TUI.
+
+### Expected merge conflict zones
+
+- MEDIUM: `requestRender`, `scheduleRender`, `start` and `stop` in `tui.ts`; `paintScreen` in `tui-alt-screen.ts`.
+- LOW: `renderLayoutFrame` in `layout.ts`; the lex call in `markdown.ts`.
+
+## 2026-11-21 - Detect Rex terminal Kitty graphics and OSC 8 hyperlinks (senpi#7152)
+
+### What changed
+
+- `packages/tui/src/tmux-image-capability.ts`: adds `isRexTermName` (matching `rex`, `xterm-rex`, and `xterm-rex-*` without matching unrelated substrings) and adds `"rex"` to `TmuxKittyTerminal`, `parseTmuxKittyTerminalOverride`, and `identifyTmuxKittyClient` with placeholder placement.
+- `packages/tui/src/terminal-capabilities.ts`: `detectTerminalCapabilities` recognizes Rex via `TERM_PROGRAM=rex` (outside `tmux`/`screen`) or `isRexTermName(TERM)` and returns `{ images: "kitty", trueColor: true, hyperlinks: true, kittyUnicodePlaceholders: true }`. `outerKittyGraphicsMode` also classifies Rex termnames as `"placeholder"`.
+- `packages/tui/src/terminal-image.ts`: `detectCapabilitiesFromEnvironment` recognizes Rex via `TERM_PROGRAM=rex` or `isRexTermName(TERM)` and returns `{ images: "kitty", trueColor: true, hyperlinks: true }`.
+
+### Why
+
+- Rex (libghostty-backed terminal multiplexer) sets `TERM_PROGRAM=rex` locally and `TERM=xterm-rex` locally and over SSH (when `TERM_PROGRAM` is not forwarded). Without recognition, both detectors fell back to `{ images: null, hyperlinks: false }`, disabling inline Kitty graphics and clickable OSC 8 links even though Rex supports both including Kitty Unicode virtual placements (`U=1`).
+
+### Why an extension could not handle it
+
+- Terminal capability detection lives in `packages/tui` and runs before extensions load; extensions cannot register built-in terminal matchers in `detectCapabilitiesFromEnvironment`, `detectTerminalCapabilities`, or `decideTmuxImageCapability`.
+
+### Expected merge conflict zones
+
+- LOW: the Ghostty neighbourhood in `packages/tui/src/terminal-capabilities.ts`, `packages/tui/src/terminal-image.ts`, and `packages/tui/src/tmux-image-capability.ts`.
+
 ## 2026-12-24 - A slow `@` file search shows what it found, then every match (senpi#9571)
 
 ### What changed

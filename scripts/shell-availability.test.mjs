@@ -12,18 +12,22 @@ const packages = ["win32-x64", "win32-arm64"].map((arch) => ({
 	arch, name: `@code-yeongyu/senpi-shell-${arch}`, version: "1.2.3", integrity: `sha512-${arch}`, files: {},
 }));
 const reply = (status, body = {}) => ({ ok: status === 200, status, json: async () => body });
-const served = (arch, dist = {}) => reply(200, { dist: { integrity: `sha512-${arch}`, attestations: { provenance: {} }, ...dist } });
+const served = (arch, dist = {}) =>
+	reply(200, { dist: { integrity: `sha512-${arch}`, attestations: { provenance: {} }, tarball: `https://registry.test/${arch}.tgz`, ...dist } });
 const provenance = (gitCommit) => {
 	const payload = Buffer.from(JSON.stringify({ predicate: { buildDefinition: { resolvedDependencies: [{ digest: { gitCommit } }] } } })).toString("base64");
 	return reply(200, { attestations: [{ predicateType: "https://slsa.dev/provenance/v1", bundle: { dsseEnvelope: { payload } } }] });
 };
 
 /** Wait on a virtual clock. `answer(arch, minute)` is npm's answer for that arch's version at that minute. */
-async function wait(answer, { attested = COMMIT } = {}) {
+async function wait(answer, { attested = COMMIT, fileFrom = 0 } = {}) {
 	let clock = 0;
 	const requests = [];
+	const fresh = new Set();
 	const fetchImpl = async (url, options = {}) => {
 		requests.push(options.method ?? "GET");
+		if (options.cache === "no-store" && new URL(url).searchParams.has("_senpi_readback")) fresh.add(url);
+		if (url.includes(".tgz")) return reply(clock / MINUTE >= fileFrom ? 200 : 404);
 		if (url.includes("/-/npm/v1/attestations/")) return provenance(attested);
 		if (/\/\?/.test(url)) return reply(200, { "dist-tags": { latest: "1.2.3" } });
 		return answer(url.includes("arm64") ? "win32-arm64" : "win32-x64", clock / MINUTE);
@@ -33,7 +37,8 @@ async function wait(answer, { attested = COMMIT } = {}) {
 		now: () => clock,
 		sleep: async (ms) => { clock += ms; },
 	}).catch((error) => ({ error: error.message }));
-	assert.ok(requests.every((method) => method === "GET"), "waiting never writes to the registry");
+	assert.equal(fresh.size, requests.length, "every shell lookup bypasses earlier responses");
+	assert.ok(requests.every((method) => method === "GET" || method === "HEAD"), "waiting never writes to the registry");
 	return { ...outcome, minutes: clock / MINUTE };
 }
 
@@ -45,6 +50,17 @@ test("waits through each arch's own scan and returns as soon as both are served"
 test("ends pending at the deadline when an arch stays 404, whether npm holds or blocks it", async () => {
 	const result = await wait((arch) => (arch === "win32-x64" ? served(arch) : reply(404)));
 	assert.deepEqual(result, { state: "pending", detail: "@code-yeongyu/senpi-shell-win32-arm64@1.2.3: HTTP 404", minutes: 45 });
+});
+
+test("a listed version whose file is not served yet is still pending (senpi#9256)", async () => {
+	assert.deepEqual(await wait((arch) => served(arch), { fileFrom: 4 }), { state: "available", minutes: 4 });
+	const never = await wait((arch) => served(arch), { fileFrom: Infinity });
+	assert.equal(never.state, "pending");
+	assert.match(never.detail, /win32-x64@1\.2\.3: listed, tarball HTTP 404/);
+});
+
+test("waits for the integrity field of a version that npm has just listed", async () => {
+	assert.deepEqual(await wait((arch, minute) => minute < 3 ? served(arch, { integrity: undefined }) : served(arch)), { state: "available", minutes: 3 });
 });
 
 test("a served version without provenance is still pending", async () => {
@@ -74,7 +90,7 @@ test("the command exits 0 with the promotion rows, 75 while pending and 1 on an 
 	writeFileSync(join(dir, "packed.jsonl"), packages.map((row) => `${JSON.stringify(row)}\n`).join(""));
 	// The real command with its real 45-minute deadline: the preloaded clock jumps past it after the first look.
 	writeFileSync(join(dir, "registry.mjs"), `
-const row = (arch) => ({ dist: { integrity: "sha512-" + arch, attestations: { provenance: {} } }, "dist-tags": { latest: "1.2.3" } });
+const row = (arch) => ({ dist: { integrity: "sha512-" + arch, attestations: { provenance: {} }, tarball: "https://registry.test/" + arch + ".tgz" }, "dist-tags": { latest: "1.2.3" } });
 let looks = 0;
 const realNow = Date.now;
 Date.now = () => realNow() + (looks > 0 ? 46 * 60_000 : 0);

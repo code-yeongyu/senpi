@@ -19,7 +19,8 @@ export interface McpAuthorizationProof {
 	readonly issuer: string;
 	readonly resource: string;
 	readonly clientIdentity: string;
-	readonly scope: string;
+	/** `null` when the token response named no scope, which RFC 6749 section 5.1 allows (senpi#9390). */
+	readonly scope: string | null;
 	readonly refreshScope?: string;
 }
 

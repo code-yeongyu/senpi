@@ -17,7 +17,7 @@ export interface McpCacheAdoption {
 	readonly cache: McpCatalogCacheFile;
 	readonly agentDir: string | undefined;
 	readonly serverName: string;
-	readonly current: McpCacheIdentity;
+	readonly current: McpCacheIdentity & { readonly folderFreeHash?: string };
 	readonly legacy: () => McpCacheIdentity | undefined;
 }
 
@@ -40,6 +40,8 @@ export async function adoptMcpCachedServer(adoption: McpCacheAdoption): Promise<
 	const { cache, serverName, current } = adoption;
 	const cached = getValidCachedServer(cache, serverName, current.configHash, current.credentialIdentity);
 	if (cached !== undefined) return cached;
+	const elsewhere = savedInAnotherFolder(cache, serverName, current);
+	if (elsewhere !== undefined) return elsewhere;
 	const legacy = adoption.legacy();
 	if (legacy === undefined) return undefined;
 	const previous = getValidCachedServer(cache, serverName, legacy.configHash, legacy.credentialIdentity);
@@ -47,4 +49,19 @@ export async function adoptMcpCachedServer(adoption: McpCacheAdoption): Promise<
 	const migrated = { ...previous, configHash: current.configHash, credentialIdentity: current.credentialIdentity };
 	await writeMcpCachedServer(adoption.agentDir, serverName, migrated);
 	return migrated;
+}
+
+/**
+ * The catalog this very server gave when it was started in another folder. It serves the first request, so that the tool
+ * list does not grow behind it and rewrite the cached prompt; its age of zero has the server asked again in this folder.
+ */
+function savedInAnotherFolder(
+	cache: McpCatalogCacheFile,
+	serverName: string,
+	current: McpCacheAdoption["current"],
+): McpCachedServerCatalog | undefined {
+	const saved = cache.servers[serverName];
+	if (saved?.folderFreeHash === undefined || saved.folderFreeHash !== current.folderFreeHash) return undefined;
+	const catalog = getValidCachedServer(cache, serverName, saved.configHash, current.credentialIdentity);
+	return catalog === undefined ? undefined : { ...catalog, configHash: current.configHash, fetchedAt: 0 };
 }

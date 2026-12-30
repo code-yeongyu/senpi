@@ -9,6 +9,7 @@ import {
 	identityMatcher,
 	identityWanted,
 	type KernelCanonical,
+	PATH_PERMISSIONS,
 	pathRulesOf,
 	prepareIdentity,
 } from "./identity-decision.ts";
@@ -24,7 +25,7 @@ import {
 import type { PathIdentityResolver } from "./path-identity-host.ts";
 import { PendingRequests } from "./pending-requests.ts";
 import { RuleIdentityCache, type RuleIdentityEntry } from "./rule-identity-cache.ts";
-import { approvedFileVersion, approvedStoreRealPath, loadApproved } from "./storage.ts";
+import { approvedFileVersion, approvedStoreRealPath, approvedStoreRests, loadApproved } from "./storage.ts";
 import {
 	type ActivePermissionPreset,
 	DeniedError,
@@ -41,6 +42,8 @@ type RequestInput = Omit<Request, "id"> & { id?: string };
 
 /** Classes whose non-deny decision may have mutated the filesystem (M3): everything but the read-only ones. */
 const READ_ONLY_PERMISSIONS: ReadonlySet<string> = new Set(["read", "list", "grep", "external_directory", "eval"]);
+/** Permission classes that never carry a path target; rules under these names are not path rules. */
+const NON_PATH_PERMISSION_CLASSES: ReadonlySet<string> = new Set(["bash", "external_directory", "eval"]);
 
 function uniq(values: readonly string[]): string[] {
 	return [...new Set(values)];
@@ -70,6 +73,11 @@ export class PermissionService {
 		projectDir?: string,
 		agentDir?: string,
 		resolver?: PathIdentityResolver,
+		/**
+		 * The store's version from before `approved` was read, so a change since then is seen (senpi#8870), and whether the
+		 * person trusted the project, which decides what a later read of the store may count.
+		 */
+		loadedAt?: { readonly version: string | undefined; readonly trustedByPerson: boolean },
 	) {
 		this.staticRuleset = [...staticRuleset];
 		this.approved = [...approved];
@@ -88,8 +96,10 @@ export class PermissionService {
 		this.agentDir = agentDir;
 		this.protectedStorePath =
 			agentDir !== undefined && projectDir !== undefined ? approvedStoreRealPath(agentDir, projectDir) : undefined;
-		this.approvedVersion =
-			agentDir === undefined || projectDir === undefined ? undefined : approvedFileVersion(agentDir, projectDir);
+		this.trustedByPerson = loadedAt?.trustedByPerson === true;
+		if (loadedAt !== undefined) this.approvedVersion = loadedAt.version;
+		else if (agentDir !== undefined && projectDir !== undefined)
+			this.approvedVersion = approvedFileVersion(agentDir, projectDir);
 		// The resolver is shared by every session of the process and outlives this service, so the
 		// subscription is released by dispose(); an unreleased one keeps the service's emitter and
 		// its extension generation reachable across every reload. It is taken last: a constructor that
@@ -101,6 +111,7 @@ export class PermissionService {
 	private readonly projectDir?: string;
 	private readonly agentDir?: string;
 	private readonly protectedStorePath?: string;
+	private readonly trustedByPerson: boolean;
 	private approvedVersion: string | undefined;
 	private readonly resolver?: PathIdentityResolver;
 	private readonly mountRewrite: (value: string) => string;
@@ -117,18 +128,52 @@ export class PermissionService {
 		return this.preset?.layer ?? "project";
 	}
 
-	identityWanted(permission: string): boolean {
-		return identityWanted(this.resolver, [...this.staticRuleset, ...this.approvedFor()], permission);
+	identityWanted(permission: string, rulePermission?: string): boolean {
+		return identityWanted(this.resolver, [...this.staticRuleset, ...this.approvedFor()], permission, rulePermission);
 	}
 
 	private pathRules(): Rule[] {
-		return pathRulesOf([...this.staticRuleset, ...this.approvedFor()]);
+		const rules = [...this.staticRuleset, ...this.approvedFor()];
+		const pathRules = pathRulesOf(rules);
+		const toolRules = rules.filter(
+			(rule) =>
+				rule.pattern !== "*" &&
+				rule.permission !== "*" &&
+				!PATH_PERMISSIONS.has(rule.permission) &&
+				!NON_PATH_PERMISSION_CLASSES.has(rule.permission),
+		);
+		const seen = new Set<Rule>();
+		return [...pathRules, ...toolRules].filter((rule) => !seen.has(rule) && seen.add(rule));
 	}
 
 	private remember(scope: string, rule: Rule): void {
 		const answers = this.answers.get(scope);
 		if (answers) answers.push(rule);
 		else this.answers.set(scope, [rule]);
+	}
+
+	/** Takes over the answers the service before this one still holds; a re-read of the store leaves them alone. */
+	carryAnswers(previous: PermissionService): void {
+		for (const [scope, answers] of previous.answers) this.answers.set(scope, [...answers]);
+	}
+
+	/**
+	 * These answers are in the project's store now, which every decision re-reads. Their copies here go, so that a rule
+	 * a person removes from the store asks again in the session that gave the answer, too (senpi#8870).
+	 */
+	answersStored(rules: readonly Rule[]): void {
+		const stored = new Set(rules.map((rule) => JSON.stringify([rule.permission, rule.pattern])));
+		for (const [scope, answers] of this.answers)
+			this.answers.set(
+				scope,
+				answers.filter((rule) => !stored.has(JSON.stringify([rule.permission, rule.pattern]))),
+			);
+	}
+
+	/** While the project's store doesn't count, an answer has only the session that gave it to count in. */
+	storeRests(): boolean {
+		if (this.agentDir === undefined || this.projectDir === undefined) return false;
+		return approvedStoreRests(this.agentDir, this.projectDir, this.trustedByPerson);
 	}
 
 	/** The shared approved rules, then the given session's answers; with no session, every session's answers. */
@@ -158,8 +203,9 @@ export class PermissionService {
 		executed: readonly string[],
 		cwd?: string,
 		kernel?: KernelCanonical,
+		rulePermission?: string,
 	): IdentityInput | Promise<IdentityInput> {
-		return prepareIdentity(this.identityContext, permission, executed, cwd, kernel);
+		return prepareIdentity(this.identityContext, permission, executed, cwd, kernel, rulePermission);
 	}
 
 	private get identityContext(): IdentityContext {
@@ -167,7 +213,7 @@ export class PermissionService {
 			resolver: this.resolver,
 			cache: this.ruleIdentities,
 			mountRewrite: this.mountRewrite,
-			identityWanted: (candidate) => this.identityWanted(candidate),
+			identityWanted: (candidate, rulePermission) => this.identityWanted(candidate, rulePermission),
 		};
 	}
 
@@ -192,7 +238,7 @@ export class PermissionService {
 		if (this.projectDir === undefined || this.agentDir === undefined) return;
 		const version = approvedFileVersion(this.agentDir, this.projectDir);
 		if (version === this.approvedVersion) return;
-		this.approved = loadApproved(this.agentDir, this.projectDir);
+		this.approved = loadApproved(this.agentDir, this.projectDir, this.trustedByPerson);
 		this.approvedVersion = version;
 	}
 
@@ -293,6 +339,16 @@ export class PermissionService {
 		return decideTarget(context, permission, target, options, approvedTarget, preserveAncestry, canonicalCase);
 	}
 
+	/** Whether a rule written under the tool's own name asks or denies; checked at the call in addition to its class request. */
+	hasToolNameRule(toolName: string): boolean {
+		return this.staticRuleset.some(
+			(rule) =>
+				(rule.action === "deny" || rule.action === "ask") &&
+				rule.permission !== "*" &&
+				rulePermissionMatches(toolName, rule.permission),
+		);
+	}
+
 	/**
 	 * Whether any rule this service decides with (settings, CLI, persisted and this run's answers) could deny one of
 	 * `permissions`: a walk with none skips the per-entry check.
@@ -312,6 +368,7 @@ export class PermissionService {
 			approveBlanketAsk = false,
 			presetBound = false,
 			ruleAliases,
+			identityClass,
 			executed,
 			onPending,
 			facts = new PathFacts(),
@@ -324,6 +381,8 @@ export class PermissionService {
 			 */
 			readonly presetBound?: boolean;
 			readonly ruleAliases?: readonly string[];
+			/** The path class this own-name request was copied from (read, edit, list or grep). */
+			readonly identityClass?: string;
 			/** The strings the tool opens (design 6.2): matched literally as aliases and by identity. */
 			readonly executed?: readonly string[];
 			/** Called once the request is registered as pending: the decision is `ask` and needs a reply. */
@@ -344,9 +403,16 @@ export class PermissionService {
 		// becomes `unresolvable` here and never a thrown error. Executed strings travel as ruleAliases only,
 		// so the written pattern stays the displayed and denied one (N8, N9).
 		let identity: IdentityInput | undefined;
-		if (executed && executed.length > 0 && this.identityWanted(info.permission)) {
+		const identityPermission = identityClass ?? info.permission;
+		if (executed && executed.length > 0 && this.identityWanted(identityPermission, info.permission)) {
 			try {
-				identity = await this.prepareIdentity(info.permission, executed, this.projectDir);
+				identity = await this.prepareIdentity(
+					identityPermission,
+					executed,
+					this.projectDir,
+					undefined,
+					info.permission,
+				);
 			} catch (error) {
 				identity = { canonical: [], unresolvable: (error as { code?: string }).code ?? "EUNKNOWN" };
 			}
@@ -357,6 +423,7 @@ export class PermissionService {
 			autoApproveAsk,
 			presetBound,
 			ruleAliases,
+			...(identityClass === undefined ? {} : { identityClass }),
 			originalPaths: info.originalPaths,
 			...(identity ? { identity } : {}),
 			facts,
@@ -405,6 +472,11 @@ export class PermissionService {
 		onPending?.();
 
 		await pendingPromise;
+	}
+
+	/** Ends one pending request without an answer (see {@link PendingRequests.withdraw}). */
+	withdraw(requestID: string): void {
+		this.pendingRequests.withdraw(requestID);
 	}
 
 	/** Reply to a pending permission request; an "Always" answer is remembered for the request's session only. */

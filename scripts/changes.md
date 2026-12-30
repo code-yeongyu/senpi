@@ -1,3 +1,205 @@
+## 2026-12-30 - Check release inputs and registry integrity on every publish (senpi#10065)
+
+### What changed
+
+- `scripts/release-pool.mjs` handles the runner choice and fallback. `scripts/release-hotfix.mjs` includes the selector in hotfix tooling. `scripts/release.mjs` records the prepared hotfix parent and `scripts/release-stamp-guard.mjs` checks the release parent and file scope before push.
+- `scripts/release-native.mjs` validates the source run and all native files. `scripts/publish.mjs` packs the release set. `scripts/publish-tarballs.mjs` checks every archive, reads current registry state and reports SHA-512 values. `scripts/shell-release-guard.mjs` accepts both runner choices.
+- `scripts/verify-npm-publish.mjs` compares each registry integrity with the uploaded bytes. `scripts/release-finalize.mjs` requires a successful hosted readback. Automatic publication compares and finalizes in the same hosted job after a successful upload, including when the registry wait fails. Registry reads in both verifiers, including `scripts/shell-availability.mjs`, use fresh URLs and bounded retries.
+
+### Why
+
+- Every attempt needs the current registry state and a comparison of all packages before the GitHub release is finalized.
+
+### Why an extension could not handle it
+
+- Release scripts run independently of the product and its extensions.
+
+### Expected merge conflict zones
+
+- Release preflight, hotfix tooling, package manifests, registry queries and finalization.
+
+## 2026-12-29 - TLA-ts take-back model and planted faults (senpi#9979)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: registers the `resume-host-takeback` fault rows (holder-record wait, host ownership, admission close, queued-text handoff/restore, claim release, other-session survival, host signalling, timeout switch, T2 claim theft).
+
+### Why
+
+- The controller/UI take-back protocol needs planted-fault coverage for its five invariants alongside the bounded model.
+
+### Why an extension could not handle it
+
+- The mutation checker is the repository's CI control for every model in `specs/tla/manifest.json`.
+
+### Expected merge conflict zones
+
+- LOW: the `faults` object in `scripts/check-tla-mutations.mjs`.
+
+## 2026-12-29 - TLA-ts model for the footer-below-scrollback transition (senpi#9989)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: registers the `tui-footer-scroll` planted fault (removing the viewport-advance guard) with the expected `noContentBelowFooter` violation via `queueBatch`.
+
+### Why
+
+- The short-frame growth path needs planted-fault coverage alongside its TLA-ts invariants.
+
+### Why an extension could not handle it
+
+- The mutation checker is the repository's CI control for every model in `specs/tla/manifest.json`.
+
+### Expected merge conflict zones
+
+- LOW: the `tui-footer-scroll` row in the `faults` object of `scripts/check-tla-mutations.mjs`.
+
+## 2026-12-29 - The bundle ships its runtime config file
+
+### What changed
+
+- `scripts/build-coding-agent-bundle.mjs`: writes `runtime-config.toml` and refuses any file in the bundle folder that the build didn't make.
+
+### Why
+
+- senpi starts in that folder on Bun and names that file.
+
+### Why an extension could not handle it
+
+- Build script only.
+
+### Expected merge conflict zones
+
+- LOW: the checks at the end of `main()`.
+
+## 2026-12-22 - The credential change model has registered faults (senpi#6511)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: faults of the new `credential-change-visibility` model.
+
+### Why
+
+- The model states when an open session must see a saved or removed sign-in and that a running turn is never cut.
+
+### Why an extension could not handle it
+
+- It checks a repository specification.
+
+### Expected merge conflict zones
+
+- LOW: the fault table before the manifest is read.
+
+## 2026-12-27 - A release page waits until npm serves the file
+
+### What changed
+
+- `scripts/release-finalize.mjs`: `npmServes` reads the readback job of the publish run; the draft is published only when it succeeded.
+
+### Why
+
+- The build side published v2026.12.26-8's page 16 minutes before the npm file could be downloaded.
+
+### Why an extension could not handle it
+
+- This is repository release tooling.
+
+### Expected merge conflict zones
+
+- LOW: `finalizeDecision` and `main` in `release-finalize.mjs`.
+
+## 2026-12-26 - A model check gets 300 seconds and its failure is named
+
+### What changed
+
+- `scripts/ci/review-evidence.mjs`: 300 instead of 120 seconds per model, `--model-time-limit-ms` for the test, and one log line with the reason per failed model.
+
+### Why
+
+- `shell-resolve` grew with #9803 and ran into the limit on slow machines. The log didn't say which model or why.
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- LOW: `runSingleTlaModelViaNode` and the end of `main`.
+
+## 2026-12-26 - The TLA fault script checks the Windows job models (senpi#9474, senpi#9480)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: faults for `windows-job-start`, `windows-session-quit` and the extended `windows-stop-report`.
+- `scripts/realm-census.json`: two module values of `packages/pty`, a constant list and the helpers that failed to start.
+
+### Why
+
+- The script refuses a model without faults.
+
+### Why an extension could not handle it
+
+- These are repository validation files.
+
+### Expected merge conflict zones
+
+- NONE: the files are fork-only.
+
+## 2026-12-26 - Two TLA models get a fault for each rule (senpi#9421)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: five more faults for `shell-resolve`, and the parking fault of `codemode-idle-park-closed` now names `parksOnlyWhenIdle`.
+
+### Why
+
+- Six rules had no fault, so nothing showed that they can fail.
+
+### Why an extension could not handle it
+
+- This is a repository validation script.
+
+### Expected merge conflict zones
+
+- NONE: the script is fork-only.
+
+## 2026-12-25 - shell-resolve models an empty WSL launcher, several `where` matches, an allowed start and a broken WSL failure (senpi#9497)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: `shell-resolve` plants faults for the new invariants (`emptyLauncherNeverRuns`, `laterBashBeatsLauncher`, `aliasIsNotRealBash`, `allowedShellIsUsed`, `brokenWslFailureNamesBundled`) and restates the start-probe fault as a good answer probed once.
+- `specs/tla/shell-resolve.tla.ts`: models several `where` matches including the Store alias, a known-empty WSL launcher, a later command after the user allows a refused bundled shell, and a registered but broken WSL launcher whose failure names the bundled shell.
+
+### Why
+
+- The model now covers the Windows shell fixes.
+
+### Why an extension could not handle it
+
+- This is repository tooling.
+
+### Expected merge conflict zones
+
+- LOW: the `shell-resolve` fault rows and the model state.
+
+## 2026-12-25 - The TLA fault script checks every model, side by side (senpi#9421)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: faults for `pty-registry-lifecycle`, `tui-control-retirement`, `openai-ws-cache` and `codemode-idle-park-closed`. Each model runs in its own worker thread, and a failing model no longer stops the others.
+
+### Why
+
+- Four models without faults stopped the script before it checked any model.
+
+### Why an extension could not handle it
+
+- This is a repository validation script.
+
+### Expected merge conflict zones
+
+- NONE: the script is fork-only.
+
 ## 2026-12-22 - The bundled session worker reaches the real Bun runtime modules
 
 ### What changed

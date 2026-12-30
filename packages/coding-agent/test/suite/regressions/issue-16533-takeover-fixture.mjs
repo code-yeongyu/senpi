@@ -6,6 +6,7 @@ const [file, id] = process.argv.slice(2);
 const go = new Promise((resolve) => process.stdin.once("data", resolve));
 const holders = await liveSessionHolders(file, id, {
 	readProcessStartMs: async () => undefined,
+	exactStartOf: async () => undefined,
 	holderEnded: async () => {
 		process.stdout.write("INSPECTED\n");
 		await go;

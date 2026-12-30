@@ -1,3 +1,144 @@
+## 2026-12-28 - A local server's saved tool list serves sessions in new folders (senpi#9601)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/config-identity.ts`: `folderFreeHash()` identifies a local server apart from its working folder.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/catalog-cache.ts`, `startup-race.ts`, `service-tools-changed.ts`, `shared-connection.ts`: a saved catalog carries that identity.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/catalog-cache-adoption.ts`, `service.ts`: a catalog saved in another folder serves the first request, and the server is asked again in the background.
+
+### Why
+
+- An extension's local server starts in the session's folder, and that folder was part of the key. In a new folder its tools joined after the first request, so the second request wrote the whole cached prompt again.
+
+### Why an extension could not handle it
+
+- The MCP service owns the saved catalogs and their keys.
+
+### Expected merge conflict zones
+
+- LOW: the arguments of `collectServerCatalogForCache()`.
+
+## 2026-12-28 - A lazy server with an empty saved tool list connects at session start (senpi#7940)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`: a fresh saved catalog keeps a lazy server asleep only when it lists at least one tool.
+
+### Why
+
+- A server that once answered with no tools, for example while its upstream was down, was not asked again until the catalog aged out after seven days, because no tool call could trigger the connect.
+
+### Why an extension could not handle it
+
+- The startup connect is decided inside the MCP service.
+
+### Expected merge conflict zones
+
+- LOW: the condition before `raceMcpStartupConnect()`.
+
+## 2026-12-26 - A sign-in whose token response names no scope keeps its identity (senpi#9390)
+
+### What changed
+
+- `auth/oauth-grant.ts`, `auth/token-store.ts`, `auth/oauth-refresh.ts`: a sign-in whose response names no scope is proven with `scope: null`. A refresh only carries that on from a proven predecessor; a malformed scope gets no proof, as before.
+- `expose/register.ts`: a refused call returns `isError: true`.
+
+### Why
+
+- Without a proof every renewal counted as a new grant, so each other session on the same sign-in had its next call refused.
+
+### Why an extension could not handle it
+
+- This is the built-in MCP extension itself.
+
+### Expected merge conflict zones
+
+- LOW: `withGrantAuthorization`, `validGrantProof`, and the refused branch of `executeMcpCatalogEntry`.
+
+## 2026-11-11 - Route /mcp test, exposure status and the tools menu through the tolerant list path (senpi#6407)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/commands.ts`: `testServer` lists tools through `listMcpTools` instead of the SDK's strict `client.listTools`.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/expose/status.ts`: `getMcpServerExposureStatus` lists tools through `listMcpTools`.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/manager.ts`: the "Tools of <name>" menu lists tools through `listMcpTools`.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/cli-list.ts`: `senpi mcp list` lists tools through `listMcpTools`.
+
+### Why
+
+- Modern servers negotiating 2026-07-28 (observed live: GitHub's remote MCP server) serve `outputSchema` values the SDK's legacy `ListToolsResultSchema` rejects - type arrays such as `["object","null"]` and type-less bare `oneOf` (31 of 46 GitHub tools at filing time). The strict helper failed the whole listing, so `/mcp test` reported "Server returned an unsupported or invalid result type/shape.", the exposure status silently degraded to `toolCount: null`, and the tools menu failed. The catalog path has parsed these shapes through `listModernTools` since senpi#4191; `listMcpTools` routes legacy clients to the SDK helper, so non-modern servers are unaffected.
+
+### Why an extension could not handle it
+
+- The three routes are the builtin MCP client's own command, status and manager surfaces; the era-aware tool contract lives in `tool-client.ts`.
+
+### Expected merge conflict zones
+
+- LOW: single call-site swaps plus one import in `commands.ts`, `expose/status.ts`, and `manager.ts`.
+
+## 2026-12-25 - taskkill starts by its full path (senpi#9446)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/process-tree.ts`: `taskkill.exe` is found below the Windows directory.
+
+### Why
+
+- Without System32 on PATH only the server's root process was ended.
+
+### Why an extension could not handle it
+
+- This is the built-in MCP extension.
+
+### Expected merge conflict zones
+
+- LOW: one call in `reapWindowsTree`.
+
+## 2026-12-25 - A slow crashing server is started no more often than a fast one (senpi#4377)
+
+### What changed
+
+- `modern/stdio-probe.ts`: a restart without a probe is remembered also when the server exited after the probe window.
+- `modern/era-memory.ts`, `connection.ts`, `reconnect.ts`, `shared-lease.ts`: that memory is dropped when `initialize` is refused with any error, and when a person reconnects.
+- `diagnose.ts`: one diagnostic start per connection, however its failures are worded.
+
+### Why
+
+- One slow crashing server was started 13 times instead of 8 before senpi gave up.
+
+### Why an extension could not handle it
+
+- The builtin MCP client starts the servers itself.
+
+### Expected merge conflict zones
+
+- LOW: `unclean` in `stdio-probe.ts` and the rerun lookup in `diagnose.ts`.
+
+## 2026-12-25 - A seeded remote MCP server connects only on a tool call (senpi#9684)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/config-schema.ts`: an extension-declared remote (`type: "http"`) server may carry `seedCatalog` (`serverVersion`, `fetchedAt`, and at least one tool in the saved-cache shape: `name`, optional `description`, JSON Schema `inputSchema`, optional `outputSchema` and `annotations`); an invalid seed, or a seed on a stdio server, is refused with a named diagnostic.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/catalog-seed.ts` (new): validates the seed, converts it to the in-memory saved-catalog shape keyed by the server's identity, and picks between seed and saved catalog (a saved catalog wins when `saved.fetchedAt > seed.fetchedAt`, and always over a seed dated after now).
+- `packages/coding-agent/src/core/extensions/builtin/mcp/config-identity.ts`: `seedCatalog` is excluded from `hashConfig`, so shipping a new seed does not re-key the server or discard a saved catalog.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/config-extension.ts`, `config-entries.ts`: an invalid seed refuses only that extension server with a merge diagnostic; a `seedCatalog` in a file config is an invalid entry (extension declarations only).
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`, `service-types.ts`: a lazy seeded remote server opens no connection at launch, prewarm or session open; the seed or newer saved list serves from the first message and the first tool call connects and refreshes the live list. The entry records which catalog was confirmed by a live connection (`confirmedCatalog`); a sync or reload reselects a newer seed while nothing has connected yet, and leaves a live-confirmed entry alone.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service-register.ts`, `invocation.ts`: each offered tool remembers whether its list came from a shipped seed or saved cache not yet confirmed live. On the first call after such an offer, a called tool that was renamed, removed or schema-changed returns an error naming the change and the available tools (decided by the offer's origin, so an earlier sibling call or another session refreshing the connection first does not hide it); a renamed or schema-changed tool is activated in the session when it would otherwise be inactive, and available tools that need `tool_search` first say so. When the server connects but its tool list cannot be read, the error says that instead and the tool is not called. An unchanged tool (or one changed only for other tools) proceeds and the live list is saved; offers built from a live refresh keep the existing reconciliation. Schema comparison ignores the negotiated protocol revision (modern or legacy) and undefined-valued schema keys. Non-seeded, user-added and stdio servers keep their existing behaviour.
+- `packages/coding-agent/docs/mcp.md`: documents `seedCatalog`, reload/precedence rules, and that an aged seeded list is renewed only by a tool call.
+- Tests: `packages/coding-agent/test/mcp/2215-mcp-seed-catalog.test.ts`, `packages/coding-agent/test/mcp/2215-mcp-same-turn-drift.test.ts`, with the local HTTP fixture and harness under `test/mcp/fixtures/`.
+
+### Why
+
+- A lazy remote server with no saved list connected when a session opened (and again when its saved list was missing or past its TTL), causing network egress at launch before any user action. Shipping its tool list with the extension keeps the tools discoverable from the first message while the connection waits for a real tool call.
+
+### Why an extension could not handle it
+
+- The startup-connect rule, catalog-cache identity, and same-turn tool registration are private to the built-in MCP service.
+
+### Expected merge conflict zones
+
+- LOW: `#startConnection` and `#syncFromConfig` in `service.ts`; the invocation scope and resolve body in `invocation.ts` and `service-register.ts`; the `ServerSchema` block in `config-schema.ts`.
+
 ## 2026-12-25 - A remote server from an extension has one identity in every folder (senpi#9670)
 
 ### What changed

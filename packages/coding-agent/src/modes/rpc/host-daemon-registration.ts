@@ -24,11 +24,13 @@
  */
 import { mkdir, rm } from "node:fs/promises";
 import type { EngineOrdinal } from "../../core/engine-build-identity.ts";
+import { matchesExactStart } from "../../utils/process-start-identity.ts";
 import {
 	type DaemonPidFile,
 	ProcessIdentityUnreadableError,
 	parseDaemonPidFile,
 	processIsLive,
+	processIsRunning,
 	processMatchesPidFile,
 	processStartTimeMs,
 	readProcessStartTime,
@@ -244,7 +246,7 @@ export async function releaseRegistrationPointer(paths: HostDaemonPaths, instanc
 export async function provenOwner(
 	registered: RegisteredHost | undefined,
 	socket: string,
-): Promise<{ pid: number; processStartTime: string; instanceId: string } | undefined> {
+): Promise<(DaemonPidFile & { processStartTime: string; instanceId: string }) | undefined> {
 	const record = registered?.record;
 	if (!record) return undefined;
 	if (registered?.socket !== undefined && !sameEndpoint(registered.socket, socket)) return undefined;
@@ -253,11 +255,22 @@ export async function provenOwner(
 		return undefined;
 	}
 	const identity = { pid: record.pid, processStartTime: record.processStartTime };
-	const proven = await processMatchesPidFile(identity, readProcessStartTime).catch((error: unknown) => {
-		if (error instanceof ProcessIdentityUnreadableError) logUnknownHostIdentity("host.pid", identity.pid);
-		return false;
-	});
-	return proven ? { ...identity, instanceId: registered.instanceId } : undefined;
+	// The kernel's stamp decides where there is one: a clock that was set does not move it (senpi#9845).
+	const exact = matchesExactStart(record);
+	const proven =
+		exact === undefined
+			? await processMatchesPidFile(identity, readProcessStartTime).catch((error: unknown) => {
+					if (error instanceof ProcessIdentityUnreadableError) logUnknownHostIdentity("host.pid", identity.pid);
+					return false;
+				})
+			: exact && processIsRunning(record.pid);
+	return proven
+		? {
+				...identity,
+				...(record.exactStart !== undefined && { exactStart: record.exactStart }),
+				instanceId: registered.instanceId,
+			}
+		: undefined;
 }
 
 /**

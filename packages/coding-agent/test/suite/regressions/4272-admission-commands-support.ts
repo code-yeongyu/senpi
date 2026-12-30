@@ -135,6 +135,8 @@ export const admissionCommands = [
 	"list_sessions",
 	"list_session_spawns",
 	"find_session",
+	"list_remembered_permissions",
+	"remove_remembered_permission",
 	"retire_session",
 	"list_hands",
 	"select_hand",

@@ -15,6 +15,7 @@
  *     live_claim        a session-path claim in `reservations/` has a live owner
  *     reachable         the socket (or a `.next-*` successor bind) did not refuse the connection
  *     credential_unavailable  win32: the socket secret cannot be read, so its pipe cannot be proven silent
+ *     parked_work       a parked session has work the next host on this socket resumes, 7 days at most (senpi#9728)
  *     session_record    only under `keepDeadNamingSessions`: a dead `tui` endpoint still names a session
  *     locked            the ensure lock was not free within 2 s
  *     legacy_layout     the agent dir predates layout 2; its flat files belong to a legacy host
@@ -50,6 +51,7 @@ import { listHostEndpoints } from "./host-endpoints.ts";
 import { acquireHostEnsureLock } from "./host-ensure-lock.ts";
 import { type EndpointInUse, endpointInUse, type SocketSilence, socketSiblings } from "./host-gc-evidence.ts";
 import { type HuskProbe, reapHusk, sweepReapLeftovers } from "./host-gc-husk.ts";
+import { holdsParkedWork } from "./host-handover-parked-work.ts";
 import { readTuiSessionRecord } from "./host-tui-session-record.ts";
 import { judgeStaleEngine, type StaleEngineKeep, type StaleEngineOptions } from "./host-stale-engine.ts";
 import { stopHost } from "./host-stop.ts";
@@ -61,6 +63,7 @@ export type HostGcKeptReason =
 	| EndpointInUse
 	| StaleEngineKeep
 	| "session_record"
+	| "parked_work"
 	| "locked"
 	| "legacy_layout"
 	| "unknown_identity"
@@ -106,6 +109,8 @@ export interface HostGcOptions {
 	readonly _test?: {
 		/** Runs inside an endpoint's ensure lock, before any evidence is read. */
 		readonly afterLockAcquired?: (socket: string) => Promise<void>;
+		/** Runs once no parked session was found to have work, before the evidence is read again. */
+		readonly afterParkedWorkRead?: (socket: string) => Promise<void>;
 		/** Runs once the judge found the host stale, before the stop proves it again and signals it. */
 		readonly beforeStaleStop?: (socket: string) => Promise<void>;
 	};
@@ -189,8 +194,13 @@ export async function gcEndpoint(
 		if (options.keepDeadNamingSessions === true && (await readTuiSessionRecord(paths)) !== undefined) {
 			return { removed: false, reason: "session_record" };
 		}
+		if (await holdsParkedWork(dir)) return { removed: false, reason: "parked_work" };
+		await options._test?.afterParkedWorkRead?.(socket);
+		// Reading the parked sessions takes time, and a host started without the ensure lock may have bound meanwhile.
+		const final = await endpointInUse(paths, socket);
+		if (final.inUse !== undefined) return { removed: false, reason: final.inUse };
 		const skipped = await removeEndpoint(socket, dir);
-		return { removed: true, reason: evidence.silence, skipped };
+		return { removed: true, reason: final.silence, skipped };
 	} finally {
 		await release();
 	}

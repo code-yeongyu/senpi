@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "../../types.ts";
 import { cachedToolsToCatalogEntries, collectToolCatalog, mcpRegistrationIdentity } from "./catalog.ts";
 import { collectServerCatalogForCache, writeMcpCachedServer } from "./catalog-cache.ts";
+import { folderFreeHash } from "./config-identity.ts";
 import type { ResolvedMcpConfig } from "./config-schema.ts";
 import { mapMcpCatalogNames } from "./expose/register.ts";
 import {
@@ -82,19 +83,22 @@ export async function refreshMcpToolsOnListChanged(
 	if (connectOnly && entry.startupCatalogClaim?.ownsRegistration() === true) return;
 	try {
 		const registeredCatalog = entry.cachedCatalog;
+		const catalogIdentity = entry.generationHash ?? entry.configHash;
 		const collect = () =>
 			collectServerCatalogForCache(
 				entry.connection,
 				serverConfig,
-				entry.generationHash ?? entry.configHash,
+				catalogIdentity,
 				entry.credentialIdentity,
+				folderFreeHash(serverConfig, catalogIdentity, entry.agentDir),
 			);
 		const lease = entry.connection instanceof SharedMcpLease ? entry.connection : undefined;
 		const refreshed = lease ? await lease.catalog() : connectOnly ? undefined : await collect();
 		if (!ownsCatalog()) return;
 		const catalog = await collectToolCatalog(entry.name, entry.connection, serverConfig, {
-			// Lease catalogs can be memoized. Only a private collection guarantees a live tools/list here.
-			listedTools: lease ? undefined : refreshed?.tools,
+			// The change dropped the shared connection's list before any lease heard of it, so what a lease reads here was
+			// listed after the change, once for all of them (oh-my-openagent#18050).
+			listedTools: refreshed?.tools,
 			agentDir: entry.agentDir,
 			outputGuard: config.settings.outputGuard,
 		});
@@ -118,7 +122,10 @@ export async function refreshMcpToolsOnListChanged(
 		const identity = mcpRegistrationIdentity(catalog, refreshed ?? registeredCatalog);
 		const initial = targets();
 		const stale = connectOnly ? initial.filter((target) => target.registeredIdentity() !== identity) : initial;
-		if (lease && refreshed) entry.cachedCatalog = refreshed;
+		if (lease && refreshed) {
+			entry.cachedCatalog = refreshed;
+			entry.confirmedCatalog = refreshed;
+		}
 		// Persisting the live catalog is best effort: a failed write is reported after registration, never before it
 		// (senpi#2875).
 		let persistenceFailure: unknown;
@@ -127,6 +134,7 @@ export async function refreshMcpToolsOnListChanged(
 				const next = refreshed ?? (await collect());
 				if (!ownsCatalog()) return;
 				entry.cachedCatalog = next;
+				entry.confirmedCatalog = next;
 				await writeMcpCachedServer(entry.agentDir, entry.name, next, ownsCatalog).catch((error: unknown) => {
 					persistenceFailure = error;
 				});

@@ -211,9 +211,10 @@ export function convertMessages<T extends GoogleApiType>(
 	// Gemini has no mid-conversation system messages; the leading prompt is sent as systemInstruction.
 	const conversation = withoutInitialSystemMessage(collapseSystemMessages(context).messages);
 	const contents: Content[] = [];
-	// Tool-call blocks replayed as text under a strict-signature model; their paired tool
-	// results must follow the same shape so no unpaired functionResponse part is emitted.
-	const textToolCallIds = new Set<string>();
+	// Unsigned tool calls under a strict-signature model, by id. Each is written into its result's user
+	// turn: as text in a model turn it reads as the model's own reply, and Gemini repeated it instead of
+	// calling the tool (senpi#8575, senpi#10015). transformMessages gives every call a result.
+	const textToolCalls = new Map<string, ToolCall>();
 	const normalizeId = (id: string): string => {
 		if (!requiresToolCallId(model.id)) return id;
 		return normalizeToolCallId(id);
@@ -290,13 +291,7 @@ export function convertMessages<T extends GoogleApiType>(
 					});
 				} else if (block.type === "toolCall") {
 					if (replayUnsignedToolCallsAsText) {
-						// Describe a past action without modeling a tool invocation in assistant prose.
-						textToolCallIds.add(block.id);
-						parts.push({
-							text: sanitizeSurrogates(
-								`Previously used ${block.name} (id: ${block.id}) with input ${JSON.stringify(block.arguments ?? {})}.`,
-							),
-						});
+						textToolCalls.set(block.id, block);
 					} else {
 						const thoughtSignature = resolveThoughtSignature(isSameProviderAndModel, block.thoughtSignature);
 						const part: Part = {
@@ -338,23 +333,27 @@ export function convertMessages<T extends GoogleApiType>(
 
 			// A tool call replayed as text pairs with its result as text: an unpaired
 			// functionResponse part would break the model turn's call/response pairing.
-			if (textToolCallIds.has(msg.toolCallId)) {
+			const textToolCall = textToolCalls.get(msg.toolCallId);
+			if (textToolCall !== undefined) {
 				// Unsupported tool images never arrive here as image blocks: transformMessages already
 				// replaced them with placeholder text for non-vision models, so an image-only result on
 				// such a model reaches this branch as text. A vision model's image-only result keeps an
 				// empty body and pairs with the inlineData parts appended below.
 				let bodyText = "";
 				if (textResult.length > 0) {
-					bodyText = `\n${sanitizeSurrogates(textResult)}`;
+					bodyText = `\nOutput:\n${sanitizeSurrogates(textResult)}`;
 				} else if (allImageBlocks.length === 0) {
-					bodyText = "\n(no output)";
+					bodyText = "\nOutput:\n(no output)";
 				}
 				const errorMarker = msg.isError ? " (error)" : "";
 				const callIdPart = ` (id: ${msg.toolCallId})`;
+				const input = sanitizeSurrogates(JSON.stringify(textToolCall.arguments ?? {}));
 				appendContent(contents, {
 					role: "user",
 					parts: [
-						{ text: `[Tool Result: ${sanitizedToolName}${callIdPart}]${errorMarker}${bodyText}` },
+						{
+							text: `[Tool Result: ${sanitizedToolName}${callIdPart}]${errorMarker}\nInput: ${input}${bodyText}`,
+						},
 						...imageParts,
 					],
 				});
@@ -602,6 +601,9 @@ export function resolveGoogleFunctionCallingMode(
  * Map Gemini FinishReason to our StopReason.
  */
 export function mapStopReason(reason: FinishReason): StopReason {
+	// The Gemini API returns MALFORMED_RESPONSE for a generation that produced nothing usable, but the SDK's
+	// FinishReason enum does not list it (googleapis/python-genai#2937). Like its siblings it is an error stop.
+	if ((reason as string) === "MALFORMED_RESPONSE") return "error";
 	switch (reason) {
 		case FinishReason.STOP:
 			return "stop";

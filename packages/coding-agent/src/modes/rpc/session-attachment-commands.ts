@@ -12,6 +12,9 @@ import type { RpcSessionEntry } from "./session-registry-types.ts";
 import { recordAttachment, releaseDisconnectAttachment, releaseOwnerAttachment } from "./session-router-attachments.ts";
 import { claimClose, finalizeClose } from "./session-router-close.ts";
 import type { RouterContext } from "./session-router-context.ts";
+import { announceOpen } from "./session-router-open-result.ts";
+import { sessionBinding } from "./session-router-starting-binding.ts";
+import { hostedDurableId } from "./session-identity-guard.ts";
 import { code, detail, error } from "./session-router-errors.ts";
 import { connectionLeft, liveIncarnation } from "./session-router-relocation.ts";
 import {
@@ -28,12 +31,10 @@ function identityMatches(
 	durableSessionId: string,
 	expectedHostInstance?: string,
 ): boolean {
-	const durable =
-		entry.runtime?.session.sessionId ?? entry.worker?.snapshot?.state.sessionId ?? entry.durableSessionId;
 	return (
 		typeof durableSessionId === "string" &&
 		durableSessionId.length > 0 &&
-		durableSessionId === durable &&
+		durableSessionId === hostedDurableId(entry) &&
 		(expectedHostInstance === undefined ||
 			expectedHostInstance === (host.defaults.hostContext?.host_instance ?? hostInstanceId()))
 	);
@@ -60,10 +61,11 @@ function drainingRefusal(
 }
 
 /** Synchronous ownership admission shared by ordinary attach and atomic reclaim. */
-function attach(host: RouterContext, owner: string, sessionId: string): void {
+function attach(host: RouterContext, owner: string, sessionId: string, durableSessionId: string): void {
 	if (!host.registry.attachSession) throw new Error("live attachment is unavailable");
-	host.registry.attachSession(sessionId);
+	const entry = host.registry.attachSession(sessionId);
 	recordAttachment(host, owner, sessionId);
+	announceOpen(host, { sessionId, durableSessionId, sessionPath: entry.sessionPath }, entry);
 	host.writer.status.publish(sessionId, "attach", "client");
 }
 
@@ -73,15 +75,15 @@ function attach(host: RouterContext, owner: string, sessionId: string): void {
  */
 function replayState(host: RouterContext, owner: string, sessionId: string): void {
 	const capabilities = host.writer.getConnectionCapabilities(owner);
-	const binding = host.bindings.get(sessionId);
+	const binding = sessionBinding(host, sessionId);
 	const enqueue = (record: object) => host.writer.enqueueForAttachment(sessionId, owner, record);
 	if (capabilities?.includes(EXTENSION_EVENTS_CAPABILITY)) binding?.replayExtensionEvents?.(enqueue);
 	// The background set's snapshot on attach (senpi#7862).
 	if (capabilities?.includes(BACKGROUND_SET_CAPABILITY)) binding?.replayBackgroundSet?.(enqueue);
 }
 
-function attachWithState(host: RouterContext, owner: string, sessionId: string): void {
-	attach(host, owner, sessionId);
+function attachWithState(host: RouterContext, owner: string, sessionId: string, durableSessionId: string): void {
+	attach(host, owner, sessionId, durableSessionId);
 	replayState(host, owner, sessionId);
 }
 
@@ -111,7 +113,7 @@ export function attachSession(
 	if (telemetryError)
 		return error(command.id, command.type, RPC_ERROR_INVALID_TELEMETRY_CONSENT, { reason: telemetryError });
 	const entry = host.registry.peek(command.sessionId);
-	if (entry?.state !== "open" || !host.bindings.has(command.sessionId))
+	if (entry?.state !== "open" || !sessionBinding(host, command.sessionId))
 		return error(command.id, command.type, "unknown_session", {});
 	if (!identityMatches(host, entry, command.durableSessionId, command.expectedHostInstance))
 		return error(command.id, command.type, "session_identity_mismatch", {});
@@ -119,19 +121,19 @@ export function attachSession(
 	if (owner === undefined) return error(command.id, command.type, "session_not_attached", { reason: "no_connection" });
 	const answerer = () => attachAnswerer(host, owner, command.sessionId, command.answerKey);
 	if (command.takeover === true)
-		return takeOver(host, command, owner, () => attachWithState(host, owner, command.sessionId)).then(
-			async (reply) => {
-				if (!reply.success) return reply;
-				const unconfirmed = await confirmAttachTelemetry(host, owner, command);
-				if (unconfirmed !== undefined) return unconfirmed;
-				return reply.command === "attach_session" ? { ...reply, data: { ...reply.data, ...answerer() } } : reply;
-			},
-		);
+		return takeOver(host, command, owner, () =>
+			attachWithState(host, owner, command.sessionId, command.durableSessionId),
+		).then(async (reply) => {
+			if (!reply.success) return reply;
+			const unconfirmed = await confirmAttachTelemetry(host, owner, command);
+			if (unconfirmed !== undefined) return unconfirmed;
+			return reply.command === "attach_session" ? { ...reply, data: { ...reply.data, ...answerer() } } : reply;
+		});
 	if (command.admissionId !== undefined && host.admissions) {
 		let admitted = false;
 		return compactOpen(host, command, async (accept, signal) => {
 			signal.throwIfAborted();
-			attach(host, owner, command.sessionId);
+			attach(host, owner, command.sessionId, command.durableSessionId);
 			const unconfirmed = await confirmAttachTelemetry(host, owner, command);
 			if (unconfirmed !== undefined) throw new RpcSessionRegistryError("telemetry_update_unconfirmed");
 			answerer();
@@ -152,7 +154,7 @@ export function attachSession(
 		});
 	}
 	try {
-		attachWithState(host, owner, command.sessionId);
+		attachWithState(host, owner, command.sessionId, command.durableSessionId);
 	} catch (cause) {
 		return error(command.id, command.type, code(cause), detail(cause) ?? {});
 	}
@@ -212,7 +214,7 @@ export async function reclaimSession(
 	const elsewhere = Math.max(0, entry.attachments - own);
 	if (elsewhere > 0) return error(command.id, command.type, "attached_elsewhere", { attachments: elsewhere });
 	// No await between admission, the visible attach, and the claim of ALL caller holds.
-	attach(host, owner, row.sessionId);
+	attach(host, owner, row.sessionId, command.durableSessionId);
 	const claim = claimClose(host, row.sessionId, { drainAttachments: true });
 	host.sessionsByConnection.get(owner)?.delete(row.sessionId);
 	if (host.sessionsByConnection.get(owner)?.size === 0) host.sessionsByConnection.delete(owner);

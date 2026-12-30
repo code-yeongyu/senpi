@@ -34,7 +34,7 @@ describe("config commands and the bundled Windows shell", () => {
 
 	/** Runs the command with the platform's own shell standing in for cmd.exe and records what was started. */
 	async function resolveRecorded(command: string, state: "absent" | "ok" | "corrupt") {
-		vi.spyOn(bundledShell, "locateBundledWindowsShell").mockReturnValue(bundledShellIn(state));
+		vi.spyOn(bundledShell, "locateBundledWindowsShell").mockResolvedValue(bundledShellIn(state));
 		const spawn = childProcess.spawn;
 		const started: unknown[] = [];
 		vi.spyOn(childProcess, "spawnSync").mockReturnValue({
@@ -74,7 +74,7 @@ describe("config commands and the bundled Windows shell", () => {
 	test.each([
 		["bundled", "absent", "Bundled shell missing", "reinstall with optional dependencies"],
 		["bundled", "corrupt", "Smart App Control", "install Git for Windows or set shellPath"],
-		["Bundled", "ok", "SENPI_WINDOWS_SHELL must be auto or bundled", undefined],
+		["Bundled", "ok", "SENPI_WINDOWS_SHELL must be auto, installed or bundled", undefined],
 	] as const)(
 		"SENPI_WINDOWS_SHELL=%s with the bundled shell %s starts nothing and logs once",
 		async (mode, state, cause, action) => {
@@ -243,7 +243,7 @@ describe("resolveConfigValue", () => {
 	test("uses stdin when the configured Windows shell requires it", async () => {
 		if (process.platform === "win32") return;
 		const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
-		vi.spyOn(shellModule, "getShellConfig").mockReturnValue({
+		vi.spyOn(shellModule, "getShellConfig").mockResolvedValue({
 			shell: "/bin/bash",
 			args: ["-s"],
 			commandTransport: "stdin",

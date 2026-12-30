@@ -5,10 +5,25 @@ import type { FrozenCall } from "../ledger-types.ts";
 import { type BodyOutcome, errorResult, messageOf } from "./executor-body.ts";
 import type { PrepareReply } from "./executor-types.ts";
 
+/** A string this long (a picture's base64) is shared with the copy: strings never change, and copying it cost its size four times. */
+const SHARED_STRING_MIN_LENGTH = 32 * 1024;
+const SHARED_STRING_MARK = "\u0000shared-string:";
+
 /** Tool arguments and results are JSON on every model and wire path; a round trip drops what JSON cannot carry. */
 export function toStoreValue(value: unknown): StoreValue {
-	const json = JSON.stringify(value);
-	return json === undefined ? null : JSON.parse(json);
+	const shared: string[] = [];
+	const json = JSON.stringify(value, (_key, item: unknown) =>
+		typeof item === "string" && (item.length >= SHARED_STRING_MIN_LENGTH || item.startsWith(SHARED_STRING_MARK))
+			? `${SHARED_STRING_MARK}${shared.push(item) - 1}`
+			: item,
+	);
+	if (json === undefined) return null;
+	if (shared.length === 0) return JSON.parse(json);
+	return JSON.parse(json, (_key, item: unknown) =>
+		typeof item === "string" && item.startsWith(SHARED_STRING_MARK)
+			? shared[Number(item.slice(SHARED_STRING_MARK.length))]
+			: item,
+	);
 }
 
 /** The call after the whole `tool_call` chain, detached from every object a handler or caller still holds. */

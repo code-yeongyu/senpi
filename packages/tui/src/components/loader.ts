@@ -16,6 +16,10 @@ export interface LoaderIndicatorOptions {
 	messageFormatter?: LoaderMessageFormatter;
 	/** Frame interval in milliseconds for message animation. Defaults to intervalMs. */
 	messageIntervalMs?: number;
+	/** Transform the cached formatted message for display without recomputing its content. */
+	presentationFormatter?: LoaderMessageFormatter;
+	/** Optional display cadence, independent of the message content and decorative frame cadences. */
+	presentationIntervalMs?: number;
 }
 
 const DEFAULT_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -30,6 +34,10 @@ export class Loader extends Text {
 	private currentFrame = 0;
 	private indicatorTicker: Ticker | undefined = undefined;
 	private messageTicker: Ticker | undefined = undefined;
+	private presentationTicker: Ticker | undefined = undefined;
+	private presentationFormatter: LoaderMessageFormatter | undefined = undefined;
+	private presentationIntervalMs = DEFAULT_INTERVAL_MS;
+	private formattedMessage = "";
 	private indicatorFormatter: LoaderIndicatorFormatter | undefined = undefined;
 	private messageFormatter: LoaderMessageFormatter | undefined = undefined;
 	private messageIntervalMs = DEFAULT_INTERVAL_MS;
@@ -73,6 +81,8 @@ export class Loader extends Text {
 		this.indicatorTicker = undefined;
 		this.messageTicker?.stop();
 		this.messageTicker = undefined;
+		this.presentationTicker?.stop();
+		this.presentationTicker = undefined;
 	}
 
 	dispose(): void {
@@ -99,6 +109,11 @@ export class Loader extends Text {
 			indicator?.messageIntervalMs && indicator.messageIntervalMs > 0
 				? indicator.messageIntervalMs
 				: this.intervalMs;
+		this.presentationFormatter = indicator?.presentationFormatter;
+		this.presentationIntervalMs =
+			indicator?.presentationIntervalMs && indicator.presentationIntervalMs > 0
+				? indicator.presentationIntervalMs
+				: this.messageIntervalMs;
 		this.currentFrame = 0;
 		this.messageAnimationStartedAt = Date.now();
 		this.start();
@@ -106,8 +121,15 @@ export class Loader extends Text {
 
 	private restartAnimation(): void {
 		this.stop();
-		// The message animation (the working-row shimmer) registers first: on an idle clock its frames set the grid.
-		if (this.indicatorFormatter || this.messageFormatter) {
+		const animatesMessage = this.indicatorFormatter !== undefined || this.messageFormatter !== undefined;
+		const presentationHasTicker =
+			(animatesMessage && this.presentationIntervalMs === this.messageIntervalMs) ||
+			(this.frames.length > 1 && this.presentationIntervalMs === this.intervalMs);
+		// The row's own frames (the shimmer) register first: on an idle clock they set the grid.
+		if (this.presentationFormatter && !presentationHasTicker) {
+			this.presentationTicker = tickerClock.every(this.presentationIntervalMs, () => this.updateDisplay(false));
+		}
+		if (animatesMessage) {
 			this.messageAnimationStartedAt = Date.now();
 			this.messageTicker = tickerClock.every(this.messageIntervalMs, () => this.updateDisplay());
 		}
@@ -134,13 +156,18 @@ export class Loader extends Text {
 		return Math.max(0, Date.now() - this.messageAnimationStartedAt);
 	}
 
-	private updateDisplay(): void {
+	private updateDisplay(refreshMessage = true): void {
 		const animationElapsedMs = this.getAnimationElapsedMs();
 		const renderedFrame = this.getRenderedIndicator(animationElapsedMs);
 		const indicator = renderedFrame.length > 0 ? `${renderedFrame} ` : "";
-		const renderedMessage = this.messageFormatter
-			? this.messageFormatter(this.message, animationElapsedMs)
-			: this.messageColorFn(this.message);
+		if (refreshMessage) {
+			this.formattedMessage = this.messageFormatter
+				? this.messageFormatter(this.message, animationElapsedMs)
+				: this.messageColorFn(this.message);
+		}
+		const renderedMessage = this.presentationFormatter
+			? this.presentationFormatter(this.formattedMessage, animationElapsedMs)
+			: this.formattedMessage;
 		const displayedText = `${indicator}${renderedMessage}`;
 		if (displayedText === this.lastDisplayedText) {
 			return;
