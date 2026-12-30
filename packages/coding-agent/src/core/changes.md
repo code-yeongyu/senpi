@@ -1,3 +1,18 @@
+## 2026-12-29 - Retry on a free login before changing models (#9994)
+
+### What changed
+- `packages/coding-agent/src/core/agent-session.ts` retires partial replies and bounds same-model retries by the initial number of free logins.
+- `packages/coding-agent/src/core/agent-session.ts`: a failed answer leaves the active branch also when extensions have written state after it; that state is appended again behind it. The number of replays is counted per provider and model.
+
+### Why
+- A limit mid-answer could leave other logins unused.
+
+### Why an extension could not handle it
+- The session owns retry prediction and fallback order.
+
+### Expected merge conflict zones
+- MEDIUM: retry admission and `agent_end`.
+
 ## 2026-12-28 - Session reads can leave image payloads on disk (senpi#9949)
 
 ### What changed

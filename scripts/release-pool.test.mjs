@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
 import { selectPool } from "./release-pool.mjs";
@@ -8,6 +10,32 @@ import { evaluateExpression, REPOSITORY, RUNNER_CONTEXTS, runnerFor } from "./wo
 
 const workflow = (file) => parse(readFileSync(new URL(`../.github/workflows/${file}.yml`, import.meta.url), "utf8"));
 const success = { status: "completed", conclusion: "success" };
+
+test("the workflow redirection keeps the summary markdown on stdout and the decision in stderr", () => {
+	const root = mkdtempSync(join(tmpdir(), "release-pool-output-"));
+	try {
+		const summary = join(root, "summary");
+		const output = join(root, "output");
+		const result = spawnSync("bash", ["-e", "-c", "node scripts/release-pool.mjs >> \"\$GITHUB_STEP_SUMMARY\""], {
+			cwd: process.cwd(),
+			encoding: "utf8",
+			env: {
+				...process.env,
+				GITHUB_STEP_SUMMARY: summary,
+				GITHUB_OUTPUT: output,
+				REQUESTED_POOL: "hosted",
+				ELIGIBLE: "true",
+			},
+		});
+		assert.equal(result.status, 0, result.stderr);
+		assert.equal(result.stdout, "");
+		assert.equal(readFileSync(summary, "utf8"), "## Linux release runners\n\n**hosted** — hosted requested.\n");
+		assert.match(result.stderr, /Linux release runner decision: hosted; reason: hosted requested\./);
+		assert.equal(readFileSync(output, "utf8"), "pool=hosted\n");
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
 
 // senpi#10065: the queued job itself cannot enforce a start deadline.
 function probe(overrides) {
@@ -30,6 +58,56 @@ test("a quick probe chooses InstaBox once, without a fixed wait", async () => {
 	assert.equal((await run.select()).pool, "instabox");
 	assert.deepEqual(run.calls, ["dispatch"]);
 	assert.equal(run.elapsed(), 0);
+});
+
+test("a transient 404 is retried and a later successful probe chooses InstaBox", async () => {
+	let reads = 0;
+	const run = probe({
+		status: () => {
+			reads += 1;
+			if (reads === 1) throw Object.assign(new Error("not ready"), { statusCode: 404 });
+			return success;
+		},
+	});
+	const result = await run.select();
+	assert.equal(result.pool, "instabox");
+	assert.equal(reads, 2);
+	assert.match(result.reason, /404/);
+	assert.doesNotMatch(result.reason, /not ready/);
+	assert.deepEqual(run.calls, ["dispatch"]);
+});
+
+test("status errors poll until the deadline, then cancel exactly once", async () => {
+	const run = probe({
+		status: () => { throw Object.assign(new Error("not ready"), { statusCode: 503 }); },
+	});
+	const result = await run.select();
+	assert.equal(result.pool, "hosted");
+	assert.equal(run.elapsed(), 180_000);
+	assert.deepEqual(run.calls, ["dispatch", "cancel 42"]);
+	assert.match(result.reason, /503/);
+	assert.doesNotMatch(result.reason, /not ready/);
+});
+
+test("a successful probe observed after the deadline stays hosted", async () => {
+	let elapsed = 0;
+	let reads = 0;
+	const calls = [];
+	const result = await selectPool({
+		eligible: true,
+		now: () => elapsed,
+		sleep: (ms) => { elapsed += ms; },
+		dispatch: () => 42,
+		status: () => {
+			reads += 1;
+			elapsed += 180_001;
+			return success;
+		},
+		cancel: (id) => calls.push(`cancel ${id}`),
+	});
+	assert.equal(result.pool, "hosted");
+	assert.equal(reads, 1);
+	assert.deepEqual(calls, ["cancel 42"]);
 });
 
 test("a missing runner falls back at three minutes even if the probe later starts", async () => {

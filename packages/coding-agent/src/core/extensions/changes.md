@@ -1,3 +1,22 @@
+## 2026-12-30 - `ctx.goal`: read, pause and resume the session's goal (oh-my-openagent#17988)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/goal-control.ts` (new), `goal/index.ts`, `goal/command-registration.ts`, `goal/transitions.ts`, `goal/types.ts`: `/goal pause`, `/goal resume` and `ctx.goal.setStatus` share one function; the check runs inside the store's lock.
+- `packages/coding-agent/src/core/extensions/runner.ts`, `types.ts`, `index.ts`, `packages/coding-agent/src/index.ts`: `ctx.goal` and its types.
+
+### Why
+
+- An extension only got the path of the goal file and had to rewrite it with a copy of senpi's lock. The standalone binary offers no way to that lock at all.
+
+### Why an extension could not handle it
+
+- The store, its lock and the running goal belong to the engine.
+
+### Expected merge conflict zones
+
+- MEDIUM: `packages/coding-agent/src/core/extensions/builtin/goal/index.ts` and `command-registration.ts`.
+
 ## 2026-12-29 - A UI can say that it shows one dialog (senpi#9963)
 
 ### What changed
