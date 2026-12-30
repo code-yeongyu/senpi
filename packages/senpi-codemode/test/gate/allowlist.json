@@ -9024,6 +9024,19 @@
 			],
 			"reason": "Clients need a warning for direct file tools even when the written-files tracker can skip the workspace scan.",
 			"changes": []
+		},
+		"senpi#9864": {
+			"additions": [
+				"legacyContracts/test/py-kernel-idle-retirement.test.ts/Python idle kernel retirement and GC/trim (K1, #8072) with memory.idleParkMinutes (senpi#9864) closes an idle kernel that holds a global, and names what is lost",
+				"legacyContracts/test/py-kernel-idle-retirement.test.ts/Python idle kernel retirement and GC/trim (K1, #8072) with memory.idleParkMinutes (senpi#9864) keeps a kernel with a thread alive in it",
+				"legacyContracts/test/py-kernel-idle-retirement.test.ts/Python idle kernel retirement and GC/trim (K1, #8072) with memory.idleParkMinutes (senpi#9864) keeps a kernel with a timer alive in it",
+				"legacyContracts/test/py-kernel-idle-retirement.test.ts/Python idle kernel retirement and GC/trim (K1, #8072) with memory.idleParkMinutes (senpi#9864) keeps a kernel with a child process alive in it",
+				"legacyContracts/test/py-kernel-idle-retirement.test.ts/Python idle kernel retirement and GC/trim (K1, #8072) with memory.idleParkMinutes (senpi#9864) keeps a kernel whose cell defined a @tool",
+				"legacyContracts/test/py-kernel-idle-retirement.test.ts/Python idle kernel retirement and GC/trim (K1, #8072) with memory.idleParkMinutes (senpi#9864) keeps a kernel that holds a global when it is not set",
+				"legacyContracts/test/py-kernel-idle-retirement.test.ts/Python idle kernel retirement and GC/trim (K1, #8072) with memory.idleParkMinutes (senpi#9864) keeps a kernel that holds a global when it is 0"
+			],
+			"reason": "senpi#9864: an idle window that a person set closes a Python kernel that holds globals; the default keeps it. Seven contracts with a real Python process cover the loss notice, live work of four kinds, the default and 0. The retire offer gains one optional field; no prompt, tool schema, helper or import changes.",
+			"changes": []
 		}
 	}
 }
