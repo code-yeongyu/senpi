@@ -5,6 +5,7 @@ import type { Static } from "typebox";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { type CodemodeFeatureSettings, featureSettingsProperties, pickFeatureSettings } from "./feature-settings.ts";
+import { projectCodemodeFile } from "./project-trust.ts";
 import { type CodemodeMemorySettings, memorySettingsSchema, validatedMemorySettings } from "./memory-settings.ts";
 import { DEFAULT_MAX_DETACHED_CELLS } from "./settings-constants.ts";
 import { withoutUnknownTopLevelKeys } from "./unknown-settings.ts";
@@ -184,9 +185,9 @@ export const defaultCodemodeSettings: ResolvedCodemodeSettings = {
 export async function loadCodemodeSettings(options: LoadCodemodeSettingsOptions): Promise<LoadedCodemodeSettings> {
 	const cwd = options.cwd ?? process.cwd();
 	const homeDir = options.homeDir ?? homedir();
-	const projectFile = join(cwd, ".senpi", "codemode.json");
-	const agentDir = options.agentDir?.trim() ? resolve(options.agentDir) : undefined;
-	const userDirs = [...(agentDir === undefined ? [] : [agentDir]), join(homeDir, ".senpi", "agent")];
+	const projectFile = projectCodemodeFile(cwd);
+	const agentDir = options.agentDir?.trim();
+	const userDirs = [...(agentDir ? [resolve(agentDir)] : []), resolve(homeDir, ".senpi", "agent")];
 	const candidates = new Set([projectFile, ...userDirs.map((dir) => join(dir, "codemode.json"))]);
 	// Also when the agent directory is the project's own .senpi folder.
 	if (!options.projectTrusted) candidates.delete(projectFile);

@@ -154,7 +154,7 @@ describe("codemode settings", () => {
 				const content = which[name];
 				if (content !== undefined) await writeFile(join(at[name], "codemode.json"), content);
 			}
-			const load = (options: { projectTrusted?: boolean; agentDir?: string } = {}) =>
+			const load = (options: { cwd?: string; projectTrusted?: boolean; agentDir?: string } = {}) =>
 				loadCodemodeSettings({
 					cwd: join(root, "project"),
 					homeDir: join(root, "home"),
@@ -176,14 +176,29 @@ describe("codemode settings", () => {
 		});
 
 		it("never takes a blank agent directory for the working directory", async () => {
-			const { load, at } = await files({ home: width(3) });
+			const { load, at } = await files({ agent: width(99), home: width(3) });
+			// The process works where a codemode.json lies, so a blank directory that means "here" would find it.
+			const here = vi.spyOn(process, "cwd").mockReturnValue(at.agent);
+			onTestFinished(() => here.mockRestore());
 			for (const agentDir of ["", "  "])
 				expect((await load({ agentDir })).source).toBe(join(at.home, "codemode.json"));
+		});
+
+		it("takes an agent directory without the blanks around it", async () => {
+			const { load, at } = await files({ agent: width(2) });
+			expect((await load({ agentDir: ` ${at.agent} ` })).settings.parallelPoolWidth).toBe(2);
 		});
 
 		it("doesn't read an untrusted project's file because the agent directory is the project's folder", async () => {
 			const { load, at } = await files({ project: width(1), home: width(3) });
 			expect((await load({ projectTrusted: false, agentDir: at.project })).settings.parallelPoolWidth).toBe(3);
+
+			const here = vi.spyOn(process, "cwd").mockReturnValue(join(at.project, "..", ".."));
+			onTestFinished(() => here.mockRestore());
+			for (const cwd of ["project", "./project/", join(at.project, "..", "..", "project", ".")])
+				expect((await load({ projectTrusted: false, cwd, agentDir: at.project })).settings.parallelPoolWidth).toBe(
+					3,
+				);
 		});
 
 		it.each([
