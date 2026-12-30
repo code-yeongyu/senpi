@@ -155,6 +155,7 @@ export function setup(who: Caller, p: Platform, m: Mode) {
 
 export function paths(c: PathState, o: PathState) {
   if (phase !== 1 || custom !== "unset" || override !== "unset") return
+  if (gitBash !== "no" || pathBash !== "none" || bundled !== "absent") return // The paths come first, then the shells.
   custom = c; override = o
 }
 
@@ -163,6 +164,10 @@ export function paths(c: PathState, o: PathState) {
 export function shells(g: Flag, b: PathBash, e: Bundled, m: PathMore) {
   if (phase !== 1 || gitBash !== "no" || pathBash !== "none" || bundled !== "absent") return
   if (m !== "none" && b !== "wsl" && b !== "wsl-empty") return
+  // Outside Windows and with an explicit path nobody looks at the machine's shells. One machine with all of them shows
+  // that; every combination would only make the check seven times as long.
+  const looksAtNone = platform === "posix" || explicit() !== "unset"
+  if (looksAtNone && !(g === "yes" && b === "real" && e === "ok")) return
   gitBash = g; pathBash = b; bundled = e; pathMore = m
 }
 
