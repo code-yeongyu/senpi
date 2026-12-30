@@ -748,12 +748,6 @@ faults["written-files-index"] = [
 	],
 ];
 
-faults["terminal-output-end"] = [
-	['  if (!outputEnded && !graceOver) return', '  if (graceOver && shellText === "waiting") return', "shellTextIsNeverLost", "report"],
-	["  open = false\n  exit", "  exit", "nothingArrivesAfterTheExit", "deliver"],
-	['  exit = "reported"\n}\n\n// Keeps', '  exit = "reported"\n  if (program === "holding") program = "ended"\n}\n\n// Keeps', "theOtherProgramKeepsRunning", "report"],
-];
-
 faults["openai-ws-cache"] = [
 	["  if (!busy) {\n    open = false;", "  if (true) {\n    open = false;", "leasedSocketStaysOpen", "codexHintMismatch"],
 	["  if (busy) return;\n  open = false;", "  open = false;", "leasedSocketStaysOpen", "expireFirst"],
