@@ -235,3 +235,46 @@ for (const hotfix of [false, true]) {
 		assert.equal(git(root, "--git-dir", remote, "rev-parse", `refs/tags/${tag}^{commit}`), outputs.tag_commit);
 	});
 }
+
+// Run 52746509194: a pull request merged one minute after the dispatch stopped the release as "Unexpected release change".
+test("a merge into main between the dispatch and the stamp is no foreign release change", () => {
+	const root = mkdtempSync(join(tmpdir(), "release-moved-main-"));
+	const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+	const commit = (cwd, file, message) => {
+		writeFileSync(join(cwd, file), message);
+		git(cwd, "add", file);
+		git(cwd, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", message);
+		return git(cwd, "rev-parse", "HEAD");
+	};
+	try {
+		const remote = join(root, "remote.git");
+		const stamped = join(root, "stamped");
+		const pushing = join(root, "pushing");
+		git(root, "init", "-q", "--bare", "-b", "main", remote);
+		git(root, "clone", "-q", remote, stamped);
+		const base = commit(stamped, "package-lock.json", "base");
+		git(stamped, "push", "-q", "origin", "HEAD:refs/heads/main");
+		git(root, "clone", "-q", remote, pushing);
+		commit(stamped, "app.js", "merged after the dispatch");
+		git(stamped, "push", "-q", "origin", "HEAD:refs/heads/main");
+		const moved = git(stamped, "rev-parse", "HEAD");
+		git(stamped, "checkout", "-q", "--detach", base);
+		const tagCommit = commit(stamped, "package-lock.json", "stamp");
+		git(stamped, "-c", "user.name=Test", "-c", "user.email=test@example.com", "merge", "-q", "--no-edit", moved);
+		const run = (tip) => {
+			git(pushing, "fetch", "-q", stamped, tip);
+			const script = guard.run.replace("scripts/release-stamp-guard.mjs", new URL("./release-stamp-guard.mjs", import.meta.url).pathname);
+			return spawnSync("bash", ["-e", "-c", script], {
+				cwd: pushing, encoding: "utf8",
+				env: { PATH: process.env.PATH, BASE_SHA: base, PINNED_SHA: base, TAG_COMMIT: tagCommit, COMMIT: tip },
+			});
+		};
+		const good = run(git(stamped, "rev-parse", "HEAD"));
+		assert.equal(good.status, 0, good.stderr);
+		const foreign = run(commit(stamped, "foreign.js", "never on main"));
+		assert.notEqual(foreign.status, 0);
+		assert.match(foreign.stderr, /Unexpected release change: A foreign\.js/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
