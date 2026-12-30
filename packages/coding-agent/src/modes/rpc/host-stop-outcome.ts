@@ -49,7 +49,11 @@ export async function stopOutcome(request: Extract<HostRequest, { action: "stop"
 	const diagnostics = new StopDiagnostics();
 	try {
 		const outcome = await performStop(request, diagnostics);
-		return outcome.exitCode === HOST_EXIT_REFUSED ? diagnostics.explain(outcome) : outcome;
+		if (outcome.exitCode !== HOST_EXIT_REFUSED) return outcome;
+		// A conditional drain has no client census. Keep the host's exact
+		// decision for Desktop (#6819); only a failed owner check needs context.
+		if (request.ifIdle === true && outcome.payload.reason !== "unknown_owner") return outcome;
+		return diagnostics.explain(outcome);
 	} catch (error) {
 		if (!(error instanceof RegistrationReadError)) throw error;
 		return diagnostics.explain(

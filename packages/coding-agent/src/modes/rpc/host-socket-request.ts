@@ -20,7 +20,14 @@ export const PROBE_REQUEST_ID = "ensure-host-probe";
 /** One probe's outcome: whether the socket accepted a connection, and the answer if one arrived. */
 export interface ProbeOutcome {
 	readonly connected: boolean;
-	readonly failure?: "pipe_secret_missing" | "absent" | "unreachable" | "no_reply" | "unusable" | "unknown";
+	readonly failure?:
+		| "connection_refused"
+		| "pipe_secret_missing"
+		| "absent"
+		| "unreachable"
+		| "no_reply"
+		| "unusable"
+		| "unknown";
 	readonly answer: unknown;
 	/** The answering connection, left open, when the caller asked to keep it. */
 	readonly kept?: Socket;
@@ -40,6 +47,8 @@ function probeFailure(cause: unknown): ProbeOutcome {
 			failure: "rpcUnusableReply" in cause && cause.rpcUnusableReply === true ? "unusable" : "no_reply",
 		};
 	const code = "code" in cause ? cause.code : undefined;
+	if (code === "ECONNREFUSED" && (process.platform === "linux" || process.platform === "darwin"))
+		return { connected: false, answer: undefined, failure: "connection_refused" };
 	const failure =
 		code === "ENOENT"
 			? "absent"

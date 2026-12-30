@@ -3,7 +3,9 @@ import type { RegistrationProblem } from "./host-daemon-state.ts";
 import type { HostOutcome } from "./host-outcome.ts";
 import type { ProtocolProbe } from "./host-probe.ts";
 
-function describeProbe(probe: Exclude<ProtocolProbe, "pipe_secret_missing">): string {
+type PublicProbe = Exclude<ProtocolProbe, "connection_refused" | "pipe_secret_missing">;
+
+function describeProbe(probe: PublicProbe): string {
 	const messages = {
 		absent: "The endpoint was absent.",
 		unreachable: "The connection failed.",
@@ -32,7 +34,9 @@ function describeRegistration(problem: RegistrationProblem): string {
 
 /** One stop's observations. No observation authorizes a signal. */
 export class StopDiagnostics {
-	#probe: ProtocolProbe = "unknown";
+	#probe: Exclude<ProtocolProbe, "connection_refused"> = "unknown";
+	#connectionRefused = false;
+	#leftover = false;
 	#registration?: RegistrationProblem;
 
 	get pipeSecretMissing(): boolean {
@@ -40,13 +44,22 @@ export class StopDiagnostics {
 	}
 
 	readonly onProbe = (probe: ProtocolProbe): void => {
-		this.#probe = probe;
+		this.#connectionRefused = probe === "connection_refused";
+		this.#probe = probe === "connection_refused" ? "unreachable" : probe;
 	};
+
+	get connectionRefused(): boolean {
+		return this.#connectionRefused;
+	}
+
+	confirmedLeftover(): void {
+		this.#leftover = true;
+	}
 
 	// A listing that arrives after a missing endpoint contradicts absence.
 	// It cannot repair a malformed or refused protocol reply.
 	observedListing(): void {
-		if (this.#probe === "absent" || this.pipeSecretMissing) this.#probe = "answered";
+		if (this.#probe === "absent" || this.pipeSecretMissing || this.connectionRefused) this.onProbe("answered");
 	}
 
 	readonly onRegistration = (problem: RegistrationProblem): void => {
@@ -69,6 +82,8 @@ export class StopDiagnostics {
 				diagnosis:
 					"No registered host here; nothing was stopped. The pipe could not be checked because its secret is missing.",
 			};
+		if (this.#leftover && registration === "process_gone")
+			return { probe, registration, diagnosis: "The registered host has ended; its socket file was left behind." };
 		if (probe !== "absent") return undefined;
 		if (registration === "missing")
 			return { probe, registration, diagnosis: "No registered host here; nothing was stopped." };

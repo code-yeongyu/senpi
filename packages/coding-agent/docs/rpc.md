@@ -2418,7 +2418,8 @@ Windows through the same launch-key authentication and uses no signals or drain 
 The host child checks the named instance, in-flight requests and opens, the engine's handoff busy predicate
 (turns, standalone bash, compaction and session work), pending prompts and questions, and session attachments.
 Refusal returns exit 3 with exactly `{ "action": "refuse", "reason": "host_busy" }` or `host_attached`;
-an instance mismatch returns `unknown_owner`. A refusal changes no drain state and emits no handoff announcement.
+these decisions and `drain_unsupported` carry no probe or registration diagnostics. An instance mismatch
+returns `unknown_owner` with diagnostics. A refusal changes no drain state and emits no handoff announcement.
 On success the child closes connection, request and attachment admission and holds unattended automatic turns
 without yielding, then runs the ordinary drain. The CLI returns exit 0 with `{ "action": "drained", "pid": N,
 "instanceId": "id" }`, adding `"exited": true|false` only with `--wait-ms`, using the same positive exit evidence.
@@ -2655,8 +2656,9 @@ senpi host gc         [--json] [--agent-dir <dir>]
 senpi host session <open|close|model|prompt|steer|abort|read|state|list|wait> ...   (see "Driving sessions from the CLI")
 ```
 
-A refused stop prints one JSON line (exit 3). It keeps the reason, including `unknown_owner` when the
-registration cannot prove which process to stop. The following fields describe two independent observations:
+A refused stop prints one JSON line (exit 3). If the registration cannot prove which process to stop, the
+reason is `unknown_owner`. The host's own conditional drain decisions keep their exact shape as described
+below. For other refusals, the following fields distinguish the probe from the registration check:
 
 - `probe` describes the protocol request: `absent` (no endpoint at that address), `unreachable` (connection
   refused or failed), `no_reply` (accepted but silent or overloaded), `unusable` (no usable host information in
@@ -2685,9 +2687,15 @@ An empty generation list alone cannot establish that the endpoint is unused. Whe
 
 - Exit 0 for an absent endpoint with no registration: “No registered host here; nothing was stopped.”
 - Exit 0 for an absent endpoint when the registered process has exited. The diagnosis says so.
+- On Linux and macOS, exit 0 for a socket file left behind by a dead host only when the actual connection
+  was refused (`ECONNREFUSED`) and every registration has a usable start time and a confirmed dead PID.
+  The diagnosis says “The registered host has ended; its socket file was left behind.” The public probe
+  stays `unreachable`. Stop never removes the socket. The next normal start handles it under the endpoint lock.
+  A missing registration, a reused PID, a live child, an unreadable identity, a permission failure or a
+  timeout does not qualify. An endpoint that accepts a connection but stays silent does not qualify either.
 - On Windows, exit 0 if both the pipe secret and the registration are missing. The probe is `unknown` and the
   diagnosis says the pipe could not be checked. A registration in this case means exit 3.
-- Otherwise exit 3, including when someone holds the endpoint, the connection fails, the record is unreadable,
+- Otherwise exit 3, including when someone holds the endpoint, the connection fails another way, the record is unreadable,
   or the process identity is in doubt.
 
 The no-op keeps `action: "stopped_all"`, `stopped: []`, `unproven: []` and `socket` for existing readers and adds

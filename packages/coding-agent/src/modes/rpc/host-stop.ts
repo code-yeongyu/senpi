@@ -220,13 +220,7 @@ async function stopAllLocked(options: StopAllHostsOptions): Promise<StopAllResul
 		);
 		if (occupied !== undefined) return { action: "refuse", reason: occupied };
 	}
-	return stopAllGenerations(paths, options.socket, {
-		...(options.diagnostics && {
-			report: options.diagnostics.onRegistration,
-			pipeSecretMissing: options.diagnostics.pipeSecretMissing,
-		}),
-		...(options.immediate === true && { immediate: true }),
-	});
+	return stopAllGenerations(paths, options.socket, options);
 }
 
 type StopRefusal = Extract<StopHostResult, { action: "refuse" }>;
