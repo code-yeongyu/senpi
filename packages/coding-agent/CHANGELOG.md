@@ -1,12 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.30-10] - 2026-12-30
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- The published files are built with TypeScript 7.1.2, the version that checks them, instead of a preview and 6.0.3 ([#9765](https://github.com/code-yeongyu/senpi/issues/9765))
 
 ### Fixed
 
