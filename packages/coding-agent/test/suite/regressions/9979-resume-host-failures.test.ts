@@ -130,6 +130,59 @@ it("shows the handed-back queued text when an extension cancels the switch after
 	}
 });
 
+it("shows the queued text a host hands back when it refuses to end the session", async () => {
+	const root = await mkdtemp(join(tmpdir(), "held-resume-refused-release-"));
+	const file = join(root, "target.jsonl");
+	const id = await writeSyntheticSession(file, root);
+	const socketPath = join(root, "h.sock");
+	// The host has stopped the turn and emptied the queue, but the turn didn't end in time.
+	const answers: Record<string, object> = {
+		list_sessions: { data: { sessions: [{ sessionId: "handle-1", status: "open", durableSessionId: id }] } },
+		get_state: { data: { sessionId: id, sessionFile: file, isStreaming: true } },
+		attach_session: { data: { sessionId: "handle-1" } },
+		release_session: {
+			success: false,
+			error: "turn_active",
+			errorCode: "turn_active",
+			errorData: { busy: ["turn"], dropped: { user_messages: ["QUEUED TEXT"] } },
+		},
+	};
+	const sockets = new Set<Socket>();
+	const server = createServer((socket) => {
+		sockets.add(socket);
+		let text = "";
+		socket.on("data", (chunk) => {
+			const lines = (text + chunk).split("\n");
+			text = lines.pop() ?? "";
+			for (const line of lines) {
+				const command = JSON.parse(line) as { id: string; type: string };
+				const answer = { type: "response", id: command.id, command: command.type, success: true };
+				socket.write(`${JSON.stringify({ ...answer, ...answers[command.type] })}\n`);
+			}
+		});
+	});
+	server.listen(socketPath);
+	await once(server, "listening");
+	const holder = await startHostHolder(file, id, socketPath, "host-1");
+	try {
+		const mode = await startInteractiveMode(file, root, (_title, options) => options.find((o) => o === END_BUSY));
+		try {
+			await mode.waitForOutput("Not resumed: could not end the session on the host (the session is busy)");
+			await mode.waitForOutput('The host handed back queued messages: "QUEUED TEXT". They have not been sent.');
+			expect(mode.sessionId()).not.toBe(id);
+			expect(mode.editorText()).toBe("");
+		} finally {
+			await mode.dispose();
+		}
+	} finally {
+		await holder.dispose();
+		for (const socket of sockets) socket.destroy();
+		server.close();
+		await once(server, "close");
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
 it("hostAttachCommand quotes a socket path that needs quoting", () => {
 	expect(hostAttachCommand("/tmp/a b/rpc.sock", "id-1")).toBe("senpi --attach '/tmp/a b/rpc.sock' --session id-1");
 });

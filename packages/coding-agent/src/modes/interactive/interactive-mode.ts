@@ -9977,16 +9977,28 @@ export class InteractiveMode {
 		// lifecycle would read that process's live run as interrupted and the next input would run it again. The check
 		// claims the session first (senpi#5988), so a start racing this resume finds one of the two as the holder.
 		const admission = await admitSessionHolders(sessionPath);
+		const handedBack: string[] = [];
 		try {
-			return await this.resumeAdmittedSession(sessionPath, admission, options);
+			return await this.resumeAdmittedSession(sessionPath, admission, handedBack, options);
 		} finally {
+			this.tellHandedBack(handedBack);
 			await admission.release();
 		}
+	}
+
+	/** Messages a host took out of its queue and that didn't reach the editor: nobody else holds them any more. */
+	private tellHandedBack(handedBack: string[]): void {
+		const texts = handedBack.splice(0);
+		if (texts.length === 0) return;
+		this.showWarning(
+			`The host handed back queued messages: ${texts.map((text) => JSON.stringify(text)).join(", ")}. They have not been sent.`,
+		);
 	}
 
 	private async resumeAdmittedSession(
 		sessionPath: string,
 		admission: SessionAdmission,
+		handedBack: string[],
 		options?: Parameters<ExtensionCommandContextActions["switchSession"]>[1],
 	): Promise<{ cancelled: boolean }> {
 		const holderCheck = admission.check;
@@ -9997,11 +10009,6 @@ export class InteractiveMode {
 			this.showWarning(stillOpen);
 			return { cancelled: true };
 		}
-		let restoreTexts: readonly string[] = [];
-		const tellQueued = (prefix: string): void => {
-			if (restoreTexts.length === 0) return;
-			this.showWarning(`${prefix} ${restoreTexts.map((text) => JSON.stringify(text)).join(", ")}`);
-		};
 		if ("holders" in holderCheck && holderCheck.holders.length > 0) {
 			const holders = holderCheck.holders;
 			const base = `This session is open in another process (${describeSessionHolders(holders)}).\nResuming it here while it runs would start a second run of the same session.`;
@@ -10034,13 +10041,13 @@ export class InteractiveMode {
 					return { cancelled: true };
 				}
 				const released = await endHostSessionOnHost(hostTarget);
+				handedBack.push(...released.droppedUserMessages);
 				if (released.kind === "failed") {
 					this.showWarning(
 						`Not resumed: could not end the session on the host (${released.reason}). It is open in a multi-session host; close it there, then /resume again, or attach with: ${hostAttach}`,
 					);
 					return { cancelled: true };
 				}
-				restoreTexts = released.droppedUserMessages;
 				const gone = await waitForHostHoldersGone(sessionPath);
 				if (!gone.gone || !(await admission.retake())) {
 					this.showWarning(
@@ -10048,7 +10055,6 @@ export class InteractiveMode {
 							? stillOpen
 							: `Not resumed: the session is still held (${gone.remaining}); close it there, then /resume again, or attach with: ${hostAttach}`,
 					);
-					tellQueued("Messages the host handed back:");
 					return { cancelled: true };
 				}
 			} else {
@@ -10079,8 +10085,9 @@ export class InteractiveMode {
 		}
 		// As with an interrupted queue, the person decides whether these are sent.
 		const restoreHostMessages = (): void => {
-			if (restoreTexts.length === 0) return;
-			this.editor.setText([...restoreTexts, this.editor.getText()].filter((text) => text.trim()).join("\n\n"));
+			const texts = handedBack.splice(0);
+			if (texts.length === 0) return;
+			this.editor.setText([...texts, this.editor.getText()].filter((text) => text.trim()).join("\n\n"));
 			this.showWarning("Messages that were still waiting on the host are in the editor; they have not been sent.");
 		};
 		try {
@@ -10090,7 +10097,6 @@ export class InteractiveMode {
 				projectTrustContextFactory: (cwd) => this.createProjectTrustContext(cwd),
 			});
 			if (result.cancelled) {
-				tellQueued("Resume cancelled. The host handed back queued messages:");
 				return result;
 			}
 			restoreHostMessages();
@@ -10109,7 +10115,6 @@ export class InteractiveMode {
 				const selectedCwd = await this.promptForMissingSessionCwd(error);
 				if (!selectedCwd) {
 					this.showStatus("Resume cancelled");
-					tellQueued("Resume cancelled. The host handed back queued messages:");
 					return { cancelled: true };
 				}
 				const result = await this.runtimeHost.switchSession(sessionPath, {
@@ -10119,7 +10124,6 @@ export class InteractiveMode {
 					projectTrustContextFactory: (cwd) => this.createProjectTrustContext(cwd),
 				});
 				if (result.cancelled) {
-					tellQueued("Resume cancelled. The host handed back queued messages:");
 					return result;
 				}
 				restoreHostMessages();
@@ -10134,7 +10138,7 @@ export class InteractiveMode {
 				this.showStatus("Resumed session in current cwd");
 				return result;
 			}
-			tellQueued("Resume failed. The host handed back queued messages:");
+			this.tellHandedBack(handedBack);
 			return this.handleFatalRuntimeError("Failed to resume session", error);
 		}
 	}

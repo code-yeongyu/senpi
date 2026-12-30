@@ -4,7 +4,7 @@ import {
 	foreignSessionHolders,
 	sessionIdFromFile,
 } from "../../core/foreign-session-holders.ts";
-import { AttachClient, AttachRequestTimeoutError } from "./attach-client.ts";
+import { AttachClient, AttachRequestTimeoutError, RequestRefusedError } from "./attach-client.ts";
 
 export const HOST_TAKEBACK_CANCEL = "Cancel";
 export const HOST_TAKEBACK_CHOICE = "End it there and resume here";
@@ -36,9 +36,11 @@ export type HostSessionProbe =
 	| { readonly kind: "verified"; readonly target: HostTakebackTarget; readonly attachCommand: string }
 	| { readonly kind: "unavailable"; readonly reason: string };
 
-export type HostSessionRelease =
-	| { readonly kind: "released"; readonly droppedUserMessages: readonly string[] }
-	| { readonly kind: "failed"; readonly reason: string };
+/** `droppedUserMessages`: what the interrupt took out of the queue. A refused release hands it back too. */
+export type HostSessionRelease = { readonly droppedUserMessages: readonly string[] } & (
+	| { readonly kind: "released" }
+	| { readonly kind: "failed"; readonly reason: string }
+);
 
 function shellQuote(value: string): string {
 	return /^[A-Za-z0-9_./:@%+=,-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
@@ -141,6 +143,17 @@ export async function probeHostSession(
 	}
 }
 
+function failed(reason: string, droppedUserMessages: readonly string[] = []): HostSessionRelease {
+	return { kind: "failed", reason, droppedUserMessages };
+}
+
+function refusedReleaseMessages(error: unknown): string[] {
+	if (!(error instanceof RequestRefusedError)) return [];
+	const data = error.data as { readonly dropped?: { readonly user_messages?: unknown } } | null | undefined;
+	const messages = data?.dropped?.user_messages;
+	return Array.isArray(messages) ? messages.filter((message) => typeof message === "string") : [];
+}
+
 export async function endHostSessionOnHost(
 	target: HostTakebackTarget,
 	options: HostTakebackOptions = {},
@@ -160,8 +173,7 @@ export async function endHostSessionOnHost(
 			},
 			{ deadlineMs: probeDeadlineMs },
 		);
-		if (attached.command !== "attach_session")
-			return { kind: "failed", reason: "the host returned an unexpected attachment answer" };
+		if (attached.command !== "attach_session") return failed("the host returned an unexpected attachment answer");
 		const released = await client.request(
 			{
 				type: "release_session",
@@ -174,10 +186,10 @@ export async function endHostSessionOnHost(
 			{ deadlineMs: options.releaseDeadlineMs ?? RELEASE_DEADLINE_MS },
 		);
 		if (released.command !== "release_session" || released.data.released !== true)
-			return { kind: "failed", reason: "the host did not release the session" };
+			return failed("the host did not release the session");
 		return { kind: "released", droppedUserMessages: [...released.data.dropped.user_messages] };
 	} catch (error: unknown) {
-		return { kind: "failed", reason: describeHostError(error) };
+		return failed(describeHostError(error), refusedReleaseMessages(error));
 	} finally {
 		client.close();
 	}
