@@ -230,8 +230,8 @@ async function executeCell(
 			? options.bindings?.bind(invocation.cellId, state.signal, invocation.input.language)
 			: undefined;
 	const bindingOptions = bindingCell === undefined ? {} : { bindingCell };
-	const { mayWrite } = cell;
-	const written = options.writtenFiles?.open(invocation.ctx, { mayWrite });
+	const { needsWorkspaceScan } = cell;
+	const written = options.writtenFiles?.open(invocation.ctx, { mayWrite: needsWorkspaceScan });
 	try {
 		const kernel = await execution.wait(options.kernelManager.getKernel(invocation.input.language, onMessage));
 		if (invocation.input.isolate !== true) {
@@ -327,7 +327,7 @@ async function executeCell(
 			const envRoot = environments === undefined ? undefined : () => environments.activeRoot ?? "";
 			const jsEnvironments = invocation.input.language === "js" ? options.jsEnvironments : undefined;
 			const packageRoot = jsEnvironments === undefined ? undefined : () => jsEnvironments.packageRoot;
-			if (written !== undefined && mayWrite) {
+			if (written !== undefined && needsWorkspaceScan) {
 				state.waitingFor = "workspace";
 				cell.waitingFor = "workspace";
 				holdCellWait(invocation.cellId, "workspace");

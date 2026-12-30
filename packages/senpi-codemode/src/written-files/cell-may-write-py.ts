@@ -165,12 +165,12 @@ function hasUnsafeShellOrMagic(code: string): boolean {
 	return false;
 }
 
-export function pyMayWrite(code: string, isolated: boolean): boolean {
+export function pyMayWrite(code: string, isolated: boolean, onToolWrite?: () => void): boolean {
 	if (!isolated && hasUnsafeShellOrMagic(code)) return true;
 	const scanned = scanPyStringsAndFStrings(code);
 	if (scanned.kind === "unsafe") return true;
 	for (const expr of scanned.expressions) {
-		if (pyMayWrite(expr, isolated)) return true;
+		if (pyMayWrite(expr, isolated, onToolWrite)) return true;
 	}
 	const stripped = scanned.stripped;
 	const localDefs = new Set<string>();
@@ -199,7 +199,7 @@ export function pyMayWrite(code: string, isolated: boolean): boolean {
 		if (match[0] !== undefined) return true;
 	}
 	for (const match of stripped.matchAll(/\btool\.([A-Za-z_]\w*)\s*\(/gu)) {
-		if (!isSafeToolName(match[1] ?? "")) return true;
+		if (!isSafeToolName(match[1] ?? "", onToolWrite)) return true;
 	}
 	if (isolated) return /\bagent\s*\(/u.test(stripped);
 	for (const match of stripped.matchAll(/([A-Za-z_]\w*)?\.([A-Za-z_]\w*)\s*\(/gu)) {

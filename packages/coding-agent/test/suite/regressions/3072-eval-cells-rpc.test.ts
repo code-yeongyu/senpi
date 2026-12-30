@@ -2,6 +2,45 @@ import { describe, expect, it, vi } from "vitest";
 import { detach, fixture, history, rpc } from "./3072-eval-cells-support.ts";
 
 describe("3072 session-scoped eval cell RPC", () => {
+	for (const [language, code, mayWrite] of [
+		["js", 'await tool.write({ path: "a", content: "x" })', true],
+		["js", 'await tool.edit({ path: "a", oldText: "x", newText: "y" })', true],
+		["py", 'tool.write(path="a", content="x")', true],
+		["py", 'tool.edit(path="a", oldText="x", newText="y")', true],
+		["js", "const { write: save } = tool; await save(args)", true],
+		["js", "await tool[name](args)", true],
+		["py", "save = tool.edit; save(args)", true],
+		["py", "tool[name](args)", true],
+		["js", "await tool.read(", true],
+		["py", 'print("unterminated)', true],
+		["js", 'await tool.read({ path: "tool.write()" })', false],
+		["py", 'tool.read(path="a")  # tool.edit()', false],
+	] as const) {
+		it(`reports mayWrite=${mayWrite} in list and wake for ${language} ${code}`, async () => {
+			vi.useFakeTimers();
+			const f = await fixture();
+			await detach(f, "cell", language, code);
+			const listed = await rpc(f, "eval_cells.list");
+			const events = f.chunks.flatMap((chunk) =>
+				chunk
+					.trim()
+					.split("\n")
+					.filter(Boolean)
+					.map((line) => JSON.parse(line)),
+			);
+			expect({ listed, events }).toMatchObject({
+				listed: { success: true, data: [{ cellId: "cell", mayWrite }] },
+				events: expect.arrayContaining([
+					expect.objectContaining({
+						type: "extension_event",
+						name: "wake_source_state",
+						data: expect.objectContaining({ items: [expect.objectContaining({ id: "cell", mayWrite })] }),
+					}),
+				]),
+			});
+		});
+	}
+
 	it("round-trips list, bounded peek, and confirmed stop on the same detached manager", async () => {
 		vi.useFakeTimers();
 		const f = await fixture();

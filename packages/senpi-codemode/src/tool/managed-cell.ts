@@ -1,5 +1,5 @@
 import type { AgentToolResult } from "@code-yeongyu/senpi";
-import { cellMayWrite } from "../written-files/cell-may-write.ts";
+import { analyzeCellWrites } from "../written-files/cell-may-write.ts";
 import { type CellDeadlineExpiry, CellDeadlines } from "./cell-deadlines.ts";
 import type { EvalDetachedCellSnapshot, EvalDetachedCellState } from "./detached-cell-contract.ts";
 import type { QueuedWait } from "./queued-wait.ts";
@@ -12,6 +12,7 @@ export type ManagedCell = {
 	readonly input: EvalToolInput;
 	readonly startedAtMs: number;
 	readonly mayWrite: boolean;
+	readonly needsWorkspaceScan: boolean;
 	readonly terminal: PromiseWithResolvers<EvalDetachedCellSnapshot>;
 	state: Exclude<EvalDetachedCellState, "detached">;
 	runStartedAtMs: number | undefined;
@@ -66,7 +67,7 @@ export function createManagedCell(init: ManagedCellInit): ManagedCell {
 		cellId: init.cellId,
 		input: init.input,
 		startedAtMs: init.now(),
-		mayWrite: cellMayWrite(init.input.language, init.input.code, init.input.isolate === true),
+		...analyzeCellWrites(init.input.language, init.input.code, init.input.isolate === true),
 		state: "queued",
 		runStartedAtMs: undefined,
 		detached: false,
