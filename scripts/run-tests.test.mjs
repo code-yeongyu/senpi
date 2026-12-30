@@ -176,6 +176,51 @@ for (const signal of ["SIGINT", "SIGKILL"]) {
 	});
 }
 
+test("a run below a parent .senpi leaves that settings file unchanged (#10097)", async () => {
+	const { mkdirSync } = await import("node:fs");
+	const parent = mkdtempSync(join(tmpdir(), "senpi-settings-parent-"));
+	const settingsPath = join(parent, ".senpi", "settings.json");
+	const original = '{"modelFallback":false,"fallbackRevertPolicy":"never"}\n';
+	try {
+		mkdirSync(join(parent, ".senpi"));
+		writeFileSync(settingsPath, original);
+		const fixture = join(parent, "write-settings.mjs");
+		writeFileSync(fixture, `
+			import { mkdirSync, writeFileSync } from "node:fs";
+			import { dirname, join, resolve } from "node:path";
+			const stop = resolve(process.env.SENPI_CONTEXT_FILES_STOP_AT);
+			const root = resolve(process.env.TMPDIR);
+			if (stop !== root) throw new Error("settings walk is not bounded by the owned root: " + stop);
+			const project = join(root, "project");
+			mkdirSync(project, { recursive: true });
+			let current = project;
+			while (resolve(current) !== stop) {
+				const parentDir = dirname(current);
+				if (parentDir === current) throw new Error("owned root is not an ancestor of the project");
+				current = parentDir;
+			}
+			const path = join(project, ".senpi", "settings.json");
+			mkdirSync(dirname(path), { recursive: true });
+			writeFileSync(path, '{"written":true}\\n');
+		`);
+		const child = spawn(process.execPath, [runner, process.execPath, fixture], {
+			env: { ...process.env, TMPDIR: parent, TEMP: parent, TMP: parent },
+			stdio: "pipe",
+		});
+		let output = "";
+		child.stdout.on("data", (data) => { output += data; });
+		child.stderr.on("data", (data) => { output += data; });
+		const code = await new Promise((resolve, reject) => {
+			child.once("error", reject);
+			child.once("close", resolve);
+		});
+		assert.equal(code, 0, output);
+		assert.equal(readFileSync(settingsPath, "utf8"), original);
+	} finally {
+		rmSync(parent, { recursive: true, force: true });
+	}
+});
+
 test("helper teardown removes fixtures even after a failing assertion (#3064)", { timeout: 30_000 }, async () => {
 	const parent = mkdtempSync(join(tmpdir(), "senpi-helper-proof-"));
 	try {
