@@ -133,7 +133,7 @@ describe("forced-suite matrix jobs (senpi#6642)", () => {
 				assert.equal(runs({ ...green, [job]: result }), false, `the release ran with ${job} ${result}`);
 			}
 		}
-		assert.match(workflowJob(workflow, "stamp"), /\n    needs: \[preflight, forced-rest, forced-shard\]\n/);
+		assert.match(workflowJob(workflow, "stamp"), /\n    needs: \[preflight, forced-rest, forced-shard, pool\]\n/);
 		const jobRuns = (name, forceTests, publishOnly) =>
 			isTruthy(evaluateExpression(jobExpression(workflowJob(workflow, name), "if"), { inputs: { force_tests: forceTests, "publish-only": publishOnly } }));
 		assert.deepEqual(

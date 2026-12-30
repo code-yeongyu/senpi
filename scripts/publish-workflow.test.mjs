@@ -219,15 +219,16 @@ function startedJobs(text, changed) {
 describe("bundled shell mode (senpi#9103)", () => {
 	it("starts only the shell jobs, whatever else the dispatch sets, and a dry run waits for nothing", () => {
 		for (const others of [{}, { "publish-only": true, version: "2026.12.22" }, { force_tests: true }]) {
-			assert.deepEqual(startedJobs(workflow, { shell_run_id: "7", ...others }), ["shell-release", "shell-verify"]);
+			assert.deepEqual(startedJobs(workflow, { shell_run_id: "7", ...others }), ["pool", "shell-pack", "shell-release", "shell-verify"]);
 		}
-		assert.deepEqual(startedJobs(workflow, { shell_run_id: "7", dry_run: true }), ["shell-release"]);
+		assert.deepEqual(startedJobs(workflow, { shell_run_id: "7", dry_run: true }), ["pool", "shell-pack"]);
 	});
 
-	it("leaves every other dispatch with the jobs it had", () => {
-		assert.deepEqual(startedJobs(workflow, {}), ["preflight", "push-credential", "push-release", "stamp"]);
-		assert.deepEqual(startedJobs(workflow, { dry_run: true }), ["preflight", "stamp"]);
-		assert.deepEqual(startedJobs(workflow, { "publish-only": true, version: "2026.12.22" }), ["native-prebuilds", "pack", "release", "require-version", "verify-npm-readback"]);
+	it("starts only the read-only rehearsal for a dry publish and preserves live modes", () => {
+		assert.deepEqual(startedJobs(workflow, { "publish-only": true, dry_run: true, version: "2026.12.22" }), ["native-prebuilds", "pack", "pool", "rehearse", "require-version"]);
+		assert.deepEqual(startedJobs(workflow, {}), ["pool", "preflight", "push-credential", "push-release", "stamp"]);
+		assert.deepEqual(startedJobs(workflow, { dry_run: true }), ["pool", "preflight", "stamp"]);
+		assert.deepEqual(startedJobs(workflow, { "publish-only": true, version: "2026.12.22" }), ["native-prebuilds", "pack", "pool", "release", "require-version", "verify-npm-readback"]);
 	});
 
 	it("turns red when a job that starts a release loses its shell_run_id condition", () => {

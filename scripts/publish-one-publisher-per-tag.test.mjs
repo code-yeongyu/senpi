@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, it } from "node:test";
+import { parse } from "yaml";
 import { cleanupFakes, fakeBin } from "./build-binaries-release-recovery.test-support.mjs";
 
 // senpi#7469: one release tag got two publish-npm.yml publish-only runs (the preflight's printed hand dispatch and the
@@ -56,9 +57,11 @@ describe("one publisher per release tag (senpi#7469)", () => {
 	it("refuses a manual publish-only run before it checks out or publishes anything", () => {
 		assert.ok(guardStep, "expected the release job to carry the 'Refuse a second publisher for the tag' step");
 		assert.match(guardStep, /if: inputs\.publish-only == true && inputs\.build_run_id == '' && inputs\.dry_run != true/);
-		const guardAt = releaseJob.indexOf("- name: Refuse a second publisher for the tag");
-		for (const later of ["- name: Checkout", "- name: Publish prepared version"]) {
-			assert.ok(releaseJob.indexOf(later) > guardAt, `the guard must run before '${later}'`);
+		const names = parse(workflow).jobs.release.steps.map(({ name }) => name);
+		const guardAt = names.indexOf("Refuse a second publisher for the tag");
+		assert.ok(guardAt >= 0);
+		for (const later of ["Checkout", "Publish prepared version"]) {
+			assert.ok(names.indexOf(later) > guardAt, `the guard must run before '${later}'`);
 		}
 	});
 
@@ -66,6 +69,12 @@ describe("one publisher per release tag (senpi#7469)", () => {
 		const refused = runGuard({ build: [bb(45678439676, "in_progress", null), bb(1, "completed", "success", { headBranch: "v2026.11.24", displayTitle: "Build Binaries v2026.11.24" })] });
 		assert.equal(refused.status, 1, refused.output);
 		assert.match(refused.output, /Build Binaries run\(s\) 45678439676 for v2026\.11\.25 are still running/);
+	});
+
+	it("ignores a no-op probe dispatched from the tag without hiding a real build", () => {
+		const probe = bb(7, "queued", null, { displayTitle: "Build Binaries probe-42-1" });
+		assert.equal(runGuard({ build: [probe] }).status, 0);
+		assert.equal(runGuard({ build: [probe, bb(8, "queued", null)] }).status, 1);
 	});
 
 	it("sees a dispatched Build Binaries recovery run, which runs on main, by the tag in its title", () => {

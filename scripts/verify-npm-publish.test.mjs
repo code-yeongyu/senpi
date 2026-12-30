@@ -118,7 +118,7 @@ describe("npm publish registry readback", () => {
 		const finalizeJob = workflow.match(/  finalize-github-release:[\s\S]*?(?=\n  [a-z-]+:)/)?.[0];
 		assert.ok(releaseJob && readbackJob && finalizeJob, "expected release, readback, and finalize jobs");
 		assert.doesNotMatch(releaseJob, /- name: Verify npm registry readback/);
-		assert.match(readbackJob, /needs: release/);
+		assert.match(readbackJob, /needs: \[release, pool\]/);
 		assert.match(readbackJob, /NPM_PUBLISH_GIT_COMMIT="\$\(git rev-parse --verify "refs\/tags\/v\$\{NPM_PUBLISH_VERSION\}\^\{commit\}"\)" node scripts\/verify-npm-publish\.mjs/);
 		const timeoutMinutes = Number(readbackJob.match(/timeout-minutes: (\d+)/)?.[1]);
 		const deadlineMs = Number(readbackJob.match(/NPM_PUBLISH_READBACK_DEADLINE_MS:.*?(\d+)/)?.[1]);
