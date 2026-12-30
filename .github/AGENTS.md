@@ -48,10 +48,9 @@ upstream.json  Accepted upstream baseline recorded by merges (read by scripts)
 
 - GitHub Actions are pinned by full commit SHA (for example, `actions/checkout@3d3c42e5...`); never reference floating tags. Local `./.github/` actions and reusable workflows are the only unpinned `uses:`.
 - `scripts/workflow-runner-policy.test.mjs` enforces where each job runs:
-  - Ordinary CI, every pull request (including same-repository calls), forks, issues, macOS and Windows stay GitHub-hosted. No variable or dispatch input may supply a runner label.
-  - Only Release and Build Binaries can use InstaBox Linux. Each calls `release-pool.yml` once. Its hosted selector dispatches a permissionless Build Binaries probe with a unique dry-run tag input. If the probe does not succeed within three minutes, the run uses GitHub-hosted Linux. A late probe has no path to release work. Native Prebuilds accepts the decision only from those callers and events.
-  - Keep OIDC, signing, push credentials and repository write access on hosted jobs without installs, builds or tests. Pack all tarballs without those credentials. Verify the manifest against the pack job output and every tarball before the first upload. Registry propagation belongs in a separate read-only job.
-  - To rehearse on a branch, dispatch `publish-npm.yml` with `publish-only=true`, `dry_run=true` and an existing release version while no release is active. Only the read-only rehearsal receives the tarballs. Live publishing still requires the matching tag, whose own workflow files apply.
+  - Every job runs on a GitHub-hosted runner by default, which is free for a public repository; only the macOS/Windows switch below can name another pool, and never for a fork pull request, an issue or an issue comment.
+  - A job that holds a publishing, storage, model-auth or repository-push credential runs on a GitHub-hosted runner and does no install, build or test.
+  - macOS and Windows jobs follow the `SENPI_MACOS_RUNNER` / `SENPI_WINDOWS_RUNNER` switch.
 - Every install passes `--ignore-scripts`: most jobs use `npm ci`, some use `bun install --frozen-lockfile`. The `Test (scripts)` job runs `test:scripts` under both npm and Bun.
 - `issue-analysis.yml` is an intentional compatibility exception: its isolated analysis checkout uses Node 22 and npm only.
 - The release driver emits a final stdout status line: `RELEASE_DECISION: RELEASE | SKIP | FAILED`.

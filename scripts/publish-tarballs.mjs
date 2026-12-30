@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { queryNpmRegistry } from "./npm-registry.mjs";
+import { assertRegistryPackagesKnown, queryNpmRegistry, queryWithRetry } from "./npm-registry.mjs";
 import { buildPublishArgs, publishPackage } from "./publish-command.mjs";
 import { assertLiveRunOnMain } from "./release-ref-guard.mjs";
 
@@ -46,22 +46,25 @@ function readVerifiedManifest({ dir, version, manifestSha256 }) {
 export function publishTarballs({ dir, version, manifestSha256, dryRun, env, npm, view, log = console.log }) {
 	const packages = readVerifiedManifest({ dir, version, manifestSha256 });
 	assertLiveRunOnMain({ dryRun, env, what: "npm publish", ref: `refs/tags/v${version}` });
-	// publish.mjs already checked every name and recorded version availability before
-	// packing. A failed-jobs rerun may reuse an older artifact after a partial upload.
-	const recheck = env.GITHUB_RUN_ATTEMPT !== "1";
+	assertRegistryPackagesKnown(packages.map(({ name }) => name), (name) => queryWithRetry(() => view(name)));
 	const args = dryRun
 		? ["publish", "--dry-run", "--access", "public", "--tag", "latest", "--ignore-scripts"]
 		: buildPublishArgs({ githubActions: env.GITHUB_ACTIONS === "true" });
 	const outcomes = [];
 	for (const pkg of packages) {
 		const spec = `${pkg.name}@${pkg.version}`;
-		if (pkg.published || (recheck && view(spec) !== null)) {
+		if (view(spec) !== null) {
 			log(`Skipping ${spec}: already published`);
 			outcomes.push([spec, "already-published"]);
 			continue;
 		}
-		// Confirm a duplicate once. Only verify-npm-readback polls for propagation.
-		const outcome = publishPackage(pkg, () => npm([...args, join(dir, pkg.tarball)]), view);
+		const outcome = publishPackage(pkg, () => npm([...args, join(dir, pkg.tarball)]), (candidate) =>
+			queryWithRetry(() => {
+				// After a duplicate-version conflict, a 404 may still be registry propagation lag.
+				const published = view(candidate);
+				if (published === null) throw new Error(`${candidate} is not yet visible on npm`);
+				return published;
+			}));
 		log(`${dryRun ? "Dry-run published" : outcome === "published" ? "Published" : "Skipped (a concurrent run published it)"} ${spec} from ${pkg.tarball} (sha256 ${pkg.sha256})`);
 		outcomes.push([spec, dryRun ? "dry-run" : outcome]);
 	}
@@ -92,7 +95,7 @@ function main(argv) {
 	const dir = value("--dir");
 	const version = value("--version");
 	const manifestSha256 = value("--manifest-sha256");
-	const dryRun = argv.includes("--dry-run") || process.env.npm_config_dry_run === "true";
+	const dryRun = argv.includes("--dry-run");
 	if (!dir || !version || !manifestSha256) {
 		console.error("Usage: node scripts/publish-tarballs.mjs --dir <dir> --version <version> --manifest-sha256 <sha256> [--dry-run]");
 		process.exit(1);

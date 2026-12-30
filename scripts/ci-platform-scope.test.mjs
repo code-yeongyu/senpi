@@ -9,7 +9,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { BUNDLED_SHELL_JOB, classify, HEAVY_JOBS, PLATFORM_JOBS, verifyNeeds } from "./ci-platform-scope.mjs";
-import { alwaysLinux, evaluateExpression, isTruthy, RUNNER_CONTEXTS, runnerFor } from "./workflow-text.test-support.mjs";
+import { alwaysLinux, evaluateExpression, isTruthy, RUNNER_CONTEXTS, runnerFor, switchExpression } from "./workflow-text.test-support.mjs";
 
 const workflowDir = new URL("../.github/workflows/", import.meta.url);
 const workflow = (file) => parse(readFileSync(new URL(file, workflowDir), "utf8"));
@@ -24,8 +24,15 @@ const PLATFORM_WORKFLOWS = {
 	"read-summary-binary-parity.yml": "Read summary binary parity",
 };
 const LINUX_MATRIX = (job) => Array.isArray(job.strategy?.matrix?.os) && job.strategy.matrix.os.every((label) => /^ubuntu-/.test(label));
-// PR matrix rows cannot take a runner override.
-const MATRIX_OS = /^\$\{\{ matrix\.os \}\}$/;
+// A matrix leg's runner: the row's own label, or outside a fork pull request the macOS/Windows switch for those rows
+// (senpi#3457).
+const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const TRUSTED = "(github.event.pull_request.head.repo.full_name || github.repository) == github.repository";
+const MATRIX_OS = new RegExp(
+	"^\\$\\{\\{ " +
+		`(${escape(`matrix.os == 'macos-latest' && ${TRUSTED} && ${switchExpression("macos-latest")} || `)})?` +
+		`(${escape(`matrix.os == 'windows-latest' && ${TRUSTED} && ${switchExpression("windows-latest")} || `)})?matrix\\.os \\}\\}$`,
+);
 
 // Runs a workflow's own classify step (its run text and env expressions) the way the runner would, for one event.
 function decide(file, jobName, { event }) {
@@ -83,11 +90,7 @@ describe("pull request runners across every workflow (senpi#6834)", () => {
 	const LINUX = /^ubuntu-/;
 
 	it("PLATFORM_WORKFLOWS names exactly the pull request workflows that can reach a macOS/Windows runner", () => {
-		const targets = JSON.parse(readFileSync(new URL("./native-prebuild-targets.json", import.meta.url), "utf8"));
-		const platform = reachable.filter((file) => Object.values(workflow(file).jobs).some((job) => {
-			const rows = file === "native-prebuilds.yml" ? targets : [{}];
-			return !job.uses && rows.some((row) => !alwaysLinux(job, row)) && !LINUX_MATRIX(job);
-		}));
+		const platform = reachable.filter((file) => Object.values(workflow(file).jobs).some((job) => !job.uses && !alwaysLinux(job) && !LINUX_MATRIX(job)));
 		assert.deepEqual(platform, Object.keys(PLATFORM_WORKFLOWS).sort());
 		for (const [file, name] of Object.entries(PLATFORM_WORKFLOWS)) assert.equal(workflow(file).name, name, file);
 	});
