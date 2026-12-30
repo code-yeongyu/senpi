@@ -354,10 +354,12 @@ export class DurableSessionBinding {
 				this.stale = false;
 				this.projectedSize = Buffer.byteLength(contents);
 				this.unrecordedTails = [];
-				this.wholeUnrecorded = false;
+				// Until this image is recorded: an append that overtakes the record writes the whole image itself (senpi#6042).
+				this.wholeUnrecorded = true;
 				const written = await stampOf(path);
 				if (written !== undefined && generation === this.generation) {
 					await this.importer.recordProjection(path, contents, written);
+					this.wholeUnrecorded = false;
 				}
 			})
 			.catch((error: unknown) => this.projectionFailed(path, error));

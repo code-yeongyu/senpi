@@ -122,6 +122,49 @@ describe("a SessionManager bound to the durable store (S20b)", () => {
 		expect(reloaded?.entries.map((entry) => entry.key)).toEqual(expect.arrayContaining(["peer-1", "outside-1"]));
 	});
 
+	it("keeps a co-bound peer's entry when an append overtook a repair before its record (#6042)", async () => {
+		const session = SessionManager.create(dir, dir);
+		const store = openMemoryStore(medium);
+		const { commitSync } = store;
+		let overtake: (() => void) | undefined;
+		// The repair takes the stale mark away and then awaits the file's stamp: the append lands in between.
+		store.commitSync = (...args) => {
+			const result = commitSync.apply(store, args);
+			const append = overtake;
+			if (append !== undefined && args[1].some((op) => op.op === "delete")) {
+				overtake = undefined;
+				queueMicrotask(append);
+			}
+			return result;
+		};
+		await session.bindDurableStore({ store, epoch: 1 });
+		session.appendMessage(userMsg("question"));
+		await session.settleDurableProjection();
+		const path = fileOf(session);
+		chmodSync(path, 0o444);
+		session.appendMessage(assistantMsg("store only"));
+		chmodSync(path, 0o644);
+		overtake = () => session.appendMessage(userMsg("overtakes the repair"));
+		session.appendCustomEntry("note", { repairs: true });
+		await session.settleDurableProjection();
+		expect(overtake).toBeUndefined();
+		await session.settleDurableProjection();
+
+		const sessionId = session.getSessionId();
+		const stored = await openSessionStore(openMemoryStore(medium), 1).load(sessionId);
+		if (stored === undefined) throw new Error("the session was not stored");
+		const peer = await openSyncSessionStore(openMemoryStore(medium), 1).open(sessionId, stored.header);
+		const peerLine = JSON.stringify({ type: "custom", id: "peer-1", parentId: null, customType: "peer" });
+		peer.appendSync([{ key: "peer-1", line: peerLine }]);
+		const outside = { type: "custom", id: "outside-1", parentId: session.getLeafId(), customType: "outside" };
+		appendFileSync(path, `${JSON.stringify(outside)}\n`);
+
+		await durableSession(path);
+
+		const reloaded = await openSessionStore(openMemoryStore(medium), 1).load(sessionId);
+		expect(reloaded?.entries.map((entry) => entry.key)).toEqual(expect.arrayContaining(["peer-1", "outside-1"]));
+	});
+
 	it.each([0, 1, 2, 5, 20])(
 		"raises no warning when a write lands %i microtasks after a successful projection",
 		async (yields) => {
