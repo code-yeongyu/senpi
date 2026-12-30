@@ -12,6 +12,20 @@
 
 ### Removed
 
+## [2026.12.30-4] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+- The cell list and wake events report whether a task may write files, including through direct write and edit calls, so clients can ask before stopping it.
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.30-3] - 2026-12-30
 
 ### Breaking Changes

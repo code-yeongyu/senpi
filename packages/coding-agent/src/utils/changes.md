@@ -1,5 +1,23 @@
 # changes
 
+## 2026-12-29 - The bash tool and the terminal know `shellPath: "system"` (senpi#10005)
+
+### What changed
+
+- `packages/coding-agent/src/utils/shell.ts`: same as in `packages/agent/src/changes.md`.
+
+### Why
+
+- Same as there.
+
+### Why an extension could not handle it
+
+- Same as there.
+
+### Expected merge conflict zones
+
+- LOW: the first branch of `getShellConfig`.
+
 ## 2026-12-29 - The bash tool and the terminal take the bundled Windows shell first (senpi#10005)
 
 ### What changed

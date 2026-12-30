@@ -7,6 +7,8 @@ import type { EvalLanguage, EvalToolDetails } from "./types.ts";
 export type EvalDetachedCellState = "queued" | "running" | "detached" | "completed" | "failed" | "cancelled";
 
 export interface EvalDetachedCellSnapshot {
+	/** The preflight check found a possible file write. */
+	readonly mayWrite?: boolean;
 	readonly cellId: string;
 	readonly language: EvalLanguage;
 	readonly startedAtMs: number;

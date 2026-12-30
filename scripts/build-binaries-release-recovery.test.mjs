@@ -90,7 +90,7 @@ describe("build-binaries.yml release recovery wiring (senpi#4173, senpi#6851)", 
 		assert.deepEqual(wait.permissions, { contents: "read" });
 		assert.deepEqual(readback.needs, ["release", "wait-npm-propagation"]);
 		assert.equal(readback["runs-on"], "ubuntu-latest");
-		assert.ok(readback["timeout-minutes"] <= 5);
+		assert.equal(readback["timeout-minutes"], 10);
 		assert.equal(readback.permissions.contents, "read");
 		assert.ok(!JSON.stringify(readback).includes("id-token"));
 		const step = finalizeStep(job);

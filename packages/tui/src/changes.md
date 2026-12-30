@@ -1,3 +1,21 @@
+## 2026-12-29 - imagesStayOff() tells whether images can come back in this run (senpi#10000)
+
+### What changed
+
+- `packages/tui/src/terminal-image.ts`, `packages/tui/src/index.ts`: `imagesStayOff()` is true when the terminal draws no images and nothing in this run turns them on: `terminal.images` or `PI_IMAGE_PROTOCOL` says none, or the terminal has no image protocol. It is false while images are off only for now: set aside with `setCapabilities` (fullscreen in iTerm2), or inside tmux or herdr, where the screen in use, the pane's visibility and the answer to the graphics probe change what a pane shows. The reading of `PI_IMAGE_PROTOCOL` moved into one function that detection shares.
+
+### Why
+
+- `getCapabilities().images` says what is drawn at this moment. Code that drops an image's data for good needs to know that no later moment draws it.
+
+### Why an extension could not handle it
+
+- Capability detection is engine code.
+
+### Expected merge conflict zones
+
+- LOW: two functions above `detectCapabilities`, and one export.
+
 ## 2026-12-28 - Fullscreen images survive a terminal that drops them (senpi#9949)
 
 ### What changed
