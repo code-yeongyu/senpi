@@ -1,3 +1,22 @@
+## 2026-12-30 - A session can be exported as a fork for another device (senpi#7457)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-move/fork-export.ts` (new): writes a move bundle with the conversation under a new id, reading the original only.
+- `packages/coding-agent/src/core/session-move/copy.ts`, `finish.ts`: the check of a copy's id and the mismatch error are shared.
+
+### Why
+
+- A move takes the session away from the sender. A person who wants to go on elsewhere and keep the original had to copy it and move the copy, which left a sealed file behind.
+
+### Why an extension could not handle it
+
+- The bundle format and the import belong to the engine.
+
+### Expected merge conflict zones
+
+- LOW: `copy.ts`.
+
 ## 2026-12-30 - A repaired session file starts its record chain anew (senpi#6042)
 
 ### What changed
