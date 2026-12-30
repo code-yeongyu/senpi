@@ -4449,6 +4449,10 @@
       "class": "per-copy-safe",
       "reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"
     },
+    "packages/coding-agent/src/core/extensions/builtin/goal/goal-control.ts#setters": {
+      "class": "per-copy-safe",
+      "reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
+    },
     "packages/coding-agent/src/core/extensions/builtin/goal/goal-wake.ts#goalWakeModes": {
       "class": "constant",
       "reason": "stateless history reducer descriptor; initial() creates a fresh map and add() mutates only the state it receives"
