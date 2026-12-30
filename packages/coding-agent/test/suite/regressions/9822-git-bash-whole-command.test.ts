@@ -126,7 +126,7 @@ describe.skipIf(onWindows && gitBash === undefined).each(Object.entries(PATHS))(
 
 it("reports a shell that is not there as a missing file", async () => {
 	// A remote machine tells the caller why by this code. On Windows the shell starts through a job (senpi#9952).
-	vi.mocked(shellModule.getShellConfig).mockReturnValue({
+	vi.mocked(shellModule.getShellConfig).mockResolvedValue({
 		shell: join(tmpdir(), "senpi-9952-no-shell.exe"),
 		args: ["-c"],
 		kind: "bash",
