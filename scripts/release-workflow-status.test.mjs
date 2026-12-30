@@ -24,7 +24,7 @@ function ancestorsOf(jobs, name, seen = new Set()) {
  * to every transitive ancestor, rather than only the direct `needs` entries.
  * `runCancelled` is a person cancelling the whole run. One job with the result "cancelled" leaves it false.
  */
-export function runStatuses({ inputs, github = { ref: "refs/heads/main" }, workflowData = workflow, forcedResults = {}, runCancelled = false }) {
+function runStatuses({ inputs, github = { ref: "refs/heads/main" }, workflowData = workflow, forcedResults = {}, runCancelled = false }) {
 	const jobs = workflowData.jobs;
 	const statuses = new Map();
 	const outputs = new Map();
