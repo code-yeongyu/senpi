@@ -153,7 +153,17 @@ it("holds the Desktop burst across probes, disconnect and restart; only release 
 		const probe = await connect(desktop);
 		try {
 			expect(await probe.ask("get_protocol_info")).toMatchObject({ success: true });
-			expect(await probe.ask("list_sessions")).toMatchObject({ success: true });
+			const inventory = await probe.ask("list_sessions");
+			expect(inventory).toMatchObject({ success: true });
+			const { instanceId, epoch } = (inventory.data as { desktopStartup: { instanceId: string; epoch: number } })
+				.desktopStartup;
+			expect(await probe.ask("set_client_info", { width: 80, remoteOrigin: { deviceId: "viewer" } })).toMatchObject({
+				success: true,
+			});
+			expect(await probe.ask("desktop_startup", { instanceId, epoch, action: "release" })).toMatchObject({
+				success: false,
+				error: "desktop_startup_unavailable",
+			});
 		} finally {
 			probe.close();
 		}

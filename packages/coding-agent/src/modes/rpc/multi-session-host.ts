@@ -421,6 +421,7 @@ export function createHostCore(
 				!startup ||
 				(command.action !== "stop" && gate.switching) ||
 				delegated ||
+				(connection !== undefined && writer.originOf?.(connection) !== undefined) ||
 				connection?.startsWith("generation-route-") ||
 				hooks.shouldReopenParked?.() === false
 			) {
