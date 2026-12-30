@@ -2,6 +2,7 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import { convertToLlm } from "../../../src/core/messages.ts";
 import { tuiInputId } from "../../../src/core/pending-input-session.ts";
+import { rpcCommandPayloadError } from "../../../src/modes/rpc/rpc-input-validation.ts";
 import { isSessionEntry } from "../../../src/modes/rpc/session-entry-schema.ts";
 import { getMessageText, type HarnessOptions } from "../harness.ts";
 import { WIRE_TARGETS, wireItemsFor } from "../helpers/provider-wire-items.ts";
@@ -201,6 +202,54 @@ describe("senpi#10117 session input attribution", () => {
 		}
 		expect(await rpc.send({ type: "send_custom_message", ...delivery })).toMatchObject({ success: false });
 	});
+
+	// senpi#10117: the host replays these custom records after a reopen.
+	it.each(["work-custody", "single notice", "notice batch"])(
+		"rejects a delivery author in a client-written %s but permits display-only senders",
+		(form) => {
+			const timestamp = new Date(0).toISOString();
+			const sender = { kind: "external", platform: "mail", author: "display only" };
+			const delivery = (identity: { id?: string; label?: string }) => ({
+				customType: "session_control_delivery",
+				content: "hello",
+				display: true,
+				details: {
+					source: "session_control",
+					delivery_id: "d",
+					deliverAs: "notice",
+					sender: { ...sender, ...identity },
+				},
+			});
+			const command = (message: ReturnType<typeof delivery>) => {
+				const entry = { type: "custom", id: "x", parentId: null, timestamp };
+				if (form === "work-custody") {
+					const data = { id: "w", key: "k", kind: "background", state: "queued", payload: { message } };
+					return { type: "append_session_entry", entry: { ...entry, customType: "work-custody", data } };
+				}
+				const notice = {
+					noticeId: "n",
+					producer: message.customType,
+					pauseSeq: 1,
+					at: timestamp,
+					heldCount: 1,
+					text: "held",
+					action: "resume_session",
+					message,
+				};
+				const data =
+					form === "single notice"
+						? notice
+						: { notices: [{ ...notice, noticeId: "first", message: delivery({}) }, notice] };
+				return { type: "append_session_entry", entry: { ...entry, customType: "session-notice", data } };
+			};
+			expect(rpcCommandPayloadError(command(delivery({})))).toBeUndefined();
+			for (const identity of [{ id: "fake" }, { label: "fake" }]) {
+				expect
+					.soft(rpcCommandPayloadError(command(delivery(identity))))
+					.toBe("append_session_entry entry is malformed.");
+			}
+		},
+	);
 
 	it("validates entry metadata on RPC reads while leaving old entries unknown", async () => {
 		const fixture = await setup();

@@ -51,8 +51,9 @@ function validBaseEntry(entry: Record<string, unknown>): boolean {
 }
 
 /** The authenticated author of a delivery can only come through external admission. */
-function claimsDeliveryAuthor(value: Record<string, unknown>): boolean {
-	if (value.customType !== SESSION_CONTROL_DELIVERY_TYPE) return false;
+function claimsDeliveryAuthor(value: unknown): boolean {
+	if (typeof value !== "object" || value === null || !("customType" in value)) return false;
+	if (value.customType !== SESSION_CONTROL_DELIVERY_TYPE || !("details" in value)) return false;
 	const details = value.details;
 	if (typeof details !== "object" || details === null || !("sender" in details)) return false;
 	const sender = details.sender;
@@ -63,9 +64,20 @@ function claimsInputMetadata(value: unknown): boolean {
 	return typeof value === "object" && value !== null && ("inputAttribution" in value || "inputSender" in value);
 }
 
-/** A reopened queue trusts the decision stored by the host in either of these records. */
-function claimsQueuedInputMetadata(customType: string, data: unknown): boolean {
+function carriesDeliveryAuthor(record: unknown): boolean {
+	return typeof record === "object" && record !== null && "message" in record && claimsDeliveryAuthor(record.message);
+}
+
+/** Reject client claims before replay makes them indistinguishable from host-written metadata. */
+function claimsStoredInputMetadata(customType: string, data: unknown): boolean {
 	if (typeof data !== "object" || data === null) return false;
+	if (customType === "work-custody") return "payload" in data && carriesDeliveryAuthor(data.payload);
+	if (customType === "session-notice") {
+		return (
+			carriesDeliveryAuthor(data) ||
+			("notices" in data && Array.isArray(data.notices) && data.notices.some(carriesDeliveryAuthor))
+		);
+	}
 	if (customType === CLIENT_ADMISSION_ENTRY) return "prepared" in data && claimsInputMetadata(data.prepared);
 	if (customType !== PENDING_INPUT_TRANSITION) return false;
 	return (
@@ -102,7 +114,7 @@ function validSessionEntry(entry: unknown): boolean {
 		case "branch_summary":
 			return typeof value.fromId === "string" && typeof value.summary === "string";
 		case "custom":
-			return typeof value.customType === "string" && !claimsQueuedInputMetadata(value.customType, value.data);
+			return typeof value.customType === "string" && !claimsStoredInputMetadata(value.customType, value.data);
 		case "custom_message":
 			return (
 				typeof value.customType === "string" && validContent(value.content) && typeof value.display === "boolean"
