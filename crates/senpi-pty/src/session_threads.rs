@@ -1,25 +1,35 @@
 use crate::signals::{kill_signal, send_signal};
 use portable_pty::ChildKiller;
 use std::io::Read;
-#[cfg(windows)]
-use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(windows)]
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, TryLockError};
 use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
-/// How long the output of a closed console may stand still before its programs are ended.
+/// Once the shell has ended and its terminal is closed, how long the output may stand still, and how long another program
+/// may go on writing, before the session stops waiting for it. The pipe session of `packages/pty` waits 250 ms too.
+#[cfg(not(windows))]
+const STILL: Duration = Duration::from_millis(250);
+#[cfg(not(windows))]
+const LONGEST: Duration = Duration::from_secs(1);
+/// A closing console has to end its programs first.
 #[cfg(windows)]
-const CLOSED_CONSOLE_GRACE: Duration = Duration::from_secs(1);
+const STILL: Duration = Duration::from_secs(1);
+#[cfg(windows)]
+const LONGEST: Duration = Duration::from_secs(3);
+
+struct Output {
+    /// The session has not reported its exit yet. No chunk is delivered after that.
+    open: bool,
+    chunks: usize,
+}
 
 pub(crate) struct ReaderThread {
     thread: JoinHandle<()>,
-    #[cfg(windows)]
-    chunks: Arc<AtomicUsize>,
+    /// Held while a chunk is delivered.
+    output: Arc<Mutex<Output>>,
     /// Disconnects when the thread ends.
-    #[cfg(windows)]
     ended: Receiver<()>,
 }
 
@@ -27,61 +37,65 @@ pub(crate) fn spawn_reader(
     mut reader: Box<dyn Read + Send>,
     mut on_chunk: impl FnMut(&[u8]) + Send + 'static,
 ) -> ReaderThread {
-    #[cfg(windows)]
     let (running, ended) = mpsc::channel();
-    #[cfg(windows)]
-    let chunks = Arc::new(AtomicUsize::new(0));
-    #[cfg(windows)]
-    let thread_chunks = Arc::clone(&chunks);
+    let output = Arc::new(Mutex::new(Output {
+        open: true,
+        chunks: 0,
+    }));
+    let thread_output = Arc::clone(&output);
     let thread = std::thread::spawn(move || {
-        #[cfg(windows)]
         let _running: mpsc::Sender<()> = running;
         let mut buffer = [0_u8; 8192];
         while let Ok(count) = reader.read(&mut buffer) {
             if count == 0 {
                 break;
             }
-            on_chunk(&buffer[..count]);
-            #[cfg(windows)]
-            thread_chunks.fetch_add(1, Ordering::SeqCst);
+            let Ok(mut output) = thread_output.lock() else {
+                break;
+            };
+            // A program that let go of the terminal still writes. It keeps a reader, so that it does not fail.
+            if output.open {
+                on_chunk(&buffer[..count]);
+                output.chunks += 1;
+            }
         }
     });
     ReaderThread {
         thread,
-        #[cfg(windows)]
-        chunks,
-        #[cfg(windows)]
+        output,
         ended,
     }
 }
 
 impl ReaderThread {
-    /// Waits until all output is delivered. The terminal must be closed already.
-    #[cfg(not(windows))]
-    pub(crate) fn finish(self, _programs: &mut dyn ChildKiller) {
-        let _ = self.thread.join();
-    }
-
-    /// Waits until all output is delivered. The console must be closed already.
+    /// Waits until the output of the shell is delivered. The terminal must be closed already.
     ///
-    /// A program that ignores the close keeps the console host, and with it the output, open for as long as it runs
-    /// (senpi#9956). Once the output has stood still for the grace, `programs` are ended. A thread that even then sees
-    /// no end is left behind, so the session still reports its exit.
-    #[cfg(windows)]
+    /// Another program can hold the output for as long as it runs: on Windows one that ignores the closed console
+    /// (senpi#9956), elsewhere one that left the shell's session or ignores the hangup. On Windows `programs` are ended
+    /// then, because the console host stays with them. Elsewhere such a program keeps running, as it does in every
+    /// terminal, and only the wait for it ends.
     pub(crate) fn finish(self, programs: &mut dyn ChildKiller) {
-        let mut ended_programs = false;
-        let mut seen = self.chunks.load(Ordering::SeqCst);
-        while self.ended.recv_timeout(CLOSED_CONSOLE_GRACE) == Err(RecvTimeoutError::Timeout) {
-            let now = self.chunks.load(Ordering::SeqCst);
-            if now != seen {
-                seen = now;
+        let mut seen = self.output.try_lock().ok().map(|output| output.chunks);
+        let mut since = Instant::now();
+        let mut ended_programs = cfg!(not(windows));
+        while self.ended.recv_timeout(STILL) == Err(RecvTimeoutError::Timeout) {
+            let mut output = match self.output.try_lock() {
+                Ok(output) => output,
+                // The caller is still taking a chunk.
+                Err(TryLockError::WouldBlock) => continue,
+                Err(TryLockError::Poisoned(_)) => return,
+            };
+            if seen != Some(output.chunks) && since.elapsed() < LONGEST {
+                seen = Some(output.chunks);
                 continue;
             }
             if ended_programs {
+                output.open = false;
                 return;
             }
             let _ = programs.kill();
             ended_programs = true;
+            since = Instant::now();
         }
         let _ = self.thread.join();
     }
