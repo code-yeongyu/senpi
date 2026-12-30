@@ -58,7 +58,7 @@ export interface ShellExecHost {
 	defaultEnv(): NodeJS.ProcessEnv | undefined;
 	/** The number of a terminating signal, for the 128 + n exit code. */
 	signalNumber(signal: string): number | undefined;
-	onSpawn?(pid: number): void;
+	onSpawn?(pid: number, endTree?: () => void): void;
 	onExit?(pid: number): void;
 	/** Attests a shell this process spawned to the calling session; absent where the shell is not our child. */
 	attestSessionSpawn?(sessionId: string, pid: number): { release(): unknown };
@@ -130,9 +130,9 @@ export function createShellOperations(shellName: string, machine: ToolMachine, h
 			const onSpawn =
 				attest === undefined || sessionId === undefined
 					? host.onSpawn
-					: (pid: number) => {
+					: (pid: number, endTree?: () => void) => {
 							attestation = attest(sessionId, pid);
-							host.onSpawn?.(pid);
+							host.onSpawn?.(pid, endTree);
 						};
 			const onExit =
 				attest === undefined || sessionId === undefined

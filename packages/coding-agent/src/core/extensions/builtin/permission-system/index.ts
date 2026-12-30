@@ -402,6 +402,8 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		(event, ctx, signal) => authorizeToolCall(event, ctx, signal),
 	);
 
+	/** Settles when the last permission prompt of a UI that shows one dialog is answered. */
+	let promptTurn: Promise<void> = Promise.resolve();
 	const authorizeToolCall = async (
 		event: ToolCallEvent,
 		ctx: ExtensionContext,
@@ -532,17 +534,28 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 					noAnswerer: noAnswerer(),
 				});
 			if (ctx.hasUI && !refusedByOpener && !noAnswerer()) {
-				// A "Deny" refuses every other pending request of the session too (PendingRequests.reply).
-				const otherPending = activeService
-					.list()
-					.filter((pending) => pending.sessionID === request.sessionID && pending.id !== request.id).length;
-				const shown = await showPermissionPrompt(ctx, request, signal, otherPending);
-				const reply = shown.reply === "reject" && shown.message === undefined && noAnswerer() ? noUI() : shown;
-				activeService.reply(reply);
-				if (reply.reply === "always") {
-					const answered = reply.always ? { ...request, always: reply.always } : request;
-					persistAlways(ctx.agentDir, ctx.cwd, answered, activeService);
-				}
+				const askUser = async (): Promise<void> => {
+					const pending = activeService.list().filter((other) => other.sessionID === request.sessionID);
+					// Another call's "Deny" or "Allow always" answered this one while it waited for its turn.
+					if (!pending.some((other) => other.id === request.id)) return;
+					// A stopped call takes only its own request with it: its dismissed prompt is no "Deny" of the user's.
+					if (signal?.aborted) return activeService.withdraw(request.id);
+					// A "Deny" refuses every other pending request of the session too (PendingRequests.reply).
+					const shown = await showPermissionPrompt(ctx, request, signal, pending.length - 1);
+					if (signal?.aborted && shown.reply === "reject") return activeService.withdraw(request.id);
+					const reply = shown.reply === "reject" && shown.message === undefined && noAnswerer() ? noUI() : shown;
+					activeService.reply(reply);
+					if (reply.reply === "always") {
+						const answered = reply.always ? { ...request, always: reply.always } : request;
+						persistAlways(ctx.agentDir, ctx.cwd, answered, activeService);
+					}
+				};
+				if (ctx.ui.capabilities?.singleDialog) {
+					// A second prompt would dismiss the first, which reads as a "Deny" for both (senpi#9963).
+					const turn = promptTurn.then(askUser);
+					promptTurn = turn.catch(() => {});
+					await turn;
+				} else await askUser();
 			} else {
 				activeService.reply(noUI());
 			}

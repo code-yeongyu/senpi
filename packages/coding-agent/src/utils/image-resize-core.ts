@@ -167,3 +167,57 @@ export async function resizeImageInProcess(
 		}
 	}
 }
+
+/** The pixel box a preview has to fit. */
+export interface ImagePreviewBox {
+	readonly maxWidth: number;
+	readonly maxHeight: number;
+}
+
+export interface ImagePreview {
+	readonly png: Uint8Array;
+	readonly width: number;
+	readonly height: number;
+}
+
+/** The size an image has once it fits `box`: scaled down with its proportions kept, never up. */
+export function imagePreviewSize(
+	width: number,
+	height: number,
+	box: ImagePreviewBox,
+): { width: number; height: number } {
+	const scale = Math.min(1, box.maxWidth / width, box.maxHeight / height);
+	return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+}
+
+/**
+ * The image as a PNG no larger than `box`: what a terminal needs to show it in a fixed number of cells. Null when
+ * Photon is not available or cannot read the image.
+ */
+export async function renderImagePreviewInProcess(
+	inputBytes: Uint8Array,
+	box: ImagePreviewBox,
+): Promise<ImagePreview | null> {
+	const photon = await loadPhoton();
+	if (!photon) return null;
+	let image: ReturnType<typeof photon.PhotonImage.new_from_byteslice> | undefined;
+	try {
+		const rawImage = photon.PhotonImage.new_from_byteslice(inputBytes);
+		image = applyExifOrientation(photon, rawImage, inputBytes);
+		if (image !== rawImage) rawImage.free();
+		const width = image.get_width();
+		const height = image.get_height();
+		const size = imagePreviewSize(width, height, box);
+		if (size.width === width && size.height === height) return { png: new Uint8Array(image.get_bytes()), ...size };
+		const resized = photon.resize(image, size.width, size.height, photon.SamplingFilter.Lanczos3);
+		try {
+			return { png: new Uint8Array(resized.get_bytes()), ...size };
+		} finally {
+			resized.free();
+		}
+	} catch {
+		return null;
+	} finally {
+		image?.free();
+	}
+}

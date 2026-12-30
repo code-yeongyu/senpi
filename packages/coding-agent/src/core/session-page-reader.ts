@@ -2,7 +2,6 @@
  * Reads a paged session's bodies back from its file, asynchronously and through one open handle (senpi#3968). The
  * session path stays free of synchronous filesystem calls (senpi#3993): a body comes back only from an awaited read.
  */
-import { isAscii } from "node:buffer";
 import type { FileHandle } from "node:fs/promises";
 import {
 	LineByteRanges,
@@ -10,6 +9,7 @@ import {
 	SESSION_READ_BUFFER_SIZE,
 	SessionLineSplitter,
 } from "./session-entry-file.ts";
+import { parseSessionEntryBytes, type SessionLineReadOptions } from "./session-line-payloads.ts";
 import type { FileEntry } from "./session-manager.ts";
 
 /** A line of the file: its entry id and byte range, updated when the file is indexed again. */
@@ -66,7 +66,7 @@ export class SessionPageReader {
 	 * Each line's entry as the file holds it now (senpi#7746); a line that is no longer that entry is absent. Lines close
 	 * together are read in one call, so a whole-history read costs a few large reads, not one per entry.
 	 */
-	async readLines(lines: readonly PagedLine[]): Promise<Map<PagedLine, FileEntry>> {
+	async readLines(lines: readonly PagedLine[], options?: SessionLineReadOptions): Promise<Map<PagedLine, FileEntry>> {
 		const sorted = [...lines].sort((left, right) => left.offset - right.offset);
 		const entries = new Map<PagedLine, FileEntry>();
 		for (let first = 0; first < sorted.length;) {
@@ -80,15 +80,11 @@ export class SessionPageReader {
 				last++;
 			}
 			const span = await this.span(start, end - start);
-			// An ASCII span is decoded once and each line parsed from a substring of it, which shares its characters: a
-			// decoded copy per line doubled the transient memory of a read of many long bodies.
-			const text = span && isAscii(span) ? span.toString("latin1") : undefined;
 			for (let index = first; index <= last; index++) {
 				const line = sorted[index];
 				if (line === undefined || !span) continue;
 				const at = line.offset - start;
-				const lineText = text?.slice(at, at + line.length) ?? span.toString("utf8", at, at + line.length);
-				const entry = parseSessionEntryLine(lineText);
+				const entry = parseSessionEntryBytes(span.subarray(at, at + line.length), options);
 				if (entry !== null && entry.type !== "session" && entry.id === line.id) entries.set(line, entry);
 			}
 			first = last + 1;

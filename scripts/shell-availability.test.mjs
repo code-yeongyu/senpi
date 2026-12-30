@@ -23,8 +23,10 @@ const provenance = (gitCommit) => {
 async function wait(answer, { attested = COMMIT, fileFrom = 0 } = {}) {
 	let clock = 0;
 	const requests = [];
+	const fresh = new Set();
 	const fetchImpl = async (url, options = {}) => {
 		requests.push(options.method ?? "GET");
+		if (options.cache === "no-store" && new URL(url).searchParams.has("_senpi_readback")) fresh.add(url);
 		if (url.includes(".tgz")) return reply(clock / MINUTE >= fileFrom ? 200 : 404);
 		if (url.includes("/-/npm/v1/attestations/")) return provenance(attested);
 		if (/\/\?/.test(url)) return reply(200, { "dist-tags": { latest: "1.2.3" } });
@@ -35,6 +37,7 @@ async function wait(answer, { attested = COMMIT, fileFrom = 0 } = {}) {
 		now: () => clock,
 		sleep: async (ms) => { clock += ms; },
 	}).catch((error) => ({ error: error.message }));
+	assert.equal(fresh.size, requests.length, "every shell lookup bypasses earlier responses");
 	assert.ok(requests.every((method) => method === "GET" || method === "HEAD"), "waiting never writes to the registry");
 	return { ...outcome, minutes: clock / MINUTE };
 }
@@ -54,6 +57,10 @@ test("a listed version whose file is not served yet is still pending (senpi#9256
 	const never = await wait((arch) => served(arch), { fileFrom: Infinity });
 	assert.equal(never.state, "pending");
 	assert.match(never.detail, /win32-x64@1\.2\.3: listed, tarball HTTP 404/);
+});
+
+test("waits for the integrity field of a version that npm has just listed", async () => {
+	assert.deepEqual(await wait((arch, minute) => minute < 3 ? served(arch, { integrity: undefined }) : served(arch)), { state: "available", minutes: 3 });
 });
 
 test("a served version without provenance is still pending", async () => {

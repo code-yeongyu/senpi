@@ -1,3 +1,21 @@
+## 2026-12-28 - Storing a tool result does not copy its images (senpi#9949)
+
+### What changed
+
+- `packages/agent/src/execution/prepared/executor-freeze.ts`: `toStoreValue` shares strings of 32 KiB and more with the value it returns instead of serializing and parsing them.
+
+### Why
+
+- Each image a tool returned was stringified and parsed twice, about four times its size in short-lived strings.
+
+### Why an extension could not handle it
+
+- The prepared executor is engine code.
+
+### Expected merge conflict zones
+
+- LOW: one function.
+
 ## 2026-12-28 - A command reaches Git Bash in the environment (senpi#9822)
 
 ### What changed

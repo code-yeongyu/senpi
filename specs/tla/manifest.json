@@ -256,6 +256,16 @@
       "description": "A bundled shell build is accepted only after a clean Defender scan on both arches and four full conformance legs"
     },
     {
+      "id": "terminal-output-end",
+      "spec": "specs/tla/terminal-output-end.tla.ts",
+      "checkDeadlock": true,
+      "watch": [
+        "crates/senpi-pty/src/session.rs",
+        "crates/senpi-pty/src/session_reader_unix.rs"
+      ],
+      "description": "A native terminal reports the shell's exit beside a program that holds its output, loses none of the shell's text and delivers nothing after the exit"
+    },
+    {
       "id": "shell-proof-gate",
       "spec": "specs/tla/shell-proof-gate.tla.ts",
       "watch": [
@@ -266,12 +276,31 @@
       "description": "A pull request whose diff reaches the bundled Windows shell merges only after the proof passed on both arches, and any other starts no Windows job for it"
     },
     {
+      "id": "windows-plain-command",
+      "spec": "specs/tla/windows-plain-command.tla.ts",
+      "watch": [
+        "packages/machine-ops/src/process/exec-child.ts",
+        "packages/machine-ops/src/process/exec.ts"
+      ],
+      "description": "A plain Windows command gets its stdin also when Windows refuses the job, and a stopped one leaves no program"
+    },
+    {
       "id": "shell-timeout",
       "spec": "specs/tla/shell-timeout.tla.ts",
       "watch": [
         "native/shell/overlay/senpi-timeout/main.rs"
       ],
       "description": "The bundled shell's timeout puts the suspended command in its job before resuming it, so no descendant outlives the deadline"
+    },
+    {
+      "id": "windows-terminal-end",
+      "spec": "specs/tla/windows-terminal-end.tla.ts",
+      "watch": [
+        "crates/senpi-pty/src/session.rs",
+        "crates/senpi-pty/src/session_threads.rs",
+        "crates/senpi-pty/src/windows_job.rs"
+      ],
+      "description": "A native Windows terminal reports its exit, leaves no program after a stop and no console host, and keeps a program that let go of the console when the shell exits by itself"
     },
     {
       "id": "windows-stop-report",

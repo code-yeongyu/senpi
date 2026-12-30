@@ -56,7 +56,7 @@ export function registerContextReductionLifecycle(
 	const restore = async (ctx: ExtensionContext) => {
 		const generation = resets;
 		const restoringSessionId = ctx.sessionManager.getSessionId();
-		const branch = await ctx.sessionManager.getBranch();
+		const branch = await ctx.sessionManager.getBranch(undefined, { withoutImages: true });
 		if (generation !== resets) return;
 		state = createContextReductionState();
 		for (let index = branch.length - 1; index >= 0; index--) {

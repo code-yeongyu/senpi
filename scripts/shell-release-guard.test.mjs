@@ -40,6 +40,7 @@ const shellInputs = () => ({
 
 test("admits a shell-only dispatch on main, dry or live", () => {
 	assertShellDispatch({ env: onMain, inputs: shellInputs() });
+	assertShellDispatch({ env: onMain, inputs: { ...shellInputs(), pool: "hosted" } });
 	assertShellDispatch({ env: onMain, inputs: { ...shellInputs(), dry_run: true } });
 });
 
@@ -106,7 +107,7 @@ test("reads from earlier attempts whether npm accepted the version, because npm 
 	const refuse = (...attempts) => () => assertNeverAttempted({ version: "1.2.3", attempts });
 	refuse()();
 	refuse(attempt("skipped", "skipped"), attempt("failure", "skipped"))();
-	assert.throws(refuse(attempt("success", "success")), /already published by run 40\. A 404 from npm means its scan is not over: re-run that run's failed shell-verify job, never publish again/);
+	assert.throws(refuse(attempt("success", "success")), /already published by run 40\. A 404 from npm means its scan is not over: re-run that run's failed availability check, never publish again/);
 	for (const half of [attempt("success", "failure"), attempt("success", "cancelled"), attempt("cancelled", "skipped"), attempt("success", null), { ...attempt(), steps: [] }]) {
 		assert.throws(refuse(attempt("failure", "skipped"), half), /1\.2\.3 is abandoned: run 40 ended with .*next patch version/);
 	}

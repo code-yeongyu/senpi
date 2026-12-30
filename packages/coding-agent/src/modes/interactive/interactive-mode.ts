@@ -390,7 +390,7 @@ import { buildFavoriteCycleStatusMessage } from "./tips/favorite-messages.ts";
 import { TIP_DEFINITIONS } from "./tips/registry.ts";
 import { appendStartupHeader } from "./tips/startup-header.ts";
 import { resolveStartupTips } from "./tips/startup-tips.ts";
-import { appendTipLine } from "./tips/tip-line.ts";
+import { WorkingTipRow } from "./tips/tip-line.ts";
 import { resolveWorkingTipLine, WorkingTipCache, type WorkingTipLine } from "./tips/working-tip.ts";
 import { buildTmuxSetupWarning } from "./tmux-setup.ts";
 import { ToolArgsRevealController } from "./tool-args-reveal.ts";
@@ -477,22 +477,12 @@ function embedStatusIndicatorInEditor(
 // An embedded spinner lives in the editor border, leaving only the tip in the status row.
 function renderStatusRow(
 	container: Container,
-	spinner: StatusIndicator | undefined,
-	tip: WorkingTipLine | undefined,
+	ui: TUI,
+	{ spinner, tip }: { spinner: StatusIndicator | undefined; tip: WorkingTipLine | undefined },
 ): void {
 	container.clear();
-	if (!spinner) {
-		if (tip) appendTipLine(container, theme.fg("dim", tip.line));
-		return;
-	}
-	if (!tip) {
-		container.addChild(spinner);
-		return;
-	}
-	const wrapper = new Container();
-	wrapper.addChild(spinner);
-	appendTipLine(wrapper, theme.fg("dim", tip.line));
-	container.addChild(wrapper);
+	if (tip) container.addChild(new WorkingTipRow(ui, theme.fg("dim", tip.line), spinner));
+	else if (spinner) container.addChild(spinner);
 }
 
 function isBareSkillNamespace(text: string): boolean {
@@ -3777,7 +3767,7 @@ export class InteractiveMode {
 		this.activeWorkingIndicatorEmbedded = embedded;
 
 		const workingTip = indicator.kind === "working" ? this.resolveTurnWorkingTip() : undefined;
-		renderStatusRow(this.statusContainer, embedded ? undefined : indicator, workingTip);
+		renderStatusRow(this.statusContainer, this.ui, { spinner: embedded ? undefined : indicator, tip: workingTip });
 	}
 
 	private resolveTurnWorkingTip(): WorkingTipLine | undefined {
@@ -4166,7 +4156,7 @@ export class InteractiveMode {
 		this.mcpMrtrPresentationLifetime ??= new AbortController();
 		if (this.isShuttingDown) this.mcpMrtrPresentationLifetime.abort();
 		const context: ExtensionUIContext = {
-			capabilities: { secretInput: true },
+			capabilities: { secretInput: true, singleDialog: true },
 			select: (title, options, opts) =>
 				this.withBlockedHostDialog(
 					crypto.randomUUID(),
@@ -8963,7 +8953,7 @@ export class InteractiveMode {
 						this.setStartupTipVisible?.(this.settingsManager.getTipsEnabled());
 						if (this.activeStatusIndicator?.kind === "working") {
 							const spinner = this.activeWorkingIndicatorEmbedded ? undefined : this.activeStatusIndicator;
-							renderStatusRow(this.statusContainer, spinner, this.resolveTurnWorkingTip());
+							renderStatusRow(this.statusContainer, this.ui, { spinner, tip: this.resolveTurnWorkingTip() });
 						}
 						this.ui.requestRender();
 					},

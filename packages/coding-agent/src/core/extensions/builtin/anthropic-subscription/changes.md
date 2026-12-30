@@ -1,3 +1,21 @@
+## 2026-12-16 - Recheck a blocked Claude CLI account after sign-in (senpi#8797)
+
+### What changed
+
+- Record the attempted login revision in the auth verdict, also when an expired login fails in its renewal. Before the retry deadline, recheck a different readable login and clear only the matching block if the CLI confirms sign-in.
+
+### Why
+
+- A user who signed in after a rejected, expired or missing login still had to wait for the old 15-minute block.
+
+### Why an extension could not handle it
+
+- The built-in provider owns both the attempted login and the account selection that refuses a turn before dispatch.
+
+### Expected merge conflict zones
+
+- MEDIUM: Claude CLI preparation, failover verdicts and pre-turn recovery in the subscription extension.
+
 ## 2026-12-27 - Repeated text goes out whole after compaction is handed back (senpi#9750)
 
 ### What changed

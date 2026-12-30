@@ -380,10 +380,25 @@ faults["shell-install"] = [
 	['  if (shell !== "ended") return\n', "", "retryNeedsNoShell", "retry"],
 ];
 
+faults["windows-plain-command"] = [
+	["  if (!started()) return\n  input = attempt", "  input = attempt", "inputReachesTheCommandThatRuns", "decide"],
+	['  if (program === "running") program = "ended"\n', "", "stoppedLeavesNoProgram", "report"],
+	["  if (killSent) return\n", "", "nothingStartsAfterAStop", "decide"],
+	['  if (command !== "running") return\n  command = "ended"', '  if (command !== "running") return\n  command = "ended"\n  program = "ended"', "backgroundStays", "commandExits"],
+];
+
 faults["shell-timeout"] = [
 	['  if (step !== "assigned") return', '  if (step !== "spawned") return\n  shellInJob = false', "noDescendantOutlivesDeadline", "deadlinePasses"],
 	['    shell = "dead"\n    result = "internalFailure"', '    result = "internalFailure"', "failedStartRanNothing", "assign"],
 	['  if (step !== "waiting" || shell !== "exited") return', '  if (step !== "waiting") return', "statusNeedsAnExit", "reportStatus"],
+];
+
+faults["windows-terminal-end"] = [
+	['  graceOver = true\n  if (inJob) program = "ended"', '  graceOver = true', "everyTerminalReports", "waitsForever"],
+	['  if (program === "running") inJob = true\n', "", "stopLeavesNoProgram", "report"],
+	['  if (console !== "gone" || exit !== "none") return', '  if (console === "open" || exit !== "none") return', "reportedMeansNoConsoleHost", "report"],
+	['  if (inJob && program === "running") program = "ended"\n', "", "stopLeavesNoProgram", "report"],
+	['  if (console !== "closing" || !consoleHeld() || graceOver) return', '  if (console !== "closing" || graceOver) return', "detachedProgramStays", "graceEnds"],
 ];
 
 faults["windows-stop-report"] = [
@@ -738,6 +753,14 @@ faults["written-files-index"] = [
 		"refreshedCopyIsSaved",
 		"refreshCompletes",
 	],
+];
+
+faults["terminal-output-end"] = [
+	['if (!drained || program', 'if (shell !== "ended" || program', "shellTextIsNeverLost", "report"],
+	['shell !== "ended" || shellText === "waiting" || drained', 'shell !== "ended" || drained', "shellTextIsNeverLost", "report"],
+	['  if (!outputEnded && !waitOver) return\n', "", "shellTextIsNeverLost", "report"],
+	["  open = false\n  exit", "  exit", "nothingArrivesAfterTheExit", "deliver"],
+	['  exit = "reported"\n}\n\n// Keeps', '  exit = "reported"\n  if (program === "holding") program = "ended"\n}\n\n// Keeps', "theOtherProgramKeepsRunning", "report"],
 ];
 
 faults["openai-ws-cache"] = [
