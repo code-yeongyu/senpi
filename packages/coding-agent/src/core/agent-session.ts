@@ -492,6 +492,7 @@ import {
 	type RunHoldOwner,
 	RunHolds,
 } from "./run-holds.ts";
+import { HeldStartEndedError, HeldStarts, type HeldStart, type JoinableStart, type StartEnder } from "./held-starts.ts";
 import { CONTINUATION_TYPES, HOST_DRAIN_HOLD_KEY, restartHoldData, restartRelease } from "./host-restart-continuation.ts";
 import { REDUCTION_RESUME_TYPE } from "./extensions/builtin/compaction/context-reduction-handoff.ts";
 import { startRunResumeTurn } from "./run-resume-turn.ts";
@@ -1774,7 +1775,10 @@ export class AgentSession {
 	private readonly _disposeListeners = new Set<() => void>();
 	private _promptStartPending = false;
 	/** The pending start claim; `started` is set when it is released (true only for a turn about to start). */
-	private _promptStartClaim: { started?: boolean; joined?: boolean } | undefined;
+	private _promptStartClaim: JoinableStart | undefined;
+	private readonly _heldStarts = new HeldStarts();
+	/** An extension stops the running turn. The prompt its own handler may be preparing goes on (senpi#9479). */
+	private _extensionAborts = false;
 	/** Active triggerTurn wake claim across startup preflight and streaming (senpi#9274). */
 	private _activeWakeTurnClaim: { phase: "starting" | "running"; started?: boolean; joined?: boolean } | undefined;
 	/** The next scheduled continuation runs queued input, not the transcript tail (a failed start's joiners). */
@@ -1904,6 +1908,7 @@ export class AgentSession {
 	/** Deliveries from other sessions: admitted once into the queues below, tracked until their entry is written. */
 	readonly externalAdmission = new ExternalAdmission({
 		isBusy: () => this._isAgentRunActive || this._promptStartPending,
+		endStalledStarts: () => void this._endHeldStarts("peer_delivery", true),
 		heldBy: () => this._peerDeliveryHolds(),
 		owns: (ticket) =>
 			this.workObligations.externalTicket(ticket) !== undefined || this._heldExternalDelivery(ticket) !== undefined,
@@ -7513,10 +7518,14 @@ export class AgentSession {
 			},
 		};
 		this._promptsInFlight++;
+		// Aborted by the sender's own signal, or by `_endHeldStarts` while a handler holds the start (senpi#9479).
+		const cancel = new AbortController();
+		if (options?.signal?.aborted) cancel.abort(options.signal.reason);
+		else options?.signal?.addEventListener("abort", () => cancel.abort(options.signal?.reason), { once: true });
 		// A cancelled prompt holds no external delivery back while its preflight is still unwinding (senpi#8061). The hold
 		// ends after every abort listener ran, the prompt-start claim's release included, so the lifecycle it recomputes no
 		// longer counts the cancelled preflight as work and records nothing for it (senpi#8514).
-		options?.signal?.addEventListener(
+		cancel.signal.addEventListener(
 			"abort",
 			() => {
 				outcome?.settle(false);
@@ -7567,8 +7576,9 @@ export class AgentSession {
 				const heldCommands = this._takeHeldCommandRun();
 				if (heldCommands !== undefined) await heldCommands;
 			}
-			await this._prompt(text, {
+			await this._prompt(text, { cancel, endInputHold: () => inputHold.end() }, {
 				...options,
+				signal: cancel.signal,
 				observedPauseSeq,
 				onHeldByNewerStop: () => {
 					heldByNewerStop = true;
@@ -7713,10 +7723,15 @@ export class AgentSession {
 		);
 	}
 
-	private async _prompt(text: string, options: PromptOptions): Promise<void> {
+	private async _prompt(
+		text: string,
+		start: Pick<HeldStart, "cancel" | "endInputHold">,
+		options: PromptOptions,
+	): Promise<void> {
 		let claudeRecheckProvider: string | undefined;
 		const throwIfCancelled = (): void => {
 			if (!options?.signal?.aborted) return;
+			if (options.signal.reason instanceof HeldStartEndedError) throw options.signal.reason;
 			const error = new Error("Prompt cancelled before acceptance");
 			error.name = "AbortError";
 			throw error;
@@ -7773,8 +7788,13 @@ export class AgentSession {
 		const joinedClaim = this._promptStartPending && !this.isStreaming ? this._promptStartClaim : undefined;
 		let startWasPending = this._promptStartPending;
 		let ownsPromptStart = false;
-		let claim: { started?: boolean; joined?: boolean } | undefined;
+		let claim: JoinableStart | undefined;
 		let startHold: IdleHold | undefined;
+		/** While its handlers run, this prompt's own start can be ended; one that joins a turn waits with that turn. */
+		const holdStart = (stage: HeldStart["stage"]): (() => void) => {
+			startHold?.at(stage);
+			return ownsPromptStart ? this._heldStarts.hold({ stage, claim, ...start }) : () => {};
+		};
 		const claimStart = (): void => {
 			ownsPromptStart = true;
 			startHold = this._idleHolds.begin("prompt_start");
@@ -7974,17 +7994,23 @@ export class AgentSession {
 			let currentImages = options?.images;
 			if (this._extensionRunner.hasHandlers("input")) {
 				inputId = `${this.sessionManager.getSessionId()}:${++this._nextInputId}`;
-				startHold?.at("input");
-				const inputResult = await this._extensionRunner.emitInput(
-					currentText,
-					currentImages,
-					options?.source ?? "interactive",
-					this.isStreaming ? options?.streamingBehavior : undefined,
-					inputId,
-					inputAttribution,
-					undefined,
-					options?.chainCount,
-				);
+				const handled = holdStart("input");
+				let inputResult: Awaited<ReturnType<ExtensionRunner["emitInput"]>>;
+				try {
+					inputResult = await this._extensionRunner.emitInput(
+						currentText,
+						currentImages,
+						options?.source ?? "interactive",
+						this.isStreaming ? options?.streamingBehavior : undefined,
+						inputId,
+						inputAttribution,
+						undefined,
+						options?.chainCount,
+						start.cancel.signal,
+					);
+				} finally {
+					handled();
+				}
 				throwIfCancelled();
 				if (inputResult.action === "handled") {
 					await emitInputDisposition("handled");
@@ -8161,13 +8187,20 @@ export class AgentSession {
 			// Emit before_agent_start extension event
 			this._refreshToolDeclarationsForModel();
 			this._promptCachePrefixBuilds.cancelAll();
-			startHold?.at("before_agent_start");
-			const result = await this._extensionRunner.emitBeforeAgentStart(
-				expandedText,
-				currentImages,
-				this._baseSystemPrompt,
-				this._baseSystemPromptOptions,
-			);
+			const handled = holdStart("before_agent_start");
+			let result: Awaited<ReturnType<ExtensionRunner["emitBeforeAgentStart"]>>;
+			try {
+				result = await this._extensionRunner.emitBeforeAgentStart(
+					expandedText,
+					currentImages,
+					this._baseSystemPrompt,
+					this._baseSystemPromptOptions,
+					{ signal: start.cancel.signal },
+				);
+			} finally {
+				handled();
+			}
+			throwIfCancelled();
 			this._applyBeforeAgentStartResult(messages, result, userMessage);
 
 			// The preflight above only sees persisted session context. These prompt,
@@ -9392,7 +9425,7 @@ export class AgentSession {
 			} else if (options?.triggerTurn) {
 				finishSessionWork ??= this._beginSessionWork("custom_message");
 				const inputOrigin = customTurnOrigin(message.customType);
-				const wakeTurnClaim: { phase: "starting" | "running"; started?: boolean; joined?: boolean } | undefined =
+				const wakeTurnClaim: (JoinableStart & { phase: "starting" | "running" }) | undefined =
 					inputOrigin === "engine" && message.customType !== TTSR_INJECTION_CUSTOM_TYPE
 						? { phase: "starting" }
 						: undefined;
@@ -9448,16 +9481,19 @@ export class AgentSession {
 						);
 						this._refreshToolDeclarationsForModel();
 						this._promptCachePrefixBuilds.cancelAll();
+						const cancel = new AbortController();
+						const handled = this._heldStarts.hold({ stage: "before_agent_start", cancel, claim: wakeTurnClaim });
 						const result = await deliveryGate(delivery, "before_agent_start", () =>
 							this._extensionRunner.emitBeforeAgentStart(
 								contentText(appMessage.content, ""),
 								undefined,
 								this._baseSystemPrompt,
 								this._baseSystemPromptOptions,
-								{ trigger: delivery ? "delivery" : "extension" },
+								{ trigger: delivery ? "delivery" : "extension", signal: cancel.signal },
 							),
-						);
-						if (userAbortGeneration !== this._userAbortGeneration) {
+						).finally(handled);
+						// An ended start keeps its message for the next turn: nobody else would send it again.
+						if (userAbortGeneration !== this._userAbortGeneration || cancel.signal.aborted) {
 							queueTriggerForLater();
 							return;
 						}
@@ -10697,8 +10733,9 @@ export class AgentSession {
 			});
 		} catch (error) {
 			// Extension bindings invoke this method fire-and-forget, so a rejection
-			// before prompt() accepted the message must not silently drop it.
-			if (disposition === undefined) {
+			// before prompt() accepted the message must not silently drop it. One that was ended while its handler ran
+			// stays out: the queue would run it without that handler (senpi#9479).
+			if (disposition === undefined && !(error instanceof HeldStartEndedError)) {
 				const retained = { content: media, textBlocks, ...(options?.ahead ? { ahead: true } : {}) };
 				if (options?.deliverAs === "steer") {
 					await this._queueSteer(text, images, {
@@ -11239,6 +11276,7 @@ export class AgentSession {
 		readonly keepQueued?: boolean;
 		readonly closing?: true;
 	}): Promise<void> {
+		const byExtension = this._extensionAborts;
 		const hostShutdown = options?.cause?.kind === "host_shutdown" ? options.cause : undefined;
 		if (hostShutdown && this.isStreaming) return this.abortForHostShutdown();
 		// The first named cause wins until the `agent_end` it explains is emitted (or a new run starts):
@@ -11251,7 +11289,30 @@ export class AgentSession {
 		const stoppedContinuation =
 			(this.isStreaming || (options?.keepQueued !== true && options?.closing !== true)) &&
 			this._stopScheduledContinuations();
-		await this._abortWithProvenance(options?.keepQueued === true, hostShutdown, stoppedContinuation);
+		await this._abortWithProvenance(
+			options?.keepQueued === true,
+			hostShutdown,
+			stoppedContinuation,
+			byExtension
+				? undefined
+				: { runJoined: hostShutdown === undefined && options?.closing !== true },
+		);
+	}
+
+	/** Ends the starts an extension's handler holds, and lets the input that joined them run or wait. */
+	private _endHeldStarts(by: StartEnder, runJoined: boolean): boolean {
+		const runner = this._extensionRunner;
+		const { ended, runsJoined } = this._heldStarts.end(by, runJoined, (owner) => runner.stalledPreflightOf(owner));
+		for (const { start, extensionPath } of ended) {
+			runner.releasePreflightOf(start.cancel.signal);
+			this._sessionLogger.info("held_start_ended", {
+				by,
+				stage: start.stage,
+				ageMs: Date.now() - start.since,
+				...(extensionPath === undefined ? {} : { extensionPath }),
+			});
+		}
+		return runsJoined;
 	}
 
 	/** Stops every continuation whose run has not started. Returns whether there was one. */
@@ -11284,6 +11345,7 @@ export class AgentSession {
 		keepQueued = false,
 		cause?: HostShutdownCause,
 		stoppedContinuation = false,
+		heldStarts?: { readonly runJoined: boolean },
 	): Promise<void> {
 		// Streaming aborts are carried by agent_end provenance; only gaps need session_abort. A continuation stopped before
 		// its run is such a gap.
@@ -11309,7 +11371,12 @@ export class AgentSession {
 		// Settlement can run inside the abort, before the idle callback below is attached.
 		this._resumeQueueAfterAbort ||= resumesQueue;
 		await this._abortActiveAgentAndRetry(cause ? "system" : "user");
+		// A Stop keeps the queue. Otherwise the ended start runs what joined it, so nothing here may take that out.
+		const runsJoined =
+			heldStarts !== undefined &&
+			this._endHeldStarts("interrupt", heldStarts.runJoined && !this.automaticInputHoldLive());
 		const releaseStranded = () => {
+			if (runsJoined) return this._stopKeptPersonInput.runEnded();
 			if (resumesQueue && this._canRunKeptQueue()) this._runKeptQueue();
 			else this._releaseQueuedDeliveries(this._queuedDeliveryTickets(), "aborted");
 			this._stopKeptPersonInput.runEnded();
@@ -15257,8 +15324,13 @@ export class AgentSession {
 				getSignal: () => this._extensionEventSignal ?? this.agent.signal,
 				abort: (source = "user") => {
 					if (source === "system") return void this._abortActiveAgentAndRetry("system");
-					if (this._extensionAbortHandler) return this._extensionAbortHandler();
-					void this.abort();
+					this._extensionAborts = true;
+					try {
+						if (this._extensionAbortHandler) return this._extensionAbortHandler();
+						void this.abort();
+					} finally {
+						this._extensionAborts = false;
+					}
 				},
 				hasPendingMessages: () => this.pendingMessageCount > 0,
 				hasQueuedPersonInput: () => this.hasQueuedPersonInput,

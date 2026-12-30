@@ -62,6 +62,8 @@ export interface ExternalAdmissionPort {
 	readonly projectedHold?: (depth: number) => ExternalAdmissionResult["hold"];
 	/** A run is active, or a prompt has claimed its start: new input queues behind it. */
 	readonly isBusy: () => boolean;
+	/** Ends turn starts that a stalled extension handler holds, so that a delivery can start its own (senpi#9479). */
+	readonly endStalledStarts?: () => void;
 	/** The holds a delivery cannot release, so a start is kept as a held notice instead (senpi#6490); empty when none. */
 	readonly heldBy: () => readonly HoldKind[];
 	readonly retain: (
@@ -277,6 +279,8 @@ export class ExternalAdmission {
 		}
 		// Every entry point shares the cap, and nothing is written past it, so the sender keeps the delivery (senpi#7628).
 		if (this.heldPeerDeliveryCount() >= MAX_HELD_PEER_DELIVERIES) return { kind: "held_deliveries_full", turn_epoch };
+		// Only a delivery that asks for a turn: a queued one or a notice waits as long as the start does.
+		if (input.whenIdle !== "queue" && input.deliverAs !== "notice") this.port.endStalledStarts?.();
 		const message = deliveryMessage(input, stamp);
 		const retain: Retain = (lane) => {
 			this.pending.set(id, lane);

@@ -36,6 +36,9 @@ interface HeldWait {
 	readonly scope: number;
 	/** Whether the host already reported the handler as still running past its warning. */
 	readonly stalled: () => boolean;
+	readonly extensionPath?: string;
+	/** The start this handler prepares, by the signal that ends it (senpi#9479). */
+	readonly owner?: AbortSignal;
 }
 
 /** Waits on running handlers, tagged with the turn that owns them so a deadline releases only its own turn's waits. */
@@ -46,8 +49,9 @@ export class HeldHandlerWaits {
 		scope: number,
 		release: (verdict: HandlerStopVerdict) => void,
 		stalled: () => boolean = () => false,
+		handler: Pick<HeldWait, "extensionPath" | "owner"> = {},
 	): () => void {
-		this.waits.set(release, { scope, stalled });
+		this.waits.set(release, { scope, stalled, ...handler });
 		return () => this.waits.delete(release);
 	}
 
@@ -58,6 +62,15 @@ export class HeldHandlerWaits {
 	/** Moves on from the handlers already reported as stalled; one that is only slow keeps its wait (senpi#9470). */
 	releaseStalled(verdict: HandlerStopVerdict): number {
 		return this.releaseWhere((wait) => wait.stalled(), verdict);
+	}
+
+	releaseOwned(owner: AbortSignal, verdict: HandlerStopVerdict = "released"): number {
+		return this.releaseWhere((wait) => wait.owner === owner, verdict);
+	}
+
+	/** The extension whose handler was reported as stalled while it prepares `owner`'s start. */
+	stalledExtension(owner: AbortSignal): string | undefined {
+		return [...this.waits.values()].find((wait) => wait.owner === owner && wait.stalled())?.extensionPath;
 	}
 
 	private releaseWhere(matches: (wait: HeldWait) => boolean, verdict: HandlerStopVerdict): number {
@@ -108,6 +121,7 @@ class HandlerWatch {
 			held.scope(),
 			(verdict) => this.end(verdict),
 			() => this.warned,
+			{ extensionPath: options.extensionPath, ...(held.owner === undefined ? {} : { owner: held.owner }) },
 		);
 	}
 
@@ -176,6 +190,7 @@ class HandlerWatch {
 export interface HeldHandlerSlot {
 	readonly waits: HeldHandlerWaits;
 	readonly scope: () => number;
+	readonly owner?: AbortSignal;
 }
 
 export interface BudgetedHandlerRun<T> {
