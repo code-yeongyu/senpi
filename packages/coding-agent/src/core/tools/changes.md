@@ -1,5 +1,41 @@
 # core/tools changes
 
+## 2026-12-29 - The shell tools pass on how to end a job (senpi#9483)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/shell-operations.ts`: `onSpawn` hands the job's end function to the host.
+
+### Why
+
+- Same as in `packages/coding-agent/src/utils/changes.md`.
+
+### Why an extension could not handle it
+
+- Same as there.
+
+### Expected merge conflict zones
+
+- LOW: the `onSpawn` wrapper.
+
+## 2026-12-28 - A card's text names an image whose data it let go (senpi#9949)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/render-utils.ts`: `withoutImageDataKeepingSize` gives an image part without its data that still carries the pixel size the data had, under a symbol key that follows the part through a spread and is in no serialized form. `getTextOutput` reads that size for an image part without data.
+
+### Why
+
+- The interactive card keeps no image data. The line it shows where a terminal draws no images, `[Image: [image/png] 2000x1468]`, read the size from the data and would have lost it.
+
+### Why an extension could not handle it
+
+- `getTextOutput` is the built-in renderers' shared text path.
+
+### Expected merge conflict zones
+
+- LOW: one helper pair above `getTextOutput` and one expression inside it.
+
 ## 2026-12-28 - The plain bash tool passes on how the command travels (senpi#9822)
 
 ### What changed

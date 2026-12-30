@@ -195,7 +195,10 @@ async function handleDeniedContinuation(
 	}
 	try {
 		const pauseReason = enginePauseReason(reason);
-		if (pauseReason && !enginePauseSinceLastTurn(await ctx.sessionManager.getBranch())) {
+		if (
+			pauseReason &&
+			!enginePauseSinceLastTurn(await ctx.sessionManager.getBranch(undefined, { withoutImages: true }))
+		) {
 			pi.appendEntry(ENGINE_PAUSED_ENTRY_TYPE, {
 				reason: pauseReason,
 				customType: GOAL_CONTINUATION_MESSAGE_TYPE,
@@ -227,7 +230,7 @@ export async function recoverMissingGoalContinuationStop(
 	const at = goal.continuationStoppedAt;
 	const detail = goal.continuationStoppedDetail;
 	if (at === undefined || detail === undefined) return;
-	const branch = await ctx.sessionManager.getBranch();
+	const branch = await ctx.sessionManager.getBranch(undefined, { withoutImages: true });
 	const logger = createSessionLogger(ctx.agentDir);
 	if (!hasStopEntrySince(branch, goal.id, at)) {
 		try {

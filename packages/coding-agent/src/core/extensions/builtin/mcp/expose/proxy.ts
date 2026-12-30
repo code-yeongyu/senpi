@@ -115,6 +115,7 @@ export function createMcpProxyTool(server: string, entries: readonly McpToolCata
 			const title = options.isPartial ? `${name}: running` : `${name}: ${result.details?.preview ?? "done"}`;
 			return new Text(theme.fg("toolOutput", title), 0, 0);
 		},
+		renderResultWithoutImageData: true,
 	};
 }
 

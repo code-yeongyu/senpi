@@ -270,6 +270,65 @@ fn windows_registry_and_closure_scenario() {
     );
 }
 
+/// `ping` stays when its console is closed. `count` tells the programs of the two tests apart.
+#[cfg(windows)]
+fn assert_exit_ends_ping(prefix: &str, count: &str, stop: bool) {
+    let (seen_tx, seen_rx) = mpsc::channel();
+    let shell = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_string());
+    let mut options = PtySessionOptions::new(shell).arg("/d").arg("/c");
+    for word in prefix
+        .split_whitespace()
+        .chain(["ping", "-n", count, "127.0.0.1"])
+    {
+        options = options.arg(word);
+    }
+    let mut output = Vec::new();
+    let mut session = PtySession::start(options, move |chunk| {
+        output.extend_from_slice(chunk);
+        if String::from_utf8_lossy(&output).contains("127.0.0.1") {
+            let _ = seen_tx.send(());
+        }
+    })
+    .unwrap();
+    let waiter = session.wait_in_background().unwrap();
+    if stop {
+        seen_rx.recv_timeout(Duration::from_secs(60)).unwrap();
+        session.kill().unwrap();
+    }
+    let (done_tx, done_rx) = mpsc::channel();
+    std::thread::spawn(move || done_tx.send(waiter.join().unwrap()).unwrap());
+    let exit = done_rx
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the terminal never reported its exit")
+        .unwrap();
+    assert_eq!(exit.cancelled, stop);
+
+    let query = format!(
+        "@(Get-CimInstance Win32_Process -Filter \"Name='PING.EXE'\" | Where-Object {{ $_.CommandLine -like '*-n {count} *' }}).Count"
+    );
+    let left = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &query])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&left.stdout).trim(),
+        "0",
+        "ping is still running"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_stopped_windows_terminal_ends_a_program_that_ignores_the_closed_console() {
+    assert_exit_ends_ping("", "9956", true);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_shell_that_exits_ends_a_program_that_keeps_its_console() {
+    assert_exit_ends_ping("start /b", "9957", false);
+}
+
 #[test]
 fn background_wait_does_not_complete_before_reader_drain() {
     let output = Arc::new(Mutex::new(Vec::new()));

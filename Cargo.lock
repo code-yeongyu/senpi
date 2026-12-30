@@ -587,6 +587,7 @@ dependencies = [
  "napi-build",
  "napi-derive",
  "portable-pty",
+ "windows-sys",
 ]
 
 [[package]]

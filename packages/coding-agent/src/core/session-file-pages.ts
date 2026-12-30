@@ -13,6 +13,7 @@ import { open } from "node:fs/promises";
 import type { SessionEntryPager } from "./session-entry-file.ts";
 import { entrySkeleton, historyStub } from "./session-entry-skeleton.ts";
 import { LoadFolds } from "./session-history-reduce.ts";
+import type { LinePayloads, SessionLineReadOptions } from "./session-line-payloads.ts";
 import type { FileEntry } from "./session-manager.ts";
 import { type PagedLine, SessionPageReader } from "./session-page-reader.ts";
 import { SessionTranscriptUnreadableError } from "./session-read-errors.ts";
@@ -70,13 +71,19 @@ export class SessionFilePages implements SessionEntryPager {
 		return this.pagingOn;
 	}
 
-	page(entry: FileEntry, offset: number, length: number, line: string): FileEntry {
-		if (entry.type === "session") {
-			this.pagingOn = (entry.version ?? 1) >= this.currentVersion;
+	page(entry: FileEntry, offset: number, length: number, line: string, payloads?: LinePayloads): FileEntry {
+		const whole =
+			entry.type === "session" ||
+			!this.pagingOn ||
+			typeof entry !== "object" ||
+			entry === null ||
+			typeof entry.id !== "string" ||
+			this.keep?.has(entry.id) === true;
+		if (entry.type === "session") this.pagingOn = (entry.version ?? 1) >= this.currentVersion;
+		if (whole) {
+			payloads?.restore(entry);
 			return entry;
 		}
-		if (!this.pagingOn || typeof entry !== "object" || entry === null || typeof entry.id !== "string") return entry;
-		if (this.keep?.has(entry.id)) return entry;
 		const index = this.record(offset, length);
 		const parentId = this.previousId;
 		this.previousId = entry.id;
@@ -84,6 +91,10 @@ export class SessionFilePages implements SessionEntryPager {
 			this.form === "stub"
 				? historyStub(entry, this.token, index, parentId)
 				: entrySkeleton(entry, this.token, index, parentId);
+		// What the reference keeps of the entry has its payloads from here on. The entry itself is only passed to the
+		// folds and dropped: it gets payloads that are read from the line's bytes if a fold reads them.
+		payloads?.restore(reference);
+		payloads?.defer(entry);
 		this.folds?.add(entry, reference, line);
 		return reference;
 	}
@@ -143,13 +154,16 @@ export class SessionPageFile {
 	 * that no longer hold their entry make the file be indexed again (once per read session); a line still unreadable
 	 * then rejects with `SessionTranscriptUnreadableError`.
 	 */
-	async readLines(lines: ReadonlyMap<number, string>): Promise<Map<number, FileEntry>> {
+	async readLines(
+		lines: ReadonlyMap<number, string>,
+		options?: SessionLineReadOptions,
+	): Promise<Map<number, FileEntry>> {
 		const entries = new Map<number, FileEntry>();
-		let missing = await this.readLinesInto(lines, entries);
+		let missing = await this.readLinesInto(lines, entries, options);
 		if (missing.size > 0 && !this.reindexed) {
 			this.reindexed = true;
 			await this.pages.reindex(this.reader, missing);
-			missing = await this.readLinesInto(missing, entries);
+			missing = await this.readLinesInto(missing, entries, options);
 		}
 		const [lost] = missing.values();
 		if (lost !== undefined) throw new SessionTranscriptUnreadableError(lost);
@@ -159,13 +173,14 @@ export class SessionPageFile {
 	private async readLinesInto(
 		wanted: ReadonlyMap<number, string>,
 		entries: Map<number, FileEntry>,
+		options: SessionLineReadOptions | undefined,
 	): Promise<Map<number, string>> {
 		const lines = new Map<number, PagedLine>();
 		for (const [index, id] of wanted) {
 			const line = this.pages.lineAt(index, id);
 			if (line !== undefined && line.length > 0) lines.set(index, line);
 		}
-		const read = await this.reader.readLines([...lines.values()]);
+		const read = await this.reader.readLines([...lines.values()], options);
 		const missing = new Map<number, string>();
 		for (const [index, id] of wanted) {
 			const line = lines.get(index);

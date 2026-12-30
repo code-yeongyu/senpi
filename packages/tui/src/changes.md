@@ -1,3 +1,27 @@
+## 2026-12-28 - Fullscreen images survive a terminal that drops them (senpi#9949)
+
+### What changed
+
+- `packages/tui/src/tui-alt-screen.ts`: a full redraw erases row by row instead of with ED 2 while images are uploaded; a placement by id asks the terminal to answer (`q=1`), and an answer that the image is gone sends it again, at most three times for one transmission and anew after the terminal gets the focus back; only answers about images this screen placed are taken, any other reaches the input listeners; images are checked again when the terminal gets the focus back; the offscreen image cache holds 8 MiB of decoded images instead of 64 MiB.
+- `packages/tui/src/tui-alt-screen.ts`: while the reader scrolls, an image the terminal does not hold is not sent. Its first row shows `[Image Loading...]` (`IMAGE_LOADING_LABEL`) over the rows it will take, and the frame after the view has rested for `imageSettleMs` (default 120, a new `TuiAltScreenOptions` field; 0 turns it off) sends the images then on screen. Output arriving under a view that follows the end delays nothing.
+- `packages/tui/src/terminal-image.ts`: `registerKittyImageMetadata` keeps the transmission of an image whose data (`payloadFingerprint`) and pixel size are unchanged, so a component that renders the same image again is placed by id instead of sent again.
+- `packages/tui/src/tui.ts`: `consumeImageReply` hook for the screen that placed the image.
+- `packages/tui/src/terminal-image.ts`, `packages/tui/src/components/image.ts`, `packages/tui/src/index.ts`: `renderedImageCellSize` and `imageRows` give the cells of an image before its data is there; `ImageOptions.layoutDimensions` and `ImageRenderOptions.layoutDimensions` lay an image out for other pixels than its own, so a preview takes the cells of the picture it was made from while its own pixels still say what a terminal decodes and where a crop cuts; `getPngDimensions` decodes the header only; `isImageLine`, `imageRows`, `payloadFingerprint` and `IMAGE_LOADING_LABEL` are exported.
+
+### Why
+
+- A Ghostty engine frees every image without a placement on ED 2. The fullscreen renderer deleted the placements, sent ED 2 on each resize and then placed the images by id, so every image shown before a resize became blank rows for good.
+- No terminal's retention is a contract: a storage limit, a viewer attached later or a dropped transfer loses images too.
+- Scrolling past a run of screenshots sent every one of them, megabytes the reader never saw, and a card painted again after its output was released sent its image again.
+
+### Why an extension could not handle it
+
+- The fullscreen renderer owns the frame and the terminal replies.
+
+### Expected merge conflict zones
+
+- MEDIUM: the frame writer and `prepareKittyScreen` in `tui-alt-screen.ts`.
+
 ## 2026-12-29 - A smaller window keeps the lines that arrive in the same frame (senpi#9898)
 
 ### What changed

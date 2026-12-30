@@ -2,6 +2,8 @@ mod session;
 mod session_input;
 mod session_threads;
 mod signals;
+#[cfg(windows)]
+mod windows_job;
 
 pub use session::{PtyError, PtyExit, PtyResult, PtySession, PtySessionOptions};
 
