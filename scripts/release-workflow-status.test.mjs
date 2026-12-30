@@ -59,6 +59,16 @@ function runStatuses({ inputs, github = { ref: "refs/heads/main" }, workflowData
 }
 
 const defaults = Object.fromEntries(Object.entries(workflow.on.workflow_dispatch.inputs).map(([name, input]) => [name, input.default]));
+function workflowBeforePublishingRightProbe() {
+	const oldWorkflow = structuredClone(workflow);
+	delete oldWorkflow.jobs["ask-publishing-right"];
+	for (const job of Object.values(oldWorkflow.jobs)) {
+		if (typeof job.if === "string") job.if = job.if.replace(/^\$\{\{ inputs\.ask-publishing-right != true && /, "${{ ");
+	}
+	return oldWorkflow;
+}
+
+const workflowBeforeProbe = workflowBeforePublishingRightProbe();
 const cases = [
 	{
 		name: "live publish-only from a tag with handed-over native parts",
@@ -157,5 +167,19 @@ describe("publish workflow job status model", () => {
 		const before = runStatuses({ ...scenario, workflowData: oldWorkflow });
 		assert.equal(before["wait-npm-propagation"], "skipped");
 		assert.equal(runStatuses(scenario)["wait-npm-propagation"], "success");
+	});
+
+	it("isolates the publishing-right probe without changing the five release run shapes", () => {
+		const started = (statuses) => Object.entries(statuses).filter(([, result]) => result === "success").map(([name]) => name).sort();
+		for (const scenario of cases) {
+			const oldStarted = started(runStatuses({ ...scenario, workflowData: workflowBeforeProbe }));
+			const currentStarted = started(runStatuses({ ...scenario, inputs: { ...scenario.inputs, "ask-publishing-right": false } }));
+			assert.deepEqual(currentStarted, oldStarted, scenario.name);
+			assert.deepEqual(
+				started(runStatuses({ ...scenario, github: { ...scenario.github, event_name: "workflow_dispatch" }, inputs: { ...scenario.inputs, "ask-publishing-right": true } })),
+				["ask-publishing-right"],
+				scenario.name,
+			);
+		}
 	});
 });

@@ -72,7 +72,7 @@ describe("build-binaries.yml release recovery wiring (senpi#4173, senpi#6851)", 
 		const job = publishWorkflow.jobs["finalize-github-release"];
 		assert.deepEqual([...job.needs].sort(), ["release", "wait-npm-propagation"].sort());
 		// senpi#10065: only the upload result and this job's own comparison gate finalization.
-		assert.match(bare(job.if), /^!cancelled\(\) && /);
+		assert.match(bare(job.if), /^(?:inputs\.ask-publishing-right != true && )?!cancelled\(\) && /);
 		for (const waiter of ["success", "failure", "skipped", "cancelled"]) {
 			for (const upload of ["success", "failure", "skipped", "cancelled"]) {
 				const needs = { release: { result: upload }, "wait-npm-propagation": { result: waiter } };

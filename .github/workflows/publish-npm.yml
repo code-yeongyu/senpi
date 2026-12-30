@@ -31,6 +31,11 @@ run-name: Release ${{ inputs.version || 'auto' }}${{ inputs.publish-only && ' pu
         required: false
         type: boolean
         default: false
+      ask-publishing-right:
+        description: 'Ask npm whether this workflow may publish each package, without publishing anything.'
+        required: false
+        type: boolean
+        default: false
       force_tests:
         description: 'Run the CI=1 test suite in this run''s forced-suite matrix jobs (coding-agent shards, rest) instead of waiting for the release commit''s green "Check and test" CI run (use when CI runners are backlogged).'
         required: false
@@ -87,7 +92,7 @@ concurrency:
 jobs:
   pool:
     # Only the propagation wait needs the pool in publish-only and shell modes.
-    if: ${{ inputs.dry_run != true || (inputs.publish-only != true && inputs.shell_run_id == '') }}
+    if: ${{ inputs.ask-publishing-right != true && (inputs.dry_run != true || (inputs.publish-only != true && inputs.shell_run_id == '')) }}
     permissions:
       actions: write
       contents: read
@@ -97,7 +102,7 @@ jobs:
 
   require-version:
     # Report invalid input without queuing a guard job on the valid path.
-    if: ${{ inputs.publish-only == true && inputs.shell_run_id == '' && (inputs.version == '' || inputs.hotfix_prs != '') }}
+    if: ${{ inputs.ask-publishing-right != true && inputs.publish-only == true && inputs.shell_run_id == '' && (inputs.version == '' || inputs.hotfix_prs != '') }}
     runs-on: ubuntu-latest
     # 3-5 s in its recent runs.
     timeout-minutes: 5
@@ -120,7 +125,7 @@ jobs:
           }
 
   native-prebuilds:
-    if: ${{ inputs.publish-only == true && inputs.shell_run_id == '' && inputs.version != '' && inputs.hotfix_prs == '' && inputs.native_sha256 == '' }}
+    if: ${{ inputs.ask-publishing-right != true && inputs.publish-only == true && inputs.shell_run_id == '' && inputs.version != '' && inputs.hotfix_prs == '' && inputs.native_sha256 == '' }}
     uses: ./.github/workflows/native-prebuilds.yml
     with:
       # The native addons ship in the same npm tarball, so they are built from the same tagged commit as the JS.
@@ -132,7 +137,7 @@ jobs:
   # release job below publishes what it packed. Use the tag push's native artifacts or require local readiness.
   pack:
     needs: native-prebuilds
-    if: ${{ !cancelled() && !failure() && inputs.publish-only == true && inputs.shell_run_id == '' && inputs.version != '' && inputs.hotfix_prs == '' && (inputs.native_sha256 != '' || needs.native-prebuilds.outputs.ready == 'true') }}
+    if: ${{ inputs.ask-publishing-right != true && !cancelled() && !failure() && inputs.publish-only == true && inputs.shell_run_id == '' && inputs.version != '' && inputs.hotfix_prs == '' && (inputs.native_sha256 != '' || needs.native-prebuilds.outputs.ready == 'true') }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -370,8 +375,9 @@ jobs:
   # (scripts/publish-tarballs.mjs). No install, build or test runs here (scripts/workflow-runner-policy.test.mjs).
   release:
     needs: [native-prebuilds, pack]
-    if: ${{ always() && inputs.publish-only == true && (needs.native-prebuilds.outputs.ready == 'true' || inputs.native_sha256 != '') && needs.pack.result == 'success' && inputs.dry_run != true }}
+    if: ${{ inputs.ask-publishing-right != true && always() && inputs.publish-only == true && (needs.native-prebuilds.outputs.ready == 'true' || inputs.native_sha256 != '') && needs.pack.result == 'success' && inputs.dry_run != true }}
     runs-on: ubuntu-latest
+    environment: npm-publish
     permissions:
       actions: read
       contents: read
@@ -497,7 +503,7 @@ jobs:
   # Exercise the exact artifact and checksum path on a branch, without an OIDC grant.
   rehearse:
     needs: [native-prebuilds, pack]
-    if: ${{ always() && inputs.publish-only == true && inputs.dry_run == true && (needs.native-prebuilds.outputs.ready == 'true' || inputs.native_sha256 != '') && needs.pack.result == 'success' }}
+    if: ${{ inputs.ask-publishing-right != true && always() && inputs.publish-only == true && inputs.dry_run == true && (needs.native-prebuilds.outputs.ready == 'true' || inputs.native_sha256 != '') && needs.pack.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -522,7 +528,7 @@ jobs:
   # npm accepted for one arch only is abandoned, and the guard refuses its next dispatch (specs/tla/shell-pin-chain.tla.ts).
   shell-pack:
     name: Pack bundled shell
-    if: ${{ inputs.shell_run_id != '' }}
+    if: ${{ inputs.ask-publishing-right != true && inputs.shell_run_id != '' }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -591,8 +597,9 @@ jobs:
   shell-release:
     name: Bundled shell release
     needs: shell-pack
-    if: ${{ inputs.shell_run_id != '' && inputs.dry_run != true && github.ref == 'refs/heads/main' }}
+    if: ${{ inputs.ask-publishing-right != true && inputs.shell_run_id != '' && inputs.dry_run != true && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
+    environment: npm-publish
     permissions:
       actions: read
       contents: read
@@ -673,7 +680,7 @@ jobs:
   shell-wait:
     name: Wait for bundled shell availability
     needs: [shell-release, pool]
-    if: ${{ !cancelled() && inputs.shell_run_id != '' && inputs.dry_run != true && needs.shell-release.result == 'success' }}
+    if: ${{ inputs.ask-publishing-right != true && !cancelled() && inputs.shell_run_id != '' && inputs.dry_run != true && needs.shell-release.result == 'success' }}
     runs-on: ${{ needs.pool.outputs.pool == 'instabox' && 'instabox-small' || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -703,7 +710,7 @@ jobs:
   # Verify npm propagation separately from the publisher so a retry never republishes (npm returns E403).
   wait-npm-propagation:
     needs: [release, pool]
-    if: ${{ !cancelled() && inputs.publish-only == true && inputs.dry_run != true && needs.release.result == 'success' }}
+    if: ${{ inputs.ask-publishing-right != true && !cancelled() && inputs.publish-only == true && inputs.dry_run != true && needs.release.result == 'success' }}
     runs-on: ${{ needs.pool.outputs.pool == 'instabox' && 'instabox-small' || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -742,7 +749,7 @@ jobs:
   # The hosted checks independently read npm using the publisher's SHA-512 values.
   verify-npm-readback:
     needs: [release, wait-npm-propagation]
-    if: ${{ !cancelled() && inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id == '' && needs.release.result == 'success' }}
+    if: ${{ inputs.ask-publishing-right != true && !cancelled() && inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id == '' && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -771,7 +778,7 @@ jobs:
   shell-verify:
     name: Bundled shell availability
     needs: [shell-release, shell-wait]
-    if: ${{ !cancelled() && inputs.shell_run_id != '' && inputs.dry_run != true && needs.shell-release.result == 'success' }}
+    if: ${{ inputs.ask-publishing-right != true && !cancelled() && inputs.shell_run_id != '' && inputs.dry_run != true && needs.shell-release.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -796,7 +803,7 @@ jobs:
   # Stamp without caches or push credentials and upload only the release refs bundle.
   stamp:
     needs: [preflight, forced-rest, forced-shard]
-    if: ${{ always() && inputs.publish-only != true && needs.preflight.result == 'success' && (inputs.force_tests != true || (needs.forced-rest.result == 'success' && needs.forced-shard.result == 'success')) }}
+    if: ${{ inputs.ask-publishing-right != true && always() && inputs.publish-only != true && needs.preflight.result == 'success' && (inputs.force_tests != true || (needs.forced-rest.result == 'success' && needs.forced-shard.result == 'success')) }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -1060,7 +1067,7 @@ jobs:
   # forced-suite jobs stamp waits on, which a run without force_tests skips, and the push was skipped with them.
   push-release:
     needs: [preflight, stamp, push-credential]
-    if: ${{ always() && inputs.publish-only != true && inputs.dry_run != true && github.ref == 'refs/heads/main' && needs.preflight.result == 'success' && needs.stamp.result == 'success' && needs.push-credential.result == 'success' }}
+    if: ${{ inputs.ask-publishing-right != true && always() && inputs.publish-only != true && inputs.dry_run != true && github.ref == 'refs/heads/main' && needs.preflight.result == 'success' && needs.stamp.result == 'success' && needs.push-credential.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1162,7 +1169,7 @@ jobs:
   # A missing token fails the run here while the stamp runs; push-release, which needs this job, then never pushes.
   push-credential:
     name: Release push credential
-    if: ${{ inputs.publish-only != true && inputs.dry_run != true && github.ref == 'refs/heads/main' && inputs.shell_run_id == '' }}
+    if: ${{ inputs.ask-publishing-right != true && inputs.publish-only != true && inputs.dry_run != true && github.ref == 'refs/heads/main' && inputs.shell_run_id == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions: {}
@@ -1182,7 +1189,7 @@ jobs:
   # otherwise Build Binaries' finalize-release job does that when they finish. It never gets id-token or the push token.
   finalize-github-release:
     needs: [release, wait-npm-propagation]
-    if: ${{ !cancelled() && inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id != '' && needs.release.result == 'success' }}
+    if: ${{ inputs.ask-publishing-right != true && !cancelled() && inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id != '' && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     concurrency:
       group: release-finalize-v${{ inputs.version }}
@@ -1229,7 +1236,7 @@ jobs:
   preflight:
     needs: pool
     name: Release preflight
-    if: ${{ inputs.publish-only != true && inputs.shell_run_id == '' }}
+    if: ${{ inputs.ask-publishing-right != true && inputs.publish-only != true && inputs.shell_run_id == '' }}
     runs-on: ${{ needs.pool.outputs.pool == 'instabox' && 'instabox-small' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
@@ -1326,7 +1333,7 @@ jobs:
   forced-rest:
     name: Forced suite (rest)
     needs: [preflight, pool]
-    if: ${{ inputs.force_tests == true && inputs.publish-only != true }}
+    if: ${{ inputs.ask-publishing-right != true && inputs.force_tests == true && inputs.publish-only != true }}
     runs-on: ${{ needs.pool.outputs.pool == 'instabox' && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 40
     permissions:
@@ -1418,7 +1425,7 @@ jobs:
   forced-shard:
     name: Forced suite (coding-agent ${{ matrix.shard }}/6)
     needs: [preflight, pool]
-    if: ${{ inputs.force_tests == true && inputs.publish-only != true }}
+    if: ${{ inputs.ask-publishing-right != true && inputs.force_tests == true && inputs.publish-only != true }}
     runs-on: ${{ needs.pool.outputs.pool == 'instabox' && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 40
     permissions:
@@ -1510,3 +1517,20 @@ jobs:
           path: ${{ runner.temp }}/forced-suite-results/
           retention-days: 1
           if-no-files-found: error
+
+  ask-publishing-right:
+    name: Ask npm for the publishing right (publishes nothing)
+    if: ${{ inputs.ask-publishing-right == true && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 10
+    steps:
+      - name: Check out the publishing workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Ask npm for each package's publishing right
+        run: node scripts/verify-npm-publisher.mjs

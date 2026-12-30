@@ -153,7 +153,7 @@ describe("forced-suite matrix jobs (senpi#6642)", () => {
 		assert.match(workflow, /^name: Release\n/);
 		const publisher = workflowJob(workflow, "release");
 		assert.match(publisher, /node scripts\/publish-tarballs\.mjs/);
-		assert.doesNotMatch(publisher, /\n    environment:/, "the release job gained an environment trusted publishing does not expect");
+		assert.match(publisher, /\n    environment: npm-publish\n/);
 		for (const name of [...MATRIX_JOBS, "push-release"]) assert.doesNotMatch(workflowJob(workflow, name), /scripts\/publish(-tarballs)?\.mjs|npm publish/);
 		// The stamp job only packs and dry-runs (senpi#7894); it never publishes.
 		assert.doesNotMatch(workflowJob(workflow, "stamp"), /npm publish|\n *node scripts\/publish\.mjs(?! --pack-dir=)|\n *node scripts\/publish-tarballs\.mjs(?![^\n]* --dry-run\n)/);
