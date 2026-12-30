@@ -757,6 +757,14 @@ faults["written-files-index"] = [
 	],
 ];
 
+faults["terminal-output-end"] = [
+	['if (!drained || program', 'if (shell !== "ended" || program', "shellTextIsNeverLost", "report"],
+	['shell !== "ended" || shellText === "waiting" || drained', 'shell !== "ended" || drained', "shellTextIsNeverLost", "report"],
+	['  if (!outputEnded && !waitOver) return\n', "", "shellTextIsNeverLost", "report"],
+	["  open = false\n  exit", "  exit", "nothingArrivesAfterTheExit", "deliver"],
+	['  exit = "reported"\n}\n\n// Keeps', '  exit = "reported"\n  if (program === "holding") program = "ended"\n}\n\n// Keeps', "theOtherProgramKeepsRunning", "report"],
+];
+
 faults["openai-ws-cache"] = [
 	["  if (!busy) {\n    open = false;", "  if (true) {\n    open = false;", "leasedSocketStaysOpen", "codexHintMismatch"],
 	["  if (busy) return;\n  open = false;", "  open = false;", "leasedSocketStaysOpen", "expireFirst"],
