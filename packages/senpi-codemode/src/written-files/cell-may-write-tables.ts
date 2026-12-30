@@ -1,4 +1,5 @@
-export function isSafeToolName(name: string): boolean {
+/** Safe to omit from the workspace scan. Direct file tools report their own paths. */
+export function isSafeToolName(name: string, onToolWrite?: () => void): boolean {
 	switch (name) {
 		case "read":
 		case "grep":
@@ -14,8 +15,10 @@ export function isSafeToolName(name: string): boolean {
 		case "mcp_list_resource_templates":
 		case "mcp_read_resource":
 		case "tool_search":
+			return true;
 		case "write":
 		case "edit":
+			onToolWrite?.();
 			return true;
 		default:
 			return false;

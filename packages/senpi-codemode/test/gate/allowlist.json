@@ -9016,6 +9016,14 @@
 			],
 			"reason": "A kernel uses the project's shell under the same condition as the bash tool: the person trusts the project. Three contracts cover a trust nobody decided and, on Windows, that both name the same shell.",
 			"changes": []
+		},
+		"senpi#10082": {
+			"additions": [
+				"legacyContracts/test/written-files-review-regressions.test.ts/written-files review regressions (senpi#8078) keeps scan and client decisions separate across direct, mixed and indirect calls",
+				"legacyContracts/test/written-files-review-regressions.test.ts/written-files review regressions (senpi#8078) does not scan the workspace for write and edit tools that report their own files"
+			],
+			"reason": "Clients need a warning for direct file tools even when the written-files tracker can skip the workspace scan.",
+			"changes": []
 		}
 	}
 }

@@ -47,6 +47,7 @@ export function listEvalCells(cellManager: EvalDetachedCellManager): EvalListedC
 			language: snapshot.language,
 			state: snapshot.state,
 			startedAtMs: snapshot.startedAtMs,
+			mayWrite: snapshot.mayWrite === true,
 			...(snapshot.queuedBehind === undefined ? {} : { queuedBehind: [...snapshot.queuedBehind] }),
 			...(snapshot.waitingFor === undefined ? {} : { waitingFor: snapshot.waitingFor }),
 			...(summary ? { summary } : {}),

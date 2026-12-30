@@ -10,6 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
+	type AccountLoginReceipt,
 	type AuthEvent,
 	type AuthPrompt,
 	contentText,
@@ -146,6 +147,7 @@ import { FooterDataProvider, type ReadonlyFooterDataProvider } from "../../core/
 import {
 	admitSessionHolders,
 	describeSessionHolders,
+	hostAttachSocket,
 	SESSION_HOLDER_LOOKUP_FAILED,
 	type SessionAdmission,
 	sessionHolderWarning,
@@ -161,6 +163,15 @@ import { attachMcpGrantPresentation } from "../../core/mcp-grant-presentations.t
 import { registerMcpMrtrPresentation } from "../../core/mcp-mrtr-presentations.ts";
 import { markMcpFormPresented } from "../../core/mcp-form-types.ts";
 import { type LocalMcpPresenter, registerLocalMcpPresenter } from "./mcp-local-presenter.ts";
+import {
+	endHostSessionOnHost,
+	HOST_TAKEBACK_BUSY_CHOICE,
+	HOST_TAKEBACK_CANCEL,
+	HOST_TAKEBACK_CHOICE,
+	type HostTakebackTarget,
+	probeHostSession,
+	waitForHostHoldersGone,
+} from "./host-session-takeover.ts";
 import { raceTerminalSecretInput } from "./terminal-sealed-secrets.ts";
 import { createCompactionSummaryMessage, createCustomMessage } from "../../core/messages.ts";
 import type { ModelChangeOrigin } from "../../core/model-change-origin.ts";
@@ -335,6 +346,7 @@ import {
 	type ScopedResource,
 } from "./loaded-resource-scopes.ts";
 import { getConfigValueEnvVarNames, isCommandConfigValue } from "../../core/resolve-config-value.ts";
+import type { AuthStorage } from "../../core/auth-storage.ts";
 import { verifyApiKey } from "../../core/verify-api-key.ts";
 import { describeApiKeyVerification, describeLoginFailure, type LoginFailureNotice } from "./login-outcome.ts";
 import {
@@ -483,6 +495,18 @@ function renderStatusRow(
 	container.clear();
 	if (tip) container.addChild(new WorkingTipRow(ui, theme.fg("dim", tip.line), spinner));
 	else if (spinner) container.addChild(spinner);
+}
+
+/** The key of one saved account; without a name the one in use. */
+function storedApiKey(
+	authStorage: Pick<AuthStorage, "get" | "listSlots">,
+	providerId: string,
+	account: string | undefined,
+): string | undefined {
+	const credential = authStorage.get(providerId);
+	if (credential?.type !== "api_key") return undefined;
+	if (account === undefined) return credential.key;
+	return authStorage.listSlots(providerId).find((slot) => slot.name === account)?.key;
 }
 
 function isBareSkillNamespace(text: string): boolean {
@@ -1212,6 +1236,8 @@ export class InteractiveMode {
 	/** Reassigned only while a dormant transcript run replays in its sandbox (`replayInSandbox`). */
 	private continuityNotices = new ContinuityNoticeTracker();
 	private readonly turnWorkingTip = new WorkingTipCache();
+	/** Per provider the saved account whose API key `/login`'s check refused, with that key. */
+	private readonly rejectedApiKeys = new Map<string, { readonly account: string; readonly key: string }>();
 	private saveWorkingTip?: () => void;
 	private hookStatusContainer: Container;
 	private defaultEditor: CustomEditor;
@@ -9967,16 +9993,28 @@ export class InteractiveMode {
 		// lifecycle would read that process's live run as interrupted and the next input would run it again. The check
 		// claims the session first (senpi#5988), so a start racing this resume finds one of the two as the holder.
 		const admission = await admitSessionHolders(sessionPath);
+		const handedBack: string[] = [];
 		try {
-			return await this.resumeAdmittedSession(sessionPath, admission, options);
+			return await this.resumeAdmittedSession(sessionPath, admission, handedBack, options);
 		} finally {
+			this.tellHandedBack(handedBack);
 			await admission.release();
 		}
+	}
+
+	/** Messages a host took out of its queue and that didn't reach the editor: nobody else holds them any more. */
+	private tellHandedBack(handedBack: string[]): void {
+		const texts = handedBack.splice(0);
+		if (texts.length === 0) return;
+		this.showWarning(
+			`The host handed back queued messages: ${texts.map((text) => JSON.stringify(text)).join(", ")}. They have not been sent.`,
+		);
 	}
 
 	private async resumeAdmittedSession(
 		sessionPath: string,
 		admission: SessionAdmission,
+		handedBack: string[],
 		options?: Parameters<ExtensionCommandContextActions["switchSession"]>[1],
 	): Promise<{ cancelled: boolean }> {
 		const holderCheck = admission.check;
@@ -9988,30 +10026,86 @@ export class InteractiveMode {
 			return { cancelled: true };
 		}
 		if ("holders" in holderCheck && holderCheck.holders.length > 0) {
-			const takeOver = "Take over (stop it there)";
-			const refusal = takeOverRefusal(holderCheck.holders);
-			const choice = await this.showExtensionSelector(
-				`This session is open in another process (${describeSessionHolders(holderCheck.holders)}).\nResuming it here while it runs would start a second run of the same session.${refusal === undefined ? "" : `\n${refusal}`}`,
-				refusal === undefined ? ["Cancel", takeOver] : ["Cancel"],
-			);
-			if (choice !== takeOver) {
-				this.showStatus("Not resumed: the session is open in another process");
-				return { cancelled: true };
+			const holders = holderCheck.holders;
+			const base = `This session is open in another process (${describeSessionHolders(holders)}).\nResuming it here while it runs would start a second run of the same session.`;
+			let hostTarget: HostTakebackTarget | undefined;
+			let hostAttach: string | undefined;
+			const hostSocket = hostAttachSocket(holders);
+			if (hostSocket !== undefined) {
+				const probe = await probeHostSession(hostSocket, sessionPath);
+				if (probe.kind === "verified") {
+					hostTarget = probe.target;
+					hostAttach = probe.attachCommand;
+				} else {
+					const refusal = takeOverRefusal(holders);
+					await this.showExtensionSelector(
+						`${base}\n${refusal ?? "It is open in a multi-session host; close it there, then /resume again."}\nCould not verify the host session: ${probe.reason}.`,
+						[HOST_TAKEBACK_CANCEL],
+					);
+					this.showStatus("Not resumed: the session is open in another process");
+					return { cancelled: true };
+				}
 			}
-			let stopped: boolean;
-			try {
-				stopped = await stopSessionHolders(sessionPath, holderCheck.holders);
-			} catch (error: unknown) {
-				this.showWarning(
-					`Not resumed: could not stop the other process (${error instanceof Error ? error.message : String(error)}).`,
+			if (hostTarget !== undefined && hostAttach !== undefined) {
+				const endChoice = hostTarget.isStreaming ? HOST_TAKEBACK_BUSY_CHOICE : HOST_TAKEBACK_CHOICE;
+				const choice = await this.showExtensionSelector(
+					`${base}\nIt is open in a multi-session host. Ending it there stops only this session; other sessions on the host keep running.\nTo keep it running instead, attach from another terminal:\n  ${hostAttach}`,
+					[HOST_TAKEBACK_CANCEL, endChoice],
 				);
-				return { cancelled: true };
-			}
-			if (!stopped || !(await admission.retake())) {
-				this.showWarning(stillOpen);
-				return { cancelled: true };
+				if (choice !== endChoice) {
+					this.showStatus("Not resumed: the session is open in another process");
+					return { cancelled: true };
+				}
+				const released = await endHostSessionOnHost(hostTarget);
+				handedBack.push(...released.droppedUserMessages);
+				if (released.kind === "failed") {
+					this.showWarning(
+						`Not resumed: could not end the session on the host (${released.reason}). It is open in a multi-session host; close it there, then /resume again, or attach with: ${hostAttach}`,
+					);
+					return { cancelled: true };
+				}
+				const gone = await waitForHostHoldersGone(sessionPath);
+				if (!gone.gone || !(await admission.retake())) {
+					this.showWarning(
+						gone.gone
+							? stillOpen
+							: `Not resumed: the session is still held (${gone.remaining}); close it there, then /resume again, or attach with: ${hostAttach}`,
+					);
+					return { cancelled: true };
+				}
+			} else {
+				const takeOver = "Take over (stop it there)";
+				const refusal = takeOverRefusal(holders);
+				const choice = await this.showExtensionSelector(
+					`${base}${refusal === undefined ? "" : `\n${refusal}`}`,
+					refusal === undefined ? [HOST_TAKEBACK_CANCEL, takeOver] : [HOST_TAKEBACK_CANCEL],
+				);
+				if (choice !== takeOver) {
+					this.showStatus("Not resumed: the session is open in another process");
+					return { cancelled: true };
+				}
+				let stopped: boolean;
+				try {
+					stopped = await stopSessionHolders(sessionPath, holders);
+				} catch (error: unknown) {
+					this.showWarning(
+						`Not resumed: could not stop the other process (${error instanceof Error ? error.message : String(error)}).`,
+					);
+					return { cancelled: true };
+				}
+				if (!stopped || !(await admission.retake())) {
+					this.showWarning(stillOpen);
+					return { cancelled: true };
+				}
 			}
 		}
+		// As with an interrupted queue, the person decides whether these are sent.
+		const restoreHostMessages = (): void => {
+			const texts = handedBack.splice(0);
+			if (texts.length === 0) return;
+			this.editor.setText([...texts, this.editor.getText()].filter((text) => text.trim()).join("\n\n"));
+			this.showWarning("Messages that were still waiting on the host are in the editor; they have not been sent.");
+		};
 		try {
 			const result = await this.runtimeHost.switchSession(sessionPath, {
 				withSession: options?.withSession,
@@ -10021,6 +10115,7 @@ export class InteractiveMode {
 			if (result.cancelled) {
 				return result;
 			}
+			restoreHostMessages();
 			const warning =
 				"lookupFailed" in holderCheck
 					? SESSION_HOLDER_LOOKUP_FAILED
@@ -10047,6 +10142,7 @@ export class InteractiveMode {
 				if (result.cancelled) {
 					return result;
 				}
+				restoreHostMessages();
 				const warning =
 					"lookupFailed" in holderCheck
 						? SESSION_HOLDER_LOOKUP_FAILED
@@ -10058,6 +10154,7 @@ export class InteractiveMode {
 				this.showStatus("Resumed session in current cwd");
 				return result;
 			}
+			this.tellHandedBack(handedBack);
 			return this.handleFatalRuntimeError("Failed to resume session", error);
 		}
 	}
@@ -10492,10 +10589,11 @@ export class InteractiveMode {
 		};
 
 		try {
-			await this.loginProvider(dialog, providerId, "api_key");
+			const rejected = this.rejectedApiKeyAccount(providerId);
+			const account = await this.loginProvider(dialog, providerId, "api_key", rejected);
 			restoreEditor();
 			await this.completeProviderAuthentication(providerId, providerName, "api_key", previousModel);
-			void this.reportApiKeyVerification(providerId, providerName);
+			void this.reportApiKeyVerification(providerId, providerName, account);
 		} catch (error: unknown) {
 			restoreEditor();
 			this.showLoginFailure(describeLoginFailure(error, providerName, "api_key"));
@@ -10590,11 +10688,15 @@ export class InteractiveMode {
 	/**
 	 * Asks the provider whether the key `/login` just saved is accepted (senpi#2725) and says so. Only a literal key is
 	 * checked: a `!command` or `$ENV` reference names where the secret lives, and is resolved per request instead.
+	 * `account` is the saved account the login wrote; a provider can hold several keys (senpi#10078).
 	 */
-	private async reportApiKeyVerification(providerId: string, providerName: string): Promise<void> {
-		const credential = this.session.modelRegistry.authStorage.get(providerId);
-		if (credential?.type !== "api_key" || credential.key === undefined) return;
-		const key = credential.key;
+	private async reportApiKeyVerification(
+		providerId: string,
+		providerName: string,
+		account: AccountLoginReceipt | undefined,
+	): Promise<void> {
+		const key = storedApiKey(this.session.modelRegistry.authStorage, providerId, account?.name);
+		if (key === undefined) return;
 		if (isCommandConfigValue(key) || getConfigValueEnvVarNames(key).length > 0) return;
 		const verification = await verifyApiKey({
 			models: this.session.modelRegistry.getAll(),
@@ -10602,24 +10704,46 @@ export class InteractiveMode {
 			key,
 			signal: AbortSignal.timeout(15_000),
 		});
-		this.showLoginFailure(describeApiKeyVerification(verification, providerName));
+		const rejected = !verification.ok && verification.reason === "rejected" && verification.status === 401;
+		if (rejected && account !== undefined) this.rejectedApiKeys.set(providerId, { account: account.name, key });
+		const added = account !== undefined && account.origin !== "replaced" && account.name !== "default";
+		this.showLoginFailure(describeApiKeyVerification(verification, providerName, added));
+	}
+
+	/** The account whose key the last check refused, while it still holds that key: the next `/login` replaces it. */
+	private rejectedApiKeyAccount(providerId: string): string | undefined {
+		const rejected = this.rejectedApiKeys.get(providerId);
+		if (rejected === undefined) return undefined;
+		const held = storedApiKey(this.session.modelRegistry.authStorage, providerId, rejected.account);
+		return held === rejected.key ? rejected.account : undefined;
 	}
 
 	private async loginProvider(
 		dialog: LoginDialogComponent,
 		providerId: string,
 		method: "api_key" | "oauth",
-	): Promise<void> {
+		replaceAccount?: string,
+	): Promise<AccountLoginReceipt | undefined> {
 		// A replacement recorded by another login path must not be reported as this one's.
 		this.session.modelRegistry.authStorage.takeReplacement(providerId);
-		await this.session.modelRuntime.login(providerId, method, {
-			signal: dialog.signal,
-			prompt: (prompt) => this.showAuthPrompt(dialog, prompt),
-			notify: (event) => this.notifyAuthDialog(dialog, event),
-		});
+		let account: AccountLoginReceipt | undefined;
+		await this.session.modelRuntime.login(
+			providerId,
+			method,
+			{
+				signal: dialog.signal,
+				prompt: (prompt) => this.showAuthPrompt(dialog, prompt),
+				notify: (event) => this.notifyAuthDialog(dialog, event),
+				onAccountCommitted: (receipt) => {
+					account = receipt;
+				},
+			},
+			replaceAccount === undefined ? undefined : { reauthorizeSlot: replaceAccount },
+		);
 		// A login of the other kind replaced the stored one: say where it went (senpi#3448).
 		const replacement = this.session.modelRegistry.authStorage.takeReplacement(providerId);
 		if (replacement) this.showWarning(describeCredentialReplacement(providerId, replacement));
+		return account;
 	}
 
 	private async showLoginDialog(providerId: string, providerName: string): Promise<void> {

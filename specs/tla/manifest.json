@@ -734,6 +734,20 @@
         "packages/coding-agent/src/core/session-holder-records.ts"
       ],
       "description": "A successor keeps a handover-parked session for a family holder (also without host_instance), still drops it for a standalone terminal, and does not count a reused pid as family"
+    },
+    {
+      "id": "resume-host-takeback",
+      "spec": "specs/tla/resume-host-takeback.tla.ts",
+      "checkDeadlock": true,
+      "watch": [
+        "packages/coding-agent/src/modes/interactive/interactive-mode.ts",
+        "packages/coding-agent/src/modes/interactive/host-session-takeover.ts",
+        "packages/coding-agent/src/core/foreign-session-holders.ts",
+        "packages/coding-agent/src/modes/rpc/session-release.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-attachments.ts",
+        "packages/coding-agent/src/modes/rpc/session-attachment-gate.ts"
+      ],
+      "description": "/resume takes back a host-held session only through the host's per-session release, never signals the host, keeps another session alive, waits for the holder record, retains the claim until switch, and restores handed-back queued text once (senpi#9979)"
     }
   ]
 }

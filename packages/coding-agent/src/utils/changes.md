@@ -1,5 +1,27 @@
 # changes
 
+## 2026-12-29 - The bash tool and the terminal take the bundled Windows shell first (senpi#10005)
+
+### What changed
+
+- `packages/coding-agent/src/utils/windows-bash-shell.ts`: the bundled shell comes before Git Bash and PATH. A config command keeps its shell unless `SENPI_WINDOWS_SHELL=bundled` is set.
+- `packages/coding-agent/src/utils/shell.ts`: `getShellConfig` is asynchronous. Every caller awaits it.
+- `packages/coding-agent/src/utils/bundled-shell.ts`: the content check and the start check no longer hold the thread. Commands that ask together share one look. cmd.exe makes the first start, because Windows holds the caller of a start until security software has looked at the file.
+- `packages/coding-agent/docs/windows.md`: describes the order and the setting.
+
+### Why
+
+- Same as in `packages/agent/src/changes.md`.
+- One host serves many sessions. As the first choice, the synchronous check would have stopped all of them at the first command of a process, for up to 10 s when security software holds the file.
+
+### Why an extension could not handle it
+
+- The engine chooses the shell before an extension sees the command.
+
+### Expected merge conflict zones
+
+- LOW: `resolveWindowsBashShell` exists only in this fork.
+
 ## 2026-12-29 - A quit on Windows ends a running command through its job (senpi#9483)
 
 ### What changed

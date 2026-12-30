@@ -1613,6 +1613,22 @@ Optional read-only getter for the absolute path to the current session's authori
 
 Shell tools and eval kernels expose this value as `PI_GOAL_STORE_FILE` and `ctx.cwd` as `PI_SESSION_CWD`. Hand-built contexts and older hosts may omit the getter, in which case `PI_GOAL_STORE_FILE` is unset.
 
+### ctx.goal
+
+Reads this session's goal, and pauses or resumes it:
+
+```typescript
+const goal = await ctx.goal?.read(); // null when no goal is set
+if (goal?.status === "active") await ctx.goal?.setStatus("paused", { reason: "usage limit" });
+```
+
+- `read()` answers `id`, `objective`, `status`, `tokensUsed`, `timeUsedSeconds` and, when set, `tokenBudget`.
+- `setStatus("paused")` and `setStatus("active")` do what `/goal pause` and `/goal resume` do, through the engine's own lock: the goal stops or goes on, and footer and timers follow. The person sees the `reason` in the notice; it is not stored.
+- Setting the status the goal already has changes nothing.
+- It rejects without a goal, on a `blocked` or `complete` goal, and on a resume while the person has stopped the session.
+
+Do not write `ctx.goalStoreFile` yourself. Hand-built contexts and older hosts may omit `ctx.goal`.
+
 ### ctx.telemetryPermitted
 
 Optional read-only getter: whether telemetry attributed to this session may be collected or delivered right now. It is `true` only while the host's own setting permits telemetry AND every caller of the session granted it (see `telemetry_consent` in `docs/rpc.md`). A classic launch has no caller but the host, so the host's setting alone decides. The value changes while the session runs, so read it when an event is collected and again before delivering anything buffered; drop what it no longer permits. A runner with no session answers `false`; hand-built contexts and older hosts may omit the getter, which a reader treats as `false`.

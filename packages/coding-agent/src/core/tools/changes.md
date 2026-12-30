@@ -1,5 +1,24 @@
 # core/tools changes
 
+## 2026-12-30 - A shell tool waits for its shell instead of holding the thread (senpi#10005)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/bash.ts`, `packages/coding-agent/src/core/tools/shell-operations.ts`: `resolveShell` may return a promise, and the exec awaits it. A command that was stopped meanwhile is not started.
+- `packages/coding-agent/src/core/tools/windows-nul-redirect.ts`: `commandForShell` is asynchronous, because it asks for the shell.
+
+### Why
+
+- Finding the bundled Windows shell reads and starts it at first use, and one host serves many sessions.
+
+### Why an extension could not handle it
+
+- The built-in tools choose their shell before an extension sees the command.
+
+### Expected merge conflict zones
+
+- LOW: `createLocalShellOperations` and the start of the exec in `createShellOperations`.
+
 ## 2026-12-29 - The shell tools pass on how to end a job (senpi#9483)
 
 ### What changed
