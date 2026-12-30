@@ -20,7 +20,8 @@ describe("publish-only workflow", () => {
 	it("installs release dependencies without native lifecycle scripts", () => {
 		const installStep = workflow.match(/- name: Install dependencies[\s\S]*?(?=\n      - name: Build all workspaces)/)?.[0];
 		assert.ok(installStep, "expected dependency install step");
-		assert.match(installStep, /npm install --ignore-scripts --no-audit --no-fund/);
+		assert.match(installStep, /npm ci --ignore-scripts --no-audit --no-fund/);
+		assert.equal(parse(workflow).jobs.pack.steps.find(step => step.name === "Setup Bun").with["no-cache"], true);
 	});
 
 	it("calls native prebuilds and stages their consumer-ready artifacts before building", () => {
@@ -129,9 +130,29 @@ describe("publish-only builds the tagged commit", () => {
 	const checkout = workflow.match(/- name: Checkout\n[\s\S]*?(?=\n      - name: )/)?.[0];
 	const guard = workflow.match(/- name: Refuse to publish anything but the tagged commit\n[\s\S]*?(?=\n      - name: )/)?.[0];
 
-	it("checks out refs/tags/v<version> in publish-only mode", () => {
-		assert.ok(checkout, "expected the Checkout step");
-		assert.match(checkout, /ref: \$\{\{ inputs\.publish-only && format\('refs\/tags\/v\{0\}', inputs\.version\) \|\| '' \}\}/);
+	it("pins the native and JS checkouts to the dispatch SHA, except for a tag rehearsal", () => {
+		const { pack, "native-prebuilds": native } = parse(workflow).jobs;
+		const ref = pack.steps.find(step => step.name === "Checkout").with.ref;
+		assert.ok(checkout);
+		assert.equal(native.with.ref, ref);
+		for (const dry_run of [false, true]) {
+			const github = { sha: "a".repeat(40) };
+			const inputs = { dry_run, version: "2026.12.30", "publish-only": true };
+			assert.equal(evaluateExpression(ref.slice(3, -2), { github, inputs }), dry_run ? "refs/tags/v2026.12.30" : github.sha);
+		}
+	});
+
+	it("requires dispatch, checkout and tag to agree live and still checks the tag in a dry run", () => {
+		const check = parse(workflow).jobs.pack.steps.find(step => step.id === "tagged");
+		assert.equal(check.env.DRY_RUN, "${{ inputs.dry_run }}");
+		const run = (dry, head, tag) => spawnSync("bash", ["-e", "-c", `
+			git() { if [ "$2" = HEAD ]; then echo "$HEAD_SHA"; else echo "$TAG_SHA"; fi; }
+			${check.run}`], { env: { HEAD_SHA: head, TAG_SHA: tag, GITHUB_SHA: "dispatch", GITHUB_OUTPUT: "/dev/null", DRY_RUN: String(dry) } }).status;
+		assert.equal(run(false, "dispatch", "dispatch"), 0);
+		assert.notEqual(run(false, "other", "other"), 0);
+		assert.notEqual(run(false, "dispatch", "other"), 0);
+		assert.equal(run(true, "other", "other"), 0);
+		assert.notEqual(run(true, "other", "dispatch"), 0);
 	});
 
 	it("refuses to publish when HEAD is not the tag's commit, before anything is installed or built", () => {
@@ -153,7 +174,7 @@ describe("publish-only native addons and inputs", () => {
 	it("builds the native prebuilds from the same tag as the JS", () => {
 		const call = workflow.match(/  native-prebuilds:\n[\s\S]*?(?=\n  [a-z-]+:\n)/)?.[0];
 		assert.ok(call, "expected the native-prebuilds job");
-		assert.match(call, /with:\s+(?:#[^\n]*\s+)*ref: refs\/tags\/v\$\{\{ inputs\.version \}\}/);
+		assert.equal(parse(workflow).jobs["native-prebuilds"].with.ref, parse(workflow).jobs.pack.steps.find(step => step.name === "Checkout").with.ref);
 		assert.match(nativeWorkflow, /workflow_call:\s+inputs:[\s\S]*?\n      ref:\n[\s\S]*?default: ''/);
 		const checkout = nativeWorkflow.match(/- name: Checkout\n[\s\S]*?(?=\n      - name: )/)?.[0];
 		assert.ok(checkout, "expected the native-prebuilds Checkout step");
@@ -219,15 +240,16 @@ function startedJobs(text, changed) {
 describe("bundled shell mode (senpi#9103)", () => {
 	it("starts only the shell jobs, whatever else the dispatch sets, and a dry run waits for nothing", () => {
 		for (const others of [{}, { "publish-only": true, version: "2026.12.22" }, { force_tests: true }]) {
-			assert.deepEqual(startedJobs(workflow, { shell_run_id: "7", ...others }), ["shell-release", "shell-verify"]);
+			assert.deepEqual(startedJobs(workflow, { shell_run_id: "7", ...others }), ["pool", "shell-pack", "shell-release", "shell-verify", "shell-wait"]);
 		}
-		assert.deepEqual(startedJobs(workflow, { shell_run_id: "7", dry_run: true }), ["shell-release"]);
+		assert.deepEqual(startedJobs(workflow, { shell_run_id: "7", dry_run: true }), ["pool", "shell-pack"]);
 	});
 
-	it("leaves every other dispatch with the jobs it had", () => {
-		assert.deepEqual(startedJobs(workflow, {}), ["preflight", "push-credential", "push-release", "stamp"]);
-		assert.deepEqual(startedJobs(workflow, { dry_run: true }), ["preflight", "stamp"]);
-		assert.deepEqual(startedJobs(workflow, { "publish-only": true, version: "2026.12.22" }), ["native-prebuilds", "pack", "release", "require-version", "verify-npm-readback"]);
+	it("starts only the read-only rehearsal for a dry publish and preserves live modes", () => {
+		assert.deepEqual(startedJobs(workflow, { "publish-only": true, dry_run: true, version: "2026.12.22" }), ["native-prebuilds", "pack", "pool", "rehearse", "require-version"]);
+		assert.deepEqual(startedJobs(workflow, {}), ["pool", "preflight", "push-credential", "push-release", "stamp"]);
+		assert.deepEqual(startedJobs(workflow, { dry_run: true }), ["pool", "preflight", "stamp"]);
+		assert.deepEqual(startedJobs(workflow, { "publish-only": true, version: "2026.12.22" }), ["native-prebuilds", "pack", "pool", "release", "require-version", "verify-npm-readback", "wait-npm-propagation"]);
 	});
 
 	it("turns red when a job that starts a release loses its shell_run_id condition", () => {

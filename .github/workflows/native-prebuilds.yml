@@ -3,12 +3,16 @@ name: Native Prebuilds
 on:
   workflow_call:
     inputs:
+      dry_run:
+        description: 'Give a release rehearsal its own native build queue'
+        type: boolean
+        default: false
       native_package_dir:
         required: false
         type: string
         default: crates/senpi-pty
       ref:
-        description: 'Git ref to build (publish-only passes refs/tags/v<version>); empty builds the triggering commit'
+        description: 'Git ref to build (live publish-only passes the dispatch SHA); empty builds the triggering commit'
         required: false
         type: string
         default: ''
@@ -18,16 +22,6 @@ on:
         value: ${{ jobs.ready.outputs.ready }}
   workflow_dispatch:
     inputs:
-      macos_runner:
-        description: 'macOS runner for this run only (empty: the SENPI_MACOS_RUNNER repository variable, else macos-latest)'
-        required: false
-        type: string
-        default: ''
-      windows_runner:
-        description: 'Windows runner for this run only (empty: the SENPI_WINDOWS_RUNNER repository variable, else windows-latest)'
-        required: false
-        type: string
-        default: ''
       native_package_dir:
         description: 'Directory containing the native package Cargo.toml and package.json'
         required: false
@@ -69,11 +63,11 @@ on:
 permissions:
   contents: read
 
-# A newer head of a pull request cancels its superseded run. Every other run (a push to main, a release calling this
-# workflow, a dispatch) keys on its own commit and is never cancelled, so each merge keeps its own macOS/Windows build
-# result.
+# A newer head of a pull request cancels its superseded run. Pushes and live releases key on the commit and are never
+# cancelled, so each merge keeps its own macOS/Windows build result.
 concurrency:
-  group: native-prebuilds-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  # A rehearsal can call this workflow on the same SHA as a live release.
+  group: native-prebuilds-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || inputs.dry_run && format('dry-run-{0}', github.run_id) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -92,7 +86,6 @@ jobs:
   # branch's, so a pull request (including a fork) can never write an entry a release on main reads.
   plan:
     name: Plan native prebuilds
-    # GitHub-hosted for every caller: a release calls this workflow and must not wait for InstaBox.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -265,14 +258,13 @@ jobs:
     name: Build ${{ matrix.artifact }}
     needs: plan
     if: ${{ needs.plan.outputs.missing_count != '0' }}
-    # PRs only build Linux. A fork pull request's runner never depends on matrix data from its checkout: it is always
-    # GitHub-hosted Ubuntu. Every other run builds the Linux rows there too and the others on their row's runner.
+    # Do not let checkout-controlled matrix data choose a paid runner. A fork always
+    # gets Ubuntu. Same-repository PRs may also need hosted macOS and Windows.
     runs-on: >-
       ${{ (github.event.pull_request.head.repo.full_name || github.repository) != github.repository && 'ubuntu-latest' ||
           matrix.linux && 'ubuntu-latest' ||
-          matrix.runner == 'macos-latest' && (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) ||
-          matrix.runner == 'windows-latest' && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) ||
-          matrix.runner }}
+          matrix.runner == 'macos-latest' && 'macos-latest' ||
+          matrix.runner == 'windows-latest' && 'windows-latest' || 'ubuntu-latest' }}
     continue-on-error: ${{ matrix.best_effort }}
     timeout-minutes: 75
     strategy:
@@ -317,7 +309,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          # senpi#3457: GitHub's images ship rustup; a runner without it (InstaBox macOS) installs it for this job.
+          # senpi#3457: Install rustup for this job if the runner image does not provide it.
           if ! command -v rustup > /dev/null; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"

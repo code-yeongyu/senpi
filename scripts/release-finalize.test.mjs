@@ -53,11 +53,11 @@ describe("release-finalize.mjs: reading both halves (senpi#6851)", () => {
 
 	it("reads from the readback job whether npm serves the file", () => {
 		assert.equal(npmServes([job("verify-npm-readback", "completed", "success")], ""), true);
-		assert.equal(npmServes([job("verify-npm-readback", "completed", "skipped")], ""), true);
+		assert.equal(npmServes([job("verify-npm-readback", "completed", "skipped")], ""), false);
 		assert.equal(npmServes([job("verify-npm-readback", "completed", "failure")], ""), false);
 		assert.equal(npmServes([job("verify-npm-readback", "in_progress")], "in_progress"), false);
 		assert.equal(npmServes([], "in_progress"), false, "the job is listed only after release is done");
-		assert.equal(npmServes([], "completed"), true, "a finished run without the job checked nothing");
+		assert.equal(npmServes([], "completed"), false, "a finished run without the job checked nothing");
 	});
 
 	it("acts only when staging, every smoke row and npm are done, and publishes only when all three succeeded", () => {
@@ -154,7 +154,7 @@ esac`,
 	});
 
 	it("Build Binaries side, npm published but not serving the file yet: leaves the page to the publish run", () => {
-		for (const readback of [[], [job("verify-npm-readback", "in_progress")], [job("verify-npm-readback", "completed", "failure")]]) {
+		for (const readback of [[], [job("verify-npm-readback", "completed", "skipped")], [job("verify-npm-readback", "in_progress")], [job("verify-npm-readback", "completed", "failure")]]) {
 			const run = finalize({ publishJobs: [job("release", "completed", "success"), ...readback], env: { DISPATCH_RESULT: "success" } });
 			assert.equal(run.result.status, 0, run.output);
 			assert.match(run.output, /file not served yet.*-> wait/);

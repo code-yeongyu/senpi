@@ -63,10 +63,9 @@ export function npmState({ dispatchResult, publishRunId, jobs, runStatus }) {
  * Whether npm serves the published file, as the publish run's readback job found: npm lists a version minutes before its
  * file can be downloaded. The job appears once `release` is done; a finished run without it checked nothing.
  */
-export function npmServes(jobs, runStatus) {
+export function npmServes(jobs) {
 	const readback = jobs.find((job) => job.name === READBACK_JOB);
-	if (readback?.status === "completed") return readback.conclusion === "success" || readback.conclusion === "skipped";
-	return readback === undefined && runStatus === "completed";
+	return readback?.status === "completed" && readback.conclusion === "success";
 }
 
 /** What to do once: `wait`, `publish`, `report`, `cleanup` or `none`, and the exit code. */
@@ -130,7 +129,7 @@ function main() {
 		const done = publishJobs.some((job) => job.name === READBACK_JOB && job.status === "completed");
 		const publishStatus = done ? "" : runStatus(GH_REPO, PUBLISH_RUN_ID);
 		npm = npmState({ dispatchResult: DISPATCH_RESULT, publishRunId: PUBLISH_RUN_ID, jobs: publishJobs, runStatus: publishStatus });
-		served = npmServes(publishJobs, publishStatus);
+		served = npmServes(publishJobs);
 	}
 	const decision = finalizeDecision({ npm, served, stage, smoke });
 	process.stdout.write(`${RELEASE_TAG}: npm ${npm}${npm === "success" && !served ? " (file not served yet)" : ""}, staging ${stage}, smoke ${smoke} -> ${decision.action}\n`);

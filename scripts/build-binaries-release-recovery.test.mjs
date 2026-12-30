@@ -72,8 +72,13 @@ describe("build-binaries.yml release recovery wiring (senpi#4173, senpi#6851)", 
 		assert.deepEqual([...job.needs].sort(), ["release", "verify-npm-readback"].sort());
 		assert.equal(bare(job.if), "inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id != '' && needs.release.result == 'success' && needs.verify-npm-readback.result == 'success'");
 		const readback = publishWorkflow.jobs["verify-npm-readback"];
-		assert.equal(readback.needs, "release");
-		assert.ok(readback["timeout-minutes"] > 45);
+		const wait = publishWorkflow.jobs["wait-npm-propagation"];
+		assert.deepEqual(wait.needs, ["release", "pool"]);
+		assert.ok(wait["timeout-minutes"] > 45);
+		assert.deepEqual(wait.permissions, { contents: "read" });
+		assert.deepEqual(readback.needs, ["release", "wait-npm-propagation"]);
+		assert.equal(readback["runs-on"], "ubuntu-latest");
+		assert.ok(readback["timeout-minutes"] <= 5);
 		assert.equal(readback.permissions.contents, "read");
 		assert.ok(!JSON.stringify(readback).includes("id-token"));
 		const step = finalizeStep(job);

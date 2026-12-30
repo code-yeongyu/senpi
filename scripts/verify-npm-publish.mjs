@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { fileURLToPath } from "node:url";
-import { registryPackageNames } from "./registry-packages.mjs";
+import { independentlyPublishedPackages, registryPackageNames } from "./registry-packages.mjs";
 
 const DEFAULT_REGISTRY = "https://registry.npmjs.org";
 const DEFAULT_DEADLINE_MS = 20 * 60 * 1000;
@@ -78,6 +78,7 @@ export async function verifyNpmPublish({
 	version,
 	tag = "latest",
 	gitCommit,
+	integrities,
 	registry = DEFAULT_REGISTRY,
 	deadlineMs = DEFAULT_DEADLINE_MS,
 	pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
@@ -89,17 +90,32 @@ export async function verifyNpmPublish({
 	if (!version) throw new Error("a version is required (--version or NPM_PUBLISH_VERSION)");
 	if (!tag) throw new Error("a dist-tag is required (--tag or NPM_PUBLISH_TAG)");
 	if (!Array.isArray(packages) || packages.length === 0) throw new Error("at least one package is required");
+	if (integrities !== undefined) {
+		for (const name of packages) {
+			if (!/^sha512-[A-Za-z0-9+/]{86}==$/.test(integrities?.[name] ?? "")) throw new Error(`Missing or invalid packed integrity for ${name}`);
+		}
+		if (Object.keys(integrities).length !== packages.length) throw new Error("Unexpected package in packed integrities");
+	}
 	const started = now();
 	let attempt = 0;
 	let lastPending = [];
 	while (true) {
 		attempt += 1;
 		lastPending = [];
+		const mismatches = [];
 		for (const packageName of packages) {
 			const versionResult = await readJson(fetchImpl, metadataUrl(registry, packageName, encodeURIComponent(version), attempt));
 			const tagsResult = await readJson(fetchImpl, metadataUrl(registry, packageName, "", attempt));
 			const served = versionResult.ok && versionResult.status === 200;
 			const latest = tagsResult.ok && tagsResult.body?.["dist-tags"]?.[tag] === version;
+			if (integrities) {
+				const actual = versionResult.body?.dist?.integrity;
+				log(`${packageName}@${version}: npm ${actual ?? "unavailable"}, packed ${integrities[packageName]}`);
+				if (served && actual !== integrities[packageName]) {
+					mismatches.push(packageName);
+					continue;
+				}
+			}
 			if (!served || !latest) {
 				lastPending.push(`${packageName} (version HTTP ${versionResult.status ?? "error"}, ${tag}=${tagsResult.body?.["dist-tags"]?.[tag] ?? "unavailable"})`);
 				continue;
@@ -118,6 +134,7 @@ export async function verifyNpmPublish({
 				throw new Error(`${packageName}@${version} provenance names commit ${attested}, not the release tag's ${gitCommit}`);
 			}
 		}
+		if (mismatches.length) throw new Error(`npm integrity mismatch: ${mismatches.join(", ")}`);
 		if (lastPending.length === 0) {
 			log(`npm registry readback verified ${packages.length} package(s) at ${version} (${tag}) after ${attempt} poll(s)`);
 			return { attempts: attempt, version, tag, packages: [...packages] };
@@ -132,7 +149,13 @@ export async function verifyNpmPublish({
 }
 
 async function main() {
-	const input = parseArgs(process.argv.slice(2));
+	const argv = process.argv.slice(2);
+	const input = parseArgs(argv);
+	if (argv.includes("--require-integrity")) {
+		input.packages = argv.includes("--shell") ? [...independentlyPublishedPackages] : [...registryPackageNames.values()];
+		input.integrities = JSON.parse(process.env.NPM_PUBLISH_INTEGRITIES || "{}");
+		if (!input.gitCommit) throw new Error("The hosted readback requires a provenance commit");
+	}
 	await verifyNpmPublish(input);
 }
 

@@ -28,11 +28,6 @@ on:
         type: choice
         options: [windows-latest, windows-11-arm]
         default: windows-latest
-      windows_runner:
-        description: Override the trusted x64 Windows pool for this run
-        required: false
-        type: string
-        default: ''
       leg:
         description: oracle or git-free
         required: true
@@ -50,7 +45,7 @@ env:
 jobs:
   conformance:
     name: shell conformance (${{ inputs.leg || 'oracle' }})
-    runs-on: ${{ inputs.runner == 'windows-11-arm' && 'windows-11-arm' || (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || 'windows-latest' }}
+    runs-on: ${{ inputs.runner == 'windows-11-arm' && 'windows-11-arm' || 'windows-latest' }}
     timeout-minutes: 30
     defaults:
       run:

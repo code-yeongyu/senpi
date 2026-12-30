@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
-import { evaluateExpression, isTruthy } from "./workflow-text.test-support.mjs";
+import { evaluateExpression, isTruthy, runnerFor } from "./workflow-text.test-support.mjs";
 
 const source = readFileSync(new URL("../.github/workflows/publish-npm.yml", import.meta.url), "utf8");
 const { stamp, release, pack, "push-release": pusher } = parse(source).jobs;
@@ -14,13 +14,14 @@ const prepare = step(stamp, "Run release");
 const bundle = step(stamp, "Bundle release refs");
 const upload = step(stamp, "Upload release refs");
 const fetch = step(pusher, "Fetch release refs from the bundle");
+const guard = step(pusher, "Verify the release commit");
 const push = step(pusher, "Push release refs");
 const publish = step(release, "Publish prepared version");
 const main = "refs/heads/main";
 const marker = "test-only-push-marker";
 
 // senpi#6645: even a dispatch naming a main SHA must not write from another ref. senpi#7894: the token lives only in
-// the GitHub-hosted push-release job, which pushes the refs the InstaBox stamp job bundled after its checks.
+// the GitHub-hosted push-release job, which pushes the refs the hosted stamp job bundled after its checks.
 test("only a live stamp on main receives the push token, and only after the checks", () => {
 	assert.ok(stamp.steps.indexOf(bundle) > stamp.steps.indexOf(prepare));
 	// A dry run packs only after release.mjs checked the working tree: packing rewrites build output, and an earlier
@@ -40,13 +41,23 @@ test("only a live stamp on main receives the push token, and only after the chec
 	// success() skipped the push with them and the release ended green with no tag (2026.12.15-2).
 	assert.match(pusher.if, /^\$\{\{ always\(\) && /);
 	assert.match(stamp.if, /^\$\{\{ always\(\) && /);
-	// The stamp never waits for InstaBox: every job it needs is GitHub-hosted.
+	// Every prerequisite falls back to GitHub when no pool was selected.
 	const { jobs } = parse(source);
-	for (const need of stamp.needs) assert.equal(jobs[need]["runs-on"], "ubuntu-latest", `stamp waits on ${need}`);
+	for (const need of stamp.needs) {
+		assert.equal(runnerFor(jobs[need], {}), "ubuntu-latest", `stamp waits on ${need}`);
+	}
 	assert.equal(pusher["runs-on"], "ubuntu-latest");
 	assert.deepEqual(pusher.permissions, { contents: "read" });
 	assert.equal(step(pusher, "Checkout").with["persist-credentials"], false);
-	assert.ok(pusher.steps.indexOf(fetch) < pusher.steps.indexOf(push));
+	assert.ok(pusher.steps.indexOf(fetch) < pusher.steps.indexOf(guard));
+	assert.ok(pusher.steps.indexOf(guard) < pusher.steps.indexOf(push));
+	assert.equal(guard.env.BASE_SHA, "${{ needs.preflight.outputs.base_sha }}");
+	assert.equal(guard.env.PINNED_SHA, "${{ inputs.sha }}");
+	assert.equal(guard.env.HOTFIX_BASE, "${{ needs.preflight.outputs.hotfix_base }}");
+	assert.equal(guard.env.HOTFIX_PARENT, "${{ needs.stamp.outputs.hotfix_parent }}");
+	assert.equal(stamp.outputs.hotfix_parent, "${{ steps.stamp.outputs.hotfix_parent }}");
+	assert.equal(guard.env.TAG_COMMIT, fetch.env.TAG_COMMIT);
+	assert.equal(guard.env.COMMIT, fetch.env.COMMIT);
 	assert.equal(push.if, undefined, "the push runs whenever its job does");
 	assert.equal(push.env.BRANCH, "${{ needs.stamp.outputs.branch }}");
 	assert.equal(push.env.TAG, "${{ needs.stamp.outputs.tag }}");
@@ -132,12 +143,20 @@ for (const hotfix of [false, true]) {
 		git(root, "init", "-q", "--bare", "-b", "main", remote);
 		const seed = join(root, "seed");
 		git(root, "init", "-q", "-b", "main", seed);
-		git(seed, ...identity, "commit", "-qm", "base", "--allow-empty");
+		writeFileSync(join(seed, "package-lock.json"), "base");
+		git(seed, "add", "package-lock.json");
+		git(seed, ...identity, "commit", "-qm", "base");
+		const base = git(seed, "rev-parse", "HEAD");
 		git(seed, "push", "-q", remote, "main");
 		const stamped = join(root, "stamped");
 		git(root, "clone", "-q", remote, stamped);
-		if (hotfix) git(stamped, "checkout", "-q", "-b", branch);
-		git(stamped, ...identity, "commit", "-qm", "stamp", "--allow-empty");
+		if (hotfix) {
+			git(stamped, "checkout", "-q", "-b", branch);
+			git(stamped, ...identity, "commit", "-qm", "hotfix pick", "--allow-empty");
+		}
+		const parent = git(stamped, "rev-parse", "HEAD");
+		writeFileSync(join(stamped, "package-lock.json"), "stamp");
+		git(stamped, ...identity, "commit", "-qam", "stamp");
 		git(stamped, "tag", tag);
 		const remoteRefs = () => git(root, "ls-remote", "--refs", remote).split("\n").map((row) => row.split("\t")[1]);
 		assert.deepEqual(remoteRefs(), ["refs/heads/main"]);
@@ -177,6 +196,26 @@ for (const hotfix of [false, true]) {
 		}
 		const fetchResult = fetched({});
 		assert.equal(fetchResult.status, 0, fetchResult.stderr);
+
+		// senpi#10065: check the fetched release on the push side before any credential is used.
+		if (hotfix) git(pushing, "tag", "v2026.12.12", base);
+		const verify = (overrides = {}) => spawnSync("bash", ["-e", "-c", guard.run.replace("scripts/release-stamp-guard.mjs", new URL("./release-stamp-guard.mjs", import.meta.url).pathname)], {
+			cwd: pushing, encoding: "utf8",
+			env: { ...fetchEnv, BASE_SHA: base, HOTFIX_BASE: hotfix ? "v2026.12.12" : "", HOTFIX_PARENT: hotfix ? parent : "", ...overrides },
+		});
+		const good = verify();
+		assert.equal(good.status, 0, good.stderr);
+		assert.match(verify(hotfix ? { HOTFIX_PARENT: base } : { BASE_SHA: outputs.commit }).stderr, /parent/);
+		if (!hotfix) {
+			assert.equal(verify({ PINNED_SHA: parent }).status, 0);
+			assert.notEqual(verify({ PINNED_SHA: outputs.commit }).status, 0);
+		}
+		git(pushing, "checkout", "-q", "--detach", parent);
+		writeFileSync(join(pushing, "app.js"), "other");
+		git(pushing, "add", "app.js");
+		git(pushing, ...identity, "commit", "-qm", "unexpected file");
+		const unexpected = git(pushing, "rev-parse", "HEAD");
+		assert.match(verify({ COMMIT: unexpected, TAG_COMMIT: unexpected }).stderr, /app\.js/);
 
 		const run = (overrides) => spawnSync("bash", ["-ex", "-c", push.run], {
 			cwd: pushing,
