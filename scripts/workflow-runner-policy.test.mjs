@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { parse } from "yaml";
-import { REPOSITORY, RUNNER_CONTEXTS, runnerFor } from "./workflow-text.test-support.mjs";
+import { evaluateExpression, REPOSITORY, RUNNER_CONTEXTS, runnerFor } from "./workflow-text.test-support.mjs";
 
 const workflowDir = new URL("../.github/workflows/", import.meta.url);
 const files = readdirSync(workflowDir).filter((file) => /\.ya?ml$/.test(file)).sort();
@@ -130,6 +130,23 @@ function assertPlacement(entry) {
 	}
 }
 
+// A shared native job or step may use a cache only when its guard requires a non-release build.
+function excludesFreshBuild(condition) {
+	if (typeof condition !== "string" || condition.includes("||")) return false;
+	const expression = condition.replace(/^\$\{\{|\}\}$/g, "");
+	return /^\s*(?:!cancelled\(\)\s*&&\s*)?!inputs\.fresh\s*(?:&&|$)/.test(expression);
+}
+
+function usesCache(action, options = {}, native) {
+	if (/^actions\/cache(?:\/|$)|\/rust-cache$/.test(action)) return true;
+	if (action === "oven-sh/setup-bun" && options["no-cache"] !== true) return true;
+	if (action === "actions/setup-node" && options["package-manager-cache"] !== false) return true;
+	if (options.cache === undefined || options.cache === "") return false;
+	// A conditional cache must be empty for every live matrix row, independent of platform and event.
+	return !(native && action === "actions/setup-node" &&
+		/^\$\{\{\s*!inputs\.fresh\s*&&\s*'[^']+'\s*\|\|\s*''\s*\}\}$/.test(options.cache));
+}
+
 describe("workflow runner policy (senpi#9084)", () => {
 	it("knows every runner label a job can resolve to", () => {
 		for (const entry of jobs) {
@@ -159,6 +176,35 @@ describe("workflow runner policy (senpi#9084)", () => {
 		const producers = jobs.filter(({ file, job }) => ["publish-npm.yml", "build-binaries.yml"].includes(file) && producesReleaseInputs(job));
 		for (const name of ["pack", "shell-pack", "stamp", "build"]) assert.ok(producers.some((entry) => entry.name === name), name);
 		for (const { id, job } of producers) assert.equal(job["runs-on"], "ubuntu-latest", id);
+	});
+
+	// senpi#10065: shell artifacts are built in a separate run. Follow reusable calls from all three entry points.
+	it("keeps every live release job free of cache restores and saves, including setup action defaults", () => {
+		const releaseFiles = new Set(["publish-npm.yml", "build-binaries.yml", "shell-prebuild.yml"]);
+		const violations = [];
+		for (const file of releaseFiles) {
+			const native = file === "native-prebuilds.yml";
+			for (const [name, job] of Object.entries(workflows[file].jobs)) {
+				const id = `${file}#${name}`;
+				if (job.uses) {
+					const callee = job.uses.replace(/^\.\/\.github\/workflows\//, "");
+					assert.ok(workflows[callee], `${id} must call an inspected workflow`);
+					releaseFiles.add(callee);
+					if (callee === "native-prebuilds.yml") {
+						for (const inputs of [{}, { dry_run: false }]) {
+							assert.equal(evaluateExpression(job.with.fresh.slice(3, -2), { inputs }), true, id);
+						}
+					}
+				}
+				if (native && excludesFreshBuild(job.if)) continue;
+				for (const step of job.steps ?? []) {
+					if (!step.uses || (native && excludesFreshBuild(step.if))) continue;
+					const action = step.uses.split("@")[0].toLowerCase();
+					if (usesCache(action, step.with, native)) violations.push(`${id}: ${action}`);
+				}
+			}
+		}
+		assert.deepEqual(violations, []);
 	});
 
 	it("accepts no paid macOS or Windows override from a variable or dispatch input", () => {

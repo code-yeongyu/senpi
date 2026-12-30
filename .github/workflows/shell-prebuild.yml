@@ -72,14 +72,6 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           node scripts/shell-pin.mjs --assert-checkout upstream
           git -C upstream rev-parse HEAD
-      - name: Cache Cargo and upstream target
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            upstream/target
-          key: shell-${{ runner.os }}-${{ matrix.target }}-${{ steps.resolve.outputs.commit }}-${{ hashFiles('native/shell/pin.json', 'native/shell/overlay/**') }}
       - name: Ensure Ninja
         run: |
           $PSNativeCommandUseErrorActionPreference = $true

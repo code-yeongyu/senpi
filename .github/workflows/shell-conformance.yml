@@ -62,13 +62,14 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
+          package-manager-cache: false
       - name: Check inputs
         run: node scripts/shell-conformance-summary.mjs --check-inputs --leg $env:SENPI_SHELL_CONFORMANCE_LEG --artifact $env:ARTIFACT
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
+          no-cache: true
       - name: Install dependencies
         run: npm ci --ignore-scripts
       - name: Install repository Rust toolchain

@@ -782,8 +782,7 @@ jobs:
           NPM_PUBLISH_READBACK_POLL_INTERVAL_MS: '1000'
         run: node scripts/verify-npm-publish.mjs --require-integrity --shell --git-commit "$GITHUB_SHA"
 
-  # The stamp never sees a push credential. Keep caches restore-only and upload no artifact but the
-  # release refs bundle.
+  # Stamp without caches or push credentials and upload only the release refs bundle.
   stamp:
     needs: [preflight, forced-rest, forced-shard]
     if: ${{ always() && inputs.publish-only != true && needs.preflight.result == 'success' && (inputs.force_tests != true || (needs.forced-rest.result == 'success' && needs.forced-shard.result == 'success')) }}
@@ -889,12 +888,6 @@ jobs:
           fi
           rustup toolchain install "$toolchain" --profile minimal
           rustup default "$toolchain"
-
-      - name: Cache Rust
-        if: inputs.publish-only != true
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: 'false'
 
       - name: Build native grep addon
         if: inputs.publish-only != true
@@ -1310,8 +1303,7 @@ jobs:
           fi
           node scripts/release-preflight.mjs "${ARGS[@]}"
 
-  # The forced suite shares the stamp job's setup, except for cache writes (scripts/publish-forced-suite-workflow.test.mjs
-  # fails on drift), so the matrix tests the tree the stamp job builds, with the same toolchain and the native grep addon.
+  # The forced suite uses the same uncached setup, toolchain and native grep addon as the stamp job.
   forced-rest:
     name: Forced suite (rest)
     needs: [preflight, pool]
@@ -1351,6 +1343,7 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.5.0'
+          no-cache: true
 
       - name: Assert bun 1.5 toolchain
         run: bash scripts/assert-bun-toolchain.sh
@@ -1380,10 +1373,6 @@ jobs:
           fi
           rustup toolchain install "$toolchain" --profile minimal
           rustup default "$toolchain"
-
-      - name: Cache Rust
-        if: inputs.publish-only != true
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build native grep addon
         if: inputs.publish-only != true
@@ -1450,6 +1439,7 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.5.0'
+          no-cache: true
 
       - name: Assert bun 1.5 toolchain
         run: bash scripts/assert-bun-toolchain.sh
@@ -1479,10 +1469,6 @@ jobs:
           fi
           rustup toolchain install "$toolchain" --profile minimal
           rustup default "$toolchain"
-
-      - name: Cache Rust
-        if: inputs.publish-only != true
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build native grep addon
         if: inputs.publish-only != true

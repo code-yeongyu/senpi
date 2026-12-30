@@ -115,13 +115,12 @@ test("only a live stamp on main receives the push token, and only after the chec
 	}
 });
 
-test("the stamp VM uploads no dependency caches and no artifact but the release refs bundle", () => {
+test("the stamp VM uses no dependency caches and uploads only the release refs bundle", () => {
 	assert.equal(step(stamp, "Setup Bun").with["no-cache"], true);
 	assert.equal(step(stamp, "Setup Node.js").with["package-manager-cache"], false);
-	assert.equal(step(stamp, "Cache Rust").with["save-if"], "false");
 	for (const candidate of stamp.steps) {
 		if (candidate === upload) continue;
-		assert.doesNotMatch(candidate.uses ?? "", /^actions\/(upload-artifact|cache)(@|\/save@)/);
+		assert.doesNotMatch(candidate.uses ?? "", /^(?:actions\/(?:upload-artifact|cache)|Swatinem\/rust-cache)(?:@|\/)/i);
 	}
 	assert.match(upload.uses, /^actions\/upload-artifact@[0-9a-f]{40}$/);
 	assert.equal(upload.with.path, "${{ runner.temp }}/release-refs/release.bundle");
