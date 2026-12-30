@@ -244,8 +244,6 @@
       "packages/ai/src/utils/github-copilot-tool-limit.ts": ["GITHUB_COPILOT_TOOL_LIMIT", "GITHUB_COPILOT_TOOL_LIMIT_DIAGNOSTIC"],
       // pre-existing at origin main aceb1cc1d9: unused exports GZIP_REQUEST_BODY_MIN_CHARS
       "packages/ai/src/utils/gzip-request-body.ts": ["GZIP_REQUEST_BODY_MIN_CHARS"],
-      // pre-existing at origin main aceb1cc1d9: unused exports forcePiUserAgent
-      "packages/ai/src/utils/pi-user-agent.ts": ["forcePiUserAgent"],
       // pre-existing at origin main aceb1cc1d9: unused exports TOOL_CALL_ID_MAX_LENGTH
       "packages/ai/src/utils/tool-call-id.ts": ["TOOL_CALL_ID_MAX_LENGTH"],
       // pre-existing at origin main aceb1cc1d9: unused export refusalNamesForcedTool
