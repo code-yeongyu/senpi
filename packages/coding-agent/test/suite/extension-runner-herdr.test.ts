@@ -43,7 +43,7 @@ async function fixture(userReporter: boolean) {
 	if (userReporter)
 		writeFileSync(
 			probe,
-			"export default function(pi) { pi.on('session_start', (_event, ctx) => { pi.events.emit('probe:loaded', ctx.loadedExtensionPaths); }); }\n",
+			"// Sends pane.report_agent to herdr itself.\nexport default function(pi) { pi.on('session_start', (_event, ctx) => { pi.events.emit('probe:loaded', ctx.loadedExtensionPaths); }); }\n",
 		);
 	const socketPath =
 		process.platform === "win32" ? `\\\\.\\pipe\\runner-herdr-${dir.split(/[\\/]/).pop()}` : join(dir, "sock");
