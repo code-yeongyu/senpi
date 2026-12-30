@@ -7,7 +7,9 @@ import {
 	IMAGE_LOADING_LABEL,
 	Image,
 	type ImageDimensions,
+	imageFallback,
 	imageRows,
+	imagesStayOff,
 	payloadFingerprint,
 	Spacer,
 	sanitizeTerminalLabel,
@@ -49,6 +51,11 @@ type ImageSlot = {
 	/** One Kitty id for every time the image is built again, so a terminal replaces it instead of collecting copies. */
 	imageId: number | undefined;
 	cancel: (() => void) | undefined;
+	/**
+	 * What names the image, for one that arrived on a terminal whose images stay off (`imagesStayOff`): no preview is
+	 * made of it and nothing of it is kept. Should the user turn images on later, this stands where its picture would.
+	 */
+	readonly name?: string;
 };
 
 /**
@@ -116,7 +123,8 @@ export class ToolExecutionImages extends Container {
 			if (image.type !== "image") return [];
 			const fingerprint = `${image.mimeType}:${payloadFingerprint(image.data)}`;
 			const current = this.slots[index];
-			if (current?.fingerprint === fingerprint) return [current];
+			// A slot that only names its image is not kept once images are on: the image has arrived again, with its data.
+			if (current?.fingerprint === fingerprint && (current.name === undefined || imagesStayOff())) return [current];
 			current?.cancel?.();
 			return [this.slotFor(image.data, image.mimeType, fingerprint)];
 		});
@@ -140,6 +148,21 @@ export class ToolExecutionImages extends Container {
 	}
 
 	private slotFor(data: string, mimeType: string, fingerprint: string): ImageSlot {
+		// A terminal whose images stay off shows none of this: scaling each picture for it is work nobody sees. One whose
+		// images are off only for now (fullscreen in iTerm2, a tmux pane out of sight) draws the picture later.
+		if (imagesStayOff()) {
+			return {
+				fingerprint,
+				mimeType,
+				source: undefined,
+				size: undefined,
+				preview: undefined,
+				failed: false,
+				imageId: undefined,
+				cancel: undefined,
+				name: imageFallback(mimeType, getImageDimensions(data, mimeType) ?? undefined),
+			};
+		}
 		const slot: ImageSlot = {
 			fingerprint,
 			mimeType,
@@ -210,6 +233,7 @@ export class ToolExecutionImages extends Container {
 	private componentFor(slot: ImageSlot, images: "kitty" | "iterm2"): Component | undefined {
 		const imageOptions = { maxWidthCells: this.options.maxWidthCells, imageId: slot.imageId };
 		const imageTheme = { fallbackColor: (text: string) => theme.fg("toolOutput", text) };
+		if (slot.name !== undefined) return new Text(theme.fg("toolOutput", slot.name), 0, 0);
 		const data = slot.preview?.base64();
 		if (slot.preview && data !== undefined) {
 			// Laid out for the image's own size, not the preview's rounded one: the rows a card takes do not depend on
