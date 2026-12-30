@@ -1,3 +1,39 @@
+## 2026-12-30 - The goal types of `ctx.goal` are exported (oh-my-openagent#17988)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: exports the types an extension needs for `ctx.goal`.
+
+### Why
+
+- Extensions import their types from the package's entry.
+
+### Why an extension could not handle it
+
+- The entry belongs to the package.
+
+### Expected merge conflict zones
+
+- LOW: the type exports.
+
+## 2026-12-29 - Exports the system shell value (senpi#10005)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: exports `SYSTEM_SHELL` and `shellLookupEnv` for `packages/senpi-codemode`.
+
+### Why
+
+- The eval kernel resolves the same shell as the bash tool.
+
+### Why an extension could not handle it
+
+- The kernel's PATH is set before a cell runs.
+
+### Expected merge conflict zones
+
+- LOW: the shell exports at the end of the file.
+
 ## 2026-12-29 - The saved word on a project reaches the session as it is
 
 ### What changed

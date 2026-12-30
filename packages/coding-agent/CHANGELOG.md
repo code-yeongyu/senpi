@@ -1,14 +1,21 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.30-4] - 2026-12-30
 
 ### Breaking Changes
 
 ### Added
 
+- RPC clients can read the optional `mayWrite` flag on listed cells and wake events.
+- `"shellPath": "system"` in `settings.json` puts the shell of your machine before the one senpi brings ([#10005](https://github.com/code-yeongyu/senpi/issues/10005))
+- Extensions can read the session's goal and pause or resume it with `ctx.goal` ([oh-my-openagent#17988](https://github.com/code-yeongyu/oh-my-openagent/issues/17988))
+
 ### Changed
 
 ### Fixed
+
+- A terminal that cannot draw images no longer spends CPU on scaling every screenshot of a tool result ([#10000](https://github.com/code-yeongyu/senpi/pull/10000))
+- If a login hits a usage limit mid-answer, the same model can retry on another available login before changing providers ([#10016](https://github.com/code-yeongyu/senpi/pull/10016)).
 
 ### Removed
 

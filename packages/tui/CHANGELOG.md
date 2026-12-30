@@ -1,10 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.30-4] - 2026-12-30
 
 ### Breaking Changes
 
 ### Added
+
+- `imagesStayOff()`: whether the terminal draws no images for the rest of the run ([#10000](https://github.com/code-yeongyu/senpi/pull/10000))
 
 ### Changed
 
