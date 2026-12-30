@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.30-9] - 2026-12-30
 
 ### Breaking Changes
 
@@ -9,6 +9,9 @@
 ### Changed
 
 ### Fixed
+
+- On macOS, an engine with a home of its own keeps its Claude sign-in in the login keychain
+- An extension named `herdr-*` no longer silences the built-in herdr status unless it reports the pane itself, and then a notice at startup names it ([oh-my-openagent#18274](https://github.com/code-yeongyu/oh-my-openagent/issues/18274))
 
 ### Removed
 
