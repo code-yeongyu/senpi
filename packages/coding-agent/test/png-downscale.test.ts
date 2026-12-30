@@ -191,9 +191,36 @@ describe("scaling a PNG down row by row", () => {
 			freed = true;
 			return destroy(error);
 		}) as typeof inflate.destroy;
-		expect(await downscalePng(png, { maxWidth: 4, maxHeight: 4 }, inflate)).toBeNull();
+		expect(await downscalePng(png, { maxWidth: 4, maxHeight: 4 }, () => inflate)).toBeNull();
 		expect(writes).toBe(1);
 		expect(freed).toBe(true);
+	});
+
+	it("does not allocate an unpacker for a non-PNG", async () => {
+		let created = 0;
+		const notPng = Buffer.from("JFIF, not a PNG, padded to more than the thirty-three bytes of a header");
+		expect(
+			await downscalePng(notPng, { maxWidth: 4, maxHeight: 4 }, () => {
+				created++;
+				return createInflate();
+			}),
+		).toBeNull();
+		expect(created).toBe(0);
+	});
+
+	it("returns null instead of hanging on corrupt deflate bytes", async () => {
+		const ihdr = Buffer.alloc(13);
+		ihdr.writeUInt32BE(8, 0);
+		ihdr.writeUInt32BE(8, 4);
+		ihdr[8] = 8;
+		ihdr[9] = 2;
+		const png = Buffer.concat([
+			Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+			chunk("IHDR", ihdr),
+			chunk("IDAT", Buffer.from([0x78, 0x9c, 0xff, 0xff, 0xff, 0xff])),
+			chunk("IEND", Buffer.alloc(0)),
+		]);
+		expect(await downscalePng(png, { maxWidth: 4, maxHeight: 4 })).toBeNull();
 	});
 
 	it.each([

@@ -7,7 +7,7 @@
  * Only what a screenshot is: 8 bits a channel, truecolour with or without alpha, not interlaced. Anything else
  * answers null and goes the general way.
  */
-import { createDeflate, createInflate } from "node:zlib";
+import { createDeflate, createInflate, type Inflate } from "node:zlib";
 import { type ImagePreview, type ImagePreviewBox, imagePreviewSize } from "./image-resize-core.ts";
 
 const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -192,7 +192,7 @@ class RowAverager {
 export async function downscalePng(
 	png: Uint8Array,
 	box: ImagePreviewBox,
-	inflate = createInflate({ chunkSize: INFLATE_CHUNK_BYTES }),
+	createInflateStream: () => Inflate = () => createInflate({ chunkSize: INFLATE_CHUNK_BYTES }),
 ): Promise<ImagePreview | null> {
 	const source = readPng(Buffer.from(png.buffer, png.byteOffset, png.byteLength));
 	if (!source) return null;
@@ -202,6 +202,7 @@ export async function downscalePng(
 	/** The source row each result row starts at, and one past the last. */
 	const rowStart = (row: number): number => Math.floor((row * source.height) / size.height);
 
+	const inflate = createInflateStream();
 	const deflate = createDeflate();
 	const compressed: Buffer[] = [];
 	deflate.on("data", (part: Buffer) => compressed.push(part));
@@ -213,9 +214,11 @@ export async function downscalePng(
 	let sourceRow = 0;
 	let resultRow = 0;
 	let damaged = false;
+	let inflateFailed = false;
 	const finishRow = (): void => {
 		if (sourceRow >= source.height || !unfilter(filter, current, previous, source.channels)) {
 			damaged = true;
+			inflate.destroy();
 			return;
 		}
 		averager.add(current);
@@ -244,26 +247,57 @@ export async function downscalePng(
 
 	const inflated = new Promise<boolean>((resolve) => {
 		inflate.on("end", () => resolve(true));
-		inflate.on("error", () => resolve(false));
+		inflate.on("error", () => {
+			inflateFailed = true;
+			resolve(false);
+		});
+		inflate.on("close", () => resolve(false));
 	});
 	for (const part of source.data) {
-		if (damaged) break;
+		if (damaged || inflateFailed || inflate.destroyed) break;
 		// The row is parsed in the data callback of this write. Wait for it, or the next chunk is
-		// written before the damage is known.
+		// written before the damage is known. Also settle on error/close so corrupt deflate bytes
+		// cannot hang this loop.
 		await new Promise<void>((resolve) => {
-			inflate.write(part, () => resolve());
+			let settled = false;
+			const done = (): void => {
+				if (settled) return;
+				settled = true;
+				inflate.off("error", onError);
+				inflate.off("close", done);
+				resolve();
+			};
+			const onError = (): void => {
+				inflateFailed = true;
+				done();
+			};
+			inflate.once("error", onError);
+			inflate.once("close", done);
+			inflate.write(part, (error) => {
+				if (error) inflateFailed = true;
+				done();
+			});
 		});
 	}
+	const stopped = damaged || inflateFailed || inflate.destroyed;
 	// A damaged file has nothing left to finish. Close it instead of reading the rest.
-	if (damaged) inflate.destroy();
-	else inflate.end();
-	const whole = !damaged && (await inflated) && sourceRow === source.height && resultRow === size.height;
+	if (stopped) {
+		if (!inflate.destroyed) inflate.destroy();
+	} else {
+		inflate.end();
+	}
+	const whole = !stopped && (await inflated) && sourceRow === source.height && resultRow === size.height;
+	if (!whole) {
+		deflate.destroy();
+		return null;
+	}
 	const deflated = new Promise<boolean>((resolve) => {
 		deflate.on("end", () => resolve(true));
 		deflate.on("error", () => resolve(false));
+		deflate.on("close", () => resolve(false));
 	});
 	deflate.end();
-	if (!(await deflated) || !whole) return null;
+	if (!(await deflated)) return null;
 
 	const header = Buffer.alloc(13);
 	header.writeUInt32BE(size.width, 0);
