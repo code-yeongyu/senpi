@@ -10623,7 +10623,7 @@ export class InteractiveMode {
 			key,
 			signal: AbortSignal.timeout(15_000),
 		});
-		const rejected = !verification.ok && verification.reason === "rejected";
+		const rejected = !verification.ok && verification.reason === "rejected" && verification.status === 401;
 		if (rejected && account !== undefined) this.rejectedApiKeys.set(providerId, { account: account.name, key });
 		const added = account !== undefined && account.origin !== "replaced" && account.name !== "default";
 		this.showLoginFailure(describeApiKeyVerification(verification, providerName, added));

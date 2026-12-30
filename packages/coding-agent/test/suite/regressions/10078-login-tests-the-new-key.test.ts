@@ -32,7 +32,7 @@ beforeEach(async () => {
 	vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
 		const key = new Headers(init?.headers).get("x-api-key");
 		asked.push(key);
-		return new Response("{}", { status: key?.startsWith("good") ? 200 : 401 });
+		return new Response("{}", { status: key?.startsWith("good") ? 200 : key?.startsWith("limited") ? 403 : 401 });
 	});
 	const model = catalogModel("anthropic", "anthropic-messages");
 	const session = { modelRuntime, modelRegistry: { authStorage: storage, getAll: () => [model] }, model };
@@ -94,4 +94,10 @@ it("leaves an account alone whose key was changed after it was rejected", async 
 	await storage.modify("anthropic", async () => ({ type: "api_key", key: "good-0" }));
 	await login("good-1");
 	expect(keys()).toEqual(["good-0", "good-1"]);
+});
+
+it("replaces only a key answered with 401: one that may not list models stays", async () => {
+	expect(await login("limited-1")).toMatchObject({ level: "error", message: expect.stringContaining("(403)") });
+	expect((await login("good-1")).message).toContain("added beside");
+	expect(keys()).toEqual(["limited-1", "good-1"]);
 });
