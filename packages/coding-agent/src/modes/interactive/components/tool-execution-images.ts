@@ -90,6 +90,7 @@ export function withoutImageData(result: ToolExecutionResult): ToolExecutionResu
  */
 export class ToolExecutionImages extends Container {
 	private readonly onAsyncChange: () => void;
+	private readonly holdFrames: () => () => void;
 	private slots: ImageSlot[] = [];
 	private options: ToolExecutionImageOptions = {
 		showImages: true,
@@ -97,9 +98,11 @@ export class ToolExecutionImages extends Container {
 		showRendererFallback: false,
 	};
 
-	constructor(onAsyncChange: () => void) {
+	/** `holdFrames` keeps the screen from painting the card until a preview is there (`TUI.holdFrames`). */
+	constructor(onAsyncChange: () => void, holdFrames: () => () => void = () => () => {}) {
 		super();
 		this.onAsyncChange = onAsyncChange;
+		this.holdFrames = holdFrames;
 	}
 
 	updateOptions(options: ToolExecutionImageOptions): void {
@@ -184,7 +187,8 @@ export class ToolExecutionImages extends Container {
 	}
 
 	private request(slot: ImageSlot, data: string, box: ImagePreviewBox): void {
-		slot.cancel = requestImagePreview(data, box, (preview) => {
+		const release = this.options.showImages && getCapabilities().images ? this.holdFrames() : () => {};
+		const cancel = requestImagePreview(data, box, (preview) => {
 			slot.cancel = undefined;
 			if (preview) {
 				slot.preview = preview;
@@ -192,7 +196,12 @@ export class ToolExecutionImages extends Container {
 				slot.source = undefined;
 			} else slot.failed = true;
 			this.onAsyncChange();
+			release();
 		});
+		slot.cancel = () => {
+			cancel();
+			release();
+		};
 	}
 
 	/** Stores `png` as the slot's preview: at once when it already fits the cells, else when the queue has scaled it. */
