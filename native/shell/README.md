@@ -6,6 +6,8 @@
 
 The live build path is `shell-prebuild.yml`: cargo with MSVC, natively on `windows-latest` (x64) and `windows-11-arm` (arm64), from the pinned upstream commit with its own Rust toolchain and lockfile plus the three overlay programs in `overlay/`. Both targets link the MSVC runtime statically.
 
+`overlay/fast-start.patch` lets the shell find Git for Windows without starting a program. omp starts one shell per session; senpi starts one per command, so that search was most of the time of a short command.
+
 `overlay/background-work.patch` changes the engine itself (senpi#10133). Upstream's standalone shell ends everything it started when it exits. With the patch a program left with `&` runs on, as in bash. Loops, subshells and tools run inside the shell's own process, so the shell stays for them and first tells senpi the command's status, through the handles named in `SENPI_SHELL_ANSWER`. When a new upstream commit makes the patch fail to apply, the build stops; the `B` cases of the conformance suite check the behavior. `specs/tla/shell-background-work.tla.ts` describes it.
 
 After inspection, smoke tests, notice verification and a Microsoft Defender scan, each `senpi-shell-win32-<arch>` artifact contains `bash.exe`, `sh.exe`, `tools/timeout.exe`, `manifest.json`, `LICENSE` and `THIRD-PARTY-NOTICES.txt`. Four conformance legs then test those artifacts. The workflow also runs when the overlay, the workflow or the suite changes, not only when the commit moves.
