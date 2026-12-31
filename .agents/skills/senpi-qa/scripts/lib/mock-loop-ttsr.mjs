@@ -11,6 +11,7 @@ export const TTSR_SCENARIOS = [
 	"ttsr-repetitive-turns",
 	"ttsr-paragraph-loop",
 	"ttsr-near-duplicate-loop",
+	"ttsr-echoed-tags",
 ];
 
 // Shape of session 01a06648: the model re-announced the same planning step for minutes as
@@ -227,6 +228,54 @@ async function runRepetitiveTurnsScenario({ apiName, driveTurn, evidenceSlug, ch
 	process.exit(checks.finish() ? 0 : 1);
 }
 
+// senpi#10148: the answer is finished, then the engine's own context tags and filler repeat to the output limit.
+const ECHOED_ANSWER = "The build is green and the pull request is merged.";
+const ECHOED_LOOP = "<environment_context/>\nStop.\n\n(End.)\nSTOP.\n\n<system-reminder/>\n(Done.)\nEnd.\n".repeat(400);
+const ECHOING_MODEL = "gemini-4-mock";
+
+async function runEchoedTagsScenario({ apiName, driveTurn, evidenceSlug, checks, guard, finalMarker, scenarioName }) {
+	const { box, server, result } = await driveTurn({
+		apiName,
+		turns: [{ text: `${ECHOED_ANSWER}\n${ECHOED_LOOP}`, chunks: 400 }, { text: finalMarker }],
+		prompt: "Report the status.",
+		extraArgs: ["--approve", "--model", ECHOING_MODEL],
+		modelOverrides: { id: ECHOING_MODEL },
+		followUpPrompts: ["And now finish."],
+		timeoutMs: 120000,
+	});
+	try {
+		const replayBody = JSON.stringify(server.requests[1]?.body ?? server.requests[1]?.raw ?? "");
+		const reply = readFirstPersistedAssistant(box);
+		checks.ok(`${scenarioName}: CLI exits zero`, result.code === 0 && !result.timedOut, `code=${result.code}`);
+		checks.ok(
+			`${scenarioName}: one request per prompt, no corrective turn`,
+			server.requests.length === 2,
+			`requests=${server.requests.length}`,
+		);
+		checks.ok(
+			`${scenarioName}: the answer is kept as a completed reply without the echo`,
+			reply?.stopReason === "stop" && assistantText(reply) === ECHOED_ANSWER,
+			`stopReason=${reply?.stopReason ?? "missing"} chars=${assistantText(reply).length}/${ECHOED_LOOP.length}`,
+		);
+		checks.ok(
+			`${scenarioName}: the next request carries the answer and not the echo`,
+			replayBody.includes(ECHOED_ANSWER) && !replayBody.includes("(End.)"),
+			`answer=${replayBody.includes(ECHOED_ANSWER)} echo=${replayBody.includes("(End.)")}`,
+		);
+		checks.ok(
+			`${scenarioName}: the next prompt is answered`,
+			`${result.stdout}`.includes(finalMarker) && !result.stdout.includes("(End.)"),
+			`marker=${result.stdout.includes(finalMarker)}`,
+		);
+		guard.assertUnchanged();
+		if (evidenceSlug) writeTtsrEvidence(evidenceSlug, scenarioName, result, server);
+	} finally {
+		await server.stop();
+		box.cleanup();
+	}
+	process.exit(checks.finish() ? 0 : 1);
+}
+
 export async function runTtsrScenario({ scenarioName, apiName, driveTurn, evidenceSlug }) {
 	installCleanupHooks();
 	const checks = createChecks(`mock-loop.mjs --scenario ${scenarioName} --api ${apiName}`);
@@ -234,6 +283,9 @@ export async function runTtsrScenario({ scenarioName, apiName, driveTurn, eviden
 	const finalMarker = `SENPI-QA-${scenarioName.toUpperCase().replace(/-/g, "_")}-FINAL`;
 	if (scenarioName === "ttsr-repetitive-turns") {
 		return runRepetitiveTurnsScenario({ apiName, driveTurn, evidenceSlug, checks, guard, finalMarker, scenarioName });
+	}
+	if (scenarioName === "ttsr-echoed-tags") {
+		return runEchoedTagsScenario({ apiName, driveTurn, evidenceSlug, checks, guard, finalMarker, scenarioName });
 	}
 	const collapse = scenarioName === "ttsr-collapse";
 	const paragraphLoop = scenarioName === "ttsr-paragraph-loop";
