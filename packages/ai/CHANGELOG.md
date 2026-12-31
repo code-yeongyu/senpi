@@ -12,6 +12,68 @@
 
 ### Removed
 
+## [2026.12.31] - 2026-12-31
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.30-10] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.30-9] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.30-8] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.30-7] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Provider `User-Agent` headers now use the configured wire identity (`getWireIdentity()`, defaulting to `senpi`) instead of hardcoding `pi` ([#9688](https://github.com/code-yeongyu/senpi/pull/9688))
+
+### Removed
+
 ## [2026.12.30-6] - 2026-12-30
 
 ### Breaking Changes

@@ -238,6 +238,11 @@ export interface PendingCell {
 	readonly settle: (result: EvalKernelResult) => void;
 }
 
+/** `allowGlobals`: a Python kernel's user globals alone don't keep it. A JavaScript kernel never keeps itself for them. */
+export interface RetireOptions {
+	readonly allowGlobals?: boolean;
+}
+
 export interface EvalKernel {
 	run(input: EvalKernelRunInput): Promise<EvalKernelResult>;
 	cancelQueued(cellId: string, reason: string): boolean;
@@ -255,9 +260,9 @@ export interface EvalKernel {
 	/**
 	 * Ends the kernel only when nothing is alive in it. True: it ended itself and is closed exactly as after `close()`.
 	 * False: something a cell left is alive, or a cell is running or queued; the kernel stays, state intact. Only a
-	 * kernel whose runtime can tell (JavaScript) has it.
+	 * kernel whose runtime can tell (JavaScript, Python) has it.
 	 */
-	retireIfIdle?(): Promise<boolean>;
+	retireIfIdle?(options?: RetireOptions): Promise<boolean>;
 	/** Describes this kernel's registered kernel tools; only an in-process JS kernel has them. */
 	describeKernelTools?(names: readonly string[]): Promise<KernelToolsDescribeResult>;
 	/** Invokes one of this kernel's kernel tools; present exactly when `describeKernelTools` is. */

@@ -160,6 +160,8 @@ export const AUTO_TITLE_PER_SESSION_CAPABILITY = "auto_title_per_session";
 export const WARM_CAPABILITY = "warm";
 /** HOST capability: invisible speculative sessions and single-use claim, in-process registries only. */
 export const PARK_CLAIM_CAPABILITY = "park_claim";
+/** HOST capability: owner-scoped parked sessions deliver only owner extension events and replies while parked (senpi#9821). */
+export const PARK_OWNER_EVENTS_CAPABILITY = "park_owner_events";
 
 /**
  * HOST capability: this host honors `open_session.durableSessionId`, so a caller that already

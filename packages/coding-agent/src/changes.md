@@ -1,3 +1,21 @@
+## 2026-12-31 - Print mode refuses to switch onto a held session (senpi#10053)
+
+### What changed
+
+- `packages/coding-agent/src/modes/print-mode.ts`: an extension's `switchSession` goes through `switchToUnheldSession`.
+
+### Why
+
+- The same second writer.
+
+### Why an extension could not handle it
+
+- The mode owns the switch.
+
+### Expected merge conflict zones
+
+- LOW: `switchSession`.
+
 ## 2026-12-30 - The goal types of `ctx.goal` are exported (oh-my-openagent#17988)
 
 ### What changed

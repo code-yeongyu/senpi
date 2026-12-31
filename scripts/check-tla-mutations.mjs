@@ -805,6 +805,14 @@ faults["codemode-idle-park-closed"] = [
 	['  waiting = "cancelled"\n  inFlight--\n  phase = "ready"', '  inFlight--\n  phase = "ready"', "waitingCellSettles", "cancelWaiting"],
 	['if (phase !== "ready" || inFlight !== 0) return', 'if (phase === "parked") return', "parksOnlyWhenIdle", "park"],
 ];
+faults["terminal-host-restart"] = [
+	['  if (lease === "old" && oldHost === "running") return\n', "", "oneHostRunsTheWatches", "respawnWatch"],
+	['  if (reading === "unclear" || watchPid === "stranger") {', '  if (reading === "unclear") {', "noStrangerIsKilled", "endOldWatch"],
+	['    told = "unverified"', '    told = "clean"', "aSecondCopyIsSaid", "respawnWatch"],
+	['  restores++\n  newHost = "owner"', '  restores++', "restoredOnce", "respawnWatch"],
+	['  if (newHost !== "waiting") lease = "free"', '  if (newHost === "owner") lease = "free"', "leaseHasALiveOwner", "newHostQuits"],
+];
+
 faults["written-files-index"] = [
 	[
 		'  copyMtime = "source"',

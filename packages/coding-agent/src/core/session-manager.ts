@@ -13,7 +13,12 @@ import type {
 import { getCurrentSystemMessage, normalizeProviderId } from "@earendil-works/pi-ai";
 import { reportsContextUsage } from "@earendil-works/pi-ai/utils/estimate";
 import { beginDeliveryPhase } from "./delivery-timing.ts";
-import { SESSION_CONTROL_DELIVERY_TYPE } from "./extensions/session-control-types.ts";
+import {
+	type InputSender,
+	inputSenderOf,
+	isSessionControlDeliveryDetails,
+	SESSION_CONTROL_DELIVERY_TYPE,
+} from "./extensions/session-control-types.ts";
 import { randomBytes, randomUUID } from "crypto";
 import {
 	appendFileSync,
@@ -38,7 +43,7 @@ import { EventLoopSlicer, mapInSlices, runSync } from "./event-loop-slicer.ts";
 import { refusedTurnIndexes } from "./policy-refusal-exchange.ts";
 import { projectRetainedMessages } from "./extensions/builtin/compaction/retained-message-projection.ts";
 import { resolveMovedPath } from "./extensions/builtin/moved-path-guard/resolve.ts";
-import type { InputSource } from "./extensions/types.ts";
+import type { InputAttribution, InputSource } from "./extensions/types.ts";
 import { LIFECYCLE_ENTRY_TYPES } from "./lifecycle-bookkeeping.ts";
 import { SessionFileCallKeys } from "./session-file-call-keys.ts";
 import type { RecoveryCarrier } from "./session-recovery-identity.ts";
@@ -281,15 +286,23 @@ export interface SessionEntryBase {
 	timestamp: string;
 }
 
-export interface SessionMessageEntry extends SessionEntryBase {
+/** Admission metadata belongs to the entry only. Missing fields on old entries mean unknown. */
+export interface SessionInputMetadata {
+	readonly inputSource?: InputSource;
+	readonly inputAttribution?: InputAttribution;
+	/** Only present when an outside gateway authenticated the sender. */
+	readonly inputSender?: InputSender;
+}
+
+interface MessageAppendOptions extends SessionInputMetadata {
+	readonly recoveryOwner?: RecoveryCarrier;
+	/** The message's bridge-started calls, content index to the key minted with their start (RULING-127 (b)). */
+	readonly bridgedCalls?: ReadonlyMap<number, string>;
+}
+
+export interface SessionMessageEntry extends SessionEntryBase, SessionInputMetadata {
 	type: "message";
 	message: AgentMessage;
-	/**
-	 * Where a user message came from: the `source` its `input` event reported. Stored on the entry, never on
-	 * the message, so it stays in the session record and out of provider requests. Absent on every other
-	 * entry and on user input that ran no `input` event (restored, moved or edited input): unknown origin.
-	 */
-	inputSource?: InputSource;
 }
 
 export interface ThinkingLevelChangeEntry extends SessionEntryBase {
@@ -448,7 +461,7 @@ export interface SessionInfoEntry extends SessionEntryBase {
  * - false: hidden entirely
  * - true: rendered with distinct styling (different from user messages)
  */
-export interface CustomMessageEntry<T = unknown> extends SessionEntryBase {
+export interface CustomMessageEntry<T = unknown> extends SessionEntryBase, SessionInputMetadata {
 	type: "custom_message";
 	customType: string;
 	content: string | (TextContent | ImageContent)[];
@@ -2863,14 +2876,9 @@ export class SessionManager {
 	 */
 	appendOwnedMessage(
 		message: Message | CustomMessage | BashExecutionMessage,
-		options?: {
-			readonly inputSource?: InputSource | undefined;
-			readonly recoveryOwner?: RecoveryCarrier;
-			/** The message's bridge-started calls, content index to the key minted with their start (RULING-127 (b)). */
-			readonly bridgedCalls?: ReadonlyMap<number, string>;
-		},
+		options?: MessageAppendOptions,
 	): string {
-		return this._appendMessage(message, true, options?.inputSource, options?.recoveryOwner, options?.bridgedCalls);
+		return this._appendMessage(message, true, options);
 	}
 
 	/** `entry` as the session file holds it: its persisted call keys back in place (RULING-127 (c)). */
@@ -2881,10 +2889,9 @@ export class SessionManager {
 	private _appendMessage(
 		message: Message | CustomMessage | BashExecutionMessage,
 		owned: boolean,
-		inputSource?: InputSource,
-		recoveryOwner?: RecoveryCarrier,
-		bridgedCalls?: ReadonlyMap<number, string>,
+		options?: MessageAppendOptions,
 	): string {
+		const { inputSource, inputAttribution, inputSender, recoveryOwner, bridgedCalls } = options ?? {};
 		const entry: SessionMessageEntry = {
 			type: "message",
 			id: generateId(this.idsInUse),
@@ -2892,6 +2899,8 @@ export class SessionManager {
 			timestamp: new Date().toISOString(),
 			message,
 			...(inputSource === undefined ? {} : { inputSource }),
+			...(inputAttribution === undefined ? {} : { inputAttribution }),
+			...(inputSender === undefined ? {} : { inputSender }),
 		};
 		if (message.role === "assistant") this.callKeys.recordAssistant(entry, recoveryOwner?.messageId, bridgedCalls);
 		if (message.role === "toolResult") this.callKeys.recordResult(entry, this.leafId, (id) => this.byId.get(id));
@@ -3286,6 +3295,9 @@ export class SessionManager {
 		details?: T,
 		options?: { readonly recoveryOwner?: RecoveryCarrier },
 	): string {
+		// All delivery paths (immediate, ticket consumption, queued and replayed) write here.
+		const delivery = customType === SESSION_CONTROL_DELIVERY_TYPE && isSessionControlDeliveryDetails(details);
+		const inputSender = delivery && details.sender?.kind === "external" ? inputSenderOf(details.sender) : undefined;
 		const entry: CustomMessageEntry<T> = {
 			type: "custom_message",
 			customType,
@@ -3295,6 +3307,8 @@ export class SessionManager {
 			id: generateId(this.idsInUse),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
+			...(delivery ? { inputAttribution: "agent" as const } : {}),
+			...(inputSender === undefined ? {} : { inputSender }),
 		};
 		// Ticket consumption can append at message_start, before message_end sees the existing entry.
 		const finish = customType === SESSION_CONTROL_DELIVERY_TYPE ? beginDeliveryPhase("persist") : undefined;

@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { clientMessageIdentitySchema } from "../../core/client-message-identity.ts";
+import { CLIENT_ADMISSION_ENTRY, clientMessageIdentitySchema } from "../../core/client-message-identity.ts";
 import { effectOutcomeSchema } from "./effect-record.ts";
 import type { RpcCommand } from "./rpc-types.ts";
 
-export const CLIENT_ADMISSION_ENTRY = "rpc_client_message_admission";
+export { CLIENT_ADMISSION_ENTRY };
 /** Prefix of a `clientMessageId` the host minted for an id-less queued input; never shown to a client as its own. */
 export const HOST_MINTED_ID_PREFIX = "host:";
 
@@ -49,6 +49,7 @@ const preparedInputSchema = clientMessageIdentitySchema.extend({
 	enqueueOrder: z.number(),
 	// Additive: a record written before this field restores with no source (unknown origin).
 	source: z.enum(["interactive", "rpc", "extension", "session_control"]).optional(),
+	inputAttribution: z.enum(["user", "agent"]).optional(),
 });
 
 export const clientAdmissionRecordSchema = z.discriminatedUnion("state", [

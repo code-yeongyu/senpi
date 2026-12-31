@@ -92,7 +92,12 @@ export const HOST_RECORD_SCHEMAS = {
 		reopenRetired: Opt(Type.Literal(true)),
 	}),
 	claim_session: command("claim_session", { ...openProperties, cwd: PathStr }),
-	park_session: command("park_session", { cwd: PathStr, kind: Opt(SessionKind), context: Opt(SessionContext) }),
+	park_session: command("park_session", {
+		cwd: PathStr,
+		kind: Opt(SessionKind),
+		context: Opt(SessionContext),
+		ownerEvents: OptBool,
+	}),
 	close_session: command("close_session", { sessionId: Id, retire: OptBool }),
 	move_session: Type.Union([
 		move({
@@ -118,6 +123,7 @@ export const HOST_RECORD_SCHEMAS = {
 			moveId: Id,
 			target: Id,
 			droppedUserMessages: Opt(Strings),
+			forkSessionId: OptId,
 			inline: Opt(Type.Literal(true)),
 			inlineMaxBytes: OptNum,
 		}),
@@ -130,7 +136,13 @@ export const HOST_RECORD_SCHEMAS = {
 			sessionDir: OptPath,
 			open: Opt(Type.Union([Type.Literal(true), Type.Object(moveImportOpenProperties)])),
 		}),
-		move({ op: Type.Literal("finish"), sessionPath: PathStr, moveId: Id, answer: Type.Unknown() }),
+		move({
+			op: Type.Literal("finish"),
+			sessionPath: PathStr,
+			moveId: Id,
+			answer: Type.Unknown(),
+			forkSessionId: OptId,
+		}),
 		move({ op: Type.Literal("revoke"), sessionPath: PathStr, moveId: Id }),
 		move({ op: Type.Literal("ownership"), sessionPath: PathStr, moveId: Id }),
 		move({ op: Type.Literal("copy"), sessionPath: PathStr, sessionId: Id, sessionDir: OptPath }),

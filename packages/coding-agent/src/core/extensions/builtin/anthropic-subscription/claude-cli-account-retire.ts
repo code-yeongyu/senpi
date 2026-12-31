@@ -1,6 +1,7 @@
 import type { AccountSlot } from "./accounts.ts";
 import { accountDirFor, removeAccountDir } from "./claude-cli-account-dir.ts";
 import { readAccountLinks } from "./claude-cli-account-link.ts";
+import { remainingKeychainItem } from "./claude-cli-keychain.ts";
 import { reloginPending } from "./claude-cli-relogin-pending.ts";
 import { defaultExecutableDeps, resolveClaudeCodeExecutable } from "./executable.ts";
 
@@ -69,7 +70,7 @@ export async function retireDuplicateAccountDirs(options: RetireDuplicateAccount
 			if (outcome === "removed_without_sign_out") {
 				report(
 					new Error(
-						`Removed a duplicate Claude account dir (${accountDir}), but the Claude CLI sign-out could not run; its stored sign-in may remain in the Claude CLI's credential store.`,
+						`Removed a duplicate Claude account dir (${accountDir}), but the Claude CLI sign-out could not run; its stored sign-in may remain in the Claude CLI's credential store${await remainingKeychainItem(accountDir, env)}.`,
 					),
 				);
 			}

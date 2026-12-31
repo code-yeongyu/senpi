@@ -1,3 +1,21 @@
+## 2026-12-25 - Provider User-Agent follows configured wire identity (senpi#3720)
+
+### What changed
+
+- `packages/ai/src/utils/pi-user-agent.ts`: `getPiUserAgent()` now renders `getWireIdentity()` instead of hardcoding `pi`, for both Node/Bun and browser fallbacks.
+
+### Why
+
+- Branded distributions that call `setWireIdentity()` (such as `omo`) were bucketed as `pi` on gateways and dashboards because seven provider adapters call `getPiUserAgent()`.
+
+### Why an extension could not handle it
+
+- `getPiUserAgent()` constructs default provider request headers inside `packages/ai` before extensions can observe them.
+
+### Expected merge conflict zones
+
+- LOW: one function body in `packages/ai/src/utils/pi-user-agent.ts`.
+
 ## 2026-12-25 - Classify Anthropic spend-limit errors as terminal quota exhaustion (senpi#3637)
 
 ### What changed

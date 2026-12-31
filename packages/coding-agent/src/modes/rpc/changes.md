@@ -1,3 +1,104 @@
+## 2026-12-30 - RPC preserves the host's input decisions (senpi#10117)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts` and `packages/coding-agent/src/modes/rpc/extension-owner.ts` expose the host's role at extension dispatch.
+- `packages/coding-agent/src/modes/rpc/client-admission-record.ts` keeps optional attribution. `packages/coding-agent/src/modes/rpc/client-admissions.ts` drops the original decision when a client replaces the text.
+- `packages/coding-agent/src/modes/rpc/session-entry-schema.ts` validates the entry fields. `packages/coding-agent/src/modes/rpc/rpc-input-validation.ts` refuses raw writes that claim them, including delivery authors inside work custody records and single or batched notices that the host replays on reopen.
+
+### Why
+
+A later connection can reopen another client's queue. Its own role cannot identify who sent those messages.
+
+### Why an extension could not handle it
+
+The host validates commands and restores the admission records before extensions receive input.
+
+### Expected merge conflict zones
+
+Extension request dispatch, queue replay, raw entry validation and the RPC entry schema.
+
+## 2026-12-31 - `move_session` is offered only where it works (senpi#10114)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-capabilities.ts`, `session-router-host-reads.ts`: a worker host leaves the `move_session` capabilities out.
+- `packages/coding-agent/src/modes/rpc/session-move-commands.ts`, `session-move-import.ts`, `multi-session-host.ts`: the core's new options; old forks are dropped before a fork and when a host starts.
+- `packages/coding-agent/src/modes/rpc/client-admission-record.ts`: takes `CLIENT_ADMISSION_ENTRY` from the core.
+
+### Why
+
+- A client couldn't tell from the capabilities that the export would be refused.
+
+### Why an extension could not handle it
+
+- The host answers these.
+
+### Expected merge conflict zones
+
+- LOW: the capability list.
+
+## 2026-12-31 - `switch_session` answers `session_held` without a host, too (senpi#10053)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts`: a single-session process refuses a held session with its holders; so does an extension's `switchSession`.
+- `packages/coding-agent/src/modes/rpc/session-held.ts`: `heldBy` holds the shape of the holders.
+
+### Why
+
+- Only the multi-session host asked.
+
+### Why an extension could not handle it
+
+- The command replaces the session itself.
+
+### Expected merge conflict zones
+
+- LOW: the `switch_session` case.
+
+## 2026-12-27 - Parked sessions deliver extension requests only to an opted-in owner (senpi#9821)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-capabilities.ts`, `custom-capability.ts`, `connection-handler.ts`, `session-router-host-reads.ts`: advertise the host capability `park_owner_events` when the in-process host supports park claims; it says the host understands `park_session.ownerEvents`.
+- `packages/coding-agent/src/modes/rpc/rpc-host-command-types.ts`, `rpc-input-validation.ts`: accept optional boolean `park_session.ownerEvents`; absent or false keeps main's shared park, true opts into an owned park.
+- `packages/coding-agent/src/modes/rpc/host-park-ledger.ts`, `session-router-park.ts`, `session-router-open.ts`, `session-router-attachments.ts`, `session-registry-types.ts`, `session-router-context.ts`: keep shared parks shared by folder across connections exactly as on main; key owned parks by connection, give owned parks at most three of the four slots so a shared park always has the fourth, claim the connection's own owned park before a shared one, carry the kind into replacement parks, and retire only an owner's owned parks and scheduled replacements when its connection closes.
+- `packages/coding-agent/src/modes/rpc/session-binding.ts`, `session-event-writer.ts`, `session-router-routing.ts`: give only owned parks the parking connection's capabilities, route only owned parked `extension_event` records and owner `extension_request` replies directly to the owner, and admit only the owner's parked `extension_request`; shared parks emit nothing and keep main's gates.
+
+### Why
+
+- A parked session dropped every record including extension requests it needs answered to build its toolkit, so the first turn after claim waited for the extension timeout; making ownership unconditional broke callers that park on one connection and claim on another.
+- A parked session built with no owner could not use the owner's negotiated capabilities or receive its extension traffic when a client explicitly wants those events.
+
+### Why an extension could not handle it
+
+- The parked binding and routing gate live inside the host process before any session attachment exists; an extension cannot make a speculative session visible or route its own records to a connection without host changes.
+
+### Expected merge conflict zones
+
+- LOW: `session-router-park.ts`, `host-park-ledger.ts`, `session-router-routing.ts` and `session-binding.ts` are shared with future RPC host changes.
+
+## 2026-12-30 - `move_session` `export` and `finish` take `forkSessionId` (senpi#7457)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-move-commands.ts`, `session-move-request.ts`, `session-move-wire.ts`, `session-move-refusals.ts`, `method-classes-schema-host.ts`: the field, its checks and the answer.
+- `packages/coding-agent/src/modes/rpc/host-capabilities.ts`: `move_session_export_fork`.
+- `packages/coding-agent/src/modes/rpc/session-router-open-fork.ts`: its folder check is exported.
+
+### Why
+
+- A client forks a session onto another device in the steps it already has for a move.
+
+### Why an extension could not handle it
+
+- The command and its capabilities are the host's.
+
+### Expected merge conflict zones
+
+- MEDIUM: `session-move-commands.ts`, the `export` case.
+
 ## 2026-12-30 - A user command stopped during the shell look-up does not start (senpi#10005)
 
 ### What changed

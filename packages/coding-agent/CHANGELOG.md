@@ -12,6 +12,88 @@
 
 ### Removed
 
+## [2026.12.31] - 2026-12-31
+
+### Breaking Changes
+
+### Added
+
+- Session entries now record whether a person or an agent sent an input and can identify an authenticated outside sender. Extension RPC handlers can read the connection's `interactiveUser` flag ([#10117](https://github.com/code-yeongyu/senpi/issues/10117)).
+
+### Changed
+
+### Fixed
+
+- The limits of a Sign in with ChatGPT account that can't be read say so, instead of asking for a new sign-in that wouldn't help ([#7117](https://github.com/code-yeongyu/senpi/issues/7117))
+- Eval settings are read from `codemode.json` in the active agent directory (`~/.omo/agent` in OmO), then from `~/.senpi/agent` as before. Reported by [@ayden94](https://github.com/ayden94) ([#9778](https://github.com/code-yeongyu/senpi/issues/9778))
+- Parked RPC sessions stay shared by default across connections; `park_session { ownerEvents: true }` opts into owner-only extension events and answers, closes with its connection, and replacement parks keep the kind of the park they replace (senpi#9821).
+- With `memory.idleParkMinutes` set, an idle Python eval kernel closes even when it holds globals, and the next result names them, as JavaScript does. Without the setting such a kernel stays, as before. Reported by [@vibewriter-hand](https://github.com/vibewriter-hand) ([#9864](https://github.com/code-yeongyu/senpi/issues/9864))
+- A config reload no longer comes between a compaction and the turn that goes on after it, which left the session waiting for input. The changed settings apply right after that turn ([#9998](https://github.com/code-yeongyu/senpi/issues/9998))
+- A single-session `--mode rpc` process, and an extension's `switchSession` in RPC and print mode, refuse a session that another process is running (`session_held`), as every other way to open it does ([#10053](https://github.com/code-yeongyu/senpi/issues/10053))
+- The fork export for another device leaves the texts of waiting messages with the original, lands no second session with an id the receiver has, and drops a fork that nobody finished within a week ([#10114](https://github.com/code-yeongyu/senpi/issues/10114))
+- A host whose sessions run in workers no longer offers `move_session`, which it refuses ([#10114](https://github.com/code-yeongyu/senpi/issues/10114))
+
+### Removed
+
+## [2026.12.30-10] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The published files are built with TypeScript 7.1.2, the version that checks them, instead of a preview and 6.0.3 ([#9765](https://github.com/code-yeongyu/senpi/issues/9765))
+
+### Fixed
+
+### Removed
+
+## [2026.12.30-9] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- On macOS, an engine with a home of its own keeps its Claude sign-in in the login keychain
+- An extension named `herdr-*` no longer silences the built-in herdr status unless it reports the pane itself, and then a notice at startup names it ([oh-my-openagent#18274](https://github.com/code-yeongyu/oh-my-openagent/issues/18274))
+
+### Removed
+
+## [2026.12.30-8] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+- RPC: `move_session` can export a fork of an open session for another device (`forkSessionId`, capability `move_session_export_fork`). The original stays as it is ([#7457](https://github.com/code-yeongyu/senpi/issues/7457))
+
+### Changed
+
+### Fixed
+
+- Modern MCP requests now report `MCP_MRTR_CONTEXT_CHANGED` instead of `MCP_MRTR_TRANSPORT_FAILED` when the client closes after credentials change or sign-in is cleared in flight ([#10106](https://github.com/code-yeongyu/senpi/issues/10106))
+
+### Removed
+
+## [2026.12.30-7] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Remote Codex compaction requests now use the configured wire identity for `originator` and `User-Agent` instead of hardcoding `senpi` ([#9688](https://github.com/code-yeongyu/senpi/pull/9688))
+
+### Removed
+
 ## [2026.12.30-6] - 2026-12-30
 
 ### Breaking Changes

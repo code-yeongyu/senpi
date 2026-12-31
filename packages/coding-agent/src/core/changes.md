@@ -1,3 +1,117 @@
+## 2026-12-30 - Session entries keep the input event's attribution (senpi#10117)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` keeps the input decision with the source through prompt, steer, follow-up and a lost start race. A blocking question sees outside deliveries as agent input.
+- `packages/coding-agent/src/core/session-manager.ts` writes attribution and authenticated sender on the entry. `packages/coding-agent/src/core/external-admission.ts` separates the authenticated sender from display labels.
+- `packages/coding-agent/src/core/client-message-identity.ts`, `packages/coding-agent/src/core/pending-input-types.ts`, `packages/coding-agent/src/core/pending-input.ts` and `packages/coding-agent/src/core/pending-input-session.ts` preserve the decision through queued admission and restart.
+
+### Why
+
+A resumed session could mistake automated input for something a person said.
+
+### Why an extension could not handle it
+
+The session owns the queue, the message objects and the transcript writer. Only the session can attach metadata without adding it to the model's messages.
+
+### Expected merge conflict zones
+
+Prompt admission and queue restoration in AgentSession, the pending input reducer and SessionManager's message append methods.
+
+## 2026-12-31 - The fork export after its first run on two devices (senpi#10114)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-move/fork-export.ts`: client message receipts stay with the original; a record under `session-moves/forks` names the source and the time; `discardOldForks` removes what is older than a week.
+- `packages/coding-agent/src/core/session-move/landing-occupied.ts`, `import.ts`, `prepare.ts`: `refuseSecondSession` looks for the id in every project's folder.
+- `packages/coding-agent/src/core/client-message-identity.ts`: `CLIENT_ADMISSION_ENTRY` moved here.
+
+### Why
+
+- Waiting texts stood in the fork's file, two sessions could have one id, and an unfinished fork stayed for ever.
+
+### Why an extension could not handle it
+
+- Moving sessions is part of the host.
+
+### Expected merge conflict zones
+
+- LOW: `fork-export.ts`.
+
+## 2026-12-31 - Switching asks who runs the session (senpi#10053)
+
+### What changed
+
+- `packages/coding-agent/src/core/foreign-session-holders.ts`: `switchToUnheldSession` claims and checks the session as every start does, and throws `SessionHeldError`.
+
+### Why
+
+- Two processes could write one session file.
+
+### Why an extension could not handle it
+
+- The check must hold between the claim and the switch.
+
+### Expected merge conflict zones
+
+- LOW: a new function.
+
+## 2026-12-31 - A reload waits for a compacted turn to go on (senpi#9998)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_reloadBusyReason` refuses while a run that stopped for a compaction hasn't gone on, unless a hold keeps the continuation as a notice.
+
+### Why
+
+- The session looks idle in between, and the extension that sends the continuation forgets it on a reload.
+
+### Why an extension could not handle it
+
+- Only the session knows that a stopped run goes on.
+
+### Expected merge conflict zones
+
+- LOW: `_reloadBusyReason`.
+
+## 2026-12-31 - A sign-in whose limits can't be read is no stale login (senpi#7117)
+
+### What changed
+
+- `packages/coding-agent/src/core/subscription-limits/usage-endpoints.ts`: a refusal carries the `error.code` of its body.
+- `packages/coding-agent/src/core/subscription-limits/usage-poller.ts`, `packages/coding-agent/src/core/subscription-limits/usage-accounts.ts`: 401 `no_matching_rule` reads "limits can't be read for this kind of sign-in" and is asked again hourly.
+
+### Why
+
+- The usage endpoint refuses Sign in with ChatGPT tokens that serve turns, and a new sign-in gets the same answer.
+
+### Why an extension could not handle it
+
+- The poller is part of the engine.
+
+### Expected merge conflict zones
+
+- LOW: `describeFailure`.
+
+## 2026-12-30 - A session can be exported as a fork for another device (senpi#7457)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-move/fork-export.ts` (new): writes a move bundle with the conversation under a new id, reading the original only.
+- `packages/coding-agent/src/core/session-move/copy.ts`, `finish.ts`: the check of a copy's id and the mismatch error are shared.
+
+### Why
+
+- A move takes the session away from the sender. A person who wants to go on elsewhere and keep the original had to copy it and move the copy, which left a sealed file behind.
+
+### Why an extension could not handle it
+
+- The bundle format and the import belong to the engine.
+
+### Expected merge conflict zones
+
+- LOW: `copy.ts`.
+
 ## 2026-12-30 - A repaired session file starts its record chain anew (senpi#6042)
 
 ### What changed

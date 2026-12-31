@@ -2543,7 +2543,7 @@
     "authorization": "<redacted:sha256:01274dd5010dcac7>",
     "content-type": "application/json",
     "host": "<model-server-host>",
-    "user-agent": "pi (linux <host:release>; x64)",
+    "user-agent": "senpi (linux <host:release>; x64)",
     "x-stainless-arch": "x64",
     "x-stainless-lang": "js",
     "x-stainless-os": "Linux",
@@ -2559,7 +2559,7 @@
     "authorization": "<redacted:sha256:01274dd5010dcac7>",
     "content-type": "application/json",
     "host": "<model-server-host>",
-    "user-agent": "pi (linux <host:release>; x64)",
+    "user-agent": "senpi (linux <host:release>; x64)",
     "x-stainless-arch": "x64",
     "x-stainless-lang": "js",
     "x-stainless-os": "Linux",
@@ -2847,7 +2847,8 @@
         ],
         "timestamp": "<ts:message.timestamp:5>"
        },
-       "inputSource": "rpc"
+       "inputSource": "rpc",
+       "inputAttribution": "agent"
       }
      },
      {
@@ -3803,7 +3804,8 @@
         "timestamp": "<ts:message.timestamp:17>",
         "clientMessageId": "host:<uuid:16>:<uuid:21>"
        },
-       "inputSource": "rpc"
+       "inputSource": "rpc",
+       "inputAttribution": "agent"
       }
      },
      {
@@ -4503,7 +4505,8 @@
       ],
       "timestamp": "<ts:message.timestamp:1>"
      },
-     "inputSource": "rpc"
+     "inputSource": "rpc",
+     "inputAttribution": "agent"
     },
     {
      "type": "custom_message",
@@ -4616,6 +4619,8 @@
        "text": "E15 steer: also mention the file name",
        "attachments": [],
        "requestedMode": "steer",
+       "source": "rpc",
+       "inputAttribution": "agent",
        "phase": "queued",
        "attemptCount": 0,
        "superseded": [],
@@ -4648,7 +4653,8 @@
        "text": "E15 steer: also mention the file name",
        "mode": "steer",
        "enqueueOrder": 1,
-       "source": "rpc"
+       "source": "rpc",
+       "inputAttribution": "agent"
       }
      },
      "id": "<id:13>",
@@ -4694,6 +4700,8 @@
        "text": "E15 steer: also mention the file name",
        "attachments": [],
        "requestedMode": "steer",
+       "source": "rpc",
+       "inputAttribution": "agent",
        "phase": "sending",
        "attemptCount": 1,
        "superseded": [],
@@ -4729,6 +4737,8 @@
        "text": "E15 steer: also mention the file name",
        "attachments": [],
        "requestedMode": "steer",
+       "source": "rpc",
+       "inputAttribution": "agent",
        "phase": "delivered",
        "attemptCount": 1,
        "superseded": [],
@@ -4772,7 +4782,8 @@
       "timestamp": "<ts:message.timestamp:4>",
       "clientMessageId": "host:<uuid:1>:<uuid:4>"
      },
-     "inputSource": "rpc"
+     "inputSource": "rpc",
+     "inputAttribution": "agent"
     },
     {
      "type": "message",

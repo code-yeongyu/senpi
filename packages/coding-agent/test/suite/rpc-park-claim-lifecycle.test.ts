@@ -27,6 +27,7 @@ it("a worker registry refuses both commands without constructing a worker or adv
 		const protocol = await router.handle({ type: "get_protocol_info" });
 		if (protocol?.command !== "get_protocol_info" || !protocol.success) throw new Error("no protocol reply");
 		expect(protocol.data.capabilities).not.toContain("park_claim");
+		expect(protocol.data.capabilities).not.toContain("park_owner_events");
 		for (const type of ["park_session", "claim_session"] as const)
 			expect(await router.handle({ type, cwd: host.cwd })).toMatchObject({
 				command: type,
@@ -173,4 +174,53 @@ it("a parked binding's own shutdown stays invisible and leaves no claimable runt
 	expect(host.records.some((record) => record.type === "session_closed" || record.type === "session_parked")).toBe(
 		false,
 	);
+});
+
+it("fences an owner's in-flight park synchronously and still closes it before stop returns", async () => {
+	await using host = await parkClaimHost();
+	host.holdBuilds();
+	const parking = host.request({ type: "park_session", cwd: host.cwd, ownerEvents: true });
+	await host.waitForBuild();
+	host.writer.unregisterConnection("owner");
+	let released = false;
+	const releasing = host.router.releaseConnection("owner").then(() => {
+		released = true;
+	});
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	expect(released).toBe(true);
+	let stopped = false;
+	const stopping = host.router.dispose().then(() => {
+		stopped = true;
+	});
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	expect(stopped).toBe(false);
+	host.releaseBuilds();
+	await Promise.all([releasing, parking, stopping]);
+	expect(stopped).toBe(true);
+	expect(host.harnesses).toHaveLength(1);
+	await host.closed(host.harnesses[0].session.sessionId);
+	expect(host.registry.list()).toEqual([]);
+	expect(host.records.some((record) => record.type === "session_opened")).toBe(false);
+});
+
+it("waits for a released in-flight park to close before the drain exits", async () => {
+	vi.useRealTimers();
+	await using host = await parkClaimHost();
+	host.holdBuilds();
+	const parking = host.request({ type: "park_session", cwd: host.cwd, ownerEvents: true });
+	await host.waitForBuild();
+	host.writer.unregisterConnection("owner");
+	await host.router.releaseConnection("owner");
+	const draining = host.router.beginDrain();
+	let exited = false;
+	void host.exited.then(() => {
+		exited = true;
+	});
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	expect(exited).toBe(false);
+	host.releaseBuilds();
+	await Promise.all([parking, draining]);
+	await host.exited;
+	expect(exited).toBe(true);
+	expect(host.registry.list()).toEqual([]);
 });

@@ -1,6 +1,8 @@
 /** A host-issued transport incarnation. Never constructed from extension request JSON. */
 export interface ExtensionRpcRequestContext {
 	readonly ownerId: string;
+	/** The host's interactive_user role for the requesting connection at dispatch. */
+	readonly interactiveUser: boolean;
 	/** Lasts beyond one request and aborts when the captured owner/binding retires. */
 	readonly disconnectSignal: AbortSignal;
 	/**
