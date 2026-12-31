@@ -14,8 +14,11 @@ const failsAtOnce = (): never => {
 	throw new Error("Provider scope is closed");
 };
 
-async function deliver(responses: Parameters<Harness["setResponses"]>[0]): Promise<void> {
-	harness = await createHarness({ persistSession: true, settings: { retry: { enabled: true } } });
+async function deliver(
+	responses: Parameters<Harness["setResponses"]>[0],
+	retry: { enabled: boolean; maxRetries?: number } = { enabled: true },
+): Promise<void> {
+	harness = await createHarness({ persistSession: true, settings: { retry } });
 	harness.setResponses(responses);
 	const answer = harness.session.externalAdmission.admit({
 		delivery_id: "peer-1",
@@ -53,6 +56,26 @@ it("a failure that a server answered with isn't asked for again", async () => {
 	await deliver([refused, fauxAssistantMessage("must not be asked for")]);
 
 	expect(harness.faux.getCallLog()).toHaveLength(1);
+});
+
+it("without retries the failure stays in the conversation and in the session", async () => {
+	await deliver([failsAtOnce, fauxAssistantMessage("must not be asked for")], { enabled: false });
+
+	expect(harness.faux.getCallLog()).toHaveLength(1);
+	expect(harness.eventsOfType("agent_end").map(({ willRetry }) => willRetry)).toEqual([false]);
+	const failure = { role: "assistant", stopReason: "error", errorMessage: "Provider scope is closed" };
+	expect(harness.session.agent.state.messages.at(-1)).toMatchObject(failure);
+	expect((await harness.sessionManager.buildSessionContext()).messages.at(-1)).toMatchObject(failure);
+});
+
+it("with no attempts left to a turn its error still ends the conversation", async () => {
+	await deliver([failsAtOnce, failsAtOnce, fauxAssistantMessage("must not be asked for")], {
+		enabled: true,
+		maxRetries: 0,
+	});
+
+	expect(harness.session.isIdle).toBe(true);
+	expect(harness.session.agent.state.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "error" });
 });
 
 it("a person's own message isn't repeated: they see the error", async () => {
