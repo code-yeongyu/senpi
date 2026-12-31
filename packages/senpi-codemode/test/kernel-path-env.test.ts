@@ -89,7 +89,7 @@ describe("kernelShellEnv (omo#10894)", () => {
 		expect(entry).toEqual(NO_BASH);
 	});
 
-	it("names Git Bash before the bundled shell when shellPath is system (senpi#10005)", async () => {
+	it("names Git Bash before the bundled shell (senpi#10133)", async () => {
 		const named = async (shellPath: string | undefined) =>
 			(
 				await kernelShellEnv({
@@ -102,7 +102,7 @@ describe("kernelShellEnv (omo#10894)", () => {
 				})
 			)[KERNEL_BASH_ENV];
 
-		expect([await named(undefined), await named("system")]).toEqual([BUNDLED_BASH, GIT_BASH]);
+		expect([await named(undefined), await named("system")]).toEqual([GIT_BASH, GIT_BASH]);
 	});
 
 	it("skips the Store's WSL alias on PATH", async () => {
