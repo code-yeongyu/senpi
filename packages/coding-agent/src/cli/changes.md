@@ -1,3 +1,21 @@
+## 2026-12-30 - Show the inventory command on a refused stop (senpi#10021)
+
+### What changed
+
+- `packages/coding-agent/src/cli/host-command.ts`: print the diagnosis on stderr without `--json`. Distinguish a successful no-op from a refusal. Keep stdout to one JSON line.
+
+### Why
+
+- Someone running `host stop` needs to know which check failed and how to list endpoints.
+
+### Why an extension could not handle it
+
+- The CLI owns the output streams and exits before extensions run.
+
+### Expected merge conflict zones
+
+- LOW: `runHostCommand` output.
+
 ## 2026-12-25 - `--listen` is accepted before the mode that selects it (senpi#9697)
 
 ### What changed

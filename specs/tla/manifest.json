@@ -780,6 +780,16 @@
         "packages/coding-agent/src/modes/rpc/session-attachment-gate.ts"
       ],
       "description": "/resume takes back a host-held session only through the host's per-session release, never signals the host, keeps another session alive, waits for the holder record, retains the claim until switch, and restores handed-back queued text once (senpi#9979)"
+    },
+    {
+      "id": "response-end",
+      "spec": "specs/tla/response-end.tla.ts",
+      "watch": [
+        "packages/agent/src/agent-loop.ts",
+        "packages/agent/src/agent.ts",
+        "packages/coding-agent/src/core/extensions/builtin/ttsr/index.ts"
+      ],
+      "description": "A stream rule ends only the response it judged; queued input runs once, a person's stop wins and no truncated tool call runs"
     }
   ]
 }

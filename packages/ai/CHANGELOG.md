@@ -12,6 +12,22 @@
 
 ### Removed
 
+## [2026.12.31-4] - 2026-12-31
+
+### Breaking Changes
+
+### Added
+
+- Anthropic responses that stop at the output limit, at the server timeout or with `pause_turn` continue in the same assistant message through the Resumable Messages beta, when `compat.supportsResumption` is set ([#9606](https://github.com/code-yeongyu/senpi/pull/9606) by [@audreyt](https://github.com/audreyt))
+
+### Changed
+
+### Fixed
+
+- An Anthropic response that stops with `server_timeout` ends as cut off by length instead of failing ([#9606](https://github.com/code-yeongyu/senpi/pull/9606) by [@audreyt](https://github.com/audreyt))
+
+### Removed
+
 ## [2026.12.31-3] - 2026-12-31
 
 ### Breaking Changes

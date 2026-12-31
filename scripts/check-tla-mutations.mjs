@@ -867,6 +867,14 @@ faults["openai-ws-cache"] = [
 	["  if (busy) return;\n  open = false;\n  if (cache === 1) cache = 0;", "  if (busy) return;\n  open = false;\n  cache = 0;", "replacementKeepsItsSlot", "expireFirst"],
 ];
 
+faults["response-end"] = [
+	['  if (current() !== "first") return\n', "", "onlyTheJudgedResponseIsCut", "judge"],
+	["  if (callOpen) return\n", "", "noTruncatedCallRuns", "cutSettles"],
+	['  if (personStopped) {\n    first = "aborted"', '  if (false) {\n    first = "aborted"', "noReplyCompletesAfterTheStop", "cutSettles"],
+	["    deliveries++\n", "    deliveries += 2\n", "inputRunsOnce", "next"],
+	["  first = \"completed\"\n}\n\nexport function providerFinishes", "  first = \"completed\"\n  run = \"over\"\n}\n\nexport function providerFinishes", "inputRunsOnce", "cutSettles"],
+];
+
 faults["tui-control-retirement"] = [
 	['if (owner === "next" && phase.first !== "closed") return', "", "oneSubscriber", "begin"],
 	['if (active === owner) active = "none"', 'if (active === owner && !failed) active = "none"', "failureCannotPin", "settled"],

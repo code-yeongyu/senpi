@@ -1700,7 +1700,7 @@ export function createRpcConnectionHandler(
 						return (
 							command.intent === "stop"
 								? session.stop().finally(() => kept?.release())
-								: session.abort(command.keepQueued === true ? { keepQueued: true } : undefined)
+								: session.abort({ goesOn: true, ...(command.keepQueued === true && { keepQueued: true }) })
 						).catch((cause: unknown) => {
 							// Report quiesce failures out of band; the answer never waits on them.
 							outputEvent({ type: "rpc_error", error: String(cause) });
@@ -1752,7 +1752,7 @@ export function createRpcConnectionHandler(
 						command.turnId,
 						() => {
 							ClientAdmissions.forSession(session).noteAbort(effectContext().by);
-							return session.abort(command.keepQueued === true ? { keepQueued: true } : undefined);
+							return session.abort({ goesOn: true, ...(command.keepQueued === true && { keepQueued: true }) });
 						},
 						command.background,
 					),

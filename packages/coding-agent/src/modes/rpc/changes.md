@@ -1,3 +1,46 @@
+## 2026-12-30 - Explain why a host stop was refused (senpi#10021)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/rpc-auth-client.ts`, `packages/coding-agent/src/modes/rpc/host-socket-request.ts` and `packages/coding-agent/src/modes/rpc/host-probe.ts`: distinguish connection failure, silence and unusable replies on the existing protocol probe. A missing Windows pipe secret prevents checking the pipe; it does not prove the pipe is absent.
+- `packages/coding-agent/src/modes/rpc/host-daemon-state.ts`, `packages/coding-agent/src/modes/rpc/host-daemon-registration.ts` and `packages/coding-agent/src/modes/rpc/host-generations.ts`: report registration and process identity failures where the checks run.
+- `packages/coding-agent/src/modes/rpc/host-stop.ts`, `packages/coding-agent/src/modes/rpc/host-stop-all.ts` and `packages/coding-agent/src/modes/rpc/host-stop-drain.ts`: carry those observations through the stop paths. No failed probe authorizes a signal.
+- `packages/coding-agent/src/modes/rpc/host-stop-diagnostics.ts` and `packages/coding-agent/src/modes/rpc/host-stop-outcome.ts`: add `probe`, `registration`, `diagnosis` and `inventory` to refusals. Keep the empty `stopped_all` result and exit 0 for an absent endpoint with no registration or an exited process, and for a Windows endpoint with neither secret nor registration. Say nothing was stopped. A held endpoint or uncertain ownership still refuses.
+- `packages/coding-agent/src/modes/rpc/host-gc-evidence.ts` and `packages/coding-agent/src/modes/rpc/host-stop-all.ts`: on Linux and macOS, reuse the read-only socket check after a real connection refusal. Return an empty success only if every registered PID has exited, its start time is usable and its recorded child is gone. Without a child record nothing is proven, so the stop refuses. Leave the socket for the next start.
+- `packages/coding-agent/src/modes/rpc/host-stop-outcome.ts`: keep conditional `host_busy`, `host_attached` and `drain_unsupported` replies unchanged. Only conditional ownership failures get diagnostics.
+
+### Why
+
+- A missing endpoint and a live host with a broken registration both returned `unknown_owner`. A client could not tell which check failed.
+
+### Why an extension could not handle it
+
+- The host operator probes the endpoint and checks the generation before loading session extensions.
+
+### Expected merge conflict zones
+
+- MEDIUM: the protocol handshake, registration reader and generation stop paths.
+
+## 2026-12-30 - Hold Desktop recovery before the listener opens (senpi#10019)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/multi-session-host.ts`, `packages/coding-agent/src/modes/rpc/desktop-startup.ts`, `packages/coding-agent/src/modes/rpc/session-command-router.ts` and `packages/coding-agent/src/modes/rpc/host-handover-reopen.ts` gate restoration on a dedicated socket, expose the current epoch and allow inventory and Stop without opening a parked session.
+- `packages/coding-agent/src/modes/rpc/host-core-gate.ts` fences readiness during an update. A held endpoint passes its pending hold to its successor. Live sessions still accept ordinary abort and other reductions without waking dormant handles.
+- `packages/coding-agent/src/modes/rpc/rpc-types.ts`, `rpc-host-command-types.ts`, `rpc-host-response-types.ts` and `rpc-protocol-info-types.ts` expose `desktop_startup` and its state. `method-classes.ts`, `method-classes-schema-host.ts`, `method-effects.ts` and `delegated-connection.ts` classify it as a direct connection control.
+
+### Why
+
+- `packages/coding-agent/src/modes/rpc/multi-session-host.ts` starts recovery before a client can connect. An RPC sent after launch cannot stop a burst of automatic turns.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/rpc/multi-session-host.ts` decides whether to create sessions before extensions load.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/rpc/multi-session-host.ts`: `createHostCore`, restoration and command admission.
+
 ## 2026-12-29 - Worker-hosted `session_info_changed` publishes the updated name on `session_status` (senpi#9968)
 
 ### What changed
