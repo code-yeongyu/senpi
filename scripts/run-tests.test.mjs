@@ -176,6 +176,66 @@ for (const signal of ["SIGINT", "SIGKILL"]) {
 	});
 }
 
+test("a run below a parent .senpi leaves that settings file unchanged (#10097)", async () => {
+	const { mkdirSync } = await import("node:fs");
+	const baseParent =
+		process.platform !== "win32" &&
+		Buffer.byteLength(join(tmpdir(), "sp-XXXXXX", "st-XXXXXX", "senpi-rpc-00000000", "t-0000000000000000.sock")) > 103
+			? "/tmp"
+			: tmpdir();
+	const parent = mkdtempSync(join(baseParent, "sp-"));
+	const settingsPath = join(parent, ".senpi", "settings.json");
+	const original = '{"modelFallback":false,"fallbackRevertPolicy":"never"}\n';
+	const trustGatedContent = fileURLToPath(
+		new URL("../packages/coding-agent/src/core/trust-gated-content.ts", import.meta.url),
+	);
+	try {
+		mkdirSync(join(parent, ".senpi"));
+		writeFileSync(settingsPath, original);
+		const fixture = join(parent, "write-settings.mjs");
+		writeFileSync(fixture, `
+			import assert from "node:assert/strict";
+			import { mkdirSync, writeFileSync } from "node:fs";
+			import { createRequire } from "node:module";
+			import { dirname, join } from "node:path";
+			const require = createRequire(import.meta.url);
+			const { createJiti } = require(${JSON.stringify(require.resolve("jiti"))});
+			const { resolveProjectSettingsDirectory } = await createJiti(import.meta.url).import(${JSON.stringify(trustGatedContent)});
+			const root = process.env.TMPDIR;
+			const fakeHome = join(root, "fake-home");
+			const project = join(root, "project");
+			mkdirSync(fakeHome, { recursive: true });
+			mkdirSync(project, { recursive: true });
+			const resolvedDir = resolveProjectSettingsDirectory(project, fakeHome);
+			assert.equal(resolvedDir, join(project, ".senpi"));
+			const path = join(resolvedDir, "settings.json");
+			mkdirSync(dirname(path), { recursive: true });
+			writeFileSync(path, '{"written":true}\\n');
+		`);
+		const child = spawn(process.execPath, [runner, process.execPath, fixture], {
+			env: {
+				...process.env,
+				HOME: join(parent, "redirected-home"),
+				TMPDIR: parent,
+				TEMP: parent,
+				TMP: parent,
+			},
+			stdio: "pipe",
+		});
+		let output = "";
+		child.stdout.on("data", (data) => { output += data; });
+		child.stderr.on("data", (data) => { output += data; });
+		const code = await new Promise((resolve, reject) => {
+			child.once("error", reject);
+			child.once("close", resolve);
+		});
+		assert.equal(code, 0, output);
+		assert.equal(readFileSync(settingsPath, "utf8"), original);
+	} finally {
+		rmSync(parent, { recursive: true, force: true });
+	}
+});
+
 test("helper teardown removes fixtures even after a failing assertion (#3064)", { timeout: 30_000 }, async () => {
 	const parent = mkdtempSync(join(tmpdir(), "senpi-helper-proof-"));
 	try {

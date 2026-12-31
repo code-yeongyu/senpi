@@ -53,6 +53,10 @@ try {
 			TEMP: root,
 			TMP: root,
 			JITI_RESPECT_TMPDIR_ENV: "1",
+			// senpi#10097: a project with no .senpi of its own walks up for settings. This
+			// outer ceiling bounds that walk at the owned root without overriding
+			// contextFiles.stopAt / SENPI_CONTEXT_FILES_STOP_AT.
+			SENPI_TEST_SETTINGS_STOP_AT: root,
 		},
 	});
 	process.exitCode = await new Promise((resolve, reject) => {

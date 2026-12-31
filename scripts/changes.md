@@ -1,3 +1,24 @@
+## 2026-12-30 - A test run stops looking for settings above its own temp root (senpi#10097)
+
+### What changed
+
+- `scripts/run-tests.mjs`: the child environment sets `SENPI_TEST_SETTINGS_STOP_AT` to the owned temp root, so the project-settings walk stops at that root without overriding `contextFiles.stopAt` / `SENPI_CONTEXT_FILES_STOP_AT`.
+- `packages/coding-agent/src/core/trust-gated-content.ts`: `projectSettingsDirectory` enforces `SENPI_TEST_SETTINGS_STOP_AT` as an outer ceiling in addition to `stopAt`.
+- `scripts/run-tests.test.mjs`: drives `resolveProjectSettingsDirectory` inside a short parent directory with a redirected `HOME` below a parent `.senpi/settings.json` and checks that file is unchanged.
+- `packages/coding-agent/test/nearest-parent-config.test.ts`: uses a separate `fakeHome` below the owned root, restores the previous `SENPI_TEST_SETTINGS_STOP_AT` in `finally`, and verifies a project write lands in the owned root while the parent settings file is unchanged.
+
+### Why
+
+- A temp folder below a home that already has `.senpi` has no settings of its own, so the walk continued into that home and tests wrote the real `settings.json`. The write guard from #8139 does not see a test that calls `writeFileSync(getSettingsPath(...))`.
+
+### Why an extension could not handle it
+
+- The boundary has to be in the environment before the test process loads. An extension starts later, after the walk has already chosen a path.
+
+### Expected merge conflict zones
+
+- `scripts/run-tests.mjs`: the child environment next to `TMPDIR`.
+
 ## 2026-12-30 - Check release inputs and registry integrity on every publish (senpi#10065)
 
 ### What changed

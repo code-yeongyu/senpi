@@ -166,6 +166,40 @@ describe("project settings discovery", () => {
 		expect(existsSync(outerSettingsPath)).toBe(false);
 	});
 
+	it("writes inside the owned root when a parent .senpi sits above the stop (#10097)", async () => {
+		const root = createTempDir();
+		const home = join(root, "home");
+		const owned = join(home, "tmp", "st-owned");
+		const fakeHome = join(owned, "fake-home");
+		const cwd = join(owned, "project");
+		const agentDir = join(owned, "agent");
+		const parentSettings = join(home, CONFIG_DIR_NAME, "settings.json");
+		const original = '{"modelFallback":false,"fallbackRevertPolicy":"never"}\n';
+		mkdirSync(join(home, CONFIG_DIR_NAME), { recursive: true });
+		mkdirSync(fakeHome, { recursive: true });
+		mkdirSync(cwd, { recursive: true });
+		mkdirSync(agentDir, { recursive: true });
+		writeFileSync(parentSettings, original);
+		const previousStopAt = process.env.SENPI_TEST_SETTINGS_STOP_AT;
+		process.env.SENPI_TEST_SETTINGS_STOP_AT = owned;
+		try {
+			const manager = SettingsManager.fromStorage(new FileSettingsStorage(cwd, agentDir, fakeHome), {
+				projectTrusted: true,
+			});
+			manager.setProjectPackages([{ source: "npm:test-pkg" }]);
+			await manager.flush();
+
+			expect(readFileSync(parentSettings, "utf-8")).toBe(original);
+			expect(readFileSync(join(cwd, CONFIG_DIR_NAME, "settings.json"), "utf-8")).toContain('"source": "npm:test-pkg"');
+		} finally {
+			if (previousStopAt === undefined) {
+				delete process.env.SENPI_TEST_SETTINGS_STOP_AT;
+			} else {
+				process.env.SENPI_TEST_SETTINGS_STOP_AT = previousStopAt;
+			}
+		}
+	});
+
 	it("keeps the cwd settings path when no project config exists", () => {
 		const root = createTempDir();
 		const home = join(root, "home");
