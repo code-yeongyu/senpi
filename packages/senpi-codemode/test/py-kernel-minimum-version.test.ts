@@ -91,14 +91,24 @@ describe("Python 3.10 minimum (senpi#8868)", () => {
 });
 
 describe("Python 3.10 end-of-life notice and numbered names (senpi#9929)", () => {
-	it("finds a newer Python installed only as python3.12 when python3 is 3.10", async () => {
+	it("finds a Python installed only as python3.12 when python3 is too old", async () => {
+		const detector = createInterpreterDetector({
+			platform: "linux",
+			resolveCommandPath: () => undefined,
+			execFile: versions({ "python3 --version": "Python 3.9.6", "python3.12 --version": "Python 3.12.3" }),
+		});
+
+		await expect(detector.detect("py")).resolves.toEqual({ ok: true, path: "python3.12", version: "3.12.3" });
+	});
+
+	it("keeps a 3.10 python3, such as an activated virtual environment, over a newer numbered name", async () => {
 		const detector = createInterpreterDetector({
 			platform: "linux",
 			resolveCommandPath: () => undefined,
 			execFile: versions({ "python3 --version": "Python 3.10.12", "python3.12 --version": "Python 3.12.3" }),
 		});
 
-		await expect(detector.detect("py")).resolves.toEqual({ ok: true, path: "python3.12", version: "3.12.3" });
+		await expect(detector.detect("py")).resolves.toMatchObject({ ok: true, path: "python3", version: "3.10.12" });
 	});
 
 	it("prefers the newest numbered name", async () => {

@@ -8651,17 +8651,16 @@
 		},
 		"senpi#9929": {
 			"additions": [
-				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) finds a newer Python installed only as python3.12 when python3 is 3.10",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) finds a Python installed only as python3.12 when python3 is too old",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) keeps a 3.10 python3, such as an activated virtual environment, over a newer numbered name",
 				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) prefers the newest numbered name",
 				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) keeps a lone Python 3.10 usable and adds a one-line notice",
 				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) accepts an explicit languages.pyInterpreter on 3.10 with the notice",
 				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) adds no notice for 3.11 and later",
 				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) does not look up numbered names on Windows",
-				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 minimum (senpi#8868) accepts 3.10.0, with the end-of-life notice (senpi#9929)",
-				"legacyContracts/test/interpreter-lazy-probe.test.ts/a cached Python 3.10 is not settled by peek (senpi#9929) returns an empty version for a cached 3.10 python3, and the full detection then finds python3.12",
-				"legacyContracts/test/interpreter-lazy-probe.test.ts/a cached Python 3.10 is not settled by peek (senpi#9929) keeps the cached version of a 3.11+ python3"
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 minimum (senpi#8868) accepts 3.10.0, with the end-of-life notice (senpi#9929)"
 			],
-			"reason": "senpi#9929: Python 3.10 stays supported (product owner decision of 2026-12-28). Detection now also tries python3.20 down to python3.10 outside Windows, prefers any Python newer than 3.10, and a Python 3.10 that is used carries a one-line notice that it no longer gets upstream updates. The new contracts pin the numbered-name discovery, the notice on detected and explicit 3.10, no notice on 3.11+, and no numbered names on Windows. No prompt, schema or import changes.",
+			"reason": "senpi#9929: Python 3.10 stays supported (product owner decision of 2026-12-28). Detection now also tries python3.20 down to python3.10 outside Windows, when python3 and python are missing or too old; a Python 3.10 that is used is kept (it may be an activated virtual environment) and carries a one-line notice that it no longer gets upstream updates. The new contracts pin the numbered-name discovery, keeping a 3.10 python3, the notice on detected and explicit 3.10, no notice on 3.11+, and no numbered names on Windows. No prompt, schema or import changes.",
 			"changes": []
 		},
 		"senpi#8875": {

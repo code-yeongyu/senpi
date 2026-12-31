@@ -90,8 +90,8 @@ export async function runVersionProbe(
 // calling os functions directly; 3.9's pathlib goes through an accessor that bypasses the interposed os functions).
 export const minimumPython = [3, 10] as const;
 
-// senpi#9929: Python 3.10 stays supported, but it gets no upstream updates since October 2026. A detected 3.10 is
-// used only when no newer Python is found, and it carries a one-line notice.
+// senpi#9929: Python 3.10 stays supported, but it gets no upstream updates since October 2026; a Python 3.10 that is
+// used carries a one-line notice.
 const newestEndOfLifePython = [3, 10] as const;
 
 /** Only for versions at or above {@link minimumPython}; older ones are refused before this runs. */
@@ -102,9 +102,8 @@ export function pythonEndOfLifeNotice(label: string, version: string, advice: st
 	return `${label} is Python ${version}, which no longer gets upstream updates; ${advice}`;
 }
 
-const newerPython = `Python 3.${newestEndOfLifePython[1] + 1} or newer`;
-export const detectedPythonAdvice = `install ${newerPython}, or set languages.pyInterpreter`;
-export const configuredPythonAdvice = `point languages.pyInterpreter at ${newerPython}`;
+export const detectedPythonAdvice = "install Python 3.11 or newer, or set languages.pyInterpreter";
+export const configuredPythonAdvice = "point languages.pyInterpreter at Python 3.11 or newer";
 
 function belowPythonMinimum(version: string): boolean {
 	const [major = 0, minor = 0] = version.split(".").map(Number);

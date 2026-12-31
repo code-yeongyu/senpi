@@ -173,10 +173,8 @@ function peekLanguage(
 		const { command, args } = candidateInvocation(candidate);
 		const resolvedPath = resolveCommand(command);
 		if (resolvedPath === undefined) continue;
-		const cached = sharedCache.peek(resolvedPath, args)?.version ?? "";
-		// An end-of-life Python stays unsettled so the first cell runs the full detection that looks for a newer one.
-		const settled = language !== "py" || pythonEndOfLifeNotice(candidate, cached, detectedPythonAdvice) === undefined;
-		return { ok: true, path: candidate, version: settled ? cached : "", resolvedPath };
+		const cached = sharedCache.peek(resolvedPath, args);
+		return { ok: true, path: candidate, version: cached?.version ?? "", resolvedPath };
 	}
 	return unavailable;
 }
@@ -221,7 +219,6 @@ async function detectUncached(
 	if (language === "js") return { ok: true, path: "node", version: nodeVersion };
 	let timeout: string | undefined;
 	let tooOld: string | undefined;
-	let endOfLife: InterpreterDetected | undefined;
 	for (const candidate of candidatesFor(language, hostPlatform)) {
 		const { command, args } = candidateInvocation(candidate);
 		const resolvedPath = resolveCommand(command);
@@ -237,10 +234,8 @@ async function detectUncached(
 			};
 			const notice =
 				language === "py" ? pythonEndOfLifeNotice(candidate, outcome.version, detectedPythonAdvice) : undefined;
-			if (notice === undefined) return detected;
-			// Keep looking for a newer Python (e.g. one installed only as python3.12); fall back to this one.
-			endOfLife ??= { ...detected, notice };
-			continue;
+			// A 3.10 is kept, not swapped for a numbered name: it may be an activated virtual environment.
+			return notice === undefined ? detected : { ...detected, notice };
 		}
 		if (outcome.timedOut === true) timeout ??= outcome.detail;
 		if (outcome.belowMinimum === true) {
@@ -248,13 +243,12 @@ async function detectUncached(
 		}
 	}
 	// An interpreter that exists but timed out twice, or is too old (#8868), is not "no interpreter" (#16652).
-	if (endOfLife !== undefined) return endOfLife;
 	const reason = timeout ?? tooOld;
 	return reason === undefined ? unavailable : { ok: false, reason };
 }
 
-// A missing name costs only a PATH lookup; numbered names are probed only when python3 and python are missing, too
-// old, or end of life, so a newer Python installed only as python3.12 and so on is found (senpi#9929).
+// A missing name costs only a PATH lookup; numbered names are reached only when python3 and python are missing or
+// too old, so a Python installed only as python3.12 and so on is found (senpi#9929).
 // Raise this cap as new Python releases appear; a Python only installed as python3.21+ is not found until then.
 const newestNumberedPythonMinor = 20;
 
