@@ -173,8 +173,6 @@ export async function collectEntriesForBranchSummary(
 function getMessageFromEntry(entry: SessionEntry): AgentMessage | undefined {
 	switch (entry.type) {
 		case "message":
-			// Skip tool results - context is in assistant's tool call
-			if (entry.message.role === "toolResult") return undefined;
 			return entry.message;
 
 		case "custom_message":
@@ -219,22 +217,17 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 	const turnMessages: { readonly entry: SessionEntry; readonly message: AgentMessage }[] = [];
 	let totalTokens = 0;
 
-	// Only refusal recovery changes the branch summary. Ordinary context edits affect model requests.
-	// Excluding the recorded refusal first keeps a successful continuation out of the legacy turn filter.
+	// Refusal notices and file history can both fall outside the selected suffix.
 	const omitted = new Set<string>();
 	for (const entry of entries) {
-		if (entry.type !== "custom" || entry.customType !== "policy-refusal") continue;
-		const data = entry.data;
-		if (!data || typeof data !== "object" || !("removedEntryIds" in data) || !Array.isArray(data.removedEntryIds))
+		if (entry.type === "custom" && entry.customType === "policy-refusal") {
+			const data = entry.data;
+			if (data && typeof data === "object" && "removedEntryIds" in data && Array.isArray(data.removedEntryIds)) {
+				for (const id of data.removedEntryIds) if (typeof id === "string") omitted.add(id);
+			}
 			continue;
-		for (const id of data.removedEntryIds) if (typeof id === "string") omitted.add(id);
-	}
-
-	// Refusal detection and built-in summaries' file history both span the entire branch,
-	// including entries outside the token budget.
-	for (const entry of entries) {
-		if (omitted.has(entry.id)) continue;
-		const turnMessage = entry.type === "message" ? entry.message : getMessageFromEntry(entry);
+		}
+		const turnMessage = getMessageFromEntry(entry);
 		if (turnMessage) turnMessages.push({ entry, message: turnMessage });
 		if (entry.type === "branch_summary" && !entry.fromHook && entry.details) {
 			const details = entry.details as BranchSummaryDetails;
@@ -250,17 +243,14 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 		}
 	}
 
-	// A policy-refused turn is never summarized: the summary would replay what was refused (senpi#7989).
-	const refusedIndexes = refusedTurnIndexes(turnMessages.map(({ message }) => message));
-	const refusedEntries = new Set<SessionEntry>();
-	for (const index of refusedIndexes) refusedEntries.add(turnMessages[index].entry);
+	// Remove recorded refusals before the legacy turn filter so it keeps successful continuations.
+	const visible = omitted.size ? turnMessages.filter(({ entry }) => !omitted.has(entry.id)) : turnMessages;
+	const refusedIndexes = refusedTurnIndexes(visible.map(({ message }) => message));
 
-	// Second pass: walk from newest to oldest, adding messages until token budget
-	for (let i = entries.length - 1; i >= 0; i--) {
-		const entry = entries[i];
-		if (omitted.has(entry.id) || refusedEntries.has(entry)) continue;
-		const message = getMessageFromEntry(entry);
-		if (!message) continue;
+	for (let i = visible.length - 1; i >= 0; i--) {
+		const { entry, message } = visible[i];
+		// Results count for refusal detection. Only the calls go into the summary.
+		if (refusedIndexes.has(i) || message.role === "toolResult") continue;
 
 		// Extract file ops from assistant messages (tool calls)
 		extractFileOpsFromMessage(message, fileOps);
