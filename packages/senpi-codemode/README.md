@@ -284,9 +284,12 @@ While `sandbox.enabled` is `false` (the default) the `isolate` field is absent f
 
 Configuration is loaded in this order:
 
-1. `.senpi/codemode.json` in the session working directory
-2. `~/.senpi/agent/codemode.json`
-3. Built-in defaults
+1. `.senpi/codemode.json` in the session working directory, if the project is trusted
+2. `codemode.json` in the session's agent directory (`~/.omo/agent` in OmO)
+3. `~/.senpi/agent/codemode.json`
+4. Built-in defaults
+
+The first file that exists is the only one read, also when it has a mistake: a warning names it, and the defaults apply.
 
 ```json
 {

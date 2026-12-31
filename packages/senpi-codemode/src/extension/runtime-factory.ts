@@ -1,5 +1,4 @@
 import { access } from "node:fs/promises";
-import { join } from "node:path";
 import {
 	activeKillGuardEnvironment,
 	agentChildEnvironmentOf,
@@ -12,7 +11,7 @@ import type { AgentExecuteTool } from "../bridges/agent-bridge.ts";
 import type { EvalSchemaToolInfo } from "../bridges/schema-bridge.ts";
 import type { CompletionRequest, CompletionResult } from "../completion/handler.ts";
 import { resolveJsIsolation } from "../config/feature-settings.ts";
-import { withoutUntrustedInterpreter } from "../config/project-trust.ts";
+import { projectCodemodeFile, withoutUntrustedInterpreter } from "../config/project-trust.ts";
 import {
 	type CodemodeSettings,
 	loadCodemodeSettings,
@@ -86,7 +85,7 @@ export async function createRuntime(
 	handles?: HandleRegistry,
 ): Promise<SessionRuntime> {
 	const projectTrusted = typeof ctx.isProjectTrusted === "function" ? ctx.isProjectTrusted() : false;
-	const loaded = await loadCodemodeSettings({ cwd: ctx.cwd, projectTrusted });
+	const loaded = await loadCodemodeSettings({ cwd: ctx.cwd, agentDir: ctx.agentDir, projectTrusted });
 	const trusted = withoutUntrustedInterpreter(
 		loaded.settings,
 		loaded.source,
@@ -232,7 +231,7 @@ export async function createRuntime(
 }
 
 async function untrustedProjectCodemodeFile(cwd: string): Promise<string | undefined> {
-	const projectFile = join(cwd, ".senpi", "codemode.json");
+	const projectFile = projectCodemodeFile(cwd);
 	return access(projectFile).then(
 		() => projectFile,
 		() => undefined,

@@ -1,10 +1,11 @@
 import { access, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { type CodemodeFeatureSettings, featureSettingsProperties, pickFeatureSettings } from "./feature-settings.ts";
+import { projectCodemodeFile } from "./project-trust.ts";
 import { type CodemodeMemorySettings, memorySettingsSchema, validatedMemorySettings } from "./memory-settings.ts";
 import { DEFAULT_MAX_DETACHED_CELLS } from "./settings-constants.ts";
 import { withoutUnknownTopLevelKeys } from "./unknown-settings.ts";
@@ -118,6 +119,8 @@ export type ResolvedCodemodeSettings = CodemodeSettings & {
 export interface LoadCodemodeSettingsOptions {
 	readonly cwd?: string;
 	readonly homeDir?: string;
+	/** The session's agent directory; blank where there is no session. */
+	readonly agentDir?: string;
 	/** The session's decided project trust: the project's codemode file is read only when true. */
 	readonly projectTrusted: boolean;
 }
@@ -182,8 +185,12 @@ export const defaultCodemodeSettings: ResolvedCodemodeSettings = {
 export async function loadCodemodeSettings(options: LoadCodemodeSettingsOptions): Promise<LoadedCodemodeSettings> {
 	const cwd = options.cwd ?? process.cwd();
 	const homeDir = options.homeDir ?? homedir();
-	const userFile = join(homeDir, ".senpi", "agent", "codemode.json");
-	const candidates = options.projectTrusted ? [join(cwd, ".senpi", "codemode.json"), userFile] : [userFile];
+	const projectFile = projectCodemodeFile(cwd);
+	const agentDir = options.agentDir?.trim();
+	const userDirs = [...(agentDir ? [resolve(agentDir)] : []), resolve(homeDir, ".senpi", "agent")];
+	const candidates = new Set([projectFile, ...userDirs.map((dir) => join(dir, "codemode.json"))]);
+	// Also when the agent directory is the project's own .senpi folder.
+	if (!options.projectTrusted) candidates.delete(projectFile);
 
 	for (const candidate of candidates) {
 		if (!(await fileExists(candidate))) {
