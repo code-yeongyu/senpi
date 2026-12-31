@@ -517,29 +517,61 @@ it("keeps a permission denial alongside a replaced result from a tool that ran",
 	expect(notices(h)).not.toContain("denied");
 });
 
-it("runs each queued human prompt once through a history hold and keeps automation waiting", async () => {
+it("runs an edited queued prompt after a second refusal", async () => {
 	const h = await setup();
-	h.session.setFollowUpMode("one-at-a-time");
+	let edit: string | undefined;
 	h.setResponses([
 		async () => {
 			await h.session.followUp("automatic", undefined, { source: "extension" });
 			return refused;
 		},
 		async () => {
-			await h.session.followUp("wait for release", undefined, { source: "extension" });
-			await h.session.followUp("person one");
-			await h.session.followUp("person two");
+			await h.session.followUp("draft");
+			const [prompt] = h.session.getQueuedInputs();
+			if (prompt) edit = h.session.editQueuedInput(prompt.queuedId, "edited prompt");
 			return refused;
 		},
-		refused,
-		refused,
 		answered,
 	]);
 	await h.session.prompt("start");
 	await h.session.waitForIdle();
-	expect(calls(h).map((c) => c.text)).toEqual(["start", "automatic", "person one", "person two"]);
-	expect(h.session.blockedByHistory).toBeDefined();
-	expect(h.session.getQueuedInputs().map((input) => input.text)).toEqual(["wait for release"]);
+	expect(edit).toBe("edited");
+	expect(calls(h).map((c) => c.text)).toEqual(["start", "automatic", "edited prompt"]);
+	expect(h.session.getQueuedInputs()).toEqual([]);
+	expect(h.session.blockedByHistory).toBeUndefined();
+});
+
+it("delivers steering at the next tool boundary of a prompt queued during a refusal", async () => {
+	const h: Harness = await setup({
+		tools: [
+			{
+				name: "inspect",
+				label: "Inspect",
+				description: "Read the fixture",
+				parameters: Type.Object({}),
+				execute: async () => {
+					await h.session.steer("change direction");
+					return { content: [{ type: "text", text: "tool output" }], details: {} };
+				},
+			},
+		],
+	});
+	h.setResponses([
+		async () => {
+			await h.session.followUp("queued work");
+			return refused;
+		},
+		fauxAssistantMessage(fauxToolCall("inspect", {}), { stopReason: "toolUse" }),
+		answered,
+		answered,
+	]);
+	await h.session.prompt("start");
+	await h.session.waitForIdle();
+	const requests = calls(h);
+	expect(requests[1].text).toBe("queued work");
+	expect(requests[2].text).toContain("tool output");
+	expect(requests[2].text).toContain("change direction");
+	expect(requests).toHaveLength(3);
 });
 
 it("identifies a refused held prompt as a person's message", async () => {

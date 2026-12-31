@@ -1797,9 +1797,7 @@ export class AgentSession {
 	/** Active triggerTurn wake claim across startup preflight and streaming (senpi#9274). */
 	private _activeWakeTurnClaim: { phase: "starting" | "running"; started?: boolean; joined?: boolean } | undefined;
 	/** The next scheduled continuation runs queued input, not the transcript tail (a failed start's joiners). */
-	private _continueWithQueuedInput: boolean | "person" = false;
-	/** The first queue claim starts this person's prompt. Further claims wait for its outcome. */
-	private _refusalPrompt: AgentMessage | "claimed" | undefined;
+	private _continueWithQueuedInput = false;
 	/** True while a reload's `session_start` handlers run; a nested reload would retire the runner they run on. */
 	private _sessionStartDispatching = false;
 	/** Waiters for the moment no prompt start is pending and no session start is dispatching (applyProjectTrustChange). */
@@ -1935,7 +1933,7 @@ export class AgentSession {
 	/** Deliveries from other sessions: admitted once into the queues below, tracked until their entry is written. */
 	readonly externalAdmission = new ExternalAdmission({
 		// Input that joined an ended start is on its way to the next turn (senpi#9479).
-		isBusy: () => this._isAgentRunActive || this._promptStartPending || this._continueWithQueuedInput !== false,
+		isBusy: () => this._isAgentRunActive || this._promptStartPending || this._continueWithQueuedInput,
 		endStalledStarts: () => void this._endHeldStarts("peer_delivery", true),
 		heldBy: () => this._peerDeliveryHolds(),
 		owns: (ticket) =>
@@ -2362,15 +2360,6 @@ export class AgentSession {
 		const queuedInputPort = this._pendingInputs.queuedInputPort();
 		this.agent.queuedInputPort = {
 			...queuedInputPort,
-			claim: (queue, drain) => {
-				const prompt = this._refusalPrompt;
-				if (prompt === undefined) return queuedInputPort.claim(queue, drain);
-				if (prompt === "claimed") return Promise.resolve([]);
-				// Claim under the normal pending-input gate. A clear or removal before admission wins.
-				this.agent.suppressQueuedMessageDrain();
-				this._refusalPrompt = "claimed";
-				return queuedInputPort.claim(queue, () => (this.agent.removeQueuedMessage(prompt) ? [prompt] : []));
-			},
 			// A follow-up the core drains starts a new turn, inside the same run: the armed turn's barrier ends here.
 			commitConsumption: (queue, messages) => {
 				if (queue === "followUp") {
@@ -5736,10 +5725,9 @@ export class AgentSession {
 					// A cancelled retry may have removed the failed assistant. Start with the queue,
 					// since continuing from that transcript would send the original request again.
 					// Removing a refused input may have left no transcript to continue from.
-					const person = continuesWithQueue && personWaiting();
-					if (policyRecovery && !person) this._policyContinuations++;
+					if (policyRecovery && !(continuesWithQueue && personWaiting())) this._policyContinuations++;
 					if (continuesWithQueue && (deadlineStopReleasesQueue || retryCancelled || policyRecovery))
-						this._continueWithQueuedInput = person ? "person" : true;
+						this._continueWithQueuedInput = true;
 					this._scheduleContinuationAfterCurrentEvent();
 				}
 			}
@@ -11303,6 +11291,7 @@ export class AgentSession {
 					: this.agent.replaceQueuedMessage(message, nextMessage) ||
 						this._pendingInputs.replaceRetained(message, nextMessage)));
 		if (!stillQueued) return "already_delivered";
+		if (message && nextMessage) copyInputTurnMark(message, nextMessage);
 		if (deferredIndex !== -1) {
 			if (nextMessage === undefined) deferred.splice(deferredIndex, 1);
 			else deferred[deferredIndex] = nextMessage;
@@ -14958,19 +14947,10 @@ export class AgentSession {
 					if (this._pendingAgentEnd) this._pendingAgentEnd.retry = true;
 				}
 				if (this._continueWithQueuedInput) {
-					// Joined input of a start that never ran: the transcript tail may be anything, even empty.
-					const person = this._continueWithQueuedInput === "person";
 					this._continueWithQueuedInput = false;
 					this._flushModelSwitchMarkers();
-					if (person) {
-						this._refusalPrompt = this.agent.peekQueuedMessages({ all: true }).find(inputPersonStarted);
-						if (!this._refusalPrompt) return;
-					}
-					try {
-						await this.agent.continueWithQueuedMessages(options);
-					} finally {
-						this._refusalPrompt = undefined;
-					}
+					// If the queue was cleared during admission, leave the transcript tail alone.
+					if (this.agent.hasQueuedMessages()) await this.agent.continueWithQueuedMessages(options);
 				} else if (this._scheduledContinuationRecompacted) {
 					const tail = this.agent.state.messages.at(-1);
 					if (tail?.role === "assistant" && (tail.stopReason === "error" || tail.stopReason === "aborted")) {
