@@ -306,6 +306,7 @@ async function main() {
 			args: ["ptr", "ptr", "ptr", "ptr", "i32", "u32", "ptr", "ptr", "ptr", "ptr"],
 			returns: "i32",
 		},
+		SetStdHandle: { args: ["i32", "u64"], returns: "i32" },
 		GetStdHandle: { args: ["i32"], returns: "u64" },
 		SetHandleInformation: { args: ["u64", "u32", "u32"], returns: "i32" },
 		CreateFileW: { args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "u64"], returns: "u64" },
@@ -466,6 +467,12 @@ async function main() {
 		}
 		if (!emit(call, pipe, { event: "started", pid: shellPid }))
 			throw new Error("could not write the started event");
+		// The output is the shell's now. This process outlives the shell while the job has a member, and a copy it kept
+		// would hold every command's answer back until the drain time ran out (senpi#10129).
+		for (const [id, handle] of [[-10, stdIn], [-11, stdOut], [-12, stdErr]]) {
+			call("SetStdHandle", id, 0n);
+			if (handle !== 0n && handle !== 0xffff_ffff_ffff_ffffn) call("CloseHandle", handle);
+		}
 
 		const handles = new Uint8Array(16);
 		const handlesView = new DataView(handles.buffer);
