@@ -188,12 +188,13 @@ it("holds on a second distinct input refused with the same summary and releases 
 });
 
 it("blocks the second refusal even when a queued input has the same text, then resets on an answer", async () => {
-	const h = await setup();
+	const h = await setup({ models: [{ id: "faux-1" }, { id: "faux-2" }] });
 	h.setResponses([
 		async () => {
 			await h.session.followUp("same");
 			return refused;
 		},
+		refused,
 		refused,
 		answered,
 		async () => {
@@ -206,6 +207,12 @@ it("blocks the second refusal even when a queued input has the same text, then r
 	await h.session.waitForIdle();
 	expect(h.session.blockedByHistory?.refusals).toBe(2);
 	expect(notices(h)).toMatch(/blocked.*retry\.fallbackChains/i);
+	const next = h.getModel("faux-2");
+	if (!next) throw new Error("Missing second model");
+	await h.session.setModel(next);
+	expect(h.session.holds).toEqual([]);
+	await h.session.prompt("still refused");
+	expect(h.session.blockedByHistory).toBeDefined();
 	await h.session.prompt("answer this");
 	await h.session.prompt("another refusal");
 	await h.session.waitForIdle();
@@ -274,6 +281,13 @@ it("removes steering and a monitor notice that joined the refused results", asyn
 	const h: Harness = await setup({
 		tools: [
 			{
+				name: "read",
+				label: "Read",
+				description: "Read after recovery",
+				parameters: Type.Object({ path: Type.String() }),
+				execute: async () => ({ content: [{ type: "text", text: "file contents" }], details: {} }),
+			},
+			{
 				name: "inspect",
 				label: "Inspect",
 				description: "Inspect",
@@ -289,7 +303,13 @@ it("removes steering and a monitor notice that joined the refused results", asyn
 			},
 		],
 	});
-	h.setResponses([fauxAssistantMessage(fauxToolCall("inspect", {}), { stopReason: "toolUse" }), classify, answered]);
+	h.session.setSteeringMode("all");
+	h.setResponses([
+		fauxAssistantMessage(fauxToolCall("inspect", {}), { stopReason: "toolUse" }),
+		classify,
+		fauxAssistantMessage(fauxToolCall("read", { path: "recovered.md" }), { stopReason: "toolUse" }),
+		answered,
+	]);
 	await h.session.prompt("keep this request");
 	await h.session.waitForIdle();
 	for (const text of ["monitor text", "steering text", marker]) {
@@ -300,6 +320,10 @@ it("removes steering and a monitor notice that joined the refused results", asyn
 	expect(calls(h)[2]?.text).toContain("keep this request");
 	expect(notices(h)).toMatch(/monitor/i);
 	expect(notices(h)).toMatch(/user message/i);
+	const branch = prepareBranchEntries(await h.sessionManager.getBranch());
+	expect(branch.fileOps.read.has("recovered.md")).toBe(true);
+	expect(branch.messages.map(getMessageText)).toContain("finished");
+	expect(JSON.stringify(branch.messages)).not.toMatch(/monitor text|steering text|refusal-marker/);
 });
 
 it("keeps the blocked hold when the queue makes an outage fallback revert", async () => {

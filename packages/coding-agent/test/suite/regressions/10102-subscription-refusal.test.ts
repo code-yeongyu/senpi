@@ -18,6 +18,9 @@ it("starts a fresh SDK transcript with the tool receipt after a resident refusal
 	const sessionId = "issue-10102-resident";
 	const h = await createHarness({
 		persistSession: true,
+		provider: "anthropic-subscription",
+		api: "claude-sdk-oauth",
+		models: [{ id: "claude-test", contextWindow: 200_000 }],
 		tools: [
 			{
 				name: "inspect",
@@ -76,25 +79,20 @@ it("starts a fresh SDK transcript with the tool receipt after a resident refusal
 						subtype: "model_refusal_no_fallback",
 						session_id: id,
 						uuid: "refusal",
+						refused_user_message_uuid: uuid,
 						content: "Provider policy",
 						api_refusal_explanation: "Provider policy",
 					}),
 				];
 			return [init, sdkMessage({ ...result, result: "finished" })];
 		});
-		h.agent.streamFunction = (model, context) =>
-			streamAnthropicSubscription(
-				{
-					...model,
-					provider: "anthropic-subscription",
-					api: "claude-sdk-oauth",
-					id: "claude-test",
-					contextWindow: 200000,
-					maxTokens: 8192,
-				},
-				toBuiltinProviderContext(context),
-				{ sessionId, streamKind: "main", cwd: h.tempDir },
-			);
+		h.agent.streamFunction = (model, context, options) =>
+			streamAnthropicSubscription(model, toBuiltinProviderContext(context), {
+				...options,
+				sessionId,
+				streamKind: "main",
+				cwd: h.tempDir,
+			});
 		await h.session.prompt("inspect the fixture");
 		await h.session.waitForIdle();
 		expect(queries).toHaveLength(2);
