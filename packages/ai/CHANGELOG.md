@@ -1,12 +1,15 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.31-2] - 2026-12-31
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`amazon-bedrock`, `fireworks`, `github-copilot`, `google-vertex`, `huggingface`, `moonshotai`, `moonshotai-cn`, `opencode`, `opencode-go`, `opengateway`, `openrouter`, `together`, `venice`, `vercel-ai-gateway`).
+- The OpenGateway model catalog now matches the gateway: it removes `amazon/ergo-1.0-ultrafast`; updates limits, prices, or capabilities for 1 models.
 
 ### Fixed
 
