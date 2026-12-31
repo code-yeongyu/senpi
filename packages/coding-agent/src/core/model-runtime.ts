@@ -548,15 +548,8 @@ export class ModelRuntime implements Models {
 		this.updateModelSnapshot();
 	}
 
-	/** Every composed model, each with the window its route takes. */
-	private currentModels(): Model<Api>[] {
-		const models = [...this.models.getModels()];
-		for (const model of models) this.routeInputLimits.apply(model);
-		return models;
-	}
-
 	private updateModelSnapshot(): void {
-		const all = this.currentModels();
+		const all = [...this.models.getModels()];
 		this.snapshot = {
 			...this.snapshot,
 			all,
@@ -591,7 +584,7 @@ export class ModelRuntime implements Models {
 				.map(([providerId]) => providerId),
 		);
 		this.snapshot = {
-			all: this.currentModels(),
+			all: [...this.models.getModels()],
 			available: [...available],
 			configuredProviders,
 			storedProviders: new Set(credentials.map((entry) => entry.providerId)),
@@ -647,7 +640,7 @@ export class ModelRuntime implements Models {
 			}
 			if (credential && !isSignedOutRegistration(credential)) storedProviders.add(providerId);
 			else storedProviders.delete(providerId);
-			const all = this.currentModels();
+			const all = [...this.models.getModels()];
 			const availableById = new Map(
 				[...this.snapshot.available.filter((model) => model.provider !== providerId), ...available].map((model) => [
 					`${model.provider}\0${model.id}`,
@@ -716,10 +709,11 @@ export class ModelRuntime implements Models {
 		return this.models.getProvider(providerId);
 	}
 	getModels(providerId?: string): readonly Model<Api>[] {
-		return this.models.getModels(providerId);
+		return this.models.getModels(providerId).map((model) => this.routeInputLimits.sized(model));
 	}
 	getModel(providerId: string, modelId: string): Model<Api> | undefined {
-		return this.models.getModel(providerId, modelId);
+		const model = this.models.getModel(providerId, modelId);
+		return model && this.routeInputLimits.sized(model);
 	}
 
 	getModelsOfType<TType extends ModelType>(type: TType, providerId?: string): readonly ModelTypeMap[TType][] {
@@ -760,7 +754,7 @@ export class ModelRuntime implements Models {
 			try {
 				const available = await this.models.getAvailable(providerId, options);
 				if (errorSeq === this.availabilityErrorSeq) this.availabilityError = undefined;
-				return available;
+				return available.map((model) => this.routeInputLimits.sized(model));
 			} catch (error) {
 				if (errorSeq === this.availabilityErrorSeq && !options?.signal?.aborted) {
 					this.availabilityError = error instanceof Error ? error.message : String(error);
@@ -769,11 +763,11 @@ export class ModelRuntime implements Models {
 			}
 		}
 		await this.queueAvailabilityRefresh(options?.signal);
-		return this.snapshot.available;
+		return this.getAvailableSnapshot();
 	}
 
 	getAvailableSnapshot(): readonly Model<Api>[] {
-		return this.snapshot.available;
+		return this.snapshot.available.map((model) => this.routeInputLimits.sized(model));
 	}
 
 	/** True only when the most recent availability refresh completed without error. */
@@ -1951,7 +1945,7 @@ export class ModelRuntime implements Models {
 
 	/** A catalog chat model that is not virtual. */
 	getPhysicalModel(providerId: string, modelId: string): Model<Api> | undefined {
-		const model = this.models.getModel(providerId, modelId);
+		const model = this.getModel(providerId, modelId);
 		return model && !isVirtualModel(model) ? model : undefined;
 	}
 }

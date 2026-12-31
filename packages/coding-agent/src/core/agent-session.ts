@@ -386,6 +386,7 @@ import {
 import {
 	heldSwitchOrigin,
 	type ModelChangeOrigin,
+	type ModelChangeSource,
 	modelChangeLogFields,
 	SDK_MODEL_CHANGE,
 } from "./model-change-origin.ts";
@@ -647,6 +648,8 @@ function evalHelperCall(name: string): string {
  * rung spent in an earlier turn (oh-my-openagent#8411, senpi#2480).
  */
 const OVERFLOW_RECOVERY_RUNGS = 2;
+/** The model changes in which a person names the model. */
+const HAND_PICKED_MODEL_SOURCES: ReadonlySet<ModelChangeSource> = new Set(["command", "picker", "control", "rpc"]);
 /** Bounds how often a required compaction reruns after state changes cancel it, so a flapping tool set cannot loop. */
 const MAX_INVALIDATED_COMPACTION_RERUNS = 2;
 const OVERFLOW_RECOVERY_EXHAUSTED_MESSAGE =
@@ -851,6 +854,13 @@ export type AgentSessionEvent =
 			requiredTokens?: number;
 			shortfallTokens?: number;
 			safetyMarginProfile?: string;
+	  }
+	| {
+			/** The route refused a request and named a limit below the model's window; the limit is the window now. */
+			type: "route_input_limit_learned";
+			model: Model<Api>;
+			limit: number;
+			previous: number;
 	  }
 	| {
 			type: "model_change_skipped";
@@ -3274,11 +3284,21 @@ export class AgentSession {
 		this._sessionLogger.info("cursor_context_window_observed", { modelId: model.id, previous, observed });
 	}
 
+	/** Gives the selected model the window its route takes now: a limit may have been learned, lapsed or been dropped. */
+	private _sizeModelByRoute(): void {
+		const model = this.model;
+		if (!model) return;
+		const sized = this._modelRuntime.routeInputLimits.sized(model);
+		if (sized !== model) this.agent.state.model = sized;
+	}
+
 	/** A refusal that names the route's limit sizes every later turn, so the route is not asked past it again. */
 	private _learnRouteInputLimit(model: Model<Api>, errorMessage: string): void {
 		const limit = statedInputLimit(errorMessage);
 		const previous = model.contextWindow;
 		if (limit === undefined || !this._modelRuntime.routeInputLimits.learn(model, limit)) return;
+		this._sizeModelByRoute();
+		this._emit({ type: "route_input_limit_learned", model, limit, previous });
 		this._sessionLogger.info("route_input_limit_learned", {
 			provider: model.provider,
 			modelId: model.id,
@@ -3322,7 +3342,6 @@ export class AgentSession {
 				previousTransformContext ? await previousTransformContext(readable, signal) : readable,
 			);
 			const model = this.model;
-			if (model) this._modelRuntime.routeInputLimits.apply(model);
 			if (model?.provider !== "cursor" && model?.provider !== "cursor-cli-oauth") return transformed;
 			this._applyObservedCursorContextWindow(model);
 			const budgetBytes = cursorAdmissionBudgetBytes(model.contextWindow);
@@ -12063,6 +12082,11 @@ export class AgentSession {
 		requestedThinkingLevel?: ThinkingLevel,
 		stillAdmitted?: () => boolean,
 	): Promise<SystemPromptChangeEvent | undefined> {
+		// A person who picks a model may have raised its route's limit: it is asked again (senpi#10143).
+		if (HAND_PICKED_MODEL_SOURCES.has(origin.source)) {
+			this._modelRuntime.routeInputLimits.forget(model);
+		}
+		model = this._modelRuntime.routeInputLimits.sized(model);
 		const charge = this._getSwitchFitCharge(model);
 		const deferral = this._projectSwitchDeferral(model, charge);
 		if (deferral === undefined) {
@@ -14022,6 +14046,7 @@ export class AgentSession {
 		// to a larger-context model (e.g. codex) - the overflow error from the old model
 		// shouldn't trigger compaction for the new model. Under a virtual selection, the
 		// physical model that produced the message supplies the limits.
+		this._sizeModelByRoute();
 		const limitsModel =
 			this.model && isVirtualModel(this.model)
 				? this._modelRuntime.getPhysicalModel(assistantMessage.provider, assistantMessage.model)
@@ -14033,7 +14058,6 @@ export class AgentSession {
 				limitsModel,
 				this._modelRuntime.getCompatibilityRequestConfig(limitsModel).upstreamModelId,
 			);
-		if (limitsModel) this._modelRuntime.routeInputLimits.apply(limitsModel);
 		const contextWindow = (limitsModel ?? this.model)?.contextWindow ?? 0;
 
 		// Skip compaction checks if this assistant message is older than the latest

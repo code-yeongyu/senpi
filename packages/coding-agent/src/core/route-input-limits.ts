@@ -12,16 +12,21 @@ interface RouteInputLimit {
 
 const routeOf = (model: Model<Api>): string => JSON.stringify([model.provider, model.baseUrl, model.id]);
 
+/** On a lowered copy: the window the model has without its route's limit. */
+const configuredWindow = Symbol("context window before the route's input limit");
+
+type SizedModel = Model<Api> & { readonly [configuredWindow]?: number };
+
 /**
  * Input limits that routes stated when they refused a request: a router in front of a model may take less than the
  * model does (senpi#10143). The limit becomes the model's window, so the footer, the compaction threshold and the size
  * checks before a switch or a fallback all read the same number.
+ *
+ * Models are never written to: catalog entries are shared by every runtime of the process.
  */
 export class RouteInputLimits {
 	private readonly path: string | undefined;
 	private limits: Map<string, RouteInputLimit> | undefined;
-	/** The window each lowered model had, for when its limit lapses. */
-	private readonly configuredWindows = new WeakMap<Model<Api>, number>();
 
 	/** Without a `path` the limits last as long as this process. */
 	constructor(path: string | undefined) {
@@ -35,22 +40,25 @@ export class RouteInputLimits {
 		this.limits = this.read();
 		this.limits.set(routeOf(model), { limit, learnedAt: Date.now() });
 		this.save();
-		this.apply(model);
 		return true;
 	}
 
-	/** Gives `model` the window its route takes, or its own again once the limit has lapsed. */
-	apply(model: Model<Api>): void {
+	/** Drops what the route of `model` stated, for a person who picks the model again. */
+	forget(model: Model<Api>): void {
+		this.limits = this.read();
+		if (this.limits.delete(routeOf(model))) this.save();
+	}
+
+	/** `model`, or a copy of it with the window its route takes, or with its own again once the limit is gone. */
+	sized(model: Model<Api>): Model<Api> {
 		this.limits ??= this.read();
-		if (this.limits.size === 0) return;
-		const configured = this.configuredWindows.get(model) ?? model.contextWindow;
-		const learned = this.limits.get(routeOf(model));
-		if (learned && learned.limit < configured && Date.now() - learned.learnedAt < ROUTE_INPUT_LIMIT_TTL_MS) {
-			this.configuredWindows.set(model, configured);
-			model.contextWindow = learned.limit;
-		} else if (this.configuredWindows.delete(model)) {
-			model.contextWindow = configured;
-		}
+		const configured = (model as SizedModel)[configuredWindow] ?? model.contextWindow;
+		const learned = this.limits.size === 0 ? undefined : this.limits.get(routeOf(model));
+		const holds = learned !== undefined && Date.now() - learned.learnedAt < ROUTE_INPUT_LIMIT_TTL_MS;
+		const contextWindow = holds ? Math.min(learned.limit, configured) : configured;
+		if (contextWindow === model.contextWindow) return model;
+		const copy: SizedModel = { ...model, contextWindow, [configuredWindow]: configured };
+		return copy;
 	}
 
 	private read(): Map<string, RouteInputLimit> {

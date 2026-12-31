@@ -7,7 +7,7 @@ import { composeModelProvider } from "../../../src/core/provider-composer.ts";
 import { modelsJsonFile } from "../../support/baseurl-override-fixture.ts";
 import { createHarness, type Harness } from "../harness.ts";
 
-const ROUTE_LIMIT = 40_000;
+const ROUTE_LIMIT = 50_000;
 
 describe("senpi#10143: a route that takes less than the model", () => {
 	const harnesses: Harness[] = [];
@@ -40,6 +40,16 @@ describe("senpi#10143: a route that takes less than the model", () => {
 		expect(harness.session.model?.contextWindow).toBe(ROUTE_LIMIT);
 		expect(harness.session.getContextUsage()?.contextWindow).toBe(ROUTE_LIMIT);
 		expect(harness.session.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+		expect(harness.eventsOfType("route_input_limit_learned")).toMatchObject([
+			{ limit: ROUTE_LIMIT, previous: 600_000 },
+		]);
+
+		// Picking the model by hand asks the route again; a switch the session makes itself does not.
+		const model = harness.getModel();
+		await harness.session.setModel(model, { source: "fallback" });
+		expect(harness.session.model?.contextWindow).toBe(ROUTE_LIMIT);
+		await harness.session.setModel(model, { source: "command" });
+		expect(harness.session.model?.contextWindow).toBe(600_000);
 	});
 
 	it.each([
