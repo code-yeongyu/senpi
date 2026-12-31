@@ -1,14 +1,22 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.31-6] - 2026-12-31
 
 ### Breaking Changes
 
 ### Added
 
+- Extensions can call `ctx.endResponse()` from `message_update` to end one response without aborting the run ([#10165](https://github.com/code-yeongyu/senpi/pull/10165))
+
 ### Changed
 
 ### Fixed
+
+- Two sessions of one program that declare an MCP server under the same name, with different settings or credentials, have a connection each. Status, test, logs and reconnect act on the session's own, and one session no longer takes the other's tools away. A server of a project's own configuration runs once per folder ([#9615](https://github.com/code-yeongyu/senpi/issues/9615))
+- A reply that finishes and then loops over the engine's context tags is ended: the answer is kept, the loop is dropped, and queued input goes on ([#10165](https://github.com/code-yeongyu/senpi/pull/10165))
+- Stream rules catch long repetition loops of up to 64 lines, blank lines included ([#10165](https://github.com/code-yeongyu/senpi/pull/10165))
+- Prompts that several stops kept go out once each: none is sent again with a later prompt, and none is left out ([#10175](https://github.com/code-yeongyu/senpi/pull/10175))
+- A message from another session whose turn fails at once no longer makes a second request past the retry settings or after a Stop, and its error stays in the conversation ([#10179](https://github.com/code-yeongyu/senpi/pull/10179))
 
 ### Removed
 

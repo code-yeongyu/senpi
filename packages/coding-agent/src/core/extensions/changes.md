@@ -1,3 +1,21 @@
+## 2026-12-31 - `ctx.endResponse()` (senpi#10148)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`, `packages/coding-agent/src/core/extensions/runner.ts`: optional `endResponse()` on the extension context, false when nothing was ended.
+
+### Why
+
+- `ctx.abort()` was the only way to stop a stream, and it stops the run.
+
+### Why an extension could not handle it
+
+- It is the extension API itself.
+
+### Expected merge conflict zones
+
+- LOW: beside `abort` in both files.
+
 ## 2026-12-31 - The echoed-tag rule of #10151 is taken back
 
 ### What changed

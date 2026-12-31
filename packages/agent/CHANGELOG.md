@@ -1,10 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.31-6] - 2026-12-31
 
 ### Breaking Changes
 
 ### Added
+
+- `Agent.endResponse(id)` and `Agent.responseId` end one streaming response as a completed reply while its run goes on ([#10165](https://github.com/code-yeongyu/senpi/pull/10165))
 
 ### Changed
 
