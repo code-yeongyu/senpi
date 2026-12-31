@@ -13,7 +13,7 @@ export const BLOCKED_BY_HISTORY_HOLD_KEY = "blocked-by-history";
 export interface RefusedTurn {
 	/** `provider/model` of the request the provider refused. */
 	readonly model: string;
-	/** The user input that started the refused turn. */
+	/** The input that was removed, or the identity of a removed tool result. */
 	readonly input: string;
 	/** When the refusal ended the turn (ISO). */
 	readonly at: string;
@@ -22,6 +22,8 @@ export interface RefusedTurn {
 export interface BlockedByHistory {
 	readonly model: string;
 	readonly refusals: number;
+	/** How to choose another model when automatic work is blocked. */
+	readonly action?: string;
 	/** When the first refusal of the streak ended its turn (ISO). */
 	readonly since: string;
 }

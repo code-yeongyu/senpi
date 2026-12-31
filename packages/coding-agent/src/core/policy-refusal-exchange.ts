@@ -90,7 +90,7 @@ export function newestTurnInput(messages: readonly AgentMessage[]): string {
  * The recorded `context_edit` marking each refused-turn message out of model context; the transcript keeps them. The
  * first user message a compaction carries, right before its summary, has no entry of its own to edit (senpi#9847).
  */
-export function refusedExchangeEdits(
+function refusedExchangeEdits(
 	messages: readonly AgentMessage[],
 	entryIdOf: (message: AgentMessage) => string | undefined,
 ): ContextEditEntryDraft[] {
@@ -100,4 +100,50 @@ export function refusedExchangeEdits(
 		const targetId = message === undefined || carried ? undefined : entryIdOf(message);
 		return targetId === undefined ? [] : [{ type: "context_edit", targetId, replacement: null }];
 	});
+}
+
+/**
+ * A tool request already accepted the person's input. If the next request ends in a refusal,
+ * remove the new results with their calls. Keep wake turns and incomplete batches indivisible.
+ */
+export function policyRefusalRemoval(
+	messages: readonly AgentMessage[],
+	entryIdOf: (message: AgentMessage) => string | undefined,
+	recover: boolean,
+) {
+	const start = turnsOf(messages).at(-1)?.start ?? 0;
+	const input = messages[start];
+	const last = messages.at(-1);
+	if (recover && input?.role === "user" && last?.role === "assistant" && isClassifierRefusal(last)) {
+		let callIndex = messages.length - 2;
+		while (messages[callIndex]?.role === "toolResult") callIndex--;
+		const call = messages[callIndex];
+		if (callIndex > start && call?.role === "assistant" && call.stopReason === "toolUse") {
+			const results = messages.slice(callIndex + 1, -1).filter((message) => message.role === "toolResult");
+			const calls = call.content.filter((part) => part.type === "toolCall");
+			const edits = refusedExchangeEdits(messages.slice(callIndex), entryIdOf);
+			if (
+				results.length > 0 &&
+				results.length === calls.length &&
+				calls.every((part) => results.some((result) => result.toolCallId === part.id)) &&
+				edits.length === results.length + 2
+			) {
+				const names = results.map((result) => `${result.toolName} (entry ${entryIdOf(result)})`).join(", ");
+				return {
+					edits,
+					input: `tool-result:${names}`,
+					removed: `tool result${results.length === 1 ? "" : "s"} from ${names} and the corresponding call`,
+				};
+			}
+		}
+	}
+
+	const edits = refusedExchangeEdits(messages, entryIdOf);
+	const id = input && entryIdOf(input);
+	const kind = input?.role === "user" ? "the latest user message" : "the latest automatic message";
+	return {
+		edits,
+		input: newestTurnInput(messages),
+		removed: `${kind}${id ? ` (entry ${id})` : ""}`,
+	};
 }

@@ -419,7 +419,7 @@ import {
 	type SelectedModel,
 	selectedModelOf,
 } from "./provider-failure.ts";
-import { newestTurnInput, refusedExchangeEdits } from "./policy-refusal-exchange.ts";
+import { newestTurnInput, policyRefusalRemoval } from "./policy-refusal-exchange.ts";
 import { type BlockedByHistory, BLOCKED_BY_HISTORY_HOLD_KEY, PolicyRefusalStreak } from "./policy-refusal-streak.ts";
 import { rejectedImageSources } from "./provider-rejected-images.ts";
 import { createProviderTimeoutRetryPlan, runBoundedRetryContinuation } from "./provider-timeout-retry.ts";
@@ -4693,7 +4693,9 @@ export class AgentSession {
 				// assistant from agent state, so the core's post-run check would otherwise
 				// see a user tail and drain queued steering into the doomed retry request.
 				const willRetry = this._willRetryAfterAgentEnd(event.messages);
-				if (requiredAutoCompaction || willRetry) {
+				const recoveringRefusal =
+					lastAssistant && isClassifierRefusal(lastAssistant) && this.settingsManager.getPolicyRefusalRecovery();
+				if (requiredAutoCompaction || willRetry || recoveringRefusal) {
 					this.agent.suppressQueuedMessageDrain();
 				}
 				// The barrier belongs to the armed turn: it ends here, before the core drains any follow-up.
@@ -5299,6 +5301,7 @@ export class AgentSession {
 		// Check auto-retry and auto-compaction after agent completes.
 		let launchedContinuation = false;
 		let retryContinuationBlocked = false;
+		let policyRecovery = false;
 		let retryCancelled = false;
 		let retryExhaustionAllowsQueuedContinuation = false;
 		let retryableFailureAwaitingDrain: AssistantMessage | undefined;
@@ -5333,7 +5336,13 @@ export class AgentSession {
 				this._canPoolFailoverRetry(msg);
 			endedInProviderError = msg.stopReason === "error" && !localFailure;
 			if (msg.stopReason !== "error") this._queuedDrainBackoffAttempt = 0;
-			if (msg.stopReason !== "error" && msg.stopReason !== "aborted") this._clearBlockedByHistory();
+			const policyRefusal = isClassifierRefusal(msg);
+			if (policyRefusal && this.settingsManager.getPolicyRefusalRecovery()) {
+				// The title request would send the original prompt again after the context edits.
+				this._pendingSessionTitlePrompt = undefined;
+			} else if (msg.stopReason !== "error" && msg.stopReason !== "aborted") {
+				this._clearBlockedByHistory();
+			}
 			if (endedInProviderError && !poolFailoverRetry) {
 				const resetAt = limitResetAt(msg, this._fallbackWallNow());
 				if (resetAt !== undefined) this._runLimitResets.push(resetAt);
@@ -5525,13 +5534,10 @@ export class AgentSession {
 					msg.errorMessage = `${msg.errorMessage} (the rejected image from ${rejectedImages.join(", ")} is left out of later requests; send your next message to continue)`;
 				}
 			}
-			if (retryOutcome === "not-handled" && !userAbortSuppressedQueuedContinuation && isClassifierRefusal(msg)) {
-				this._notePolicyRefusal(msg, this.agent.state.messages);
-				const edits = refusedExchangeEdits(this.agent.state.messages, (message) => this._entryIdsByMessage.get(message));
-				// The rebuilt context leaves the refused turn out by itself, so an edit that cannot be recorded ends no turn.
-				await this._commitBoundaryDrafts(edits).catch((error: unknown) => {
-					this._sessionLogger.warn("refused_turn_edit_failed", { error: String(error) });
-				});
+			if (retryOutcome === "not-handled" && !userAbortSuppressedQueuedContinuation && policyRefusal) {
+				const outcome = await this._handlePolicyRefusal(msg);
+				policyRecovery = outcome === "continue";
+				retryContinuationBlocked ||= outcome === "blocked";
 			}
 			if (retryOutcome === "not-handled" && this._retryAttempt > 0 && msg.errorMessage) {
 				// A user abort cancelled the pending retry, as an abort during backoff does.
@@ -5607,10 +5613,13 @@ export class AgentSession {
 			// Read anew after every await below: an abort can land during any of them.
 			const userAborted = () =>
 				userAbortSuppressedQueuedContinuation || abortGeneration !== this._userAbortGeneration;
-			const queueMayContinue = (): boolean =>
+			const canContinue = () =>
 				!retryContinuationBlocked &&
 				!userAborted() &&
 				!this._lifecycleBinding.controller.ledger.cutByThisHost &&
+				(!policyRecovery || !this._engineTurnHold.held);
+			const queueMayContinue = (): boolean =>
+				canContinue() &&
 				(allowsQueuedContinuation ||
 					allowsPostCompactionUsageExemptContinuation ||
 					releasedExemptionAllowsQueuedContinuation ||
@@ -5641,15 +5650,17 @@ export class AgentSession {
 			if (userAborted()) this._suppressQueuedContinuationAfterUserAbort = false;
 			if (!launchedContinuation) {
 				let continuesWithQueue = queueMayContinue();
+				const resumesTask = policyRecovery && !continuesWithQueue && canContinue() && this._hasUnansweredInput();
 				// agent_before_settle (D-15): handlers may append entries or ask for one more request before
 				// the run settles. A user abort or a blocked retry settles without it.
 				const boundary =
+					!resumesTask &&
 					!continuesWithQueue &&
 					!retryContinuationBlocked &&
 					!userAborted() &&
 					this._extensionRunner.hasHandlers("agent_before_settle") &&
 					(await this._runBeforeSettleBoundary(this.agent.hasQueuedMessages()));
-				const continuesAtBoundary = boundary === true;
+				const continuesAtBoundary = resumesTask || boundary === true;
 				// After a provider error only the usage check above may release the queue (senpi#3131); later input waits.
 				const queueStays = endedInProviderError || boundary === "refused";
 				if (!continuesWithQueue && !continuesAtBoundary)
@@ -5661,7 +5672,9 @@ export class AgentSession {
 					this._requiredCompactionAdmissionError = undefined;
 					// A cancelled retry may have removed the failed assistant. Start with the queue,
 					// since continuing from that transcript would send the original request again.
-					if (continuesWithQueue && (deadlineStopReleasesQueue || retryCancelled)) this._continueWithQueuedInput = true;
+					// Removing a refused input may have left no transcript to continue from.
+					if (continuesWithQueue && (deadlineStopReleasesQueue || retryCancelled || policyRecovery))
+						this._continueWithQueuedInput = true;
 					this._scheduleContinuationAfterCurrentEvent();
 				}
 			}
@@ -10518,21 +10531,78 @@ export class AgentSession {
 
 	/** Set while the session's history, not its newest input, is what the model's provider refuses (senpi#8003). */
 	get blockedByHistory(): BlockedByHistory | undefined {
-		return this._policyRefusals.blocked;
+		const blocked = this._policyRefusals.blocked;
+		if (!blocked || !this.settingsManager.getPolicyRefusalRecovery()) return blocked;
+		return {
+			...blocked,
+			action: "Choose another model with /model. Use /fallback to add a different model to retry.fallbackChains.",
+		};
 	}
 
-	/**
-	 * Records a turn a policy refusal ended. Once the history is the likely cause, automatic turns are held so the engine
-	 * does not send the same refused history again by itself; a person's input, Stop and a model switch stay open.
-	 */
-	private _notePolicyRefusal(message: AssistantMessage, messages: readonly AgentMessage[]): void {
-		const scope = this._policyRefusals.refused({
-			model: `${message.provider}/${message.model}`,
-			input: newestTurnInput(messages),
-			at: new Date().toISOString(),
-		});
-		if (scope === "context")
-			this._engineTurnHold.addHold("blocked_by_history", { key: BLOCKED_BY_HISTORY_HOLD_KEY, data: this._policyRefusals.blocked });
+	/** Only actual work can start another request. A summary or a session directive alone cannot. */
+	private _hasUnansweredInput(): boolean {
+		const tail = this.agent.state.messages.at(-1);
+		if (tail?.role === "user" || tail?.role === "toolResult") return true;
+		if (tail?.role !== "custom") return false;
+		const source = engineWakeSource(tail.customType);
+		return (
+			source === SESSION_CONTROL_DELIVERY_TYPE ||
+			source === "rpc-automatic-input" ||
+			source === "goal" ||
+			source === "monitor" ||
+			source === "codemode"
+		);
+	}
+
+	/** Remove the refused input before the session decides whether any other work can run (senpi#10102). */
+	private async _handlePolicyRefusal(message: AssistantMessage): Promise<"continue" | "blocked" | "legacy"> {
+		const recover = this.settingsManager.getPolicyRefusalRecovery();
+		const model = `${message.provider}/${message.model}`;
+		const { edits, input, removed } = policyRefusalRemoval(
+			this.agent.state.messages,
+			(item) => this._entryIdsByMessage.get(item) ?? (recover ? getSessionContextEntryId(item) : undefined),
+			recover,
+		);
+		this._policyRefusals.refused({ model, input, at: new Date().toISOString() });
+		const blocked = this.blockedByHistory;
+		if (blocked)
+			this._engineTurnHold.addHold("blocked_by_history", { key: BLOCKED_BY_HISTORY_HOLD_KEY, data: blocked });
+
+		// The projection also filters refusals from sessions where the edits could not be recorded.
+		let edited = false;
+		try {
+			await this._commitBoundaryDrafts(edits);
+			edited = edits.length > 0;
+		} catch (error) {
+			this._sessionLogger.warn("refused_turn_edit_failed", { error: String(error) });
+		}
+		if (!recover) return "legacy";
+
+		const selected = this.model ? `${this.model.provider}/${this.model.id}` : model;
+		const removal = edited ? `Removed ${removed} from context.` : "Could not record the removal. Work paused.";
+		const content =
+			`Policy refusal. ${removal} The selected model is ${selected}.` +
+			(blocked ? ` Blocked by history. ${blocked.action}` : "");
+		// A display event and a metadata entry keep the notice out of requests, summaries and future turns.
+		const notice: CustomMessage = {
+			role: "custom",
+			customType: "policy-refusal",
+			content,
+			display: true,
+			timestamp: Date.now(),
+		};
+		try {
+			this._emitEntryAppended(this.sessionManager.appendCustomEntry(notice.customType, { content }));
+		} catch (error) {
+			this._sessionLogger.warn("refusal_notice_write_failed", { error: String(error) });
+		}
+		this._emit({ type: "message_start", message: notice });
+		this._emit({ type: "message_end", message: notice });
+
+		if (blocked || !edited || this._engineTurnHold.held) return "blocked";
+		const remaining = this.agent.state.messages;
+		if (remaining.at(-1)?.role === "user" && newestTurnInput(remaining) === input) return "blocked";
+		return "continue";
 	}
 
 	/** An answered turn or a model switch ends the streak and lifts its hold. */
