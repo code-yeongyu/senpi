@@ -4,17 +4,25 @@ name: Shell e2e
 # after a merge or by hand, never for a pull request (.github/AGENTS.md).
 on:
   workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Commit or branch whose packages are tested, for example a release commit before its tag (empty: this one)'
+        required: false
+        type: string
+        default: ''
   push:
     branches: [main]
     paths:
       - native/shell/pin.json
       - scripts/stage-bundled-shell.mjs
       - scripts/shell-install-matrix.mjs
+      - scripts/packed-registry.mjs
       - scripts/generate-senpi-shell-platform-lock.mjs
       - .github/workflows/shell-e2e.yml
 
+# A waiting run is replaced by the next one of its group, so a named commit waits in a group of its own.
 concurrency:
-  group: shell-e2e-${{ github.ref }}
+  group: shell-e2e-${{ github.ref }}-${{ inputs.ref }}
   cancel-in-progress: false
 
 permissions: {}
@@ -28,11 +36,14 @@ jobs:
       contents: read
     outputs:
       published: ${{ steps.pin.outputs.published }}
+      commit: ${{ steps.pin.outputs.commit }}
     steps:
+      # Only the packages come from `ref`. The test below runs from the commit this workflow was started on.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ inputs.ref || github.sha }}
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -42,7 +53,9 @@ jobs:
 
       - name: Read what the pin publishes
         id: pin
-        run: echo "published=$(node scripts/shell-pin.mjs --print published)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "published=$(node scripts/shell-pin.mjs --print published)" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" | tee -a "$GITHUB_OUTPUT"
 
       - name: Setup Bun
         if: steps.pin.outputs.published != 'null'
@@ -111,7 +124,11 @@ jobs:
           path: packed
 
       - name: Install and upgrade with npm, bun and pnpm
-        run: node scripts/shell-install-matrix.mjs --packed packed --logs shell-install-logs
+        env:
+          PACKED_FROM: ${{ needs.pack.outputs.commit }}
+        run: |
+          Write-Host "PACKED version=$((Get-Content packed/manifest.json | ConvertFrom-Json).version) commit=$env:PACKED_FROM test=$env:GITHUB_SHA"
+          node scripts/shell-install-matrix.mjs --packed packed --logs shell-install-logs
 
       - name: Upload the installer messages
         if: always()

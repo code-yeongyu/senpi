@@ -32,6 +32,7 @@ const INSTALL = {
 	pnpm: ["install", "--ignore-scripts", "--no-frozen-lockfile"],
 };
 const PROCESS_TIMEOUT_MS = 60_000;
+const PACKED_REGISTRY = fileURLToPath(new URL("packed-registry.mjs", import.meta.url));
 
 /** An upgrade is fine when it installs, or when it fails, leaves the running shell alone and installs once that shell ended. */
 export const upgradePasses = ({ exit, oldAlive, retryAfterExit }) => exit === 0 || (oldAlive && retryAfterExit === 0);
@@ -62,10 +63,16 @@ export function writeConsumer({ dir, pm, dependencies, overrides = {} }) {
 	if (pm === "pnpm") writeFileSync(join(dir, "pnpm-workspace.yaml"), JSON.stringify({ overrides, minimumReleaseAge: 0 }));
 }
 
-/** Run one install in `dir`, keep what the installer said in `logs`, and return its exit code. */
-function runInstall({ pm, dir, logs, label, flags = [] }) {
+/**
+ * Run one install in `dir`, keep what the installer said in `logs`, and return its exit code. With `packed`, the packages
+ * of senpi's scope come from that directory alone.
+ */
+function runInstall({ pm, dir, logs, label, flags = [], packed }) {
 	const args = [...INSTALL[pm], ...flags];
-	const { status, stdout, stderr, error } = spawnSync(pm, args, { cwd: dir, encoding: "utf8", shell: process.platform === "win32" });
+	const { status, stdout, stderr, error } =
+		packed === undefined
+			? spawnSync(pm, args, { cwd: dir, encoding: "utf8", shell: process.platform === "win32" })
+			: spawnSync(process.execPath, [PACKED_REGISTRY, packed, pm, ...args], { cwd: dir, encoding: "utf8" });
 	if (error) throw error;
 	writeFileSync(join(logs, `${label}.log`), `$ ${pm} ${args.join(" ")}\nexit ${status}\n${stdout}${stderr}`);
 	return status;
@@ -101,8 +108,11 @@ console.log(JSON.stringify({ arch: process.arch, kind, bash, shell: (await getSh
 function locatorRow({ pm, omit, root, packed, logs }) {
 	const label = `${pm}${omit ? "-omit" : ""}`;
 	const dir = join(root, `senpi-${label}`);
-	writeConsumer({ dir, pm, ...packedSenpi({ packed, dir }) });
-	const exit = runInstall({ pm, dir, logs, label: `install-${label}`, flags: omit ? ["--omit=optional"] : [] });
+	const { dependencies, overrides } = packedSenpi({ packed, dir });
+	// bun does not apply the overrides to senpi's own packages, so it gets them from a registry of the packed files.
+	const own = pm === "bun" ? { packed } : {};
+	writeConsumer({ dir, pm, dependencies, ...(pm === "bun" ? {} : { overrides }) });
+	const exit = runInstall({ pm, dir, logs, label: `install-${label}`, flags: omit ? ["--omit=optional"] : [], ...own });
 	if (exit !== 0) throw new Error(`${label}: installing senpi exited ${exit}`);
 	const programFiles = join(root, "program-files");
 	const gitBash = join(programFiles, "Git", "bin", "bash.exe");
