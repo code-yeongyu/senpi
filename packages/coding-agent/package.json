@@ -280,7 +280,7 @@
 	},
 	"private": true,
 	"optionalDependencies": {
-		"@code-yeongyu/senpi-shell-win32-arm64": "1.1.0",
-		"@code-yeongyu/senpi-shell-win32-x64": "1.1.0"
+		"@code-yeongyu/senpi-shell-win32-arm64": "1.1.1",
+		"@code-yeongyu/senpi-shell-win32-x64": "1.1.1"
 	}
 }
