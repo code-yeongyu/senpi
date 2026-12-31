@@ -1,7 +1,7 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { prepareBranchEntries } from "../../../src/core/compaction/branch-summarization.ts";
 import { registerFallbackModels } from "../fallback-provider-fixture.ts";
 import { createHarness, getAssistantTexts, getMessageText, type Harness, type HarnessOptions } from "../harness.ts";
@@ -476,7 +476,7 @@ it.each(["Stop", "terminate"])("does not restart work ended by %s when the next 
 });
 
 // senpi#10102. A kept steer and a monitor wake can both start a run without a fresh prompt.
-it.each(["kept steering", "steering kept through Stop", "steering behind a deadline", "monitor notice"])(
+it.each(["kept steering", "steering kept through Stop", "monitor notice"])(
 	"leaves an interrupted tool alone when the provider refuses %s",
 	async (next) => {
 		const started = Promise.withResolvers<void>();
@@ -504,9 +504,7 @@ it.each(["kept steering", "steering kept through Stop", "steering behind a deadl
 		const kept = next === "steering kept through Stop" ? h.session.keepPersonQueuedThroughStop() : undefined;
 		const abort = kept
 			? h.session.stop().finally(() => kept.release())
-			: next === "steering behind a deadline"
-				? h.session.abortTurnForDeadline()
-				: h.session.abort({ goesOn: true, keepQueued: !monitor });
+			: h.session.abort({ goesOn: true, keepQueued: !monitor });
 		release.resolve();
 		await Promise.all([first, abort]);
 		await h.session.waitForIdle();
@@ -668,4 +666,43 @@ it("leaves unrelated context edits out of the branch summary decision when recov
 	await h.session.prompt(marker);
 	const branch = prepareBranchEntries(await h.sessionManager.getBranch());
 	expect(branch.messages.map(getMessageText)).toEqual(["branch only"]);
+});
+
+it("does not restart a tool that its deadline stopped when the steering behind it is refused", async () => {
+	vi.useFakeTimers();
+	try {
+		const started = Promise.withResolvers<void>();
+		const h = await setup({
+			settings: { turn_inactivity_ms: 0, turn_max_runtime_ms: 60_000 },
+			tools: [
+				{
+					name: "record",
+					label: "Record",
+					description: "Record an operation",
+					parameters: Type.Object({}),
+					execute: (_id, _args, signal) =>
+						new Promise((_resolve, reject) => {
+							signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+							started.resolve();
+						}),
+				},
+			],
+		});
+		h.setResponses([fauxAssistantMessage(fauxToolCall("record", {}), { stopReason: "toolUse" }), classify, answered]);
+		const first = h.session.prompt("first task");
+		await started.promise;
+		await h.session.steer(marker);
+		await vi.advanceTimersByTimeAsync(60_000);
+		await vi.runAllTimersAsync();
+		await first;
+		await h.session.waitForIdle();
+
+		expect(h.eventsOfType("agent_end").some((event) => event.deadline?.kind === "max_runtime")).toBe(true);
+		const requests = calls(h);
+		expect(requests).toHaveLength(2);
+		expect(requests[1].text).toContain(marker);
+		expect(h.session.messages.map(getMessageText).join("\n")).not.toContain("The tool ran.");
+	} finally {
+		vi.useRealTimers();
+	}
 });
