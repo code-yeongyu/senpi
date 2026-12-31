@@ -10668,7 +10668,13 @@ export class AgentSession {
 			timestamp: Date.now(),
 		};
 		try {
-			this._emitEntryAppended(this.sessionManager.appendCustomEntry(notice.customType, { content }));
+			// Branch summaries read raw entries. Identify only removals committed by this recovery.
+			const removedEntryIds = edited
+				? edits.filter((edit) => edit.replacement === null).map((edit) => edit.targetId)
+				: [];
+			this._emitEntryAppended(
+				this.sessionManager.appendCustomEntry(notice.customType, { content, removedEntryIds }),
+			);
 		} catch (error) {
 			this._sessionLogger.warn("refusal_notice_write_failed", { error: String(error) });
 		}

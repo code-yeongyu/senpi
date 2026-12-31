@@ -219,13 +219,15 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 	const turnMessages: { readonly entry: SessionEntry; readonly message: AgentMessage }[] = [];
 	let totalTokens = 0;
 
-	// Apply recorded removals before detecting legacy refusals. A removed refusal must not take a
-	// successful continuation with it. Tool results, including replacement receipts, are never summarized.
+	// Only refusal recovery changes the branch summary. Ordinary context edits affect model requests.
+	// Excluding the recorded refusal first keeps a successful continuation out of the legacy turn filter.
 	const omitted = new Set<string>();
 	for (const entry of entries) {
-		if (entry.type !== "context_edit") continue;
-		if (entry.replacement === null) omitted.add(entry.targetId);
-		else omitted.delete(entry.targetId);
+		if (entry.type !== "custom" || entry.customType !== "policy-refusal") continue;
+		const data = entry.data;
+		if (!data || typeof data !== "object" || !("removedEntryIds" in data) || !Array.isArray(data.removedEntryIds))
+			continue;
+		for (const id of data.removedEntryIds) if (typeof id === "string") omitted.add(id);
 	}
 
 	// Refusal detection and built-in summaries' file history both span the entire branch,
