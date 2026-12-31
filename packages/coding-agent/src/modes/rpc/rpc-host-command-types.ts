@@ -22,6 +22,14 @@ import type { ConditionalDrainCommand } from "./host-conditional-drain.ts";
 /** Every established command accepts an additive routing envelope. */
 type RpcCommandBody =
 	| RpcAttachmentCommand
+	| {
+			id?: string;
+			type: "desktop_startup";
+			instanceId: string;
+			epoch: number;
+			action: "hold" | "release" | "stop";
+			sessionId?: string;
+	  }
 	| (RpcSessionCommand & { sessionId?: string })
 	| {
 			id?: string;
