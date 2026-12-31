@@ -14,6 +14,7 @@ export default function register(api) {
     ctx => ctx.messages.some(m => m.role === "toolResult" && m.content[0]?.text === "fixture-marker")
       ? refusal : fauxAssistantMessage("missing result"),
     ctx => JSON.stringify(ctx.messages).includes("fixture-marker") || !JSON.stringify(ctx.messages).includes("check fixture")
+      || !ctx.messages.some(m => m.role === "toolResult" && m.content[0]?.text.startsWith("The tool ran."))
       ? fauxAssistantMessage("wrong continuation") : refusal,
   ]);
   api.registerProvider(f.provider);
@@ -49,7 +50,7 @@ it("continues after a refused tool result and reports a second refusal through t
 		);
 		expect(notices).toEqual([
 			expect.stringMatching(/tool result.*inspect_fixture/i),
-			expect.stringMatching(/user message.*blocked.*retry\.fallbackChains/i),
+			expect.stringMatching(/tool result.*inspect_fixture.*blocked.*retry\.fallbackChains/i),
 		]);
 	} finally {
 		await host.dispose();

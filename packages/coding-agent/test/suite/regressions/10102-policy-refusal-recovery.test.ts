@@ -2,18 +2,13 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, expect, it } from "vitest";
-import {
-	overrideSdkBoundary,
-	resetSdkBoundary,
-	type SDKMessage,
-} from "../../../src/core/extensions/builtin/anthropic-subscription/sdk-boundary.ts";
-import { streamAnthropicSubscription } from "../../../src/core/extensions/builtin/anthropic-subscription/stream.ts";
+import { prepareBranchEntries } from "../../../src/core/compaction/branch-summarization.ts";
+import { registerFallbackModels } from "../fallback-provider-fixture.ts";
 import { createHarness, getAssistantTexts, getMessageText, type Harness, type HarnessOptions } from "../harness.ts";
 
 // senpi#10102. Inspect the requests themselves, including the next request after a refusal.
 const harnesses: Harness[] = [];
 afterEach(() => {
-	resetSdkBoundary();
 	while (harnesses.length) harnesses.pop()?.cleanup();
 });
 
@@ -93,16 +88,22 @@ it("continues a released automatic delivery when the message that released it is
 	expect(h.session.holds).toEqual([]);
 });
 
+const replacement = "The tool ran. Its result was removed because the provider refused it under its usage policy.";
+
 it.each([
 	["", undefined],
 	[", also behind an extension's reminder", "a reminder"],
-])("retires a refused tool batch and resumes its unanswered request without the result or an orphan call%s", async (_, reminder) => {
+])("keeps proof of execution so the model does not repeat the operation%s", async (_, reminder) => {
+	let executions = 0;
 	const tool: AgentTool = {
 		name: "inspect",
 		label: "Inspect",
 		description: "Read the fixture",
 		parameters: Type.Object({}),
-		execute: async () => ({ content: [{ type: "text", text: marker }], details: {} }),
+		execute: async () => {
+			executions++;
+			return { content: [{ type: "text", text: marker }], details: {} };
+		},
 	};
 	const h = await setup({
 		tools: [tool],
@@ -115,14 +116,29 @@ it.each([
 			},
 		],
 	});
-	h.setResponses([fauxAssistantMessage(fauxToolCall("inspect", {}), { stopReason: "toolUse" }), classify, classify]);
+	const run = fauxAssistantMessage(fauxToolCall("inspect", {}), { stopReason: "toolUse" });
+	h.setResponses([
+		run,
+		classify,
+		(context) => (context.messages.some((m) => m.role === "toolResult") ? answered : run),
+		answered,
+	]);
 	await h.session.prompt("review the file");
 	await h.session.waitForIdle();
 	expect(calls(h)[1]?.text).toContain(marker);
-	expect(h.faux.getCallLog()[2]?.context.messages.map(getMessageText)).toEqual(["review the file", ...(reminder ? [reminder] : [])]);
+	expect(executions).toBe(1);
+	const clean = h.faux.getCallLog()[2]?.context.messages;
+	expect(clean?.map(getMessageText)).toEqual(["review the file", ...(reminder ? [reminder] : []), "", replacement]);
+	expect(clean?.slice(-2)).toMatchObject([
+		{ role: "assistant", content: run.content },
+		{ role: "toolResult", toolName: "inspect" },
+	]);
 	expect(notices(h)).toMatch(/tool result.*inspect/i);
 	expect(notices(h)).not.toMatch(/user message/i);
-	expect(getAssistantTexts(h)).toEqual(["finished"]);
+	expect(getAssistantTexts(h).at(-1)).toBe("finished");
+	const branch = prepareBranchEntries(await h.sessionManager.getBranch());
+	expect(branch.messages.map(getMessageText)).toContain("finished");
+	expect(JSON.stringify(branch.messages)).not.toContain(marker);
 });
 
 it("resumes an earlier unfinished request by default and leaves it waiting when recovery is off", async () => {
@@ -171,43 +187,153 @@ it("holds on a second distinct input refused with the same summary and releases 
 	expect(h.session.pausedNoticeCount).toBe(0);
 });
 
-it("continues queued work after the subscription SDK ends a request with model_refusal_no_fallback", async () => {
+it("blocks the second refusal even when a queued input has the same text, then resets on an answer", async () => {
 	const h = await setup();
-	overrideSdkBoundary({
-		query: () => ({
-			async *[Symbol.asyncIterator]() {
-				yield {
-					type: "system",
-					subtype: "model_refusal_no_fallback",
-					original_model: "faux-1",
-					request_id: "refused",
-					uuid: "00000000-0000-0000-0000-000000000001",
-					session_id: "subscription-test",
-					api_refusal_category: "cyber",
-					api_refusal_explanation: "Provider policy",
-					content: "Provider policy",
-				} as SDKMessage;
-			},
-			async interrupt() {},
-			close() {},
-		}),
-	});
-	const result = await streamAnthropicSubscription(
-		{ ...h.getModel(), provider: "anthropic-subscription", api: "claude-sdk-oauth" },
-		{ messages: [] },
-		{ cwd: h.tempDir },
-	).result();
-	expect(result.stopDetails?.type).toBe("refusal");
 	h.setResponses([
 		async () => {
-			await h.session.followUp("new work");
-			return result;
+			await h.session.followUp("same");
+			return refused;
+		},
+		refused,
+		answered,
+		async () => {
+			await h.session.followUp("later work");
+			return refused;
 		},
 		answered,
 	]);
-	await h.session.prompt("first");
+	await h.session.prompt("same");
 	await h.session.waitForIdle();
-	expect(calls(h).at(-1)?.text).toBe("new work");
-	expect(notices(h)).toMatch(/removed/i);
+	expect(h.session.blockedByHistory?.refusals).toBe(2);
+	expect(notices(h)).toMatch(/blocked.*retry\.fallbackChains/i);
+	await h.session.prompt("answer this");
+	await h.session.prompt("another refusal");
+	await h.session.waitForIdle();
+	expect(calls(h).at(-1)?.text).toContain("later work");
 	expect(h.session.holds).toEqual([]);
+});
+
+it("removes a refused monitor wake after a shell command without replaying it", async () => {
+	const h = await setup();
+	h.sessionManager.appendMessage({
+		role: "bashExecution",
+		command: "pwd",
+		output: "directory",
+		exitCode: 0,
+		cancelled: false,
+		truncated: false,
+		timestamp: 1,
+	});
+	await h.session.refreshContext();
+	h.setResponses([refused, answered]);
+	await h.session.sendCustomMessage(
+		{ customType: "senpi-monitor:job", content: marker, display: false },
+		{ triggerTurn: true },
+	);
+	await h.session.waitForIdle();
+	expect(calls(h)).toHaveLength(1);
+	expect(h.session.messages.map(getMessageText)).not.toContain(marker);
+});
+
+it("answers held human input after removing the prompt that released it", async () => {
+	const h = await setup();
+	h.session["_engineTurnHold"].addHold("session_hold", { key: "session_hold:1", data: { localSeq: 1 } });
+	h.session.holdInput({ inputId: "held", revision: 1, text: "human request" });
+	h.setResponses([classify, classify]);
+	await h.session.prompt(marker);
+	await h.session.waitForIdle();
+	expect(calls(h)[1]?.text).toContain("human request");
+	expect(calls(h)[1]?.text).not.toContain(marker);
+	expect(getAssistantTexts(h)).toEqual(["finished"]);
+});
+
+it("does not start a continuation after a listener disposes the session during the notice", async () => {
+	const h = await setup({ settings: { compaction: { enabled: false } } });
+	h.sessionManager.appendMessage({ role: "user", content: "earlier work", timestamp: 1 });
+	await h.session.refreshContext();
+	h.setResponses([classify, answered]);
+	const restarted = new Promise<string>((resolve) => {
+		h.session.subscribe((event) => {
+			if (
+				event.type !== "message_start" ||
+				event.message.role !== "custom" ||
+				event.message.customType !== "policy-refusal"
+			)
+				return;
+			h.session.dispose();
+			h.agent.subscribe((next) => {
+				if (next.type === "agent_start") resolve("restarted");
+			});
+		});
+	});
+	expect(await Promise.race([restarted, h.session.prompt(marker).then(() => "settled")])).toBe("settled");
+	expect(calls(h)).toHaveLength(1);
+});
+
+it("removes steering and a monitor notice that joined the refused results", async () => {
+	const h: Harness = await setup({
+		tools: [
+			{
+				name: "inspect",
+				label: "Inspect",
+				description: "Inspect",
+				parameters: Type.Object({}),
+				execute: async () => {
+					await h.session.sendCustomMessage(
+						{ customType: "senpi-monitor:job", content: "monitor text", display: false },
+						{ deliverAs: "steer", triggerTurn: true },
+					);
+					await h.session.steer("steering text");
+					return { content: [{ type: "text", text: marker }], details: {} };
+				},
+			},
+		],
+	});
+	h.setResponses([fauxAssistantMessage(fauxToolCall("inspect", {}), { stopReason: "toolUse" }), classify, answered]);
+	await h.session.prompt("keep this request");
+	await h.session.waitForIdle();
+	for (const text of ["monitor text", "steering text", marker]) {
+		expect(calls(h)[1]?.text).toContain(text);
+		expect(calls(h)[2]?.text).not.toContain(text);
+	}
+	expect(calls(h)[2]?.text).toContain(replacement);
+	expect(calls(h)[2]?.text).toContain("keep this request");
+	expect(notices(h)).toMatch(/monitor/i);
+	expect(notices(h)).toMatch(/user message/i);
+});
+
+it("keeps the blocked hold when the queue makes an outage fallback revert", async () => {
+	const h: Harness = await setup({
+		models: [{ id: "faux-1" }, { id: "faux-2" }],
+		settings: { retry: { enabled: true, maxRetries: 0, fallbackChains: { "faux/faux-1": ["other/faux-2"] } } },
+		tools: [
+			{
+				name: "inspect",
+				label: "Inspect",
+				description: "Inspect",
+				parameters: Type.Object({}),
+				execute: async () => {
+					await h.session.steer("steering");
+					return { content: [{ type: "text", text: "result" }], details: {} };
+				},
+			},
+		],
+	});
+	registerFallbackModels(h, "other", ["faux-2"]);
+	h.setResponses([
+		fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" }),
+		fauxAssistantMessage(fauxToolCall("inspect", {}), { stopReason: "toolUse" }),
+		refused,
+		async () => {
+			await h.session.followUp("queued");
+			return refused;
+		},
+		answered,
+	]);
+	await h.session.prompt("start");
+	await h.session.waitForIdle();
+	expect(calls(h).map((c) => c.model)).toEqual(["faux-1", "faux-2", "faux-2", "faux-2"]);
+	expect(h.session.model?.id).toBe("faux-1");
+	expect(h.session.holds.map((hold) => hold.kind)).toContain("blocked_by_history");
+	expect(h.session.blockedByHistory?.refusals).toBe(2);
 });
