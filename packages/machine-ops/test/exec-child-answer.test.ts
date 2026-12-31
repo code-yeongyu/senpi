@@ -37,19 +37,25 @@ it.skipIf(process.platform === "win32")("takes the status a shell gives while it
 	expect(exits).toEqual([]);
 });
 
-it.skipIf(process.platform === "win32")("ends the output of a program it leaves running, once (senpi#10202)", async () => {
-	const ended: string[] = [];
-	const { exit, output } = await answered("printf a; sleep 60 & exit 7", {}, (stream) => ended.push(stream));
-	expect(exit).toEqual({ exitCode: 7, signal: null });
-	expect(output).toBe("a");
-	expect(ended.sort()).toEqual(["stderr", "stdout"]);
-});
+it.skipIf(process.platform === "win32")(
+	"ends the output of a program it leaves running, once (senpi#10202)",
+	async () => {
+		const ended: string[] = [];
+		const { exit, output } = await answered("printf a; sleep 60 & exit 7", {}, (stream) => ended.push(stream));
+		expect(exit).toEqual({ exitCode: 7, signal: null });
+		expect(output).toBe("a");
+		expect(ended.sort()).toEqual(["stderr", "stdout"]);
+	},
+);
 
-it.skipIf(process.platform === "win32")("says that it stopped reading while a program still prints (senpi#10202)", async () => {
-	const { exit, output } = await answered("while :; do echo tick; sleep 0.05; done & echo up; exit 7", {});
-	expect(exit).toEqual({ exitCode: 7, signal: null, outputCut: true });
-	expect(output).toContain("up\n");
-});
+it.skipIf(process.platform === "win32")(
+	"says that it stopped reading while a program still prints (senpi#10202)",
+	async () => {
+		const { exit, output } = await answered("while :; do echo tick; sleep 0.05; done & echo up; exit 7", {});
+		expect(exit).toEqual({ exitCode: 7, signal: null, outputCut: true });
+		expect(output).toContain("up\n");
+	},
+);
 
 it.skipIf(process.platform === "win32")("takes the exit of a shell that gives none", async () => {
 	const { exit, output, exits } = await answered("echo last; exit 3", { SENPI_SHELL_ANSWER: "inherit" });

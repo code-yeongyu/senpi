@@ -121,7 +121,10 @@ it("tells the exit of a command only once the programs it left have ended", asyn
 	const told: number[] = [];
 	session.started.resolve();
 	session.exited.resolve({ exitCode: 0, signal: null, timedOut: false });
-	expect(await runExecChild(request({ onExit: (pid) => told.push(pid) }), openSession)).toEqual({ exitCode: 0, signal: null });
+	expect(await runExecChild(request({ onExit: (pid) => told.push(pid) }), openSession)).toEqual({
+		exitCode: 0,
+		signal: null,
+	});
 	expect(told).toEqual([]);
 	session.programsGone.resolve();
 	await vi.waitFor(() => expect(told).toEqual([7]));

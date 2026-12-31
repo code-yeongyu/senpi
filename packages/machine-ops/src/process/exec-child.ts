@@ -33,7 +33,17 @@ export interface ExecChildExit {
 
 export type JobSession = Pick<
 	PipeFallbackSession,
-	"pid" | "windowsJobOwnership" | "onData" | "onExit" | "kill" | "write" | "closeInput" | "whenStarted" | "waitExit" | "whenProgramsGone" | "outputCut"
+	| "pid"
+	| "windowsJobOwnership"
+	| "onData"
+	| "onExit"
+	| "kill"
+	| "write"
+	| "closeInput"
+	| "whenStarted"
+	| "waitExit"
+	| "whenProgramsGone"
+	| "outputCut"
 >;
 type OpenSession = (options: Parameters<typeof createPipeFallbackSession>[0]) => Promise<JobSession>;
 
