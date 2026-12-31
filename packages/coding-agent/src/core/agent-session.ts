@@ -9804,6 +9804,7 @@ export class AgentSession {
 	private async _resumeOnce(
 		request: ResumeSessionRequest,
 		onQueued?: () => void,
+		cause: "resume_session" | "input" = "resume_session",
 	): Promise<{ answer: ResumeSessionAnswer; settled: Promise<void> }> {
 		const pauseSeq = this._engineTurnHold.currentPauseSeq;
 		const holds = this._engineTurnHold.holds;
@@ -9896,10 +9897,29 @@ export class AgentSession {
 			this._engineTurnHold,
 			async (message, admit) => {
 				const generation = this._userAbortGeneration;
+				// A restored prompt has no active run to take it. Give it the first turn after a model switch.
+				if (
+					cause === "input" &&
+					this.hasQueuedPersonInput &&
+					!this._promptStartPending &&
+					this._canRunKeptQueue()
+				)
+					this._runKeptQueue();
 				await this.waitForIdle();
+				const stillReleased = () =>
+					cause !== "input" ||
+					(!this._disposed && !this._engineTurnHold.held && generation === this._userAbortGeneration);
+				if (!stillReleased()) return false;
 				const claim = new DeferredTurnClaim();
 				if (firstAdmission) void claim.disposition.then((result) => firstAdmission.resolve(result === "started"));
-				await this.sendCustomMessage(message, { triggerTurn: true }, claim, () => (guard?.() ?? true) && admit(), undefined, onQueued);
+				await this.sendCustomMessage(
+					message,
+					{ triggerTurn: true },
+					claim,
+					() => (guard?.() ?? true) && stillReleased() && admit(),
+					undefined,
+					onQueued,
+				);
 				if ((await claim.disposition) !== "started") return false;
 				await this.waitForIdle();
 				if (generation !== this._userAbortGeneration) {
@@ -9910,6 +9930,7 @@ export class AgentSession {
 				return true;
 			},
 			(sources) => this._extensionRunner.emitHeldWakesReleased(sources),
+			cause,
 		);
 		const turnStarted = firstAdmission
 			? await Promise.race([firstAdmission.promise, settled.then(() => false)])
@@ -10538,7 +10559,16 @@ export class AgentSession {
 	/** An answered turn or a model switch ends the streak and lifts its hold. */
 	private _clearBlockedByHistory(): void {
 		this._policyRefusals.reset();
-		this._engineTurnHold.release([BLOCKED_BY_HISTORY_HOLD_KEY], "input");
+		const hold = this._engineTurnHold;
+		if (!hold.getHold(BLOCKED_BY_HISTORY_HOLD_KEY)) return;
+		if (hold.holds.length > 1 || hold.noticeCount === 0 || hold.releasing) {
+			hold.release([BLOCKED_BY_HISTORY_HOLD_KEY], "input");
+			return;
+		}
+		// Resume must claim the notices while the hold still exists. An answered turn cannot await its own idle edge.
+		this._resumeSettlement = this._resumeOnce({}, undefined, "input")
+			.then(({ settled }) => settled)
+			.catch((error: unknown) => this._sessionLogger.warn("history_release_failed", { error: String(error) }));
 	}
 
 	/** The interrupted-run hold; on a reopen after a restart it names why a cut continuation stays held (senpi#7079). */
