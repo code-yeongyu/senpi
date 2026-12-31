@@ -804,7 +804,7 @@ it("continues open tasks after a refused summary with an empty chain only when r
 	}
 });
 
-it("honors Stop while reading the old branch for a rebuild", async () => {
+it.each(["Stop", "disposal"])("honors %s while reading the old branch for a rebuild", async (exit) => {
 	const h = await withHistory(["other/faux-2"]);
 	h.setResponses([classify, classify, answered]);
 	await h.session.prompt("first");
@@ -812,17 +812,19 @@ it("honors Stop while reading the old branch for a rebuild", async () => {
 	let stopping: Promise<void> | undefined;
 	const spy = vi.spyOn(h.sessionManager, "getFullBranch").mockImplementationOnce(async (...args) => {
 		const entries = await read(...args);
-		stopping = h.session.stop();
+		stopping = exit === "Stop" ? h.session.stop() : Promise.resolve(h.session.dispose());
 		return entries;
 	});
 	await h.session.prompt("second");
 	await stopping;
-	await h.session.waitForIdle();
 	spy.mockRestore();
 	expect(stopping).toBeDefined();
+	if (exit === "Stop") {
+		await h.session.waitForIdle();
+		expect((await read()).filter((e) => e.type === "compaction")).toHaveLength(1);
+		expect(h.session.model?.id).toBe("faux-1");
+	}
 	expect(calls(h)).toHaveLength(2);
-	expect((await read()).filter((e) => e.type === "compaction")).toHaveLength(1);
-	expect(h.session.model?.id).toBe("faux-1");
 });
 
 it.each(["answer", "refusal", "outage"])(
@@ -837,17 +839,26 @@ it.each(["answer", "refusal", "outage"])(
 				return refused;
 			},
 			outcome === "answer"
-				? answered
+				? async () => {
+						await h.session.followUp("queued question");
+						return answered;
+					}
 				: outcome === "refusal"
 					? refused
 					: fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" }),
+			answered,
 			answered,
 		]);
 		await h.session.prompt("first");
 		await h.session.prompt("second");
 		await h.session.waitForIdle();
 		const requests = calls(h);
-		expect(requests.map((c) => c.model)).toEqual(["faux-1", "faux-1", "faux-1", "faux-2"]);
+		const expectedModels = ["faux-1", "faux-1", "faux-1", "faux-2"];
+		if (outcome === "answer") {
+			expectedModels.push("faux-1");
+			expect(requests[4]?.text).toContain("queued question");
+		}
+		expect(requests.map((c) => c.model)).toEqual(expectedModels);
 		expect(requests[2].text).toContain("check links");
 		expect(requests[3].text).toContain("independent work");
 		expect(requests[3].text).not.toMatch(/refusal-marker|check links|first|second/);
