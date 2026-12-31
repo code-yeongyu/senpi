@@ -711,7 +711,7 @@ it("does not restart a tool that its deadline stopped when the steering behind i
 });
 
 // senpi#10102. The classifier sees a marker in the summary even after the newest input is gone.
-async function withHistory(chain: string[] = [], recovery = true) {
+async function withHistory(chain: string[] = [], recovery = true, summary = marker) {
 	const h = await setup({
 		models: [{ id: "faux-1" }, { id: "faux-2" }, { id: "faux-3" }],
 		settings: {
@@ -747,31 +747,33 @@ async function withHistory(chain: string[] = [], recovery = true) {
 			},
 		],
 	});
-	manager.appendCompaction(marker, null, 300);
+	manager.appendCompaction(summary, null, 300);
 	await h.session.refreshContext();
 	return h;
 }
 
-it("removes a newest marker without rebuilding, then replaces a refused summary once on the chosen model", async () => {
-	const h = await withHistory(["other/faux-2"]);
+it.each(["newest input", "summary"])("rebuilds once after two refusals with a marker in the %s", async (source) => {
+	const inSummary = source === "summary";
+	const h = await withHistory(["other/faux-2"], true, inSummary ? marker : "old summary");
+	const suffix = inSummary ? "" : " " + marker;
 	const manager = h.sessionManager;
 	manager.appendMessage({ role: "user", content: "finish the review", timestamp: 3 });
 	manager.appendCustomMessageEntry("test.reminder", "obsolete reminder", false);
 	await h.session.refreshContext();
 	h.setResponses([
-		async () => {
-			await h.session.followUp("second input");
-			return refused;
+		async (context) => {
+			await h.session.followUp("second input" + suffix);
+			return context.messages.some((m) => getMessageText(m).includes(marker)) ? refused : answered;
 		},
 		classify,
 		classify,
 	]);
-	await h.session.prompt("first input marker");
+	await h.session.prompt("first input" + suffix);
 	await h.session.waitForIdle();
 	const requests = calls(h);
 	expect(requests.map((call) => call.model)).toEqual(["faux-1", "faux-1", "faux-1"]);
-	expect(requests[1].text).toContain(marker);
-	expect(requests[1].text).not.toContain("first input marker");
+	expect(requests[1].text).toContain(inSummary ? marker : "old summary");
+	expect(requests[1].text).not.toContain("first input");
 	expect(requests[1].text).toContain("second input");
 	for (const kept of ["finish the review", "check links", "guide.md"]) expect(requests[2].text).toContain(kept);
 	expect(requests[2].text).not.toMatch(/refusal-marker|obsolete|old answer|done item|first input|second input/);
@@ -874,41 +876,58 @@ it.each(["answer", "refusal", "outage"])(
 	},
 );
 
-it("skips a provider alias of the same upstream and keeps the tool receipt without a compaction", async () => {
-	let executions = 0;
-	const h = await setup({
-		models: [{ id: "faux-1" }, { id: "faux-2" }, { id: "faux-3" }],
-		upstreamModelId: "faux-2",
-		settings: { retry: { fallbackChains: { "faux/faux-1": ["other/faux-2", "other/faux-3"] } } },
-		tools: [
-			{
-				name: "inspect",
-				label: "Inspect",
-				description: "Read the fixture",
-				parameters: Type.Object({}),
-				execute: async () => {
-					executions++;
-					return { content: [{ type: "text", text: marker }], details: {} };
+it.each(["alias", "retry", "outage fallback"])(
+	"keeps the receipt and skips the same upstream after %s without a compaction",
+	async (route) => {
+		let executions = 0;
+		const h = await setup({
+			models: [{ id: "faux-1" }, { id: "faux-2" }, { id: "faux-3" }],
+			upstreamModelId: route === "outage fallback" ? undefined : "faux-2",
+			settings: {
+				retry: {
+					enabled: true,
+					baseDelayMs: 0,
+					maxRetries: route === "retry" ? 1 : 0,
+					fallbackChains: { "faux/faux-1": ["other/faux-2", "other/faux-3"] },
 				},
 			},
-		],
-	});
-	registerFallbackModels(h, "other", ["faux-2", "faux-3"]);
-	h.setResponses([
-		fauxAssistantMessage(fauxToolCall("inspect", {}), { stopReason: "toolUse" }),
-		classify,
-		refused,
-		classify,
-		answered,
-	]);
-	await h.session.prompt("check fixture");
-	await h.session.waitForIdle();
-	expect(calls(h)).toHaveLength(4);
-	expect(calls(h)[3].model).toBe("faux-3");
-	expect(calls(h)[3].text).toContain(replacement);
-	expect(calls(h)[3].text).not.toContain(marker);
-	expect(executions).toBe(1);
-	expect((await h.sessionManager.getFullBranch()).some((e) => e.type === "compaction")).toBe(false);
-	await h.session.prompt("next question");
-	expect(calls(h).at(-1)?.model).toBe(calls(h)[0].model);
-});
+			tools: [
+				{
+					name: "inspect",
+					label: "Inspect",
+					description: "Read the fixture",
+					parameters: Type.Object({}),
+					execute: async () => {
+						executions++;
+						return { content: [{ type: "text", text: marker }], details: {} };
+					},
+				},
+			],
+		});
+		registerFallbackModels(h, "other", ["faux-2", "faux-3"]);
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("inspect", {}), { stopReason: "toolUse" }),
+			...(route === "alias"
+				? []
+				: [fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" })]),
+			classify,
+			refused,
+			classify,
+			answered,
+		]);
+		await h.session.prompt("check fixture");
+		await h.session.waitForIdle();
+		const requests = calls(h);
+		expect(requests).toHaveLength(route === "alias" ? 4 : 5);
+		if (route === "outage fallback") expect(requests[2].model).toBe("faux-2");
+		expect(requests.at(-1)?.model).toBe("faux-3");
+		for (const request of requests.slice(-2)) {
+			expect(request.text).toContain(replacement);
+			expect(request.text).not.toContain(marker);
+		}
+		expect(executions).toBe(1);
+		expect((await h.sessionManager.getFullBranch()).some((e) => e.type === "compaction")).toBe(false);
+		await h.session.prompt("next question");
+		expect(calls(h).at(-1)?.model).toBe(calls(h)[0].model);
+	},
+);

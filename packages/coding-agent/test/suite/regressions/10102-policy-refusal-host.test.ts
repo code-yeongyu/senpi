@@ -64,7 +64,7 @@ export default function register(api) {
   const f = fauxProvider({ api: "summary-test", provider: "summary-test" });
   const classify = ctx => JSON.stringify(ctx.messages).includes("summary-marker")
     ? fauxAssistantMessage("", { stopReason: "error", stopDetails: { type: "refusal" }, errorMessage: "Provider policy" })
-    : fauxAssistantMessage(ctx.messages.some(m => m.role === "toolResult" && m.content[0]?.text.startsWith("The tool ran."))
+    : fauxAssistantMessage(JSON.stringify(ctx.messages).includes("check fixture") && ctx.messages.some(m => m.role === "toolResult" && m.content[0]?.text.startsWith("The tool ran."))
       ? "finished with receipt" : "missing receipt");
   f.setResponses([fauxAssistantMessage(fauxToolCall("inspect_fixture", {}), { stopReason: "toolUse" }), classify, classify, classify]);
   api.registerProvider(f.provider);
