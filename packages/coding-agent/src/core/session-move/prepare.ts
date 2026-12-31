@@ -7,7 +7,7 @@
  */
 import { join } from "node:path";
 import type { RepositoryIdentity } from "../repository-identity.ts";
-import { landingFile, MoveTargetOccupiedError } from "./landing-occupied.ts";
+import { landingFile, MoveTargetOccupiedError, refuseSecondSession } from "./landing-occupied.ts";
 import type { MoveLedger, MoveRecord } from "./move-ledger.ts";
 import type { MoveId } from "./ownership.ts";
 import { checkoutRefusal, checkoutVerdict } from "./repository-check.ts";
@@ -23,7 +23,12 @@ export interface PrepareMoveOptions {
 	 * The session the move brings and the session folder it lands in (senpi#6471). With them a landing file that is
 	 * already taken is refused here, before the sender releases anything. Only read: the import replaces a predecessor.
 	 */
-	readonly landing?: { readonly sessionId: string; readonly sessionFileName: string; readonly sessionDir: string };
+	readonly landing?: {
+		readonly sessionId: string;
+		readonly sessionFileName: string;
+		readonly sessionDir: string;
+		readonly sessionsRoot?: string;
+	};
 }
 
 export async function prepareMove(options: PrepareMoveOptions): Promise<MoveRecord> {
@@ -34,6 +39,12 @@ export async function prepareMove(options: PrepareMoveOptions): Promise<MoveReco
 		const target = join(options.landing.sessionDir, options.landing.sessionFileName);
 		if ((await landingFile(target, options.landing.sessionId)) === "occupied")
 			throw new MoveTargetOccupiedError(target);
+		await refuseSecondSession(
+			target,
+			options.landing.sessionId,
+			options.landing.sessionDir,
+			options.landing.sessionsRoot,
+		);
 	}
 	return options.ledger.prepare(options.moveId, options.cwd);
 }

@@ -67,6 +67,7 @@ import { rpcCommandShapeError } from "./rpc-input-validation.ts";
 import type { RpcCommand, RpcResponse } from "./rpc-types.ts";
 import { computeRuntimeBuildId, RUNTIME_IDENTITY_HANDOVER_CAPABILITY } from "./runtime-build-id.ts";
 import { type RpcBindingFactory, SessionCommandRouter } from "./session-command-router.ts";
+import { dropOldForks } from "./session-move-commands.ts";
 import { SessionEventWriter } from "./session-event-writer.ts";
 import { canonicalSessionPath } from "./session-path-key.ts";
 import { outsideThisMachine } from "./session-path-on-this-machine.ts";
@@ -202,6 +203,11 @@ export function createHostCore(
 				...(hooks.onSessionCountChange ? { onSizeChange: hooks.onSessionCountChange } : {}),
 				pathReservations,
 			});
+	// A worker host moves no sessions, so it has no forks either.
+	if (options.workerConfiguration === undefined)
+		void dropOldForks(options.agentDir).catch((error: unknown) =>
+			hostLog(`old session forks not removed: ${String(error)}`),
+		);
 	const machineOps = new MachineOpHandler({ agentDir: options.agentDir });
 	const router = new SessionCommandRouter(
 		registry,
