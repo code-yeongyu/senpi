@@ -7664,7 +7664,7 @@ export class AgentSession {
 			});
 			if (heldByNewerStop) {
 				// A Stop landed after this input was accepted: it became held input and the released holds come back.
-				this._deliveredHeldInputIds.length = 0;
+				this._dropReleaseExtras();
 				this._engineTurnInput.reject();
 			}
 		} finally {
@@ -7738,7 +7738,7 @@ export class AgentSession {
 		if (this._agentSettledDelivery.active || this._extensionRunner.sessionStartTurnsHeld()) return undefined;
 		// Held human input counts as delivered only if no newer Stop aborted the turn that carried it (senpi#3811).
 		const newerStop = this._releaseExtrasGeneration !== this._userAbortGeneration;
-		if (newerStop) this._deliveredHeldInputIds.length = 0;
+		if (newerStop || !this._engineTurnInput.admitted) this._dropReleaseExtras();
 		return this._engineTurnInput.settle(
 			async (sources) => {
 				this._heldInputs.consume(this._deliveredHeldInputIds.splice(0));
@@ -10095,6 +10095,12 @@ export class AgentSession {
 		this._releaseExtras.push(...messages);
 		// A later capture that finds no commands keeps the run an earlier one (a question answer's) still owes.
 		if (commands !== undefined) this._heldCommandRun = commands;
+	}
+
+	/** A release that delivered nothing: what rode it is still in custody, and the next release takes it from there. */
+	private _dropReleaseExtras(): void {
+		this._releaseExtras.length = 0;
+		this._deliveredHeldInputIds.length = 0;
 	}
 
 	/** The held-command run the last release started, for the person input it releases to await (senpi#3811). */
