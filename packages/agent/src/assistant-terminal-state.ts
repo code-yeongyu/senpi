@@ -87,11 +87,6 @@ export function shouldTerminateAssistantTurn(message: AssistantMessage): boolean
 	return message.stopReason === "error" || message.stopReason === "aborted" || isClassifierRefusal(message);
 }
 
-/** Ends one provider response as a completed reply; the run it belongs to goes on (senpi#10148). */
-export class ResponseEndedError extends Error {
-	override readonly name = "ResponseEndedError";
-}
-
 export function isStreamIdleTimeoutError(error: unknown): boolean {
 	return error instanceof Error && error.name === "StreamIdleTimeoutError";
 }

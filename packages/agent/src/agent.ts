@@ -351,9 +351,6 @@ export class Agent {
 		signal?: AbortSignal,
 	) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
 	private activeRun?: ActiveRun;
-	/** The response being streamed. Its id tells a late verdict about it from one about the response after it. */
-	private openResponse?: { readonly id: number; readonly end: () => boolean };
-	private lastResponseId = 0;
 	/** Session identifier forwarded to providers for cache-aware backends. */
 	public sessionId?: string;
 	/** Optional per-level thinking token budgets forwarded to the stream function. */
@@ -572,19 +569,6 @@ export class Agent {
 	/** Abort the current run, if one is active. */
 	abort(reason?: unknown): void {
 		this.activeRun?.abortController.abort(reason);
-	}
-
-	/** Identifies the response being streamed, for `endResponse`. */
-	get responseId(): number | undefined {
-		return this.openResponse?.id;
-	}
-
-	/**
-	 * End one streaming response as a completed reply; its run goes on, so queued input, hooks and settlement
-	 * behave as after any reply (senpi#10148). False when that response is over, was aborted or holds a tool call.
-	 */
-	endResponse(id: number): boolean {
-		return this.openResponse?.id === id && this.openResponse.end();
 	}
 
 	/** Release observer waits owned by the current run without retiring their subscriptions. */
@@ -882,9 +866,6 @@ export class Agent {
 		const reasoning = (this._state.reasoningBaseline as ThinkingLevel | undefined) ?? this._state.thinkingLevel;
 		return {
 			...internalLoopSink(this.#internalChannel),
-			onResponseOpen: (end) => {
-				this.openResponse = end && { id: ++this.lastResponseId, end };
-			},
 			model: this._state.model,
 			reasoning: reasoning === "off" ? undefined : reasoning,
 			thinkingSelection: this._state.thinkingSelection,

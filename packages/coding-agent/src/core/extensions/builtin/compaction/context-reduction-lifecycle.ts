@@ -1,5 +1,4 @@
 import type { Tool } from "@earendil-works/pi-ai";
-import { withoutEchoedTails } from "../../../echoed-context-tags.ts";
 import type { SessionEntry } from "../../../session-manager.ts";
 import type { ContextEvent, ExtensionAPI, ExtensionContext } from "../../types.ts";
 import { buildCompactionContext } from "./context-pipeline.ts";
@@ -101,8 +100,7 @@ export function registerContextReductionLifecycle(
 		pending = undefined;
 		persist(before);
 	});
-	const reduceContext = (received: ContextEvent, ctx: ExtensionContext, branchEntries: SessionEntry[] | undefined) => {
-		const event = { ...received, messages: withoutEchoedTails(received.messages) };
+	const reduceContext = (event: ContextEvent, ctx: ExtensionContext, branchEntries: SessionEntry[] | undefined) => {
 		// The journal may not yet contain the current user/tool message.
 		// The dispatcher, not transcript equality, owns request provenance.
 		const live = event.source !== "projection";
