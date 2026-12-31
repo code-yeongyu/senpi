@@ -17,6 +17,7 @@ import {
 	listUnaskableAccounts,
 	type PollAccount,
 	SIGN_IN_NEEDED,
+	SIGN_IN_WITHOUT_LIMITS,
 	type UnaskableAccount,
 	type UnreadReason,
 } from "./usage-accounts.ts";
@@ -303,6 +304,8 @@ function keyOf(account: PollAccount): string {
 /** A 429 with `retry-after: 0` means the window is about to roll, so only a positive header earns a long wait. */
 function describeFailure(error: unknown, interval: number, account: PollAccount): { error: string; waitMs: number } {
 	if (error instanceof UsageHttpError) {
+		if (error.status === 401 && error.code === "no_matching_rule")
+			return { error: SIGN_IN_WITHOUT_LIMITS, waitMs: MAX_BACKOFF_MS };
 		if (error.status === 401 || error.status === 403)
 			return {
 				error: account.fromEnv === true ? ENV_TOKEN_REFUSED : SIGN_IN_NEEDED,
