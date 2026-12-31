@@ -46,7 +46,7 @@ export interface DetectorContext {
 }
 
 export interface DetectorMatch {
-	readonly rule: "collapse-repetition" | "control-token-leak" | "repetitive-turns";
+	readonly rule: "collapse-repetition" | "control-token-leak" | "repetitive-turns" | "echoed-context-tag";
 	readonly reason: string;
 	readonly anomalyStartOffset: number;
 	readonly garbageStartOffset: number;
@@ -90,8 +90,8 @@ export const CONTROL_LEAK_REMEDIATION: RuleRemediation = {
 };
 
 export interface DetectionResolution {
-	readonly owner: "collapse-repetition" | "control-token-leak";
-	readonly observedRules: readonly ("collapse-repetition" | "control-token-leak")[];
+	readonly owner: "collapse-repetition" | "control-token-leak" | "echoed-context-tag";
+	readonly observedRules: readonly DetectionResolution["owner"][];
 	readonly match: DetectorMatch;
 	readonly remediation: RuleRemediation;
 }

@@ -1,6 +1,12 @@
 import { ScalarRing, ScalarScanner } from "../stream-utils.ts";
 import type { DetectorContext, DetectorMatch, StreamDetector } from "../types.ts";
-import { createLineCycleState, type LineCycleState, updateLineCycles } from "./collapse-lines.ts";
+import {
+	createLineCycleState,
+	type LineCycleState,
+	PROSE_LINE_CYCLES,
+	TOOL_LINE_CYCLES,
+	updateLineCycles,
+} from "./collapse-lines.ts";
 import { createNearDuplicateState, type NearDuplicateState, updateNearDuplicates } from "./collapse-near-duplicates.ts";
 import {
 	createParagraphRepeatState,
@@ -26,6 +32,7 @@ export interface CollapseState {
 	readonly whitespace: WhitespaceFloodState;
 	readonly periods: ShortPeriodState;
 	readonly lines: LineCycleState;
+	readonly toolLines: LineCycleState;
 	readonly paragraphs: ParagraphRepeatState;
 	readonly nearDuplicates: NearDuplicateState;
 	latched: DetectorMatch | null;
@@ -40,7 +47,8 @@ export function createCollapseState(): CollapseState {
 		run: createDominantRunState(),
 		whitespace: createWhitespaceFloodState(),
 		periods: createShortPeriodState(),
-		lines: createLineCycleState(),
+		lines: createLineCycleState(PROSE_LINE_CYCLES),
+		toolLines: createLineCycleState(TOOL_LINE_CYCLES),
 		paragraphs: createParagraphRepeatState(),
 		nearDuplicates: createNearDuplicateState(),
 		latched: null,
@@ -57,7 +65,7 @@ function checkDelta(state: CollapseState, delta: string, context: DetectorContex
 			updateDominantRun(state.run, entry) ??
 			updateWhitespaceFlood(state.whitespace, entry) ??
 			updateShortPeriods(state.periods, state.tailRing) ??
-			updateLineCycles(state.lines, entry) ??
+			updateLineCycles(watchParagraphs ? state.lines : state.toolLines, entry) ??
 			(watchParagraphs ? updateParagraphRepeats(state.paragraphs, entry) : null) ??
 			(watchParagraphs ? updateNearDuplicates(state.nearDuplicates, entry) : null);
 		if (match !== null) {
