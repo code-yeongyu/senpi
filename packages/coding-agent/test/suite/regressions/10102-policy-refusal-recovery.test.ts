@@ -395,14 +395,38 @@ it.each(["Stop", "terminate"])("does not restart work ended by %s when the next 
 	await first;
 	await h.session.waitForIdle();
 	const tail = h.session.messages.at(-1);
-	expect(tail?.role).toBe("toolResult");
-	expect(getMessageText(tail)).toMatch(exit === "Stop" ? /aborted/i : /recorded/);
+	expect(tail).toMatchObject({ role: "toolResult", isError: exit === "Stop" });
+	expect(getMessageText(tail)).toMatch(exit === "Stop" ? /Interrupted by the user's Stop|aborted/i : /recorded/);
 	await h.session.prompt(marker);
 	await h.session.waitForIdle();
 	expect(calls(h)).toHaveLength(2);
 	expect(calls(h)[1].text).toContain(marker);
 	expect(h.session.messages.at(-1)).toEqual(tail);
 	expect(notices(h)).toMatch(/user message/i);
+	expect(notices(h)).not.toMatch(/tool result/i);
+});
+
+it("treats a queued prompt after a terminating result as a new turn in the same run", async () => {
+	const h: Harness = await setup({
+		tools: [
+			{
+				name: "finish",
+				label: "Finish",
+				description: "Finish this turn",
+				parameters: Type.Object({}),
+				execute: async () => {
+					await h.session.followUp(marker);
+					return { content: [{ type: "text", text: "completed" }], details: {}, terminate: true };
+				},
+			},
+		],
+	});
+	h.setResponses([fauxAssistantMessage(fauxToolCall("finish", {}), { stopReason: "toolUse" }), classify, answered]);
+	await h.session.prompt("finish the task");
+	await h.session.waitForIdle();
+	expect(calls(h)[1].text).toContain(marker);
+	expect(calls(h)).toHaveLength(2);
+	expect(getMessageText(h.session.messages.at(-1))).toBe("completed");
 	expect(notices(h)).not.toMatch(/tool result/i);
 });
 
