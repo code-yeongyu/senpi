@@ -140,6 +140,23 @@ describe("Given a settings file with a problem", () => {
 		expect(notices).toEqual([expect.stringContaining('languages.pyInterpreter "/nonexistent/senpi/python3"')]);
 	});
 
+	it("When the file is in the session's agent directory, then its interpreter is the one that is tried, also in an untrusted project", async () => {
+		const notices: string[] = [];
+		const cwd = await mkdtemp(join(tmpdir(), "senpi-codemode-settings-agent-"));
+		dirs.push(cwd);
+		const agentDir = join(cwd, "agent");
+		await mkdir(agentDir);
+		await writeFile(
+			join(agentDir, "codemode.json"),
+			JSON.stringify({ languages: { js: true, py: true, pyInterpreter: "/nonexistent/agent-dir/python3" } }),
+		);
+		const ctx = context(cwd, { hasUI: true, notify: (message) => notices.push(message) }, false);
+
+		await startSession(Object.assign(ctx, { agentDir }));
+
+		expect(notices).toEqual([expect.stringContaining('languages.pyInterpreter "/nonexistent/agent-dir/python3"')]);
+	});
+
 	it("When the settings file is valid and complete, then the user gets no warning", async () => {
 		const notices: string[] = [];
 		const ctx = context(

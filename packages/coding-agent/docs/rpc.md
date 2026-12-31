@@ -7360,7 +7360,7 @@ Response:
 
 For user input, the entry can carry `inputSource` and `inputAttribution` (`"user"` or `"agent"`). The host uses the same decision as the `input` event, including the `interactive_user` and `person_inputs` rules. A plain RPC prompt is `"agent"` even if its payload claims otherwise. Queued input retains that decision when another host reopens the session. Older entries can omit both fields.
 
-An authenticated outside delivery can also carry `inputSender: { id: string, label?: string }`. These fields belong to the [session entry](session-format.md) and stay out of provider requests. Clients cannot set `inputAttribution` or `inputSender` through `append_session_entry`.
+An authenticated outside delivery can also carry `inputSender: { id: string, label?: string }`. These fields belong to the [session entry](session-format.md) and stay out of provider requests. Clients cannot set `inputAttribution` or `inputSender` through `append_session_entry`. The host also rejects delivery sender IDs and labels in messages saved for replay in `work-custody` or `session-notice` entries, including every notice in a batch.
 
 Get all session entries in append order (excluding the session header). The session is an append-only tree of entries with stable ids, so an entry id works as a durable cursor: pass the last entry id you have seen as `since` to get only entries strictly after it, even across client restarts. Unlike `get_messages`, this includes pre-compaction history and abandoned branches.
 

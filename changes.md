@@ -1,5 +1,24 @@
 # changes — senpi-monorepo root
 
+## 2026-12-30 - The workspaces' build scripts start the root's pinned compiler (senpi#9765)
+
+### What changed
+
+- `package.json`, `package-lock.json`, `bun.lock`: the alias `@typescript/native` (a preview of July) is gone.
+- `scripts/tsc.mjs` (new): runs the root's pinned `typescript`. Every workspace's build script calls it.
+
+### Why
+
+- The type check ran on TypeScript 7.1.2, but four packages were built by a preview of July and the others by 6.0.3, whose `tsc` a dependency puts in front.
+
+### Why an extension could not handle it
+
+- This is how the package is built.
+
+### Expected merge conflict zones
+
+- LOW: `scripts/`, root `package.json`.
+
 ## 2026-12-29 - TLA-ts model for host-held /resume take-back (senpi#9979)
 
 ### What changed

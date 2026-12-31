@@ -9024,6 +9024,19 @@
 			],
 			"reason": "Clients need a warning for direct file tools even when the written-files tracker can skip the workspace scan.",
 			"changes": []
+		},
+		"senpi#9778": {
+			"additions": [
+				"legacyContracts/test/config.test.ts/codemode settings with an agent directory of its own (senpi#9778) reads the trusted project's file, then the agent directory's, then the one in ~/.senpi/agent",
+				"legacyContracts/test/config.test.ts/codemode settings with an agent directory of its own (senpi#9778) never takes a blank agent directory for the working directory",
+				"legacyContracts/test/config.test.ts/codemode settings with an agent directory of its own (senpi#9778) takes an agent directory without the blanks around it",
+				"legacyContracts/test/config.test.ts/codemode settings with an agent directory of its own (senpi#9778) doesn't read an untrusted project's file because the agent directory is the project's folder",
+				"legacyContracts/test/config.test.ts/codemode settings with an agent directory of its own (senpi#9778) stops at the agent directory's file when it has invalid JSON",
+				"legacyContracts/test/config.test.ts/codemode settings with an agent directory of its own (senpi#9778) stops at the agent directory's file when it has an invalid value",
+				"legacyContracts/test/settings-reach-user.test.ts/Given a settings file with a problem When the file is in the session's agent directory, then its interpreter is the one that is tried, also in an untrusted project"
+			],
+			"reason": "senpi#9778: the settings file in the session's agent directory is read before the one in ~/.senpi/agent. Seven contracts cover the order, a blank directory, blanks around a directory, an agent directory inside an untrusted project, a file with a mistake, and the interpreter of a real session start. No prompt, schema, helper or import changes.",
+			"changes": []
 		}
 	}
 }
