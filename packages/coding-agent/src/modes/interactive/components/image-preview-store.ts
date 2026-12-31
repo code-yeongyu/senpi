@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
 import { closeSync, openSync, readSync, unlinkSync, writeSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { getCellDimensions, type ImageDimensions } from "@earendil-works/pi-tui";
 import { type ImagePreviewBox, ImagePreviewRenderer } from "../../../utils/image-resize.ts";
-import { downscalePng } from "../../../utils/png-downscale.ts";
 
 /**
  * A tool's picture as the transcript shows it: a PNG no larger than the cells it is drawn in.
@@ -124,23 +123,39 @@ interface PreviewJob {
 	cancelled: boolean;
 }
 
-/** Makes the previews one at a time, the newest request first: a resumed session asks for its whole transcript at once, and its end is what is on screen. */
-/** How long the image worker waits for another preview before it is closed. */
+/** Each fallback decoder owns its own WASM heap. Native jobs use Bun's shared pool instead. */
+const MAX_WORKERS = 4;
 const WORKER_IDLE_MS = 2000;
+
+interface NativeImage {
+	readonly width: number;
+	readonly height: number;
+	resize(width: number, height: number, options: { fit: "inside"; withoutEnlargement: true }): NativeImage;
+	png(options: { compressionLevel: number }): NativeImage;
+	bytes(): Promise<Uint8Array>;
+}
+
+type NativeDecoder = new (bytes: Uint8Array, options: { maxPixels: number; autoOrient: true }) => NativeImage;
 
 class PreviewQueue {
 	private readonly jobs: PreviewJob[] = [];
+	private readonly native = (globalThis as { Bun?: { Image?: NativeDecoder } }).Bun?.Image;
+	private readonly nativeLimit = Math.max(1, Math.min(12, availableParallelism() - 1));
+	private readonly nativeJobs: PreviewJob[] = [];
 	/** Previews by the image they were made from and the box they fit, so a rebuilt transcript makes none again. */
 	private readonly known = new Map<string, StoredImagePreview>();
-	private draining = false;
-	/** The worker of the last run of previews, kept while more may follow, and what closes it. */
-	private renderer: ImagePreviewRenderer | undefined;
+	private nativeActive = 0;
+	private active = 0;
+	private readonly available: ImagePreviewRenderer[] = [];
 	private idle: ReturnType<typeof setTimeout> | undefined;
 
+	/** The newest request is served first: a resumed session asks for its whole transcript at once, and its end is what is on screen. */
 	request(data: string, box: ImagePreviewBox, done: PreviewJob["done"]): () => void {
 		const job: PreviewJob = { data, box, done, cancelled: false };
-		this.jobs.push(job);
-		if (!this.draining) void this.drain();
+		if (this.native && (data.startsWith("iVBORw0KGgo") || data.startsWith("/9j/"))) {
+			this.nativeJobs.push(job);
+			if (this.nativeActive < this.nativeLimit) void this.drainNative(this.native);
+		} else this.enqueueWorker(job);
 		return () => {
 			job.cancelled = true;
 		};
@@ -148,18 +163,53 @@ class PreviewQueue {
 
 	keep(data: string, size: ImageDimensions): StoredImagePreview {
 		const key = keyOf(data, "as-is");
-		const known = this.known.get(key);
-		if (known) return known;
-		const stored = store(Buffer.from(data, "base64"), size);
-		this.remember(key, stored);
-		return stored;
+		return this.known.get(key) ?? this.remember(key, store(Buffer.from(data, "base64"), size));
+	}
+
+	private enqueueWorker(job: PreviewJob): void {
+		this.jobs.push(job);
+		if (this.active < MAX_WORKERS) void this.drain();
+	}
+
+	private async drainNative(Decoder: NativeDecoder): Promise<void> {
+		this.nativeActive++;
+		try {
+			while (this.nativeJobs.length) {
+				await new Promise<void>((resolve) => setImmediate(resolve));
+				const job = this.nativeJobs.pop();
+				if (!job || job.cancelled) continue;
+				const key = keyOf(job.data, boxVariant(job.box));
+				let preview = this.known.get(key);
+				if (preview) {
+					job.done(preview);
+					continue;
+				}
+				try {
+					const image = new Decoder(Buffer.from(job.data, "base64"), {
+						maxPixels: 4_000_000,
+						autoOrient: true,
+					});
+					const png = await image
+						.resize(job.box.maxWidth, job.box.maxHeight, { fit: "inside", withoutEnlargement: true })
+						.png({ compressionLevel: 1 })
+						.bytes();
+					if (job.cancelled) continue;
+					preview = this.remember(key, store(png, { widthPx: image.width, heightPx: image.height }));
+				} catch {
+					if (!job.cancelled) this.enqueueWorker(job);
+					continue;
+				}
+				job.done(preview);
+			}
+		} finally {
+			this.nativeActive--;
+		}
 	}
 
 	private async drain(): Promise<void> {
-		this.draining = true;
+		this.active++;
 		clearTimeout(this.idle);
-		this.renderer ??= new ImagePreviewRenderer();
-		const renderer = this.renderer;
+		const renderer = this.available.pop() ?? new ImagePreviewRenderer();
 		try {
 			for (let job = this.jobs.pop(); job !== undefined; job = this.jobs.pop()) {
 				// Input and frames go between two previews.
@@ -171,36 +221,34 @@ class PreviewQueue {
 				if (!job.cancelled) job.done(preview);
 			}
 		} finally {
-			this.draining = false;
-			// A turn's screenshots arrive one by one: closing the worker after each started a new one for the next, and a
-			// worker with its decoder costs more to start than a preview to make.
-			this.idle = setTimeout(() => {
-				this.renderer = undefined;
-				renderer.close();
-			}, WORKER_IDLE_MS);
-			this.idle.unref();
+			this.active--;
+			this.available.push(renderer);
+			if (this.active === 0) {
+				this.idle = setTimeout(() => {
+					for (const worker of this.available.splice(0)) worker.close();
+				}, WORKER_IDLE_MS);
+				this.idle.unref();
+			}
 		}
 	}
 
 	private async previewOf(job: PreviewJob, renderer: ImagePreviewRenderer): Promise<StoredImagePreview | undefined> {
-		const key = keyOf(job.data, `${job.box.maxWidth}x${job.box.maxHeight}`);
+		const key = keyOf(job.data, boxVariant(job.box));
 		const known = this.known.get(key);
 		if (known) return known;
-		const bytes = Buffer.from(job.data, "base64");
-		// A screenshot is scaled here, row by row. Any other picture is decoded whole, in the image worker.
-		const rendered =
-			(await downscalePng(bytes, job.box)) ?? (await renderer.render(bytes, job.box).catch(() => null));
+		const rendered = await renderer.render(Buffer.from(job.data, "base64"), job.box);
 		if (!rendered) return undefined;
-		const stored = store(rendered.png, { widthPx: rendered.width, heightPx: rendered.height });
-		this.remember(key, stored);
-		return stored;
+		return this.remember(key, store(rendered.png, { widthPx: rendered.width, heightPx: rendered.height }));
 	}
 
 	/** Only a preview in the file is kept for later cards: one in memory would stay here after its card is gone. */
-	private remember(key: string, stored: StoredImagePreview): void {
+	private remember(key: string, stored: StoredImagePreview): StoredImagePreview {
 		if (!stored.inMemory) this.known.set(key, stored);
+		return stored;
 	}
 }
+
+const boxVariant = (box: ImagePreviewBox): string => `${box.maxWidth}x${box.maxHeight}`;
 
 function keyOf(data: string, variant: string): string {
 	return `${createHash("sha256").update(data, "latin1").digest("hex")}:${variant}`;
@@ -225,7 +273,7 @@ export function imagePreviewBox(maxWidthCells: number): ImagePreviewBox {
 	return { maxWidth: side, maxHeight: side };
 }
 
-/** `done` gets the preview, or undefined when none could be made. Returns the cancel. */
+/** `done` gets the preview, or undefined when none could be made. */
 export function requestImagePreview(
 	data: string,
 	box: ImagePreviewBox,

@@ -7,6 +7,7 @@ import {
 	renderImagePreviewInProcess,
 	resizeImageInProcess,
 } from "./image-resize-core.ts";
+import { downscalePng } from "./png-downscale.ts";
 
 export type { ImagePreview, ImagePreviewBox, ImageResizeOptions, ResizedImage } from "./image-resize-core.ts";
 export { imagePreviewSize } from "./image-resize-core.ts";
@@ -142,7 +143,7 @@ export class ImagePreviewRenderer {
 				this.specifiers.shift();
 			}
 		}
-		return renderImagePreviewInProcess(inputBytes, box);
+		return (await downscalePng(inputBytes, box)) ?? renderImagePreviewInProcess(inputBytes, box);
 	}
 
 	close(): void {
@@ -160,7 +161,14 @@ export class ImagePreviewRenderer {
 		// A worker waiting for its next preview does not keep the process from exiting; one at work does.
 		worker.ref();
 		return new Promise<ImagePreview | null>((resolve, reject) => {
+			// Bound a single unresponsive decode, not the time a session's pictures may take together.
+			const deadline = setTimeout(() => {
+				stop();
+				this.close();
+				resolve(null);
+			}, 30_000);
 			const stop = (): void => {
+				clearTimeout(deadline);
 				worker.unref();
 				worker.off("message", onMessage);
 				worker.off("error", onError);
@@ -185,7 +193,12 @@ export class ImagePreviewRenderer {
 			worker.on("message", onMessage);
 			worker.on("error", onError);
 			worker.on("exit", onExit);
-			worker.postMessage({ inputBytes: bytes, mimeType: "", previewBox: box }, [bytes.buffer]);
+			try {
+				worker.postMessage({ inputBytes: bytes, mimeType: "", previewBox: box }, [bytes.buffer]);
+			} catch (error) {
+				stop();
+				reject(error);
+			}
 		});
 	}
 }
