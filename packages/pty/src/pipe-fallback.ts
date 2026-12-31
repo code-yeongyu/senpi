@@ -84,6 +84,8 @@ interface WindowsJobState {
 	socket: Duplex | null;
 	shellPid: number | undefined;
 	shellExitCode: number | undefined;
+	/** Output streams that something may still write to; the supervisor lets go of them once the shell runs. */
+	openOutputs: number;
 	leftoverPending: boolean;
 	reportedError: string | undefined;
 	supervisorError: string | undefined;
@@ -337,6 +339,7 @@ export class PipeFallbackSession {
 			socket: null,
 			shellPid: undefined,
 			shellExitCode: undefined,
+			openOutputs: 2,
 			leftoverPending: false,
 			reportedError: undefined,
 			supervisorError: undefined,
@@ -362,6 +365,11 @@ export class PipeFallbackSession {
 		this.child = child;
 		child.stdout?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk), "stdout"));
 		child.stderr?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk), "stderr"));
+		for (const stream of [child.stdout, child.stderr])
+			stream?.once("end", () => {
+				state.openOutputs -= 1;
+				this.settleWindowsShellExit(state);
+			});
 		child.stdin?.on("error", () => {});
 		child.on("error", (error: Error) => {
 			if (this.windowsJob === state && state.shellPid === undefined && !this.killed)
@@ -450,14 +458,8 @@ export class PipeFallbackSession {
 				state.shellExitCode = event.code;
 				state.leftoverPending = true;
 				if (this.drainHandle) clearTimeout(this.drainHandle);
-				this.drainHandle = setTimeout(() => {
-					this.settleExit({
-						exitCode: this.spawnError ? null : event.code,
-						signal: null,
-						timedOut: this.timedOut,
-						error: this.spawnError,
-					});
-				}, EXIT_DRAIN_GRACE_MS);
+				this.drainHandle = setTimeout(() => this.settleShellExit(event.code), EXIT_DRAIN_GRACE_MS);
+				this.settleWindowsShellExit(state);
 			} else if (event.event === "emptied") {
 				this.markWindowsJobLeftoverGone(state);
 			} else if (event.event === "error") {
@@ -475,6 +477,21 @@ export class PipeFallbackSession {
 				}
 			}
 		}
+	}
+
+	/** The shell ended and nobody can write any more. The supervisor may stay for what is left in its job (senpi#10129). */
+	private settleWindowsShellExit(state: WindowsJobState): void {
+		if (this.windowsJob !== state || state.shellExitCode === undefined || state.openOutputs > 0) return;
+		this.settleShellExit(state.shellExitCode);
+	}
+
+	private settleShellExit(exitCode: number): void {
+		this.settleExit({
+			exitCode: this.spawnError ? null : exitCode,
+			signal: null,
+			timedOut: this.timedOut,
+			error: this.spawnError,
+		});
 	}
 
 	private markWindowsJobLeftoverGone(state: WindowsJobState): void {
@@ -500,14 +517,7 @@ export class PipeFallbackSession {
 			state.closeControl?.();
 			state.socket?.destroy();
 			this.markStarted();
-			if (this.exitResult === null) {
-				this.settleExit({
-					exitCode: this.spawnError ? null : shellExitCode,
-					signal: null,
-					timedOut: this.timedOut,
-					error: this.spawnError,
-				});
-			}
+			this.settleShellExit(shellExitCode);
 			return;
 		}
 		if (state.socket === null || state.socketEnded) {

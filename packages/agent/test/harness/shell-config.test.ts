@@ -273,19 +273,23 @@ it("forced bundled wins and reports a missing bundled shell", async () => {
 	expect(missing.error.message).toMatch(/SENPI_WINDOWS_SHELL=bundled[\s\S]*beside[\s\S]*package/);
 });
 
-it("takes the bundled shell before Git Bash and PATH, and after them when set to installed (senpi#10005)", async () => {
+it("takes the bundled shell after a real bash of the machine and before the WSL launcher (senpi#10133)", async () => {
 	const git = "C:\\Program Files\\Git\\bin\\bash.exe";
 	const pathBash = "C:\\msys\\bash.exe";
 	const bundled = () => found("bundled/bash.exe");
 	const runPath = async () => ({ stdout: `${pathBash}\r\n`, status: 0 });
-	expect(shell(await getShellConfig(runPath, undefined, async (path) => path === git, bundled))).toBe(
-		"bundled/bash.exe",
-	);
-	expect(shell(await getShellConfig(runPath, "system", async (path) => path === git, bundled))).toBe(git);
-	vi.stubEnv("SENPI_WINDOWS_SHELL", "installed");
 	expect(shell(await getShellConfig(runPath, undefined, async (path) => path === git, bundled))).toBe(git);
 	expect(shell(await getShellConfig(runPath, undefined, async (path) => path === pathBash, bundled))).toBe(pathBash);
 	expect(shell(await getShellConfig(runCommand, undefined, async () => false, bundled))).toBe("bundled/bash.exe");
+	const launcher = "C:\\Windows\\System32\\bash.exe";
+	const runLauncher = async () => ({ stdout: `${launcher}\r\n`, status: 0 });
+	vi.mocked(mayHaveWslDistribution).mockReturnValue(true);
+	expect(shell(await getShellConfig(runLauncher, undefined, async (path) => path === launcher, bundled))).toBe(
+		"bundled/bash.exe",
+	);
+	expect(shell(await getShellConfig(runLauncher, "system", async (path) => path === launcher, bundled))).toBe(
+		launcher,
+	);
 });
 
 // Finding 4: a WSL launcher known to have no distribution counts as no shell, so the recovery message is shown.

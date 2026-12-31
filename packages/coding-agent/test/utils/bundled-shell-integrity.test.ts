@@ -142,7 +142,8 @@ describe("the content of the bundled shell", () => {
 	it("is checked without holding the thread, and once for commands that ask together", async () => {
 		const started = windowsHost();
 		vi.stubEnv("SENPI_GIT_BASH_PATH", undefined);
-		vi.stubEnv("SENPI_WINDOWS_SHELL", undefined);
+		// The default looks for a bash of the machine first, with a synchronous `where` (senpi#10059).
+		vi.stubEnv("SENPI_WINDOWS_SHELL", "bundled");
 		let read: string[] = [];
 		const held = await heldBy(async () => {
 			read = await opened(async () => {

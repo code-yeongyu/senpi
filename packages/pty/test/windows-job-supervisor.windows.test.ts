@@ -147,6 +147,22 @@ describe.skipIf(process.platform !== "win32")("Windows job supervisor (real)", (
 		expect(await waitFor(() => pingCount() === 0)).toBe(true);
 	});
 
+	it("ends the output with the shell, while a program that does not hold it stays in the job", async () => {
+		const spawned = vi.spyOn(childProcess, "spawn");
+		syncBuiltinESMExports();
+		const leave =
+			"require('child_process').spawn('ping', ['-n', '300', '127.0.0.1'], { stdio: 'ignore', detached: true }).unref()";
+		const session = start(process.execPath, ["-e", `${leave}; console.log('last')`]);
+		let output = "";
+		session.onData((chunk) => (output += chunk.toString("utf8")));
+		const exit = await within(session.waitExit(), 10_000, "the shell's exit");
+		expect(exit.exitCode).toBe(0);
+		expect(output.trim()).toBe("last");
+		const supervisor = spawned.mock.results[0]?.value as childProcess.ChildProcess;
+		expect([supervisor.stdout?.readableEnded, supervisor.stderr?.readableEnded]).toEqual([true, true]);
+		expect(session.leftoverAlive()).toBe(true);
+	});
+
 	it("ends a leftover when the real host process quits", async () => {
 		const directory = mkdtempSync(join(tmpdir(), "senpi-job-quit-"));
 		let child: childProcess.ChildProcess | undefined;
