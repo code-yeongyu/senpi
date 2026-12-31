@@ -116,8 +116,7 @@ export class EngineTurnHold {
 	}
 
 	get awaitingInput(): boolean {
-		// A crash or failed admission can leave notices after the release record. A fence still owns its wakes.
-		return this.isHeld() || this.releaseBarrier || (this.records.size === 0 && this.noticeCount > 0);
+		return this.isHeld() || this.releaseBarrier;
 	}
 
 	get generation(): number {
@@ -277,9 +276,9 @@ export class EngineTurnHold {
 
 	releaseAll(cause: HoldReleaseCause): Record<string, number> {
 		const sources = this.sources;
-		if (this.releaseBarrier || !this.awaitingInput) return {};
+		if (this.releaseBarrier || !this.isHeld()) return {};
 		this.generationValue++;
-		this.released = this.holds;
+		if (this.isHeld()) this.released = this.holds;
 		this.releaseBarrier = true;
 		this.goalDeferred = (sources.goal ?? 0) > 0;
 		// Neither human input nor resume_session releases a run-owned hold: only the parent's run Resume does (senpi#3811).

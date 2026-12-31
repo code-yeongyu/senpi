@@ -10,11 +10,10 @@ export class EngineTurnRelease {
 		hold: EngineTurnHold,
 		sendThroughAgentEnd: (message: CustomMessage, admit: () => boolean) => Promise<boolean>,
 		releaseSources: (sources: Record<string, number>) => Promise<void>,
-		cause: "input" | "resume_session" = "resume_session",
 	): Promise<void> {
 		if (this.running) return this.running;
-		if (!hold.awaitingInput || hold.releasing) return Promise.resolve();
-		const sources = hold.releaseAll(cause);
+		if (!hold.held || hold.releasing) return Promise.resolve();
+		const sources = hold.releaseAll("resume_session");
 		const generation = hold.generation;
 		const run = async () => {
 			for (const { source, noticeIds, message } of batchHeldReleases(hold.messages())) {
@@ -28,11 +27,6 @@ export class EngineTurnRelease {
 				}
 			}
 			if (hold.generation !== generation) return;
-			// A subscriber can add a hold even if this release has only payload-free notices.
-			if (hold.held || hold.fences.length > 0) {
-				hold.rejectInput();
-				return;
-			}
 			const remaining = hold.finish();
 			if (!hold.held) await releaseSources({ ...sources, ...remaining });
 		};

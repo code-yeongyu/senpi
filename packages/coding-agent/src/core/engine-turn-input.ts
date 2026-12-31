@@ -32,7 +32,7 @@ export class EngineTurnInput {
 	 */
 	begin(options?: { readonly consumeAtSettlement?: boolean }): void {
 		this.hold.attend();
-		if (this.hold.releasing || this.pending || !this.hold.awaitingInput) return;
+		if (this.hold.releasing || this.pending || !this.hold.held) return;
 		const wakes = this.hold.messages();
 		const sources = this.hold.releaseAll("input");
 		this.pending = { sources, wakes, admitted: false, consumeAtSettlement: options?.consumeAtSettlement === true };

@@ -1,3 +1,60 @@
+## 2026-12-31 - The repeat of an unanswered delivery is taken out (senpi#10150)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`, `packages/coding-agent/src/core/unanswered-delivery.ts` (removed): #10153 is reverted.
+
+### Why
+
+- The repeat ran outside the retry budget and after a Stop. #10152 cures the cause it was a net for.
+
+### Why an extension could not handle it
+
+- The turn's recovery is in the core.
+
+### Expected merge conflict zones
+
+- NONE: the lines are as they were before #10153.
+
+## 2026-12-31 - Kept prompts are taken anew for every release (senpi#9479)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_dropReleaseExtras` drops what rode a release that delivered nothing; the kept inputs stay in custody and are captured again.
+- `packages/coding-agent/src/core/engine-turn-input.ts`: `admitted` tells whether an input took the release with it.
+
+### Why
+
+- The captured list outlived the prompt that captured it, so a later prompt sent it again or missed what was kept since.
+
+### Why an extension could not handle it
+
+- Custody and release of a person's input are in the core.
+
+### Expected merge conflict zones
+
+- LOW: `_settleInputRelease` and the end of `prompt()`.
+
+## 2026-12-31 - Extensions can end one response (senpi#10148)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: remembers which response each queued `message_update` came from, so a late verdict cannot end a later response; backs `ctx.endResponse()`.
+- `packages/coding-agent/src/core/echoed-context-tags.ts`: finds and trims loops of echoed engine context tags.
+- `packages/coding-agent/src/core/code-fence.ts`: follows Markdown code fences, inside quotes and lists too.
+
+### Why
+
+- Extension events are delivered from a queue and can lag behind the stream.
+
+### Why an extension could not handle it
+
+- The session owns the event queue and the agent.
+
+### Expected merge conflict zones
+
+- LOW: `_handleAgentEvent` and the extension context actions.
+
 ## 2026-12-31 - The echoed-tag rule of #10151 is taken back
 
 ### What changed
