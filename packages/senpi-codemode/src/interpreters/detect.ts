@@ -173,8 +173,10 @@ function peekLanguage(
 		const { command, args } = candidateInvocation(candidate);
 		const resolvedPath = resolveCommand(command);
 		if (resolvedPath === undefined) continue;
-		const cached = sharedCache.peek(resolvedPath, args);
-		return { ok: true, path: candidate, version: cached?.version ?? "", resolvedPath };
+		const version = sharedCache.peek(resolvedPath, args)?.version ?? "";
+		// A warm cache settles the session without a later detect(), so the notice must come with the peek.
+		const notice = language === "py" ? pythonEndOfLifeNotice(candidate, version, detectedPythonAdvice) : undefined;
+		return { ok: true, path: candidate, version, resolvedPath, ...(notice === undefined ? {} : { notice }) };
 	}
 	return unavailable;
 }

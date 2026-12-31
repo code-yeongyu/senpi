@@ -68,7 +68,13 @@ describe("Python 3.10 minimum (senpi#8868)", () => {
 			resolveCommandPath: () => undefined,
 			execFile: versions({ "python3 --version": "Python 3.10.0" }),
 		});
-		await expect(detector.detect("py")).resolves.toMatchObject({ ok: true, path: "python3", version: "3.10.0" });
+		await expect(detector.detect("py")).resolves.toEqual({
+			ok: true,
+			path: "python3",
+			version: "3.10.0",
+			notice:
+				"python3 is Python 3.10.0, which no longer gets upstream updates; install Python 3.11 or newer, or set languages.pyInterpreter",
+		});
 	});
 
 	// A real 3.9 interpreter reaches the kernel when detection is skipped (a lazy peek, or a cached path); the

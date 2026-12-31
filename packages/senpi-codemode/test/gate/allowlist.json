@@ -8653,6 +8653,10 @@
 			"additions": [
 				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) finds a Python installed only as python3.12 when python3 is too old",
 				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) keeps a 3.10 python3, such as an activated virtual environment, over a newer numbered name",
+				"legacyContracts/test/python-end-of-life-notice.test.ts/the Python 3.10 notice reaches the user once per session (senpi#9929) shows it at session start for an explicit languages.pyInterpreter on 3.10",
+				"legacyContracts/test/python-end-of-life-notice.test.ts/the Python 3.10 notice reaches the user once per session (senpi#9929) shows it when the first Python cell resolves a 3.10, and not again on a second resolve",
+				"legacyContracts/test/python-end-of-life-notice.test.ts/the Python 3.10 notice reaches the user once per session (senpi#9929) shows it at session start when a warm cache already knows python3 is 3.10",
+				"legacyContracts/test/python-end-of-life-notice.test.ts/the Python 3.10 notice reaches the user once per session (senpi#9929) shows nothing for Python 3.11",
 				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) prefers the newest numbered name",
 				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) keeps a lone Python 3.10 usable and adds a one-line notice",
 				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) accepts an explicit languages.pyInterpreter on 3.10 with the notice",
