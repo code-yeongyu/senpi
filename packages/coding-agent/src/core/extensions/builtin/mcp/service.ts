@@ -126,14 +126,15 @@ interface McpSessionBinding extends scopes.McpScopedBinding {
 	readonly options: McpSessionOptions;
 	readonly registeredIdentities: Map<string, string>;
 	registration: McpSessionRegistration | undefined;
-	/** The session id read at attach, while the context is live: a released session's context may already be stale. */
+	/** The session's folder and id, read at attach while the context is live: a released session's may be stale. */
+	readonly cwd: string;
 	readonly sessionId: string | undefined;
 }
 
 /** A session's resolved config with the context and options that declared it: its binding, or an attach that bound none. */
 type McpConfigOwner = McpSessionBinding | McpUnboundOwner;
 /** An attach with no `pi` binds no session, so nothing ever releases it: what holds it holds no released session. */
-type McpUnboundOwner = Pick<McpSessionBinding, "config" | "options" | "context"> & { readonly pi?: undefined };
+type McpUnboundOwner = Pick<McpSessionBinding, "config" | "options" | "context" | "cwd"> & { readonly pi?: undefined };
 
 /** What a peer must match to act for a connection in place of the session that declared it (`actsForDeclared`). */
 interface McpDeclaredServer {
@@ -147,6 +148,7 @@ interface McpDeclaredServer {
 /** A server a sync wants a connection for, and the session it is opened for. */
 interface McpWantedServer extends WantedMcpServer {
 	readonly declarer: McpConfigOwner;
+	readonly projectFolder: string | undefined;
 }
 
 /** One connection a sync opens: its server and keyed identity, and the session it is opened for. */
@@ -158,6 +160,7 @@ interface McpConnectionPlan {
 	readonly configHash: string;
 	readonly generation: McpConfigGeneration;
 	readonly credentialIdentity: string | undefined;
+	readonly projectFolder: string | undefined;
 	readonly cachedCatalog: McpCachedServerCatalog | undefined;
 	/** The declaration shipped a usable seedCatalog, so a lazy remote server has a list from message one. */
 	readonly seededCatalog: boolean;
@@ -305,7 +308,7 @@ export class McpService {
 					if (server.source === "skill") config.servers[name] ??= server;
 				}
 			}
-			const owner: McpUnboundOwner = { config, options: sessionOptions, context: ctx };
+			const owner: McpUnboundOwner = { config, options: sessionOptions, context: ctx, cwd: ctx.cwd };
 			const binding = _pi === undefined ? undefined : this.#bind(_pi, owner);
 			const current = this.#effectiveConfig(config);
 			this.#config = current;
@@ -1024,13 +1027,24 @@ export class McpService {
 	 */
 	#wantedServers(config: ResolvedMcpConfig, owner: McpConfigOwner): Map<string, McpWantedServer> {
 		const wanted = new Map<string, McpWantedServer>();
-		const want = (name: string, server: ResolvedMcpServer, declarer: McpConfigOwner): void => {
-			const id = wantedId(name, server, declarer);
-			if (!wanted.has(id)) wanted.set(id, { name, server, declarer, scope: declarer.options });
+		const want = (name: string, server: ResolvedMcpServer, declared: McpConfigOwner | undefined): void => {
+			const declarer = declared ?? owner;
+			// A project's server runs in its project and on that project's trust, also when two folders declare it alike.
+			const ofProject = server.source === "project" || server.source === "claude";
+			// With no session to ask, as while its session reloads, it stays where it runs.
+			const running = declared === undefined ? this.#entryRunning(name, server) : undefined;
+			const folder = running?.projectFolder ?? declarer.cwd;
+			const projectFolder = this.#servesManySessions && ofProject ? folder : undefined;
+			const id = [...wantedIdentity(name, server, declarer), projectFolder ?? ""].join("\0");
+			if (!wanted.has(id)) wanted.set(id, { name, server, declarer, projectFolder, scope: declarer.options });
 		};
 		const live = this.#liveBindings();
 		visitSpawnableMcpServers(config, (name, server) => {
-			want(name, server, [owner, ...live].find((peer) => declares(peer.config, name, server.configHash)) ?? owner);
+			want(
+				name,
+				server,
+				[owner, ...live].find((peer) => declares(peer.config, name, server.configHash)),
+			);
 		});
 		for (const peer of live) {
 			visitSpawnableMcpServers(peer.config, (name, server) => want(name, server, peer));
@@ -1069,7 +1083,8 @@ export class McpService {
 			const generation = generations.get(id);
 			if (server.server.configHash === undefined || generation === undefined) continue;
 			const identity = mcpConnectionIdentity(server.server.configHash, generation.configHash);
-			plans.set(`${server.name}\0${identity}\0${credentialIdentityOf(server) ?? "unknown"}`, {
+			const folder = server.projectFolder === undefined ? "" : `\0${server.projectFolder}`;
+			plans.set(`${server.name}\0${identity}\0${credentialIdentityOf(server) ?? "unknown"}${folder}`, {
 				...server,
 				generation,
 				identity,
@@ -1088,7 +1103,7 @@ export class McpService {
 
 		const connects: Promise<void>[] = [];
 		for (const [key, plan] of plans) {
-			const { name, server, declarer, generation, identity } = plan;
+			const { name, server, declarer, generation, identity, projectFolder } = plan;
 			if (server.config === undefined || server.configHash === undefined) continue;
 			const options = declarer.options;
 			const cache = caches.get(options.agentDir);
@@ -1147,6 +1162,7 @@ export class McpService {
 				configHash: server.configHash,
 				generation,
 				credentialIdentity,
+				projectFolder,
 				cachedCatalog,
 				seededCatalog: seedCatalog !== undefined,
 				declarer,
@@ -1171,7 +1187,7 @@ export class McpService {
 			name,
 			configHash: plan.configHash,
 			source: plan.source,
-			cwd: plan.declarer.context.cwd,
+			cwd: plan.declarer.cwd,
 			credentialIdentity,
 		};
 		const declarer = this.#liveDeclarer(plan.declarer, () => identity);
@@ -1187,6 +1203,7 @@ export class McpService {
 			generation: plan.generation,
 			declared,
 			credentialIdentity,
+			...(plan.projectFolder === undefined ? {} : { projectFolder: plan.projectFolder }),
 			credentialsCurrent: () => mcpCredentialIdentity(declared, name, agentDir, env) === credentialIdentity,
 			// Re-key from the current live state, never the config this sync saw: any attach, release or skill attach
 			// may have replaced `#config` since, and an OAuth token refresh still has to reach this connection.
@@ -1516,7 +1533,13 @@ export class McpService {
 		const named = [...this.#connections.values()].filter((entry) => entry.name === name);
 		if (owner !== undefined) return named.find((entry) => resolvesSameCredentials(owner, entry));
 		const { configHash } = this.#config?.servers[name] ?? {};
-		return named.find((entry) => entry.configHash === configHash) ?? named.at(-1);
+		return named.findLast((entry) => entry.configHash === configHash) ?? named.at(-1);
+	}
+
+	#entryRunning(name: string, server: ResolvedMcpServer): McpConnectionEntry | undefined {
+		return [...this.#connections.values()].find(
+			(entry) => entry.name === name && entry.configHash === server.configHash,
+		);
 	}
 
 	/** Whether `entry` still serves: a re-key or a removal retires it under its key. */
@@ -1747,6 +1770,7 @@ export class McpService {
 function offersConnection(binding: McpSessionBinding, entry: McpConnectionEntry): boolean {
 	const server = binding.config.servers[entry.name];
 	if (server?.config === undefined || server.configHash !== entry.configHash) return false;
+	if (!servesFolder(entry, binding)) return false;
 	const { agentDir, env } = binding.options;
 	return mcpCredentialIdentity(server.config, entry.name, agentDir, env) === entry.credentialIdentity;
 }
@@ -1760,6 +1784,7 @@ function offersConnection(binding: McpSessionBinding, entry: McpConnectionEntry)
 function resolvesSameCredentials(owner: McpConfigOwner, entry: McpConnectionEntry): boolean {
 	const server = owner.config.servers[entry.name];
 	if (server?.config === undefined || server.configHash !== entry.configHash) return false;
+	if (!servesFolder(entry, owner)) return false;
 	const { agentDir, env } = owner.options;
 	return (
 		mcpCredentialIdentity(server.config, entry.name, agentDir, env) ===
@@ -1773,8 +1798,13 @@ function credentialIdentityOf({ name, server, declarer }: Pick<McpWantedServer, 
 }
 
 /** What makes two declarations one connection: name, settings and credentials. */
-function wantedId(name: string, server: ResolvedMcpServer, declarer: McpConfigOwner): string {
-	return `${name}\0${server.configHash}\0${credentialIdentityOf({ name, server, declarer }) ?? "unknown"}`;
+function wantedIdentity(name: string, server: ResolvedMcpServer, declarer: McpConfigOwner): readonly string[] {
+	return [name, String(server.configHash), credentialIdentityOf({ name, server, declarer }) ?? "unknown"];
+}
+
+/** A connection that runs for a project serves only the sessions in it. */
+function servesFolder(entry: McpConnectionEntry, owner: McpConfigOwner): boolean {
+	return entry.projectFolder === undefined || entry.projectFolder === owner.cwd;
 }
 
 /** Whether `config` declares `name` as the same server, by config hash. */
@@ -1792,7 +1822,7 @@ function declares(config: ResolvedMcpConfig, name: string, configHash: string | 
 function actsForDeclared(peer: McpSessionBinding, declared: McpDeclaredServer): boolean {
 	const server = peer.config.servers[declared.name];
 	if (server?.config === undefined || server.configHash !== declared.configHash) return false;
-	if (server.source !== declared.source || peer.context.cwd !== declared.cwd) return false;
+	if (server.source !== declared.source || peer.cwd !== declared.cwd) return false;
 	const { agentDir, env } = peer.options;
 	return mcpCredentialIdentity(server.config, declared.name, agentDir, env) === declared.credentialIdentity;
 }

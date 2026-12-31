@@ -11,6 +11,7 @@ import {
 	setConfig,
 	stdioServer,
 	type TestRoot,
+	writeProjectConfig,
 } from "../../mcp/fixtures/service-lifecycle.ts";
 
 const cleanupTasks: Array<() => Promise<void>> = [];
@@ -85,6 +86,28 @@ it("ends only the server of the session that leaves", async () => {
 	expect(service.getSnapshot().connectionCount).toBe(1);
 	expect(first.pid()).toBe(firstPid);
 	expect(textOf(await first.call("mcp_fx_tool_1"))).toContain("value=first");
+});
+
+it("keeps a project's server of one folder going when the same project's session in another folder leaves", async () => {
+	service = new McpService({ servesManySessions: true });
+	const declared = { fx: { ...stdioServer(["--tools", "1"]), exposure: "search", lifecycle: "eager" } };
+	const [first, second] = [makeRoot("tree-one", cleanupTasks), makeRoot("tree-two", cleanupTasks)];
+	const open = async (cwd: string) => {
+		writeProjectConfig(cwd, declared);
+		const pi = capturingPi();
+		await attach(service, { cwd, agentDir: first.agentDir }, "startup", true, pi);
+		await service.whenAttachSettled(8_000);
+		return pi;
+	};
+	const [one, two] = [await open(first.cwd), await open(second.cwd)];
+	expect(service.getConnection("fx", one)?.getRootPid()).not.toBe(service.getConnection("fx", two)?.getRootPid());
+
+	await service.releaseSession(one, "quit");
+
+	const tool = registeredTool(two, "mcp_fx_tool_1");
+	expect(textOf(await tool.execute("call", { value: "mine" }, undefined, undefined, {} as never))).toContain(
+		"value=mine",
+	);
 });
 
 it("still shares one server process between equal settings", async () => {
