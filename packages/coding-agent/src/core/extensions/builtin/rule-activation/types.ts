@@ -15,8 +15,7 @@ export interface TtsrActivationDetails {
 	readonly kind: "ttsr";
 	readonly owner: string;
 	readonly rules: readonly string[];
-	/** `trim`: the reply was kept without its garbled tail and nothing was sent to the model. */
-	readonly remediation: "nudge" | "provider-error" | "trim";
+	readonly remediation: "nudge" | "provider-error";
 	/** Which stream the detector fired in; absent on entries written before it existed and for pattern rules. */
 	readonly stream?: "text" | "thinking" | "tool";
 	/** The detector's own explanation of the hit, so a false positive can be told from a real loop. */
@@ -60,7 +59,7 @@ function parseTtsrActivation(value: object): TtsrActivationDetails | undefined {
 		typeof owner !== "string" ||
 		owner.length === 0 ||
 		rules === undefined ||
-		(remediation !== "nudge" && remediation !== "provider-error" && remediation !== "trim")
+		(remediation !== "nudge" && remediation !== "provider-error")
 	) {
 		return undefined;
 	}

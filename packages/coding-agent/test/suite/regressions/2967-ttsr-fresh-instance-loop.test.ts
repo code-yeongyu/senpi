@@ -88,17 +88,13 @@ describe("senpi#2967 a host that rebuilds the ttsr extension every turn", () => 
 			await emit(handlers, "session_start", { type: "session_start", reason: "resume" }, ctx);
 			await emit(handlers, "turn_start", { type: "turn_start" }, ctx);
 			const text = reply(turn);
-			const message = { role: "assistant", content: [{ type: "text", text }] };
 			await emit(
 				handlers,
 				"message_update",
-				{
-					type: "message_update",
-					message,
-					assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: text },
-				},
+				{ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: text } },
 				ctx,
 			);
+			const message = { role: "assistant", content: [{ type: "text", text }] };
 			await emit(handlers, "message_end", { type: "message_end", message }, ctx);
 			entries.push(assistantEntry(text));
 			await emit(handlers, "agent_end", { type: "agent_end", messages: [], abortSource: "system" }, ctx);

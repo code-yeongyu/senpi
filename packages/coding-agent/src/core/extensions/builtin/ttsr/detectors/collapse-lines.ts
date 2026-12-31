@@ -2,15 +2,8 @@ import { CharCode, FixedRing, isAsciiWhitespace, type ScalarEntry } from "../str
 import type { DetectorMatch } from "../types.ts";
 import { isDecorativeScalar } from "./collapse-scalars.ts";
 
-export interface LineCycleLimits {
-	readonly maxPeriod: number;
-	/** A blank line between two lines of a cycle is not part of it. */
-	readonly skipBlankLines: boolean;
-}
-
-export const PROSE_LINE_CYCLES: LineCycleLimits = { maxPeriod: 64, skipBlankLines: true };
-/** Arguments repeat long blocks of code and data on purpose, so only a tight cycle counts there. */
-export const TOOL_LINE_CYCLES: LineCycleLimits = { maxPeriod: 4, skipBlankLines: false };
+const LINE_RING_CAPACITY = 16;
+const LINE_PERIOD_MAX = 4;
 const LINE_CYCLE_MIN_CYCLES = 6;
 const LINE_MIN_REPEATED_CHARS = 384;
 const LINE_TEXT_RETENTION_MAX = 512;
@@ -31,40 +24,45 @@ interface LineEntry {
 }
 
 export interface LineCycleState {
-	readonly limits: LineCycleLimits;
 	readonly ring: FixedRing<LineEntry>;
 	readonly matched: number[];
 	readonly repeatedChars: number[];
 	readonly blockStart: number[];
-	readonly repeatStart: number[];
+	readonly cycleWidth: number[];
 	hashA: number;
 	hashB: number;
 	length: number;
 	startOffset: number;
 	hasContent: boolean;
-	blank: boolean;
 	retained: string;
 	retaining: boolean;
 }
 
-export function createLineCycleState(limits: LineCycleLimits): LineCycleState {
-	const perPeriod = () => new Array<number>(limits.maxPeriod + 1).fill(0);
+export function createLineCycleState(): LineCycleState {
 	return {
-		limits,
-		ring: new FixedRing<LineEntry>(limits.maxPeriod + 1),
-		matched: perPeriod(),
-		repeatedChars: perPeriod(),
-		blockStart: perPeriod(),
-		repeatStart: perPeriod(),
+		ring: new FixedRing<LineEntry>(LINE_RING_CAPACITY),
+		matched: new Array<number>(LINE_PERIOD_MAX + 1).fill(0),
+		repeatedChars: new Array<number>(LINE_PERIOD_MAX + 1).fill(0),
+		blockStart: new Array<number>(LINE_PERIOD_MAX + 1).fill(0),
+		cycleWidth: new Array<number>(LINE_PERIOD_MAX + 1).fill(0),
 		hashA: HASH_A_OFFSET,
 		hashB: HASH_B_OFFSET,
 		length: 0,
 		startOffset: 0,
 		hasContent: false,
-		blank: true,
 		retained: "",
 		retaining: true,
 	};
+}
+
+function measureCycleWidth(ring: FixedRing<LineEntry>, period: number): number {
+	let width = 0;
+	for (let back = 1; back <= period; back++) {
+		const line = ring.getBack(back);
+		if (line === undefined) break;
+		width += line.utf16Length + 1;
+	}
+	return width;
 }
 
 function measureBlockChars(ring: FixedRing<LineEntry>, period: number): number {
@@ -87,7 +85,6 @@ export function updateLineCycles(state: LineCycleState, entry: ScalarEntry): Det
 		state.hashB = (Math.imul(state.hashB, HASH_B_MULTIPLIER) + code) | 0;
 	}
 	const codePoint = entry.value.codePointAt(0) ?? 0;
-	if (!isAsciiWhitespace(codePoint)) state.blank = false;
 	if (!state.hasContent && !isAsciiWhitespace(codePoint) && !isDecorativeScalar(codePoint)) state.hasContent = true;
 	state.length += entry.width;
 	if (state.retaining) {
@@ -109,8 +106,7 @@ function completeLine(state: LineCycleState, entry: ScalarEntry): DetectorMatch 
 		eligible: state.hasContent,
 		text: state.retaining ? state.retained : undefined,
 	};
-	const skipped = state.limits.skipBlankLines && state.blank;
-	if (!skipped) state.ring.push(line);
+	state.ring.push(line);
 	state.hashA = HASH_A_OFFSET;
 	state.hashB = HASH_B_OFFSET;
 	state.length = 0;
@@ -118,9 +114,7 @@ function completeLine(state: LineCycleState, entry: ScalarEntry): DetectorMatch 
 	state.hasContent = false;
 	state.retained = "";
 	state.retaining = true;
-	state.blank = true;
-	if (skipped) return null;
-	for (let period = 1; period <= state.limits.maxPeriod; period++) {
+	for (let period = 1; period <= LINE_PERIOD_MAX; period++) {
 		const back = state.ring.getBack(period);
 		if (
 			back === undefined ||
@@ -136,7 +130,7 @@ function completeLine(state: LineCycleState, entry: ScalarEntry): DetectorMatch 
 		}
 		if (state.matched[period] === 0) {
 			state.blockStart[period] = back.startOffset;
-			state.repeatStart[period] = line.startOffset;
+			state.cycleWidth[period] = measureCycleWidth(state.ring, period);
 			state.repeatedChars[period] = measureBlockChars(state.ring, period);
 			state.matched[period] = 1;
 		} else {
@@ -154,7 +148,7 @@ function completeLine(state: LineCycleState, entry: ScalarEntry): DetectorMatch 
 			rule: "collapse-repetition",
 			reason: `line cycle with period ${period} over ${cycles} cycles (${state.repeatedChars[period]} repeated chars)`,
 			anomalyStartOffset: state.blockStart[period],
-			garbageStartOffset: state.repeatStart[period],
+			garbageStartOffset: state.blockStart[period] + state.cycleWidth[period],
 			detail: {
 				mechanism: "line-cycle",
 				period,

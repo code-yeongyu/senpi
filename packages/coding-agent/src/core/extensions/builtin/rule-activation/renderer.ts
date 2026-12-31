@@ -24,7 +24,6 @@ function summaryLine(details: RuleActivationDetails): string {
 			return `${details.rules.length} ${noun} matched and injected for this tool result.`;
 		}
 		case "ttsr":
-			if (details.remediation === "trim") return "Echoed context tags were cut off the end of the reply.";
 			if (details.remediation !== "nudge") return "Corrupted generation discarded; bounded provider retry started.";
 			// repetitive-turns judges a completed reply and never cuts it off (senpi#4537).
 			return details.owner === "repetitive-turns"

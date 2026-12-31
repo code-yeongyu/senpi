@@ -4,8 +4,6 @@ import { collapseDetector, createCollapseState } from "../../src/core/extensions
 import {
 	createLineCycleState,
 	type LineCycleState,
-	PROSE_LINE_CYCLES,
-	TOOL_LINE_CYCLES,
 	updateLineCycles,
 } from "../../src/core/extensions/builtin/ttsr/detectors/collapse-lines.ts";
 import {
@@ -201,7 +199,6 @@ interface ReferenceCollapseState {
 	readonly whitespace: WhitespaceFloodState;
 	readonly periods: ShortPeriodState;
 	readonly lines: LineCycleState;
-	readonly toolLines: LineCycleState;
 	readonly paragraphs: ParagraphRepeatState;
 	readonly nearDuplicates: NearDuplicateState;
 	latched: DetectorMatch | null;
@@ -215,8 +212,7 @@ function createReferenceCollapseState(): ReferenceCollapseState {
 		run: createDominantRunState(),
 		whitespace: createWhitespaceFloodState(),
 		periods: createShortPeriodState(),
-		lines: createLineCycleState(PROSE_LINE_CYCLES),
-		toolLines: createLineCycleState(TOOL_LINE_CYCLES),
+		lines: createLineCycleState(),
 		paragraphs: createParagraphRepeatState(),
 		nearDuplicates: createNearDuplicateState(),
 		latched: null,
@@ -237,7 +233,7 @@ function referenceCheckDelta(
 			updateDominantRun(state.run, entry) ??
 			updateWhitespaceFlood(state.whitespace, entry) ??
 			referenceUpdateShortPeriods(state.periods, entry, state.tailRing) ??
-			updateLineCycles(watchParagraphs ? state.lines : state.toolLines, entry) ??
+			updateLineCycles(state.lines, entry) ??
 			(watchParagraphs ? updateParagraphRepeats(state.paragraphs, entry) : null) ??
 			(watchParagraphs ? updateNearDuplicates(state.nearDuplicates, entry) : null);
 		if (match !== null) {
