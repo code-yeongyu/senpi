@@ -3012,6 +3012,16 @@ export class AgentSession {
 				queueWatch.stop();
 			}
 		}
+		// A tool whose call or an earlier result is missing from the session file would run again after a resume. Only a
+		// run is resumed: a call an extension makes while the session is idle never reaches the file.
+		const unsaved = this._isAgentRunActive ? this._transcriptWriteFailures.stepNotSaved : undefined;
+		if (unsaved) {
+			const cause = unsaved.error instanceof Error ? unsaved.error.message : String(unsaved.error);
+			return {
+				block: true,
+				reason: `Not run: the session file did not save this run (${cause}). The run stops here so that no step is repeated after a resume.`,
+			};
+		}
 		const preflightWatch = watchForStall(thresholdMs, (elapsedMs) =>
 			warnStalled("tool_call_preflight_stalled", elapsedMs),
 		);
@@ -3283,6 +3293,11 @@ export class AgentSession {
 			);
 			const extensionContinue = await this._dispatchTurnEndBoundary(turn.message, turn.toolResults);
 			const previousDecision = await previousFinishTurn?.(turn, signal);
+			// Every further tool call would be blocked (preflightToolCall), so another request cannot help.
+			if (this._transcriptWriteFailures.stepNotSaved) {
+				this._transcriptWriteFailures.endSteps();
+				return { action: "end" };
+			}
 			if (previousDecision?.action === "end") return previousDecision;
 			if (extensionContinue || previousDecision?.action === "continue") return { action: "continue" };
 			return undefined;
@@ -4528,9 +4543,10 @@ export class AgentSession {
 			this._failedResponse = undefined;
 			this._recordSelection();
 			this._requiredCompactionAdmissionError = undefined;
-			this._transcriptWriteFailures.startRun();
 			this._promptOwnsRun = true;
+			// A prompt that meets a run already streaming joins it: that run's refused writes still stand.
 			if (!this.agent.state.isStreaming) {
+				this._transcriptWriteFailures.startRun();
 				const withoutRefused = this._transcriptWriteFailures.takeRefusedOut(this.agent.state.messages);
 				if (withoutRefused) {
 					this.agent.state.messages = withoutRefused;
@@ -5668,8 +5684,11 @@ export class AgentSession {
 					// rejection from a superseded required compaction must not surface.
 					this._requiredCompactionAdmissionError = undefined;
 					// A cancelled retry may have removed the failed assistant. Start with the queue,
-					// since continuing from that transcript would send the original request again.
-					if (continuesWithQueue && (deadlineStopReleasesQueue || retryCancelled)) this._continueWithQueuedInput = true;
+					// since continuing from that transcript would send the original request again. So would a run that ended
+					// on a step the file refused, once more for each try while the disk stays full.
+					const startsWithQueue =
+						deadlineStopReleasesQueue || retryCancelled || this._transcriptWriteFailures.endedForUnsavedStep;
+					if (continuesWithQueue && startsWithQueue) this._continueWithQueuedInput = true;
 					this._scheduleContinuationAfterCurrentEvent();
 				}
 			}

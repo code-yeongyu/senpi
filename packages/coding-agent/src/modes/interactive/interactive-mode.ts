@@ -6155,7 +6155,7 @@ export class InteractiveMode {
 				const reason =
 					/^[A-Z][A-Z0-9_]+(?=:)/.exec(event.errorMessage)?.[0] ?? sanitizeTerminalLabel(event.errorMessage);
 				this.showWarning(
-					`This turn was not saved to the session file (${reason}); the model will not see it after the next prompt.`,
+					`This turn was not saved to the session file (${reason}); the model will not see it after the next prompt. If a tool step was not saved, no further tool runs in this turn.`,
 				);
 				break;
 			}
