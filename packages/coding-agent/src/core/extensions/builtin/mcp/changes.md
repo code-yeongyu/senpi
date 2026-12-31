@@ -1,3 +1,24 @@
+## 2026-12-31 - One MCP connection per name, settings and credentials (senpi#9615)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`: a sync wants a connection for every distinct declaration of the live sessions, not one per name. The lookups by name take the caller's session; without one they follow the merged config as before. Where sessions of several folders share the service, a project's server is wanted per folder, and a session's folder is read once, at attach.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service-types.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/service-connection.ts`: a connection carries the project folder it runs for.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/config-generation.ts`: generations are resolved per wanted server, each in its declarer's scope.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/commands.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/manager.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/auth/commands-auth-dispatch.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/instructions.ts`: name the session they act for.
+
+### Why
+
+- The session that attached last decided the settings of a name for all, and the other's tools were refused.
+
+### Why an extension could not handle it
+
+- This is the builtin MCP extension's own service.
+
+### Expected merge conflict zones
+
+- MEDIUM: `#syncFromConfig` and the lookups by name in `service.ts`.
+
 ## 2026-12-30 - Report MCP_MRTR_CONTEXT_CHANGED on client close after credential change (senpi#10106)
 
 ### What changed

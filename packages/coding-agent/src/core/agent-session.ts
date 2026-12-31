@@ -10701,10 +10701,16 @@ export class AgentSession {
 		return lastResult ? "tools" : "continue";
 	}
 
-	/** An answered turn or a model switch ends the streak and lifts its hold. */
+	/**
+	 * An answered turn or a model switch ends the streak and lifts its hold. As the last hold it stays while something
+	 * waits behind it: a person's next input or Resume hands that over, and neither looks for it without a hold
+	 * (senpi#10102).
+	 */
 	private _clearBlockedByHistory(): void {
 		this._policyRefusals.reset();
-		this._engineTurnHold.release([BLOCKED_BY_HISTORY_HOLD_KEY], "input");
+		const hold = this._engineTurnHold;
+		if (hold.noticeCount > 0 && hold.holds.length === 1) return;
+		hold.release([BLOCKED_BY_HISTORY_HOLD_KEY], "input");
 	}
 
 	/** The interrupted-run hold; on a reopen after a restart it names why a cut continuation stays held (senpi#7079). */

@@ -1,3 +1,24 @@
+## 2026-12-31 - One response can end without its run (senpi#10148)
+
+### What changed
+
+- `packages/agent/src/agent.ts`: `responseId` names the response being streamed and `endResponse(id)` ends that one as a completed reply.
+- `packages/agent/src/agent-loop.ts`: the loop hands out the end of each response, finalizes the partial message with `stop`, drops a tool call that opened meanwhile, and lets a caller's abort win.
+- `packages/agent/src/assistant-terminal-state.ts`: `ResponseEndedError`.
+- `packages/agent/src/internal-events.ts`: `onResponseOpen` on the internal loop config.
+
+### Why
+
+- Aborting the run parks queued input, marks `agent_end` aborted and drops the finished answer from later requests. A stream rule only needs the response to end. `specs/tla/response-end.tla.ts` holds the contract.
+
+### Why an extension could not handle it
+
+- Only the loop owns the provider request and the partial message.
+
+### Expected merge conflict zones
+
+- MEDIUM: the idle-as-stop branch and the terminal event case in `streamAssistantResponse`; LOW: `createLoopConfig` in `agent.ts`.
+
 ## 2026-12-31 - The echoed-tag rule of #10151 is taken back
 
 ### What changed

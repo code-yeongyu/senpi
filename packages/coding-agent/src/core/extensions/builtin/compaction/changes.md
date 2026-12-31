@@ -1,3 +1,21 @@
+## 2026-12-31 - Echoed context tags are cleaned before reduction (senpi#10148)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/context-reduction-lifecycle.ts`: replies stored before the rule existed are trimmed in the request copy; the session file is untouched.
+
+### Why
+
+- A polluted reply in history was shrunk, sent back and imitated, marker included.
+
+### Why an extension could not handle it
+
+- Later `context` handlers run after reduction already measured and shrank the message.
+
+### Expected merge conflict zones
+
+- LOW: the first line of `reduceContext`.
+
 ## 2026-12-31 - The echoed-tag rule of #10151 is taken back
 
 ### What changed
