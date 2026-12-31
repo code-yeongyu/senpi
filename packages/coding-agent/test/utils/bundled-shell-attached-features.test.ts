@@ -73,16 +73,17 @@ async function sessionOptions(shellPath?: string) {
 
 it("maps nul redirects and launches the bash tool as Git Bash does", async () => {
 	const [own, git] = [await execRequest(), await execRequest(INSTALLED_BASH)];
-	expect(own.shell).toEqual({ path: BUNDLED_BASH, args: ["-c"], commandTransport: "argv" });
+	expect(own.shell).toMatchObject({ path: BUNDLED_BASH, commandTransport: { env: "SENPI_SHELL_COMMAND" } });
 	expect(own.rest).toEqual(git.rest);
 	expect(own.rest).toMatchObject({ command: "echo x >/dev/null 2>/dev/null", timeoutMs: 7000, env: { KEPT: "1" } });
 });
 
-it("starts a terminal session with the arguments Git Bash gets", async () => {
+it("starts a terminal session with the options Git Bash gets", async () => {
 	const [own, git] = [await sessionOptions(), await sessionOptions(INSTALLED_BASH)];
 	expect(own.command).toBe(BUNDLED_BASH);
-	expect(own.rest).toEqual(git.rest);
-	expect(own.rest).toMatchObject({ args: ["-c", "echo x >/dev/null 2>/dev/null"], redactSecretsInOutput: true });
+	const env = { KEPT: "1", SENPI_SHELL_COMMAND: "echo x >/dev/null 2>/dev/null" };
+	expect({ ...own.rest, args: [] }).toEqual({ ...git.rest, args: [], env: expect.objectContaining(env) });
+	expect(own.rest).toMatchObject({ redactSecretsInOutput: true });
 });
 
 it("types the command of a terminal session into the WSL launcher (senpi#9159)", async () => {
