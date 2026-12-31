@@ -260,7 +260,8 @@ function candidatesFor(language: CodemodeLanguage, hostPlatform: NodeJS.Platform
 	if (language === "py") {
 		if (hostPlatform === "win32") return ["python", "py -3", "python3"];
 		const numbered: string[] = [];
-		for (let minor = newestNumberedPythonMinor; minor >= minimumPython[1]; minor -= 1) numbered.push(`python3.${minor}`);
+		for (let minor = newestNumberedPythonMinor; minor >= minimumPython[1]; minor -= 1)
+			numbered.push(`python3.${minor}`);
 		return ["python3", "python", ...numbered];
 	}
 	if (language === "rb") return ["ruby"];

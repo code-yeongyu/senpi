@@ -114,7 +114,8 @@ describe("interpreter detection", () => {
 					ok: true,
 					path: "python3",
 					version: "3.10.1",
-					notice: "python3 is Python 3.10.1, which no longer gets upstream updates; install Python 3.11 or newer, or set languages.pyInterpreter",
+					notice:
+						"python3 is Python 3.10.1, which no longer gets upstream updates; install Python 3.11 or newer, or set languages.pyInterpreter",
 				},
 			},
 			js: { enabled: true, detected: { ok: true, path: "node", version: "24.1.0" } },
