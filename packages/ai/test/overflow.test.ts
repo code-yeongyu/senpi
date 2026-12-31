@@ -6,6 +6,7 @@ import {
 	isCursorQuotaResourceExhausted,
 	isCursorZeroTokenResourceExhausted,
 	isRecoverableLength,
+	statedInputLimit,
 } from "../src/utils/overflow.ts";
 
 function createErrorMessage(errorMessage: string, provider = "ollama"): AssistantMessage {
@@ -355,5 +356,31 @@ describe("isContextOverflow", () => {
 	it("does not treat zero-output length stops far below context as context overflow", () => {
 		const message = createLengthStopMessage({ input: 100, cacheRead: 0, output: 0 });
 		expect(isContextOverflow(message, 200000)).toBe(false);
+	});
+});
+
+describe("statedInputLimit", () => {
+	it.each([
+		[
+			"Input exceeds maximum input tokens for codex/gpt-6.3-astra: estimated 272167 input tokens, max input 272000.",
+			272_000,
+		],
+		["prompt is too long: 213462 tokens > 200000 maximum", 200_000],
+		[
+			"This model's maximum context length is 128,000 tokens. However, your messages resulted in 130,512 tokens.",
+			128_000,
+		],
+		["Input length 131393 exceeds the maximum allowed input length of 131040 tokens.", 131_040],
+		["This model's maximum prompt length is 131072 but the request contains 537812 tokens.", 131_072],
+	])("reads the limit of %s", (errorMessage, limit) => {
+		expect(statedInputLimit(errorMessage)).toBe(limit);
+	});
+
+	it.each([
+		"Your input exceeds the context window of this model",
+		"max_tokens: 200000 > 128000, which is the maximum allowed number of output tokens",
+		"messages.3.content.0.image: image exceeds 5 MB maximum: 6291456 bytes > 5242880 bytes",
+	])("finds none in %s", (errorMessage) => {
+		expect(statedInputLimit(errorMessage)).toBeUndefined();
 	});
 });
