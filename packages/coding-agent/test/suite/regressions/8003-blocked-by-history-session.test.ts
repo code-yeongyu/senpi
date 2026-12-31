@@ -189,11 +189,12 @@ describe("senpi#8003 blocked by history", () => {
 		const h = await refusedTwice();
 		const deliveries = await holdPeers(h, 1);
 		h.session.holdInput({ inputId: "later", revision: 0, text: "wait for me" });
-		await h.session.applyIdleSessionModel(
+		const outcome = await h.session.applyIdleSessionModel(
 			() => true,
 			(current) => h.session.setSessionModel(secondModel(h), { source: "rpc" }, undefined, current),
 		);
 		await h.session.resumeSettled();
+		expect(outcome).toBe("interrupted");
 		expect(h.faux.state.callCount).toBe(2);
 		expect(heldByHistory(h)).toBe(true);
 
@@ -343,6 +344,7 @@ describe("senpi#8003 blocked by history", () => {
 		);
 		await h.session.resumeSettled();
 		expect(h.session.blockedByHistory).toBeUndefined();
+		expect(h.faux.state.callCount).toBe(6);
 		expectDelivered(h, deliveries, ["payload-1", "invented delivery", "payload-2"]);
 	});
 });

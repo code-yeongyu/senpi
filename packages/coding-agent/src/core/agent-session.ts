@@ -9892,25 +9892,7 @@ export class AgentSession {
 		}
 		// The guarded receipt is also persisted under effectId. A notice waiting to be sent is not admission.
 		const firstAdmission = guard ? Promise.withResolvers<boolean>() : undefined;
-		const settled = this._engineTurnRelease.resume(
-			this._engineTurnHold,
-			async (message, admit) => {
-				const generation = this._userAbortGeneration;
-				await this.waitForIdle();
-				const claim = new DeferredTurnClaim();
-				if (firstAdmission) void claim.disposition.then((result) => firstAdmission.resolve(result === "started"));
-				await this.sendCustomMessage(message, { triggerTurn: true }, claim, () => (guard?.() ?? true) && admit(), undefined, onQueued);
-				if ((await claim.disposition) !== "started") return false;
-				await this.waitForIdle();
-				if (generation !== this._userAbortGeneration) {
-					this._engineTurnHold.invalidate();
-					this._engineTurnHold.rejectInput();
-					return false;
-				}
-				return true;
-			},
-			(sources) => this._extensionRunner.emitHeldWakesReleased(sources),
-		);
+		const settled = this._releaseNotices("resume_session", onQueued, guard, firstAdmission);
 		const turnStarted = firstAdmission
 			? await Promise.race([firstAdmission.promise, settled.then(() => false)])
 			: deliveredNotices > 0;
@@ -9926,6 +9908,53 @@ export class AgentSession {
 			},
 			settled,
 		};
+	}
+
+	/** Only the notice part of Resume. A history release has no authority to run held commands or human input. */
+	private async _releaseNotices(
+		cause: "input" | "resume_session",
+		onQueued?: () => void,
+		guard?: () => boolean,
+		firstAdmission?: PromiseWithResolvers<boolean>,
+	): Promise<void> {
+		const hold = this._engineTurnHold;
+		// Capture before releaseAll emits session_resumed. A subscriber can stop or fence the session synchronously.
+		const generation = this._userAbortGeneration;
+		const pauseSeq = hold.currentPauseSeq;
+		const current = () =>
+			!this._disposed && generation === this._userAbortGeneration && pauseSeq === hold.currentPauseSeq;
+		return this._engineTurnRelease.resume(
+			hold,
+			async (message, admit) => {
+				if (!current()) return false;
+				// Restored queued input is already admitted. Let it run before automatic updates.
+				if (
+					cause === "input" &&
+					this.hasQueuedPersonInput &&
+					!this._promptStartPending &&
+					this._canRunKeptQueue()
+				) {
+					this._runKeptQueue();
+				}
+				await this.waitForIdle();
+				if (!current()) return false;
+				const claim = new DeferredTurnClaim();
+				if (firstAdmission) void claim.disposition.then((result) => firstAdmission.resolve(result === "started"));
+				await this.sendCustomMessage(
+					message,
+					{ triggerTurn: true },
+					claim,
+					() => (guard?.() ?? true) && current() && admit(),
+					undefined,
+					onQueued,
+				);
+				if ((await claim.disposition) !== "started") return false;
+				await this.waitForIdle();
+				return current();
+			},
+			(sources) => this._extensionRunner.emitHeldWakesReleased(sources),
+			cause,
+		);
 	}
 
 	/**
@@ -10535,20 +10564,32 @@ export class AgentSession {
 			this._engineTurnHold.addHold("blocked_by_history", { key: BLOCKED_BY_HISTORY_HOLD_KEY, data: this._policyRefusals.blocked });
 	}
 
-	/**
-	 * An answered turn or a switch to another model ends the streak and lifts its hold. What only this hold kept runs as
-	 * after a person's Resume; without that nothing would ever look at it again (senpi#10102).
-	 */
-	private _clearBlockedByHistory(): void {
-		this._policyRefusals.reset();
-		const hold = this._engineTurnHold;
-		if (hold.holds.length === 1 && hold.getHold(BLOCKED_BY_HISTORY_HOLD_KEY) && hold.noticeCount > 0 && !hold.releasing) {
-			this._resumeSettlement = this._resumeOnce({})
-				.then(({ settled }) => settled)
-				.catch((error: unknown) => this._sessionLogger.warn("history_hold_release_failed", { error: String(error) }));
+	/** An answer or a committed change of request model ends the refusal streak (senpi#10102). */
+	private _clearBlockedByHistory(previous?: Model<Api>): void {
+		const next = this.model;
+		// Fast and base catalog entries can send the same request to the same provider.
+		if (
+			previous &&
+			next &&
+			previous.provider === next.provider &&
+			previous.api === next.api &&
+			(this._modelRegistry.getUpstreamModelId(previous) ?? previous.id) ===
+				(this._modelRegistry.getUpstreamModelId(next) ?? next.id)
+		) {
 			return;
 		}
-		hold.release([BLOCKED_BY_HISTORY_HOLD_KEY], "input");
+		this._policyRefusals.reset();
+		const hold = this._engineTurnHold;
+		if (!hold.getHold(BLOCKED_BY_HISTORY_HOLD_KEY)) return;
+		if (hold.holds.length > 1 || hold.noticeCount === 0 || hold.releasing) {
+			hold.release([BLOCKED_BY_HISTORY_HOLD_KEY], "input");
+			return;
+		}
+		// Close the same admission gate as beginResume before announcing the release.
+		const input = this.externalAdmission.beginInput();
+		this._resumeSettlement = this._releaseNotices("input", input.accepted)
+			.finally(input.end)
+			.catch((error: unknown) => this._sessionLogger.warn("history_hold_release_failed", { error: String(error) }));
 	}
 
 	/** The interrupted-run hold; on a reopen after a restart it names why a cut continuation stays held (senpi#7079). */
@@ -12228,7 +12269,12 @@ export class AgentSession {
 		current: () => boolean,
 		apply: (stillAdmitted: () => boolean) => Promise<SystemPromptChangeEvent | undefined>,
 	): Promise<"interrupted" | "busy" | "selected"> {
-		const allowed = () => current() && !this._disposed && !this._stopHoldLive() && !this.runPaused &&
+		const allowed = () =>
+			current() &&
+			!this._disposed &&
+			!this._stopHoldLive() &&
+			!this._engineTurnHold.getHold(BLOCKED_BY_HISTORY_HOLD_KEY) &&
+			!this.runPaused &&
 			!this._lifecycleBinding.controller.requiresHumanContinuation;
 		if (!allowed()) return "interrupted";
 		if (this.isStreaming || this.isCompacting || this.activitySnapshot.hasSessionWork)
@@ -12514,8 +12560,9 @@ export class AgentSession {
 
 		this._emitHighReasoningWarningIfNeeded();
 		const previousSystemPrompt = this.agent.state.systemPrompt;
+		let systemPromptChange: SystemPromptChangeEvent | undefined;
 		try {
-			const systemPromptChange = opts.emitModelSelect
+			systemPromptChange = opts.emitModelSelect
 				? await this._emitModelSelect(model, previousModel, opts.modelSelectSource)
 				: undefined;
 			const deferral =
@@ -12564,8 +12611,6 @@ export class AgentSession {
 			// /compact followed by a manual retry applies the switch here, and the stale
 			// hold would compact and re-switch again on the next message.
 			this._clearPendingModelSwitch();
-			// The same model, chosen again or at another thinking level, would refuse the same history.
-			if (modelIdentityChanged) this._clearBlockedByHistory();
 			// Emit only after all admission hooks have accepted the candidate.
 			this._emit({
 				type: "model_changed",
@@ -12577,7 +12622,6 @@ export class AgentSession {
 				duringTurn,
 			});
 			this._emitServiceTierChangeIfNeeded();
-			return systemPromptChange;
 		} catch (error) {
 			if (previousModel) this.agent.state.model = previousModel;
 			else delete (this.agent.state as { model?: Model<Api> }).model;
@@ -12590,6 +12634,15 @@ export class AgentSession {
 			this._currentServiceTier = previousTier;
 			throw error;
 		}
+		if (
+			modelIdentityChanged &&
+			opts.modelSelectSource === "set" &&
+			opts.origin.source !== "provider-login" &&
+			!this._sessionStartDispatching
+		) {
+			this._clearBlockedByHistory(previousModel);
+		}
+		return systemPromptChange;
 	}
 
 	private _applyEphemeralThinkingLevel(level: ThinkingLevel): void {
@@ -12741,6 +12794,7 @@ export class AgentSession {
 			this.agent.state.reasoningBaseline = previousReasoningBaseline;
 			this._currentServiceTier = previousTier;
 		};
+		let cycleResult: ModelCycleResult;
 		try {
 			const systemPromptChange = await this._emitModelSelect(next.model, currentModel, "cycle");
 			// #1526: the `model_select` hook may have grown the system prompt, so the
@@ -12790,10 +12844,7 @@ export class AgentSession {
 			// has to supersede a held switch itself - otherwise cycling onto a model that
 			// fits leaves an older hold to reclaim the session on the next message.
 			this._clearPendingModelSwitch();
-			if (modelIdentityChanged) {
-				this._handOffRetryToManualModel();
-				this._clearBlockedByHistory();
-			}
+			if (modelIdentityChanged) this._handOffRetryToManualModel();
 			// Post-switch, same contract as _switchActiveModel: the level in force AFTER the cycle.
 			this._emit({
 				type: "model_changed",
@@ -12806,7 +12857,7 @@ export class AgentSession {
 			});
 			this._emitServiceTierChangeIfNeeded();
 
-			const cycleResult: ModelCycleResult = {
+			cycleResult = {
 				model: next.model,
 				thinkingLevel: this.thinkingLevel,
 				isScoped: true,
@@ -12815,11 +12866,12 @@ export class AgentSession {
 			if (systemPromptChange) {
 				cycleResult.systemPromptChange = systemPromptChange;
 			}
-			return cycleResult;
 		} catch (error) {
 			rollback();
 			throw error;
 		}
+		if (modelIdentityChanged) this._clearBlockedByHistory(currentModel);
+		return cycleResult;
 	}
 
 	// =========================================================================
