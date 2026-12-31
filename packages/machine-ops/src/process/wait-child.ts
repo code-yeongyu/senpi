@@ -17,6 +17,8 @@ export interface WaitForChildProcessOptions {
 	signal?: AbortSignal;
 	/** Where the child writes its status, a line, when it answers before it exits. */
 	answer?: Readable;
+	/** Called when the wait ends although a descendant is still writing: what it writes from then on is thrown away. */
+	onOutputCut?: () => void;
 	/** Post-abort deadline for `exit` before resolving anyway. Default 5s. */
 	abortExitGraceMs?: number;
 }
@@ -60,6 +62,7 @@ export function waitForChildProcess(child: ChildProcess, options?: WaitForChildP
 		let detachAbortListener: (() => void) | undefined;
 		let answered = "";
 		let rearmUntil = 0;
+		let writesOn = false;
 		let stdoutEnded = child.stdout === null;
 		let stderrEnded = child.stderr === null;
 
@@ -105,13 +108,22 @@ export function waitForChildProcess(child: ChildProcess, options?: WaitForChildP
 		const armIdleTimer = () => {
 			if (postExitTimer) clearTimeout(postExitTimer);
 			// The turn of the event loop in between reads what is in the pipe, also when the machine was too busy before.
-			postExitTimer = setTimeout(() => setImmediate(() => finalize(exitCode)), EXIT_STDIO_GRACE_MS);
+			postExitTimer = setTimeout(
+				() =>
+					setImmediate(() => {
+						if (writesOn && !settled) options?.onOutputCut?.();
+						finalize(exitCode);
+					}),
+				EXIT_STDIO_GRACE_MS,
+			);
 		};
 
 		const onData = () => {
 			// Output is still arriving after exit; defer finalizing so we don't
 			// destroy the stream mid-write and truncate the tail.
-			if (exited && !settled && performance.now() < rearmUntil) armIdleTimer();
+			if (!exited || settled) return;
+			if (performance.now() < rearmUntil) armIdleTimer();
+			else writesOn = true;
 		};
 
 		const onStdoutEnd = () => {

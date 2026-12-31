@@ -225,6 +225,8 @@ export interface ExecResult {
 	readonly stderr: Uint8Array;
 	readonly stdoutTruncated: boolean;
 	readonly stderrTruncated: boolean;
+	/** A program the command left running was still printing at the end; what it prints after that is not kept. */
+	readonly outputCut?: true;
 	readonly timedOut: boolean;
 	readonly aborted: boolean;
 	readonly startedAtMs: number;

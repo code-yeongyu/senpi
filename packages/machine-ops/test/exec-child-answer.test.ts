@@ -45,6 +45,12 @@ it.skipIf(process.platform === "win32")("ends the output of a program it leaves 
 	expect(ended.sort()).toEqual(["stderr", "stdout"]);
 });
 
+it.skipIf(process.platform === "win32")("says that it stopped reading while a program still prints (senpi#10202)", async () => {
+	const { exit, output } = await answered("while :; do echo tick; sleep 0.05; done & echo up; exit 7", {});
+	expect(exit).toEqual({ exitCode: 7, signal: null, outputCut: true });
+	expect(output).toContain("up\n");
+});
+
 it.skipIf(process.platform === "win32")("takes the exit of a shell that gives none", async () => {
 	const { exit, output, exits } = await answered("echo last; exit 3", { SENPI_SHELL_ANSWER: "inherit" });
 	expect(exit).toEqual({ exitCode: 3, signal: null });

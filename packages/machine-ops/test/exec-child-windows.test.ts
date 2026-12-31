@@ -20,6 +20,7 @@ const openSession = async ({ env }: { env?: Record<string, string | undefined> }
 	return {
 		pid: 7,
 		windowsJobOwnership: { kind: "job" },
+		outputCut: false,
 		onData: () => () => {},
 		onExit: (handler) => {
 			void session.exited.promise.then(handler);

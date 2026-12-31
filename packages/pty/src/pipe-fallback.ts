@@ -155,6 +155,7 @@ export class PipeFallbackSession {
 	private timeoutHandle: NodeJS.Timeout | undefined;
 	private drainHandle: NodeJS.Timeout | undefined;
 	private drainExtendsUntil = 0;
+	private writesOnAtExit = false;
 	private readonly leftover = new LeftoverProcessGroup();
 	/** Windows only: the root's creation time, read at start while its handle is held (see recordWindowsRootIdentity). */
 	private windowsRootIdentity: Promise<bigint> | undefined;
@@ -768,6 +769,11 @@ export class PipeFallbackSession {
 		return this.leftover.waitGone(graceMs);
 	}
 
+	/** Whether a program was still printing when the exit was told: what it printed after that is not part of the output. */
+	get outputCut(): boolean {
+		return this.writesOnAtExit;
+	}
+
 	/** Resolves once nothing that the command started in its Windows job runs any more; at once without a job. */
 	whenProgramsGone(): Promise<void> {
 		return this.windowsJob?.leftoverPending === true ? this.windowsJob.leftoverGone : Promise.resolve();
@@ -780,8 +786,10 @@ export class PipeFallbackSession {
 	}
 
 	private emitData(chunk: Buffer, stream: OutputStream): void {
-		if (this.options.drainWhileWriting === true && this.exitResult === null && performance.now() < this.drainExtendsUntil)
-			this.drainHandle?.refresh();
+		if (this.options.drainWhileWriting === true && this.exitResult === null && this.drainHandle !== undefined) {
+			if (performance.now() < this.drainExtendsUntil) this.drainHandle.refresh();
+			else this.writesOnAtExit = true;
+		}
 		for (const handler of this.dataHandlers) handler(chunk, stream);
 	}
 

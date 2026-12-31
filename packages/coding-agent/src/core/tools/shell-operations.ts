@@ -46,6 +46,10 @@ export interface BashOperations {
 	) => Promise<{ exitCode: number | null }>;
 }
 
+/** Says that the output stops here although its writer goes on (senpi#10202). */
+export const OUTPUT_CUT_NOTE =
+	"\n[A program that this command left running is still printing. What it prints from here on is not kept. Send its output to a file to read it later.]\n";
+
 /** What a shell run needs from the host it runs for: the shell, the cwd check, the environment and pid tracking. */
 export interface ShellExecHost {
 	/** The shell the command runs in; undefined lets the machine choose (`/bin/sh -c` on POSIX). */
@@ -173,6 +177,7 @@ export function createShellOperations(shellName: string, machine: ToolMachine, h
 			if (result.timedOut) {
 				throw new Error(`timeout:${timeout}`);
 			}
+			if (result.outputCut === true) handleData(Buffer.from(OUTPUT_CUT_NOTE), "stdout");
 			// A signal-killed shell has no exit code. Use the standard shell convention so
 			// callers do not mistake the termination for a successful command.
 			return {

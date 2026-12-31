@@ -27,11 +27,13 @@ export interface ExecChildRequest {
 export interface ExecChildExit {
 	readonly exitCode: number | null;
 	readonly signal: NodeJS.Signals | null;
+	/** A program the command left running was still printing when the wait for output ended. */
+	readonly outputCut?: true;
 }
 
 export type JobSession = Pick<
 	PipeFallbackSession,
-	"pid" | "windowsJobOwnership" | "onData" | "onExit" | "kill" | "write" | "closeInput" | "whenStarted" | "waitExit" | "whenProgramsGone"
+	"pid" | "windowsJobOwnership" | "onData" | "onExit" | "kill" | "write" | "closeInput" | "whenStarted" | "waitExit" | "whenProgramsGone" | "outputCut"
 >;
 type OpenSession = (options: Parameters<typeof createPipeFallbackSession>[0]) => Promise<JobSession>;
 
@@ -87,14 +89,16 @@ async function runInProcessGroup(request: ExecChildRequest): Promise<ExecChildEx
 		child[stream]?.on("data", (chunk: Buffer) => request.onData(chunk, stream));
 		child[stream]?.once("end", () => end(stream));
 	}
+	let outputCut = false;
 	try {
-		return {
-			exitCode: await waitForChildProcess(child, {
-				signal: request.killed,
-				answer: child.stdio[3] as Readable | undefined,
-			}),
-			signal: child.signalCode,
-		};
+		const exitCode = await waitForChildProcess(child, {
+			signal: request.killed,
+			answer: child.stdio[3] as Readable | undefined,
+			onOutputCut: () => {
+				outputCut = true;
+			},
+		});
+		return { exitCode, signal: child.signalCode, ...(outputCut ? { outputCut } : {}) };
 	} finally {
 		// A program left running holds its pipe, which then never ends by itself.
 		for (const stream of open) end(stream);
@@ -144,7 +148,11 @@ async function runInWindowsJob(request: ExecChildRequest, openSession: OpenSessi
 		}
 		const exit = await Promise.race([session.waitExit(), givenUp]);
 		if (exit?.error !== undefined) throw Object.assign(new Error(exit.error.message), { code: exit.error.errno });
-		return { exitCode: exit?.exitCode ?? null, signal: exit?.signal ?? null };
+		return {
+			exitCode: exit?.exitCode ?? null,
+			signal: exit?.signal ?? null,
+			...(session.outputCut ? { outputCut: true } : {}),
+		};
 	} finally {
 		stopData();
 		request.onEnd("stdout");

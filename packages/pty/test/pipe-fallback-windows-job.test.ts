@@ -286,6 +286,7 @@ describe("pipe fallback with the Windows job supervisor", () => {
 			await settle();
 			expect(isSettled).toBe(true);
 			expect(await session.waitExit()).toMatchObject({ exitCode: 3, signal: null });
+			expect(session.outputCut).toBe(false);
 			expect(vi.getTimerCount()).toBe(0);
 		} finally {
 			vi.useRealTimers();
@@ -307,6 +308,7 @@ describe("pipe fallback with the Windows job supervisor", () => {
 			await settle();
 			expect(session.leftoverAlive()).toBe(true);
 			expect(await session.waitExit()).toMatchObject({ exitCode: 7 });
+			expect(session.outputCut).toBe(true);
 			let isGone = false;
 			void session.whenProgramsGone().then(() => (isGone = true));
 			await settle();
