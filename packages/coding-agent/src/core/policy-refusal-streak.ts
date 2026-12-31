@@ -37,8 +37,13 @@ export class PolicyRefusalStreak {
 	private since: string | undefined;
 
 	/** A turn a policy refusal ended; returns the scope that refusal is reported with. */
-	refused(turn: RefusedTurn): PolicyRefusalScope {
-		if (this.model !== turn.model || this.refusals === 0) {
+	refused(turn: RefusedTurn, afterContinuation = false): PolicyRefusalScope {
+		if (afterContinuation) {
+			// A manual switch lifts the hold, but only an answer earns another automatic attempt.
+			this.model = turn.model;
+			this.since ??= turn.at;
+			this.refusals = Math.max(BLOCKED_BY_HISTORY_REFUSALS, this.refusals + 1);
+		} else if (this.model !== turn.model || this.refusals === 0) {
 			this.model = turn.model;
 			this.refusals = 1;
 			this.since = turn.at;

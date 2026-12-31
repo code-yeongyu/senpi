@@ -1823,6 +1823,8 @@ export class AgentSession {
 	private readonly _engineTurnHold: EngineTurnHold;
 	/** Consecutive policy refusals on one model (senpi#8003); two for different inputs mean the history is refused. */
 	private readonly _policyRefusals = new PolicyRefusalStreak();
+	/** One automatic continuation until an answer, regardless of the next input's identity. */
+	private _policyContinuations = 0;
 	private _lifecycleBinding: LifecycleSessionBinding;
 	/** Itemized batches waiting for the entry their one message is written to (senpi#3811). */
 	private readonly _persistWatchers = new WeakMap<object, PersistWatcher>();
@@ -4767,6 +4769,7 @@ export class AgentSession {
 		// A local failure never retries (senpi#3890), so it never takes the queued-input drain from the agent.
 		if (
 			!lastAssistant ||
+			(isClassifierRefusal(lastAssistant) && this.settingsManager.getPolicyRefusalRecovery()) ||
 			this._isLocalFailure(lastAssistant) ||
 			lastAssistant.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX) ||
 			(!this._canPoolFailoverRetry(lastAssistant) &&
@@ -5024,6 +5027,7 @@ export class AgentSession {
 		// The predictor agrees with the agent_end handler: a local failure never retries (senpi#3890).
 		if (
 			!lastAssistant ||
+			(isClassifierRefusal(lastAssistant) && this.settingsManager.getPolicyRefusalRecovery()) ||
 			this._isLocalFailure(lastAssistant) ||
 			lastAssistant.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX)
 		) {
@@ -5337,10 +5341,12 @@ export class AgentSession {
 			endedInProviderError = msg.stopReason === "error" && !localFailure;
 			if (msg.stopReason !== "error") this._queuedDrainBackoffAttempt = 0;
 			const policyRefusal = isClassifierRefusal(msg);
-			if (policyRefusal && this.settingsManager.getPolicyRefusalRecovery()) {
+			const recoveringRefusal = policyRefusal && this.settingsManager.getPolicyRefusalRecovery();
+			if (recoveringRefusal) {
 				// The title request would send the original prompt again after the context edits.
 				this._pendingSessionTitlePrompt = undefined;
 			} else if (msg.stopReason !== "error" && msg.stopReason !== "aborted") {
+				this._policyContinuations = 0;
 				this._clearBlockedByHistory();
 			}
 			if (endedInProviderError && !poolFailoverRetry) {
@@ -5378,7 +5384,7 @@ export class AgentSession {
 			const retryAfterRequiredCompaction =
 				requiredAutoCompaction !== undefined && this._isRequiredCompactionError(msg);
 
-			const mayReplay = !localFailure && !isProviderReplaySuppressed(msg);
+			const mayReplay = !recoveringRefusal && !localFailure && !isProviderReplaySuppressed(msg);
 			const requestShape = mayReplay
 				? this._requestShapeRecovery.decide(msg, this.model?.contextWindow ?? 0)
 				: "not-request-shape";
@@ -5412,6 +5418,7 @@ export class AgentSession {
 			const cursorQuotaRe = mayRecoverCursor && isCursorQuotaResourceExhausted(msg, this.model?.contextWindow ?? 0);
 			const claudeSdkSameModelRemint = mayReplay && this._isClaudeSdkSameModelRemintError(msg);
 			const retryCanAdmitProvider =
+				!recoveringRefusal &&
 				!userAbortSuppressedQueuedContinuation &&
 				this.settingsManager.getRetrySettings().enabled &&
 				(poolFailoverRetry ||
@@ -5436,7 +5443,7 @@ export class AgentSession {
 			let retryOutcome: "continued" | "blocked" | "not-handled" | "cancelled" = "not-handled";
 			const retryOwnedDeferredQueue = DEFERRED_RETRY_QUEUE_OWNERS.has(this);
 			DEFERRED_RETRY_QUEUE_OWNERS.delete(this);
-			if (!retryContinuationBlocked && !userAbortSuppressedQueuedContinuation) {
+			if (!recoveringRefusal && !retryContinuationBlocked && !userAbortSuppressedQueuedContinuation) {
 				if (poolFailoverRetry) {
 					const model = `${msg.provider}/${msg.model}`;
 					if (this._poolFailoverRetry?.model !== model) {
@@ -5537,6 +5544,8 @@ export class AgentSession {
 			if (retryOutcome === "not-handled" && !userAbortSuppressedQueuedContinuation && policyRefusal) {
 				const outcome = await this._handlePolicyRefusal(msg);
 				policyRecovery = outcome === "continue";
+				// Scheduled continuations recheck compaction admission against the edited transcript.
+				allowsQueuedContinuation ||= policyRecovery;
 				retryContinuationBlocked ||= outcome === "blocked";
 			}
 			if (retryOutcome === "not-handled" && this._retryAttempt > 0 && msg.errorMessage) {
@@ -5550,7 +5559,7 @@ export class AgentSession {
 				// checks below as any other follow-up, even after an accepted compaction (#3900).
 				retryCancelled = true;
 				allowsQueuedContinuation ||= compactedBeforeRetry;
-			} else if (!retryContinuationBlocked && !userAbortSuppressedQueuedContinuation) {
+			} else if (!policyRecovery && !retryContinuationBlocked && !userAbortSuppressedQueuedContinuation) {
 				if (compactedBeforeRetry && this.agent.hasQueuedMessages()) {
 					// Accepted recovery supersedes the stored admission rejection: the
 					// queued continuation is about to run, so the originating prompt must
@@ -5614,10 +5623,11 @@ export class AgentSession {
 			const userAborted = () =>
 				userAbortSuppressedQueuedContinuation || abortGeneration !== this._userAbortGeneration;
 			const canContinue = () =>
+				!this._disposed &&
 				!retryContinuationBlocked &&
 				!userAborted() &&
 				!this._lifecycleBinding.controller.ledger.cutByThisHost &&
-				(!policyRecovery || !this._engineTurnHold.held);
+				(!policyRecovery || (this._policyContinuations === 0 && !this._engineTurnHold.held));
 			const queueMayContinue = (): boolean =>
 				canContinue() &&
 				(allowsQueuedContinuation ||
@@ -5638,6 +5648,7 @@ export class AgentSession {
 				} else if (
 					!retryContinuationBlocked &&
 					!userAborted() &&
+					!policyRecovery &&
 					retryableFailureAwaitingDrain &&
 					this.agent.peekQueuedMessages({ all: true }).some((queued) => deliveryIdOf(queued) !== undefined)
 				) {
@@ -5656,11 +5667,10 @@ export class AgentSession {
 				const boundary =
 					!resumesTask &&
 					!continuesWithQueue &&
-					!retryContinuationBlocked &&
-					!userAborted() &&
+					canContinue() &&
 					this._extensionRunner.hasHandlers("agent_before_settle") &&
 					(await this._runBeforeSettleBoundary(this.agent.hasQueuedMessages()));
-				const continuesAtBoundary = resumesTask || boundary === true;
+				const continuesAtBoundary = resumesTask || (boundary === true && canContinue());
 				// After a provider error only the usage check above may release the queue (senpi#3131); later input waits.
 				const queueStays = endedInProviderError || boundary === "refused";
 				if (!continuesWithQueue && !continuesAtBoundary)
@@ -5673,6 +5683,7 @@ export class AgentSession {
 					// A cancelled retry may have removed the failed assistant. Start with the queue,
 					// since continuing from that transcript would send the original request again.
 					// Removing a refused input may have left no transcript to continue from.
+					if (policyRecovery) this._policyContinuations++;
 					if (continuesWithQueue && (deadlineStopReleasesQueue || retryCancelled || policyRecovery))
 						this._continueWithQueuedInput = true;
 					this._scheduleContinuationAfterCurrentEvent();
@@ -10544,7 +10555,14 @@ export class AgentSession {
 	 * extension put behind the input (the first turn's reminder) does not answer it either.
 	 */
 	private _hasUnansweredInput(): boolean {
-		const wakes = [SESSION_CONTROL_DELIVERY_TYPE, "rpc-automatic-input", "goal", "monitor", "codemode"];
+		const wakes = [
+			HELD_INPUT_ENTRY,
+			SESSION_CONTROL_DELIVERY_TYPE,
+			"rpc-automatic-input",
+			"goal",
+			"monitor",
+			"codemode",
+		];
 		const last = this.agent.state.messages.findLast(
 			(message) => message.role !== "custom" || wakes.includes(engineWakeSource(message.customType)),
 		);
@@ -10560,7 +10578,10 @@ export class AgentSession {
 			(item) => this._entryIdsByMessage.get(item) ?? (recover ? getSessionContextEntryId(item) : undefined),
 			recover,
 		);
-		this._policyRefusals.refused({ model, input, at: new Date().toISOString() });
+		this._policyRefusals.refused(
+			{ model, input, at: new Date().toISOString() },
+			recover && this._policyContinuations > 0,
+		);
 		const blocked = this.blockedByHistory;
 		if (blocked)
 			this._engineTurnHold.addHold("blocked_by_history", { key: BLOCKED_BY_HISTORY_HOLD_KEY, data: blocked });
@@ -10578,7 +10599,9 @@ export class AgentSession {
 		const selected = this.model ? `${this.model.provider}/${this.model.id}` : model;
 		const removal = edited ? `Removed ${removed} from context.` : "Could not record the removal. Work paused.";
 		const content =
-			`Policy refusal. ${removal} The selected model is ${selected}.` +
+			`Policy refusal. ${removal}` +
+			(edited && edits.some((edit) => edit.replacement !== null) ? " The tool calls remain in context." : "") +
+			` The selected model is ${selected}.` +
 			(blocked ? ` Blocked by history. ${blocked.action}` : "");
 		// A display event and a metadata entry keep the notice out of requests, summaries and future turns.
 		const notice: CustomMessage = {
@@ -12621,7 +12644,8 @@ export class AgentSession {
 			// /compact followed by a manual retry applies the switch here, and the stale
 			// hold would compact and re-switch again on the next message.
 			this._clearPendingModelSwitch();
-			this._clearBlockedByHistory();
+			// Automatic fallback switches can run during the same agent_end that installed the hold.
+			if (!opts.entryReason || !this.settingsManager.getPolicyRefusalRecovery()) this._clearBlockedByHistory();
 			// Emit only after all admission hooks have accepted the candidate.
 			this._emit({
 				type: "model_changed",
