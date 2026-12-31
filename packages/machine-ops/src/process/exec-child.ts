@@ -30,7 +30,16 @@ export interface ExecChildExit {
 
 export type JobSession = Pick<
 	PipeFallbackSession,
-	"pid" | "windowsJobOwnership" | "onData" | "onExit" | "kill" | "write" | "closeInput" | "whenStarted" | "waitExit"
+	| "pid"
+	| "windowsJobOwnership"
+	| "onData"
+	| "onExit"
+	| "kill"
+	| "write"
+	| "closeInput"
+	| "whenStarted"
+	| "waitExit"
+	| "programsUnaccounted"
 >;
 type OpenSession = (options: Parameters<typeof createPipeFallbackSession>[0]) => Promise<JobSession>;
 
@@ -102,12 +111,12 @@ async function runInWindowsJob(request: ExecChildRequest, openSession: OpenSessi
 	const stopData = session.onData(request.onData);
 	let release: NodeJS.Timeout | undefined;
 	const inJob = () => session.windowsJobOwnership?.kind === "job";
-	const endJob = () => void session.kill("SIGKILL");
+	const endSession = () => void session.kill("SIGKILL");
 	const givenUp = new Promise<undefined>((resolve) => {
 		whenKilled(request.killed, () => {
-			// Without a job (no Bun on this machine) the host's own tree kill is what is left.
-			if (inJob()) endJob();
-			else if (session.pid !== undefined) request.killTree(session.pid);
+			// Without a job (no Bun on this machine) the session looks its programs up, beside this thread. The host's own
+			// tree kill lists them synchronously, which held every session for up to 5 s (senpi#9483).
+			endSession();
 			release = setTimeout(() => resolve(undefined), KILLED_EXIT_GRACE_MS);
 		});
 	});
@@ -118,10 +127,12 @@ async function runInWindowsJob(request: ExecChildRequest, openSession: OpenSessi
 		session.closeInput();
 		const pid = session.pid;
 		if (pid !== undefined) {
-			request.onSpawn(pid, inJob() ? endJob : undefined);
+			request.onSpawn(pid, inJob() ? endSession : undefined);
 			session.onExit(() => request.onExit(pid));
 		}
 		const exit = await Promise.race([session.waitExit(), givenUp]);
+		if (request.killed.aborted && !inJob())
+			await Promise.race([session.programsUnaccounted(KILLED_EXIT_GRACE_MS), givenUp]);
 		if (exit?.error !== undefined) throw Object.assign(new Error(exit.error.message), { code: exit.error.errno });
 		return { exitCode: exit?.exitCode ?? null, signal: exit?.signal ?? null };
 	} finally {

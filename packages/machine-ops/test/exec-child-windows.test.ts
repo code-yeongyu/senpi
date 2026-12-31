@@ -9,6 +9,8 @@ const session = {
 	running: false,
 	received: [] as string[],
 	env: {} as Record<string, string | undefined>,
+	ownership: { kind: "job" } as JobSession["windowsJobOwnership"],
+	cleaned: Promise.withResolvers<undefined>(),
 };
 const openSession = async ({ env }: { env?: Record<string, string | undefined> }): Promise<JobSession> => {
 	session.env = env ?? {};
@@ -18,7 +20,8 @@ const openSession = async ({ env }: { env?: Record<string, string | undefined> }
 	};
 	return {
 		pid: 7,
-		windowsJobOwnership: { kind: "job" },
+		windowsJobOwnership: session.ownership,
+		programsUnaccounted: () => session.cleaned.promise,
 		onData: () => () => {},
 		onExit: () => () => {},
 		kill: () => {
@@ -39,6 +42,8 @@ beforeEach(() => {
 		exited: Promise.withResolvers(),
 		running: false,
 		received: [],
+		ownership: { kind: "job" },
+		cleaned: Promise.withResolvers(),
 	});
 	Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
 });
@@ -98,6 +103,23 @@ it("removes what the request leaves out, and compares names as Windows does", as
 	expect(session.env).toHaveProperty("SENPI_9952_LEFT_OUT", undefined);
 	expect(session.env).toHaveProperty("SENPI_9952_GIVEN", "theirs");
 	expect(session.env).not.toHaveProperty("Senpi_9952_Given");
+});
+
+// senpi#9483: the host's own tree kill lists the processes synchronously and held every session for up to 5 s.
+it("ends a command without a job through its session, and answers once its programs are looked up", async () => {
+	session.ownership = { kind: "fallback" };
+	const killed = new AbortController();
+	const killTree = vi.fn(() => session.exited.resolve({ exitCode: 1, signal: null, timedOut: false }));
+	session.started.resolve();
+	let isAnswered = false;
+	const run = runExecChild(request({ killed: killed.signal, killTree, onSpawn: () => killed.abort() }), openSession);
+	void run.then(() => (isAnswered = true));
+	await session.exited.promise;
+	await new Promise((resolve) => setImmediate(resolve));
+	expect(isAnswered).toBe(false);
+	session.cleaned.resolve(undefined);
+	expect(await run).toEqual({ exitCode: 1, signal: null });
+	expect(killTree).not.toHaveBeenCalled();
 });
 
 it("leaves no timer when the caller aborts on the last output", async () => {
