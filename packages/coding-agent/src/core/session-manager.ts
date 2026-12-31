@@ -12,7 +12,16 @@ import type {
 } from "@earendil-works/pi-ai";
 import { getCurrentSystemMessage, normalizeProviderId } from "@earendil-works/pi-ai";
 import { reportsContextUsage } from "@earendil-works/pi-ai/utils/estimate";
-import { INPUT_SENDER, type InputDecision, type RecordedInputText, recordedInputText } from "./client-message-identity.ts";
+import { FilledSecretScrub } from "./secret-fill/scrub.ts";
+import { HELD_INPUT_ENTRY } from "./held-inputs.ts";
+import { PENDING_INPUT_TRANSITION } from "./pending-input-store.ts";
+import {
+	CLIENT_ADMISSION_ENTRY,
+	INPUT_SENDER,
+	type InputDecision,
+	type RecordedInputText,
+	recordedInputText,
+} from "./client-message-identity.ts";
 import { beginDeliveryPhase } from "./delivery-timing.ts";
 import {
 	type InputSender,
@@ -1378,6 +1387,24 @@ export class SessionHeaderError extends Error {
 }
 
 export class SessionManager {
+	readonly inputSecrets = new FilledSecretScrub();
+
+	private _isInputEntry(entry: SessionEntry): boolean {
+		return (
+			(entry.type === "message" && entry.message.role === "user") ||
+			entry.type === "custom_message" ||
+			(entry.type === "custom" &&
+				(entry.customType === CLIENT_ADMISSION_ENTRY ||
+					entry.customType === PENDING_INPUT_TRANSITION ||
+					entry.customType === HELD_INPUT_ENTRY ||
+					entry.customType === "work-custody"))
+		);
+	}
+
+	private _maskedInputEntry(entry: SessionEntry): SessionEntry {
+		return this.inputSecrets.active && this._isInputEntry(entry) ? this.inputSecrets.inputCopy(entry) : entry;
+	}
+
 	private sessionId: string = "";
 	private sessionFile: string | undefined;
 	private sessionDir: string;
@@ -2755,9 +2782,10 @@ export class SessionManager {
 		recoveryOwner?: RecoveryCarrier,
 		flow?: () => TranscriptFlow | undefined,
 	): void {
-		const residentEntry = this.residentStore.externalize(entry);
+		const safeEntry = this._maskedInputEntry(entry);
+		const residentEntry = this.residentStore.externalize(safeEntry);
 		const bytes = this._persist(residentEntry);
-		const committed = this._shareMessage(residentEntry, shareable);
+		const committed = this._shareMessage(residentEntry, safeEntry === entry ? shareable : undefined);
 		this._commitEntry(committed);
 		if (this.transcriptJournal || this.bindingTail) {
 			const serialized = bytes ?? this._transcriptEntryBytes(residentEntry);

@@ -266,7 +266,7 @@ describe("original session input", () => {
 		}
 	});
 
-	it("decides equality before masking both the recorded original and the delivered content", async () => {
+	it("typed text is masked in every stored copy", async () => {
 		const secret = "synthetic-7395";
 		const { session } = await setup({
 			extensionFactories: [

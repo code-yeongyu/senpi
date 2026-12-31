@@ -464,7 +464,7 @@ import {
 } from "./retry-fallback/hint-policy.ts";
 import { createFallbackLogger, type FallbackLogger } from "./retry-fallback/log.ts";
 import { redactAssistantErrorText } from "./assistant-error-redaction.ts";
-import { FilledSecretScrub } from "./secret-fill/scrub.ts";
+import type { FilledSecretScrub } from "./secret-fill/scrub.ts";
 import {
 	createModelConfigErrorReporter,
 	isModelConfigFailure,
@@ -2279,7 +2279,7 @@ export class AgentSession {
 	private readonly _execBridgeToolCalls = new Set<string>();
 	private readonly _toolBarrier = new ToolBarrier((spec) => this._emit({ type: "tool_barrier_expired", ...spec }));
 	/** Secrets this session filled by reference (senpi#7945); outlives extension reloads, which rebind the runner. */
-	private readonly _secretScrub = new FilledSecretScrub();
+	private readonly _secretScrub: FilledSecretScrub;
 	private _toolDefinitions: Map<string, ToolDefinitionEntry> = new Map();
 	private _toolPromptSnippets: Map<string, string> = new Map();
 	private _toolPromptGuidelines: Map<string, string[]> = new Map();
@@ -2345,6 +2345,7 @@ export class AgentSession {
 			(control) => this._recoveryIdentity?.own(control),
 		);
 		this.sessionManager = config.sessionManager;
+		this._secretScrub = this.sessionManager.inputSecrets;
 		this._unsubscribeRecovery = this.sessionManager.onRecovery((recovery) => {
 			this._standingRecovery = { type: "session_recovered", ...recovery };
 			this._emit(this._standingRecovery);
@@ -2354,7 +2355,7 @@ export class AgentSession {
 		this._pendingInputs = new SessionPendingInputs({
 			sessionManager: this.sessionManager,
 			nextQueuedId: () => this._mintQueuedId(),
-			onChange: (update) => this._emit({ type: "pending_input_update", ...update }),
+			onChange: (update) => this._emit({ type: "pending_input_update", ...this._secretScrub.inputCopy(update) }),
 			queuedDeliveries: () => this.externalAdmission.queuedDeliveries(),
 			// Input a move put back, or typed into a TUI that closed, is in the journal only; the session queues it like
 			// any restored input (senpi#6481, senpi#3549).
@@ -4029,9 +4030,9 @@ export class AgentSession {
 	private _emitQueueUpdate(): void {
 		this._emit({
 			type: "queue_update",
-			steering: [...this._steeringMessages],
-			followUp: [...this._followUpMessages],
-			ordered: [...this._queuedInputOrder].sort((a, b) => a.enqueueOrder - b.enqueueOrder),
+			steering: this._steeringMessages.map((text) => this._secretScrub.text(text)),
+			followUp: this._followUpMessages.map((text) => this._secretScrub.text(text)),
+			ordered: this._secretScrub.inputCopy([...this._queuedInputOrder].sort((a, b) => a.enqueueOrder - b.enqueueOrder)),
 		});
 	}
 
@@ -4582,6 +4583,7 @@ export class AgentSession {
 				const queuedMessages = Array.isArray(messages) ? messages : [messages];
 				const userMessage = queuedMessages.find((message) => message.role === "user");
 				const metadata = userMessage === undefined ? undefined : this._userInputs.get(userMessage);
+				this._secretScrub.inPlace(metadata);
 				// The caller was already told this input started; it now waits in the queue, so persist
 				// it as queued input before it is enqueued, exactly like the regular queue path (source included).
 				const prepared =
@@ -5224,8 +5226,20 @@ export class AgentSession {
 		// asynchronous, so retain the source run signal while dispatching.
 		this._extensionEventSignal = signal;
 		this._extensionEventResponseId = this._updateResponseIds.get(event);
+		const input =
+			(event.type === "message_start" || event.type === "message_end") &&
+			(event.message.role === "user" || event.message.role === "custom") ? event.message : undefined;
+		const metadata = input && this._userInputs.get(input);
+		const original = input && metadata?.inputUnchanged ? userMessageText(input.content) : undefined;
 		try {
 			await this._emitExtensionEvent(event, agentEndWillRetry);
+			if (input && metadata && original !== undefined && this._secretScrub.active) {
+				const inputText = this._secretScrub.text(original);
+				if (inputText !== this._secretScrub.text(userMessageText(input.content))) {
+					const { inputUnchanged: _unchanged, ...rest } = metadata;
+					this._userInputs.set(input, { ...rest, inputText });
+				}
+			}
 		} finally {
 			this._extensionEventSignal = undefined;
 			this._extensionEventResponseId = undefined;
@@ -10099,7 +10113,7 @@ export class AgentSession {
 	/** A held record may predate original-text recording. Never guess from the rendered message. */
 	private _heldInputMetadata(held: HeldInput, delivered: string): InputWrite | undefined {
 		if (held.inputAttribution === undefined) return undefined;
-		// If no further preparation changed the held text, keep the decision made before masking.
+		// Keep the recorded decision when preparation leaves the held text intact.
 		const metadata = { [INPUT_SENDER]: held.inputProof, inputAttribution: held.inputAttribution };
 		if (held.text === delivered) return { ...metadata, ...recordedInputText(held.inputProof, held) };
 		const original = held.inputUnchanged ? held.text : held.inputText;

@@ -44,7 +44,7 @@ export function isPersonalInput(sender: InputSenderProof): sender is "terminal" 
 	return sender === "terminal" || sender === "interactive_user";
 }
 
-/** Compare before masking. Absence of both fields means the original was not recorded. */
+/** Absence of both fields means the original was not recorded. */
 export interface RecordedInputText {
 	readonly inputText?: string;
 	readonly inputUnchanged?: true;
