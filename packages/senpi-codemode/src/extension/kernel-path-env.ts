@@ -6,6 +6,7 @@ import {
 	explicitWindowsShell,
 	type ExtensionContext,
 	locateBundledWindowsShell,
+	readWindowsShellMode,
 	SettingsManager,
 	shellFailureLogFields,
 	shellLookupEnv,
@@ -107,6 +108,11 @@ async function resolveKernelBash(
 		}
 		return undefined;
 	};
+	const bundledFirst = readWindowsShellMode(lookup) === "auto";
+	if (bundledFirst) {
+		const bundled = await fromBundle();
+		if (bundled !== undefined) return bundled;
+	}
 	const bashIn = (dirs: readonly (string | undefined)[]) =>
 		dirs
 			.flatMap((dir) => (dir !== undefined && isLocalDrivePath(dir) ? [win32.join(dir, "bash.exe")] : []))
@@ -117,7 +123,7 @@ async function resolveKernelBash(
 	if (install !== undefined) return { path: install, promotable: true };
 	const onPath = bashIn(pathEntries(env));
 	if (onPath !== undefined) return { path: onPath, promotable: false };
-	return await fromBundle();
+	return bundledFirst ? undefined : await fromBundle();
 }
 
 // A bare `bash` in a cell resolves through the kernel's PATH, where a default Git for Windows install

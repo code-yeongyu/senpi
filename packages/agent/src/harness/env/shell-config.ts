@@ -86,7 +86,9 @@ export async function getShellConfig(
 				? ok(getBundledShellConfig(explicit.bash))
 				: err(new ExecutionError("shell_unavailable", explicit.failure));
 		}
-		// Until a program left with `&` survives its command in the bundled shell, a real bash of this machine comes first (senpi#10133).
+		// omp's order: its own shell runs, and a bash of this machine is the way out when that shell cannot (senpi#10005).
+		const first = readWindowsShellMode(env) === "auto" ? await locateBundled() : undefined;
+		if (first?.kind === "found") return ok(getBundledShellConfig(first.bash));
 		const candidates = gitBashCandidates(env);
 		for (const candidate of candidates) {
 			if (await pathExists(candidate)) {
@@ -97,9 +99,7 @@ export async function getShellConfig(
 		const installed = bashOnPath ? getBashShellConfig(bashOnPath) : undefined;
 		// Only the WSL launcher reads its command from stdin. It is installed without a distribution too (senpi#9497).
 		if (installed && installed.commandTransport !== "stdin") return ok(installed);
-		const bundled = await locateBundled();
-		if (bundled.kind === "found" && readWindowsShellMode(env) === "auto")
-			return ok(getBundledShellConfig(bundled.bash));
+		const bundled = first ?? (await locateBundled());
 		// A WSL launcher known to have no distribution counts as no shell, so a corrupt bundle reaches its recovery message.
 		if (installed && mayHaveWslDistribution()) {
 			return ok(bundled.kind === "found" ? { ...installed, failureHint: wslLauncherFailureHint() } : installed);
