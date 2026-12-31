@@ -52,7 +52,15 @@ export interface RpcProtocolIdentity {
 	readonly method_classes: RpcMethodClassesDescription;
 }
 
+export interface RpcDesktopStartup {
+	readonly instanceId: string;
+	readonly epoch: number;
+	readonly held: boolean;
+}
+
 export interface RpcProtocolInfo extends RpcProtocolIdentity {
+	/** Only a dedicated Desktop host advertises this readiness fence. */
+	readonly desktopStartup?: RpcDesktopStartup;
 	/** Present only on a public POSIX endpoint's answer to a challenge (wire contract v1.1). */
 	readonly auth?: {
 		readonly launch_id: string;

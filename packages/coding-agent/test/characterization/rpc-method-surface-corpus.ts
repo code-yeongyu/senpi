@@ -16,6 +16,7 @@ const HOST_METHODS = new Set(
 		" ",
 	),
 );
+HOST_METHODS.add("desktop_startup");
 
 /**
  * Today's handler table, `[request payload JSON =>] answer`. Each method runs against a fresh session
@@ -23,6 +24,7 @@ const HOST_METHODS = new Set(
  * keys, or `no:<errorCode>:<error>`. A method added to or removed from `RpcCommand` fails tsc here.
  */
 export const TODAY: { readonly [M in RpcCommand["type"]]: string } = {
+	desktop_startup: '{"action":"release","instanceId":"$NO","epoch":1} => no::desktop_startup_unavailable',
 	get_recovery_page: "no:feature_disabled:feature_disabled",
 	release_recovery: "no:feature_disabled:feature_disabled",
 	cancel_attempt: "no:feature_disabled:feature_disabled",

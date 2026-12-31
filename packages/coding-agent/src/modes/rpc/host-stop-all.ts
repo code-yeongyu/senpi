@@ -7,10 +7,20 @@
  * way a plain stop proves its owner (`host-signal-proof.ts`), and signals each proven one. A record
  * nobody can prove is never signalled (I1); it is reported as `unproven` so the operator sees what is left.
  */
-import { generationPaths, type HostDaemonPaths } from "./host-daemon-paths.ts";
-import { provenOwner, readGenerationRegistration, releaseGeneration } from "./host-daemon-registration.ts";
+import { processStartTimeMs } from "../../utils/process-identity.ts";
+import { observeProcess } from "./host-child-identity.ts";
+import { socketSilence } from "./host-gc-evidence.ts";
+import { generationPaths, type HostDaemonPaths, sameEndpoint } from "./host-daemon-paths.ts";
+import {
+	provenOwner,
+	readGenerationRegistration,
+	readHostRegistration,
+	releaseGeneration,
+} from "./host-daemon-registration.ts";
+import type { StopDiagnostics } from "./host-stop-diagnostics.ts";
 import { type HostGenerationRow, readGenerationRows } from "./host-generations.ts";
 import { provesHost } from "./host-signal-proof.ts";
+import { hostChildAlive } from "./host-stalled-evidence.ts";
 import { announceStopIntent } from "./host-stop-intent.ts";
 import { stopProven } from "./host-stop-proven.ts";
 
@@ -51,6 +61,40 @@ export function allGenerationsOccupancy(
 	return undefined;
 }
 
+/** This is stricter than GC: even an unrelated live process at the recorded
+ * pid prevents a no-op. Every row, not just the pointer's, needs a usable start
+ * guard and a recorded child that is gone: with no child record nobody has looked
+ * at the child, and on macOS a full queue refuses a connection as well. */
+async function endedAtRefusedSocket(
+	paths: HostDaemonPaths,
+	rows: readonly HostGenerationRow[],
+	diagnostics: StopDiagnostics,
+): Promise<boolean> {
+	if (rows.length === 0 || paths.socket.startsWith("\0")) return false;
+	for (const row of rows) {
+		const registered = await readGenerationRegistration(paths, row.instanceId, diagnostics.onRegistration);
+		if (!registered || registered.record.pid !== row.pid) return false;
+		const start = registered.record.processStartTime;
+		if (start === null) {
+			diagnostics.onRegistration("start_missing");
+			return false;
+		}
+		if ((processStartTimeMs(start) ?? 0) <= 0) {
+			diagnostics.onRegistration("start_unreadable");
+			return false;
+		}
+		if (registered.socket !== undefined && !sameEndpoint(registered.socket, paths.socket)) {
+			diagnostics.onRegistration("mismatch");
+			return false;
+		}
+		if ((await observeProcess(row.pid)).kind !== "gone") return false;
+		if ((await hostChildAlive(generationPaths(paths, row.instanceId))) !== false) return false;
+	}
+	// A refused regular file, an incoming listener, or any other failure is not
+	// evidence of a stale socket. Never unlink: the next ensure owns the bind.
+	return (await socketSilence(paths.socket)) === "socket_refused";
+}
+
 /**
  * Signals every proven live generation of this endpoint. The caller holds the ensure lock and has already refused an
  * occupied endpoint (every generation, not only the current one) unless forced.
@@ -58,15 +102,30 @@ export function allGenerationsOccupancy(
 export async function stopAllGenerations(
 	paths: HostDaemonPaths,
 	socket: string,
-	options: { readonly immediate?: boolean } = {},
+	options: {
+		readonly immediate?: boolean;
+		readonly diagnostics?: StopDiagnostics;
+	} = {},
 ): Promise<StopAllResult> {
 	const stopped: StoppedGeneration[] = [];
 	const unproven: { instanceId: string; pid: number }[] = [];
 	const denied: { instanceId: string; pid: number }[] = [];
-	for (const row of await readGenerationRows(paths)) {
-		const owner = await provenOwner(await readGenerationRegistration(paths, row.instanceId), socket);
+	const { diagnostics } = options;
+	const report = diagnostics?.onRegistration;
+	const generations = await readGenerationRows(paths, { report, includeDead: diagnostics?.connectionRefused });
+	const rows = generations.filter((row) => row.alive);
+	if (rows.length === 0 && report) {
+		if (diagnostics?.connectionRefused && (await endedAtRefusedSocket(paths, generations, diagnostics))) {
+			report("process_gone");
+			diagnostics.confirmedLeftover();
+		}
+		// No live row. Explain the pointer, but never add a signal target from it.
+		await provenOwner(await readHostRegistration(paths, report), socket, report);
+	}
+	for (const row of rows) {
+		const owner = await provenOwner(await readGenerationRegistration(paths, row.instanceId, report), socket, report);
 		const prove = async () => owner !== undefined && provesHost(owner, paths.stderrLog);
-		if (owner === undefined || !(await prove())) {
+		if (diagnostics?.pipeSecretMissing || owner === undefined || !(await prove())) {
 			unproven.push({ instanceId: row.instanceId, pid: row.pid });
 			continue;
 		}

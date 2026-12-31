@@ -12,6 +12,24 @@
 
 ### Removed
 
+## [2026.12.31-2] - 2026-12-31
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The shell senpi brings on Windows is now that of oh-my-pi v19.8.16. `awk` accepts a slash inside brackets, and `perl` reads environment variables with accented letters as bytes, as it does elsewhere ([#10005](https://github.com/code-yeongyu/senpi/issues/10005))
+- On Windows senpi runs commands in Git Bash again when it is installed, because a program started with `&` ends together with its command in the shell senpi brings. Without Git Bash that limit remains: use a background session of the terminal tools for a server ([#10133](https://github.com/code-yeongyu/senpi/issues/10133))
+
+### Fixed
+
+- Send the new name with `session_status` when a worker-hosted session is renamed or gets its automatic title ([#9968](https://github.com/code-yeongyu/senpi/issues/9968), by [@volkan-creator](https://github.com/volkan-creator))
+- On some Windows PCs every Git Bash command took about 0.3 s longer since v2026.12.30 ([#10129](https://github.com/code-yeongyu/senpi/issues/10129))
+
+### Removed
+
 ## [2026.12.31] - 2026-12-31
 
 ### Breaking Changes

@@ -5834,6 +5834,14 @@ export class InteractiveMode {
 				this.showStatus(`Thinking level: ${event.level}`);
 				break;
 
+			case "route_input_limit_learned":
+				this.showWarning(
+					`${event.model.provider} takes ${event.limit.toLocaleString()} input tokens for ${event.model.name || event.model.id}, ` +
+						`not ${event.previous.toLocaleString()}. Using that for 24 hours; pick the model again with /model to drop it.`,
+				);
+				this.footer.invalidate();
+				break;
+
 			case "model_change_skipped":
 				this.showWarning(
 					`Skipped ${event.model.name || event.model.id}: current context needs ${event.shortfallTokens.toLocaleString()} ` +

@@ -1,7 +1,7 @@
 import type { UsageReadings } from "../../core/subscription-limits/usage-poller.ts";
 import type { RpcUnloadAnswer } from "./rpc-effect-answer-types.ts";
 import type { RpcSubscriptionLimitsEvent } from "./rpc-host-lifecycle-types.ts";
-import type { RpcProtocolInfo } from "./rpc-protocol-info-types.ts";
+import type { RpcDesktopStartup, RpcProtocolInfo } from "./rpc-protocol-info-types.ts";
 import type { RpcSessionState } from "./rpc-session-state-types.ts";
 import type { SessionStatusRecord } from "./session-status.ts";
 import type { RpcSessionSpawnSnapshot } from "./session-spawn-inventory.ts";
@@ -67,6 +67,7 @@ export type RpcHostCommandResponse =
 			success: true;
 			data: { outcome: "cancelled" | "already_complete" | "unknown" };
 	  }
+	| { id?: string; type: "response"; command: "desktop_startup"; success: true; data: RpcDesktopStartup }
 	| {
 			id?: string;
 			type: "response";
@@ -192,6 +193,7 @@ export type RpcHostCommandResponse =
 			command: "list_sessions";
 			success: true;
 			data: {
+				desktopStartup?: RpcDesktopStartup;
 				sessions: Array<{
 					sessionId: string;
 					/** The generation currently writing this session, not necessarily the one answering the listing. */

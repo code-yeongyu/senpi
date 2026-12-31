@@ -1,3 +1,21 @@
+## 2026-12-30 - The Windows shell packages are at 1.1.0 (senpi#10005)
+
+### What changed
+
+- `packages/coding-agent/package.json`: `@code-yeongyu/senpi-shell-win32-x64` and `-arm64` at 1.1.0, the shell of oh-my-pi v19.8.16. `native/shell/pin.json` and the lockfiles name the same version and digests.
+
+### Why
+
+- It carries upstream's fixes to `awk` and `perl`.
+
+### Why an extension could not handle it
+
+- The shell is an optional dependency of the package.
+
+### Expected merge conflict zones
+
+- LOW: the two lines in `optionalDependencies`. Upstream has no such packages.
+
 ## 2026-12-30 - The build runs the root's pinned compiler (senpi#9765)
 
 ### What changed
