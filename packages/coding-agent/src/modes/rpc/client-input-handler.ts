@@ -1,5 +1,9 @@
 import type { AgentSession, PromptDisposition, PromptOptions } from "../../core/agent-session.ts";
-import { clientMessageIdentity, INPUT_SENDER, type InputSenderProof } from "../../core/client-message-identity.ts";
+import {
+	clientMessageIdentity,
+	inputSenderOptions,
+	type InputSenderProof,
+} from "../../core/client-message-identity.ts";
 import type { ConnectionOrigin } from "../../core/turn-origin.ts";
 import { movedAwayError } from "../../core/session-move/ownership.ts";
 import type { ClientMessageAdmission, RpcClientInput } from "./client-admission-record.ts";
@@ -83,6 +87,7 @@ async function admitClientInput(
 	client: InputClient,
 ): Promise<void> {
 	const { lifetime } = io;
+	const sender = command.type === "prompt" && command.commandLine ? undefined : client.sender;
 	// A thread call from another session is admitted against the user's count limit before anything of it is recorded.
 	const admittedChain = admitInputChain(command.chainCount, session.settingsManager);
 	if (admittedChain.kind === "refused") throw new ChainRefusedError(admittedChain.refusal);
@@ -142,7 +147,7 @@ async function admitClientInput(
 							signal: lifetime.signal,
 							source: "rpc",
 							interactiveUser: client.interactiveUser,
-							[INPUT_SENDER]: command.type === "prompt" && command.commandLine ? undefined : client.sender,
+							...inputSenderOptions(sender),
 							...(client.connectionOrigin === undefined ? {} : { connectionOrigin: client.connectionOrigin }),
 							...chain,
 							onQueuedInput: (prepared) => {
@@ -225,7 +230,7 @@ async function admitClientInput(
 							unknownCommandAsText: command.unknownCommandAsText,
 							source: "rpc" as const,
 							interactiveUser: client.interactiveUser,
-							[INPUT_SENDER]: client.sender,
+							...inputSenderOptions(sender),
 							...(client.connectionOrigin === undefined ? {} : { connectionOrigin: client.connectionOrigin }),
 							...chain,
 							onQueuedInput: hooks.queued,

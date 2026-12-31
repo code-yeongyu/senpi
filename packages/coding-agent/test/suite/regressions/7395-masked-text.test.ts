@@ -124,6 +124,13 @@ const cases: Scenario[] = [
 			"more",
 		]);
 	},
+	async ({ session, manager, hooks }) => {
+		hooks.replacement = "replacement";
+		await session.prompt("original", terminal);
+		const entry = (await manager.getEntries()).find((e) => e.type === "message" && e.message.role === "user");
+		expect(entry).toMatchObject({ inputText: "original", message: { content: "replacement" } });
+		expect(entry).not.toHaveProperty("inputUnchanged");
+	},
 	async ({ session, manager, hooks, fill, file }) => {
 		const started = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();

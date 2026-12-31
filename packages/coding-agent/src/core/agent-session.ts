@@ -138,6 +138,7 @@ import {
 	type PreparedClientInput,
 	readClientMessageIdentity,
 	INPUT_SENDER,
+	inputSenderOptions,
 	type InputSenderProof,
 	type InputSurface,
 	isPersonalInput,
@@ -5233,7 +5234,7 @@ export class AgentSession {
 		const original = input && metadata?.inputUnchanged ? userMessageText(input.content) : undefined;
 		try {
 			await this._emitExtensionEvent(event, agentEndWillRetry);
-			if (input && metadata && original !== undefined && this._secretScrub.active) {
+			if (input && metadata && original !== undefined) {
 				const inputText = this._secretScrub.text(original);
 				if (inputText !== this._secretScrub.text(userMessageText(input.content))) {
 					const { inputUnchanged: _unchanged, ...rest } = metadata;
@@ -11026,7 +11027,7 @@ export class AgentSession {
 				details: options?.details,
 				source: "extension",
 				inputOrigin,
-				[INPUT_SENDER]: sender,
+				...inputSenderOptions(sender),
 				promptDisposition: (nextDisposition) => {
 					disposition = nextDisposition;
 					if (nextDisposition === "started") deferredTurnClaim?.resolve("started");

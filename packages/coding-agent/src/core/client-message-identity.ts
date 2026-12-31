@@ -23,6 +23,10 @@ export interface InputDecision {
 /** Public SDK callers may omit the decision. Every internal writer must carry it, even when unknown. */
 export type InputSurface = Partial<InputDecision>;
 
+export function inputSenderOptions(sender: InputSenderProof): InputSurface {
+	return sender === undefined ? {} : { [INPUT_SENDER]: sender };
+}
+
 export function admittedInput<T extends InputSurface>(options: T): T & InputDecision {
 	return { ...options, [INPUT_SENDER]: options[INPUT_SENDER] };
 }

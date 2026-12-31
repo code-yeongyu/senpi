@@ -105,7 +105,8 @@ import {
 import { resolveChangelogSource } from "../../core/changelog-source.ts";
 import {
 	INPUT_SENDER,
-	type InputDecision,
+	type InputSurface,
+	inputSenderOptions,
 	type InputSenderProof,
 	inputSenderOfSurface,
 	markInputSurface,
@@ -7673,7 +7674,7 @@ export class InteractiveMode {
 	// extension with action "handled" clears the retained working dock, but only once
 	// agent_idle has fired (the agentIdle latch) so a settlement-deferred continuation
 	// still in admission keeps its dock.
-	private buildMainLoopPromptOptions(userInput: InteractiveUserInput): InputDecision & {
+	private buildMainLoopPromptOptions(userInput: InteractiveUserInput): InputSurface & {
 		streamingBehavior: "steer";
 		clientMessageId: string;
 		images?: InteractiveUserInput["images"];
@@ -7683,7 +7684,7 @@ export class InteractiveMode {
 	} {
 		const echoOptions = submissionOptions(this.optimisticUserEchoes, userInput.pendingEchoId, this.session);
 		return {
-			[INPUT_SENDER]: inputSenderOfSurface(userInput),
+			...inputSenderOptions(inputSenderOfSurface(userInput)),
 			streamingBehavior: "steer",
 			clientMessageId: echoOptions.clientMessageId,
 			...(userInput.images ? { images: userInput.images } : {}),
@@ -8732,7 +8733,7 @@ export class InteractiveMode {
 									? submissionOptions(this.optimisticUserEchoes, message.pendingEchoId, session)
 									: undefined;
 								return session.prompt(message.text, {
-									[INPUT_SENDER]: inputSenderOfSurface(message),
+									...inputSenderOptions(inputSenderOfSurface(message)),
 									streamingBehavior: message.mode,
 									...(message.unknownCommandAsText ? { unknownCommandAsText: true } : {}),
 									preflightResult: (success) => {
@@ -8762,9 +8763,14 @@ export class InteractiveMode {
 							throw error;
 						}),
 					deliverQueued: (message) => {
+						const sender = inputSenderOfSurface(message);
+						const { enqueueOrder } = message;
+						if (sender === undefined && enqueueOrder === undefined) {
+							return message.mode === "followUp" ? session.followUp(message.text) : session.steer(message.text);
+						}
 						const options = {
-							[INPUT_SENDER]: inputSenderOfSurface(message),
-							enqueueOrder: message.enqueueOrder,
+							...inputSenderOptions(sender),
+							...(enqueueOrder === undefined ? {} : { enqueueOrder }),
 						};
 						return message.mode === "followUp"
 							? session.followUp(message.text, undefined, options)

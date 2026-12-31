@@ -1,4 +1,4 @@
-import { INPUT_SENDER, inputSenderOfSurface } from "../../../client-message-identity.ts";
+import { inputSenderOfSurface, markInputSurface } from "../../../client-message-identity.ts";
 import { releaseQuestionInput } from "../../../question-input.ts";
 import type { ExtensionAPI, ExtensionContext, QuestionCancelOrigin, ToolDefinition } from "../../types.ts";
 import {
@@ -112,13 +112,12 @@ export function deliverAnswer(
 	// The agent asked for this answer: it goes ahead of anything the user queued meanwhile (senpi#3785).
 	// The origin marks the frame as an engine answer, unlike identical text a user typed (senpi#3888).
 	const options = {
-		[INPUT_SENDER]: inputSenderOfSurface(response),
 		deliverAs: ctx.isIdle() ? ("followUp" as const) : ("steer" as const),
 		ahead: true,
 		details: askUserAnswerDetails(request.requestId),
 	};
 	if (response.status === "answered" || response.status === "comment-submitted") releaseQuestionInput(ctx);
-	pi.sendUserMessage(content, options);
+	pi.sendUserMessage(content, markInputSurface(options, inputSenderOfSurface(response)));
 	if (response.status === "cancelled") return;
 	void emitAskUserNotification(pi, ctx, request, response, variant);
 }
