@@ -55,7 +55,7 @@ task-tool names are known.
 | Language | Default | Runtime | Notes |
 | --- | --- | --- | --- |
 | `js` | enabled | In-process worker on senpi's own runtime (Bun or Node.js 24+) | Supports top-level `await` and `return`; the eval prompt's runtime line follows the kernel. |
-| `py` | enabled | `python3` or `python` | Optional interpreter detected at session start. |
+| `py` | enabled | `python3`, `python`, then `python3.20` down to `python3.10` (Python 3.10+) | Optional interpreter detected at session start. A Python newer than 3.10 is preferred; a Python 3.10 that is used shows a one-line notice that it no longer gets upstream updates. |
 | `rb` | disabled | `ruby` | Optional interpreter detected at session start. |
 | `jl` | disabled | `julia` | Optional interpreter detected at session start. |
 

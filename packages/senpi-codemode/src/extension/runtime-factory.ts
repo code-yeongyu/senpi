@@ -107,7 +107,7 @@ export async function createRuntime(
 					py: { enabled: true, detected: await detector.detectExplicit(settings.languages.pyInterpreter) },
 				}
 			: peeked;
-	const pyReason = availability.py.detected.ok ? undefined : availability.py.detected.reason;
+	const pyReason = availability.py.detected.ok ? availability.py.detected.notice : availability.py.detected.reason;
 	// An untrusted project's codemode file is never read; when one exists the user is told it was ignored.
 	const ignoredProjectFile = projectTrusted ? undefined : await untrustedProjectCodemodeFile(ctx.cwd);
 	reportSettingsProblems(ctx, [
@@ -193,6 +193,7 @@ export async function createRuntime(
 		detector,
 		onInterpreterResolved: (language, detected) => {
 			runtimes[language] = runtimeInfoFromDetected(language, detected);
+			if (detected.notice !== undefined) reportSettingsProblems(ctx, [detected.notice]);
 		},
 		artifactsDir: artifacts.dir,
 		executeTool,

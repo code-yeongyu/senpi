@@ -7,7 +7,13 @@ import {
 	type ProbeRunOutcome,
 } from "./probe-cache.ts";
 import { resolveCommandPath as defaultResolveCommandPath, type ResolveCommandPath } from "./resolve-command.ts";
-import { defaultExecFileProbe, type ExecFileProbe, runVersionProbe } from "./version-probe.ts";
+import {
+	defaultExecFileProbe,
+	type ExecFileProbe,
+	minimumPython,
+	pythonEndOfLifeNotice,
+	runVersionProbe,
+} from "./version-probe.ts";
 
 export { type CachedInterpreterProbe, createInterpreterProbeCache, type InterpreterProbeCache } from "./probe-cache.ts";
 export type { ExecFileProbe, ExecFileProbeOptions } from "./version-probe.ts";
@@ -19,6 +25,8 @@ export interface InterpreterDetected {
 	readonly path: string;
 	readonly version: string;
 	readonly resolvedPath?: string;
+	/** One line for the user, e.g. that this Python no longer gets upstream updates (senpi#9929). */
+	readonly notice?: string;
 }
 
 export interface InterpreterUnavailable {
@@ -163,8 +171,10 @@ function peekLanguage(
 		const { command, args } = candidateInvocation(candidate);
 		const resolvedPath = resolveCommand(command);
 		if (resolvedPath === undefined) continue;
-		const cached = sharedCache.peek(resolvedPath, args);
-		return { ok: true, path: candidate, version: cached?.version ?? "", resolvedPath };
+		const cached = sharedCache.peek(resolvedPath, args)?.version ?? "";
+		// An end-of-life Python stays unsettled so the first cell runs the full detection that looks for a newer one.
+		const settled = language !== "py" || pythonEndOfLifeNotice(candidate, cached) === undefined;
+		return { ok: true, path: candidate, version: settled ? cached : "", resolvedPath };
 	}
 	return unavailable;
 }
@@ -192,9 +202,9 @@ async function probeExplicit(
 	const resolvedPath = resolveCommand(path);
 	const run = (): Promise<ProbeRunOutcome> => runVersionProbe("python", path, [], probe);
 	const outcome = resolvedPath === undefined ? await run() : await sharedCache.getOrProbe(resolvedPath, [], run);
-	return outcome.ok
-		? { ok: true, path, version: outcome.version, resolvedPath: path }
-		: explicitUnavailable(path, outcome.detail);
+	if (!outcome.ok) return explicitUnavailable(path, outcome.detail);
+	const notice = pythonEndOfLifeNotice(`languages.pyInterpreter "${path}"`, outcome.version);
+	return { ok: true, path, version: outcome.version, resolvedPath: path, ...(notice === undefined ? {} : { notice }) };
 }
 
 async function detectUncached(
@@ -209,6 +219,7 @@ async function detectUncached(
 	if (language === "js") return { ok: true, path: "node", version: nodeVersion };
 	let timeout: string | undefined;
 	let tooOld: string | undefined;
+	let endOfLife: InterpreterDetected | undefined;
 	for (const candidate of candidatesFor(language, hostPlatform)) {
 		const { command, args } = candidateInvocation(candidate);
 		const resolvedPath = resolveCommand(command);
@@ -216,12 +227,17 @@ async function detectUncached(
 		const run = (): Promise<ProbeRunOutcome> => runVersionProbe(probeLabels[language], command, args, probe);
 		const outcome = resolvedPath === undefined ? await run() : await sharedCache.getOrProbe(resolvedPath, args, run);
 		if (outcome.ok) {
-			return {
+			const detected: InterpreterDetected = {
 				ok: true,
 				path: candidate,
 				version: outcome.version,
 				...(resolvedPath === undefined ? {} : { resolvedPath }),
 			};
+			const notice = language === "py" ? pythonEndOfLifeNotice(candidate, outcome.version) : undefined;
+			if (notice === undefined) return detected;
+			// Keep looking for a newer Python (e.g. one installed only as python3.12); fall back to this one.
+			endOfLife ??= { ...detected, notice };
+			continue;
 		}
 		if (outcome.timedOut === true) timeout ??= outcome.detail;
 		if (outcome.belowMinimum === true) {
@@ -229,14 +245,24 @@ async function detectUncached(
 		}
 	}
 	// An interpreter that exists but timed out twice, or is too old (#8868), is not "no interpreter" (#16652).
+	if (endOfLife !== undefined) return endOfLife;
 	const reason = timeout ?? tooOld;
 	return reason === undefined ? unavailable : { ok: false, reason };
 }
 
+// A missing name costs only a PATH lookup; numbered names are probed only when python3 and python are missing, too
+// old, or end of life, so a newer Python installed only as python3.12 and so on is found (senpi#9929).
+const newestNumberedPythonMinor = 20;
+
 const probeLabels = { py: "python", rb: "ruby", jl: "julia" } as const;
 
 function candidatesFor(language: CodemodeLanguage, hostPlatform: NodeJS.Platform): readonly string[] {
-	if (language === "py") return hostPlatform === "win32" ? ["python", "py -3", "python3"] : ["python3", "python"];
+	if (language === "py") {
+		if (hostPlatform === "win32") return ["python", "py -3", "python3"];
+		const numbered: string[] = [];
+		for (let minor = newestNumberedPythonMinor; minor >= minimumPython[1]; minor -= 1) numbered.push(`python3.${minor}`);
+		return ["python3", "python", ...numbered];
+	}
 	if (language === "rb") return ["ruby"];
 	return language === "jl" ? ["julia"] : [];
 }
