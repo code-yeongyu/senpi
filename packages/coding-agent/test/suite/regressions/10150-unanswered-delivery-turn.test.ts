@@ -4,6 +4,7 @@
  */
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, expect, it } from "vitest";
+import type { Settings } from "../../../src/core/settings-manager.ts";
 import { createHarness, getMessageText, type Harness } from "../harness.ts";
 
 let harness: Harness;
@@ -16,7 +17,7 @@ const failsAtOnce = (): never => {
 
 async function deliver(
 	responses: Parameters<Harness["setResponses"]>[0],
-	retry: { enabled: boolean; maxRetries?: number } = { enabled: true },
+	retry: Settings["retry"] = { enabled: true },
 ): Promise<void> {
 	harness = await createHarness({ persistSession: true, settings: { retry } });
 	harness.setResponses(responses);
@@ -58,24 +59,34 @@ it("a failure that a server answered with isn't asked for again", async () => {
 	expect(harness.faux.getCallLog()).toHaveLength(1);
 });
 
-it("without retries the failure stays in the conversation and in the session", async () => {
-	await deliver([failsAtOnce, fauxAssistantMessage("must not be asked for")], { enabled: false });
+const PROVIDER = "faux";
+it.each([
+	["retries are off", { enabled: false }],
+	["retries have no attempt", { enabled: true, maxRetries: 0 }],
+	["retries are off for its provider", { enabled: true, providers: { [PROVIDER]: { turn: { enabled: false } } } }],
+	[
+		"its provider's retries have no attempt",
+		{ enabled: true, providers: { [PROVIDER]: { turn: { maxRetries: 0 } } } },
+	],
+])(
+	"isn't asked for again when %s, and its error stays in the conversation and in the session",
+	async (_when, retry) => {
+		await deliver([failsAtOnce, fauxAssistantMessage("must not be asked for")], retry);
 
-	expect(harness.faux.getCallLog()).toHaveLength(1);
-	expect(harness.eventsOfType("agent_end").map(({ willRetry }) => willRetry)).toEqual([false]);
-	const failure = { role: "assistant", stopReason: "error", errorMessage: "Provider scope is closed" };
-	expect(harness.session.agent.state.messages.at(-1)).toMatchObject(failure);
-	expect((await harness.sessionManager.buildSessionContext()).messages.at(-1)).toMatchObject(failure);
-});
+		expect(harness.getModel().provider).toBe(PROVIDER);
+		expect(harness.faux.getCallLog()).toHaveLength(1);
+		expect(harness.eventsOfType("agent_end").map(({ willRetry }) => willRetry)).toEqual([false]);
+		const failure = { role: "assistant", stopReason: "error", errorMessage: "Provider scope is closed" };
+		expect(harness.session.agent.state.messages.at(-1)).toMatchObject(failure);
+		expect((await harness.sessionManager.buildSessionContext()).messages.at(-1)).toMatchObject(failure);
+	},
+);
 
-it("with no attempts left to a turn its error still ends the conversation", async () => {
-	await deliver([failsAtOnce, failsAtOnce, fauxAssistantMessage("must not be asked for")], {
-		enabled: true,
-		maxRetries: 0,
-	});
+it("runs again when another provider's retries are off", async () => {
+	const retry = { enabled: true, providers: { other: { turn: { enabled: false } } } };
+	await deliver([failsAtOnce, fauxAssistantMessage("answered")], retry);
 
-	expect(harness.session.isIdle).toBe(true);
-	expect(harness.session.agent.state.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "error" });
+	expect(conversation()).toEqual(["from a peer", "answered"]);
 });
 
 it("a person's own message isn't repeated: they see the error", async () => {

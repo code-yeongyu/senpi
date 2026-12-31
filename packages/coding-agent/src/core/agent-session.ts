@@ -16117,8 +16117,10 @@ export class AgentSession {
 
 	/** Whether a peer's delivery lost its turn to `message` before any server answered, for the first time (senpi#10150). */
 	private _mayRepeatDeliveryTurn(message: AssistantMessage): boolean {
-		// A repeat takes the failure out of the conversation, so without retries it stays and says what happened.
-		if (!this.settingsManager.getRetrySettings().enabled) return false;
+		// A person can turn retries off for all providers or for one, or leave them no attempt. Then there is no second
+		// request, and the failure stays in the conversation and says what happened.
+		const { turn } = this._resolveRetryProfile();
+		if (!turn.enabled || turn.maxRetries < 1) return false;
 		return this._unansweredDelivery.mayRepeat(message, this.agent.state.messages, this.model?.contextWindow ?? 0);
 	}
 
