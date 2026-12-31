@@ -136,6 +136,60 @@ describe("the images of a tool card", () => {
 		images.dispose();
 	});
 
+	it.each(["png", "jpeg"] as const)(
+		"are in the first frame a main screen paints of their card: %s",
+		async (format) => {
+			// Given: a running main-screen TUI that shows a card without a result yet
+			const photon = await loadPhoton();
+			if (!photon) throw new Error("Photon is required");
+			const source = photon.PhotonImage.new_from_byteslice(Buffer.from(png(2400, 1500, 7), "base64"));
+			const data = Buffer.from(format === "png" ? source.get_bytes() : source.get_bytes_jpeg(80)).toString("base64");
+			source.free();
+			let sent = "";
+			let painted: (() => void) | undefined;
+			const terminal = {
+				start: () => {},
+				stop: () => {},
+				write: (text: string) => {
+					sent += text;
+					if (sent.includes("shot 1")) painted?.();
+				},
+				hideCursor: () => {},
+				showCursor: () => {},
+				setTitle: () => {},
+				columns: 100,
+				rows: 30,
+				kittyProtocolActive: false,
+			} as unknown as ProcessTerminal;
+			const tui = new TUI(terminal);
+			const card = new ToolExecutionComponent("custom_tool", "shot-card", {}, {}, undefined, tui, "/");
+			tui.addChild(card);
+			tui.start();
+			try {
+				// When: the result arrives
+				const shown = new Promise<void>((resolve) => {
+					painted = resolve;
+				});
+				card.updateResult({
+					content: [
+						{ type: "text", text: "shot 1" },
+						{ type: "image", data, mimeType: `image/${format}` },
+					],
+					isError: false,
+				});
+				tui.requestRender();
+				await shown;
+
+				// Then: no frame showed the card without its picture, which came at the size of its cells
+				expect(sent).not.toContain("[Image Loading...]");
+				expect(pixels(transmittedPng([sent]))).toEqual({ width: 960, height: 600 });
+			} finally {
+				card.dispose();
+				tui.stop();
+			}
+		},
+	);
+
 	it("make no preview on a terminal whose images stay off, and name the image if the user turns them on later", () => {
 		// Given: images turned off by the setting, and a card that receives a screenshot that would have to be scaled
 		setCapabilityOverrides({ images: null });

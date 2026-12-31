@@ -1,3 +1,6 @@
+/** Holds are given up when none was released for this long: a stuck producer must not freeze the screen. */
+export const HOLD_STALL_MS = 3000;
+
 export interface FrameTarget {
 	paint(): void;
 	isBackpressured(): boolean;
@@ -21,6 +24,8 @@ export class FrameScheduler {
 	#requested = false;
 	#immediate = false;
 	#stopped = false;
+	readonly #holds = new Set<symbol>();
+	#stall: ReturnType<typeof setTimeout> | undefined;
 	#timer: ReturnType<typeof setTimeout> | undefined;
 	#cancelDrain: (() => void) | undefined;
 
@@ -71,6 +76,31 @@ export class FrameScheduler {
 		});
 	}
 
+	/** Requested frames wait until every hold is released or given up, then share one frame. Returns the release. */
+	hold(): () => void {
+		const hold = Symbol();
+		this.#holds.add(hold);
+		if (this.#stall === undefined) this.#watchHolds();
+		return () => {
+			if (!this.#holds.delete(hold)) return;
+			this.#watchHolds();
+			this.#schedule();
+		};
+	}
+
+	/** Restarted by every release, not by a new hold: while one producer is stuck, others may keep asking. */
+	#watchHolds(): void {
+		clearTimeout(this.#stall);
+		this.#stall = undefined;
+		if (this.#holds.size === 0) return;
+		this.#stall = setTimeout(() => {
+			this.#stall = undefined;
+			this.#holds.clear();
+			this.#schedule();
+		}, HOLD_STALL_MS);
+		this.#stall.unref();
+	}
+
 	paintNow(): void {
 		this.#clear();
 		const now = performance.now();
@@ -92,7 +122,8 @@ export class FrameScheduler {
 	}
 
 	#schedule(): void {
-		if (this.#stopped || this.#timer !== undefined || !this.#requested || this.#awaitDrain()) return;
+		if (this.#stopped || this.#timer !== undefined || !this.#requested || this.#holds.size > 0 || this.#awaitDrain())
+			return;
 		// Runtimes keep whole milliseconds and drop the fraction, so round to the nearest one here.
 		const delay = Math.max(0, Math.round(this.#nextSlotAt - performance.now()));
 		this.#timer = setTimeout(() => {
@@ -102,7 +133,7 @@ export class FrameScheduler {
 	}
 
 	#paintRequested(): void {
-		if (this.#stopped || !this.#requested || this.#awaitDrain()) return;
+		if (this.#stopped || !this.#requested || this.#holds.size > 0 || this.#awaitDrain()) return;
 		this.paintNow();
 	}
 
