@@ -93,7 +93,10 @@ it("continues a released automatic delivery when the message that released it is
 	expect(h.session.holds).toEqual([]);
 });
 
-it("retires a refused tool batch and resumes its unanswered request without the result or an orphan call", async () => {
+it.each([
+	["", undefined],
+	[", also behind an extension's reminder", "a reminder"],
+])("retires a refused tool batch and resumes its unanswered request without the result or an orphan call%s", async (_, reminder) => {
 	const tool: AgentTool = {
 		name: "inspect",
 		label: "Inspect",
@@ -101,12 +104,22 @@ it("retires a refused tool batch and resumes its unanswered request without the 
 		parameters: Type.Object({}),
 		execute: async () => ({ content: [{ type: "text", text: marker }], details: {} }),
 	};
-	const h = await setup({ tools: [tool] });
+	const h = await setup({
+		tools: [tool],
+		extensionFactories: [
+			(pi) => {
+				if (reminder)
+					pi.on("before_agent_start", () => ({
+						message: { customType: "test.reminder", content: reminder, display: false },
+					}));
+			},
+		],
+	});
 	h.setResponses([fauxAssistantMessage(fauxToolCall("inspect", {}), { stopReason: "toolUse" }), classify, classify]);
 	await h.session.prompt("review the file");
 	await h.session.waitForIdle();
 	expect(calls(h)[1]?.text).toContain(marker);
-	expect(h.faux.getCallLog()[2]?.context.messages.map(getMessageText)).toEqual(["review the file"]);
+	expect(h.faux.getCallLog()[2]?.context.messages.map(getMessageText)).toEqual(["review the file", ...(reminder ? [reminder] : [])]);
 	expect(notices(h)).toMatch(/tool result.*inspect/i);
 	expect(notices(h)).not.toMatch(/user message/i);
 	expect(getAssistantTexts(h)).toEqual(["finished"]);

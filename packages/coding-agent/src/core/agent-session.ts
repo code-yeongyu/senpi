@@ -10539,19 +10539,16 @@ export class AgentSession {
 		};
 	}
 
-	/** Only actual work can start another request. A summary or a session directive alone cannot. */
+	/**
+	 * Only actual work can start another request. A summary or a session directive alone cannot, but a directive that an
+	 * extension put behind the input (the first turn's reminder) does not answer it either.
+	 */
 	private _hasUnansweredInput(): boolean {
-		const tail = this.agent.state.messages.at(-1);
-		if (tail?.role === "user" || tail?.role === "toolResult") return true;
-		if (tail?.role !== "custom") return false;
-		const source = engineWakeSource(tail.customType);
-		return (
-			source === SESSION_CONTROL_DELIVERY_TYPE ||
-			source === "rpc-automatic-input" ||
-			source === "goal" ||
-			source === "monitor" ||
-			source === "codemode"
+		const wakes = [SESSION_CONTROL_DELIVERY_TYPE, "rpc-automatic-input", "goal", "monitor", "codemode"];
+		const last = this.agent.state.messages.findLast(
+			(message) => message.role !== "custom" || wakes.includes(engineWakeSource(message.customType)),
 		);
+		return last?.role === "user" || last?.role === "toolResult" || last?.role === "custom";
 	}
 
 	/** Remove the refused input before the session decides whether any other work can run (senpi#10102). */
