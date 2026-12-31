@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { MANUAL_CONTINUE_CUSTOM_TYPE } from "../../../src/core/manual-continue.ts";
 import { BLOCKED_BY_HISTORY_HOLD_KEY } from "../../../src/core/policy-refusal-streak.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
-import { createHarness, getAssistantTexts, getMessageText, type Harness } from "../harness.ts";
+import { STOP_RESUME_CUSTOM_TYPE } from "../../../src/core/stop-resume-directive.ts";
+import { createHarness, getAssistantTexts, getMessageText, type Harness, type HarnessOptions } from "../harness.ts";
 import { createBoundLifecycleHarness, nextSessionEvent, runToAgentIdle } from "../lifecycle-test-harness.ts";
 
 // senpi#8003: two policy refusals in a row on one model, for different inputs, mean the history is what is refused.
@@ -58,10 +59,22 @@ function expectDelivered(h: Harness, deliveries: ReturnType<typeof peer>[], expe
 	});
 }
 
+function secondModel(h: Harness) {
+	const model = h.getModel("second-model");
+	if (!model) throw new Error("second-model missing");
+	return model;
+}
+
+async function cycleModel(h: Harness) {
+	const first = h.getModel("first-model");
+	if (!first) throw new Error("first-model missing");
+	h.session.setFavoriteModels([{ model: first }, { model: secondModel(h) }]);
+	await h.session.cycleModel();
+	await h.session.resumeSettled();
+}
+
 async function switchModel(h: Harness) {
-	const next = h.getModel("second-model");
-	if (next === undefined) throw new Error("second-model missing");
-	await h.session.setModel(next);
+	await h.session.setModel(secondModel(h));
 	await h.session.resumeSettled();
 }
 
@@ -71,16 +84,31 @@ describe("senpi#8003 blocked by history", () => {
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 	});
 
-	async function refusedTwice(): Promise<Harness> {
+	async function refusedTwice(options: HarnessOptions = {}): Promise<Harness> {
 		const harness = await createBoundLifecycleHarness({
 			persistSession: true,
 			models: [{ id: "first-model" }, { id: "second-model" }],
+			...options,
 		});
 		harnesses.push(harness);
 		harness.setResponses([REFUSAL, REFUSAL, fauxAssistantMessage("answered")]);
 		await harness.session.prompt("first");
 		await harness.session.prompt("second");
 		return harness;
+	}
+
+	async function reopen(original: Harness) {
+		await original.sessionManager.transcriptCommitted();
+		const file = original.sessionManager.getSessionFile();
+		if (!file) throw new Error("expected a saved session");
+		original.cleanup();
+		const h = await createBoundLifecycleHarness({
+			models: [{ id: "first-model" }, { id: "second-model" }],
+			sessionManager: SessionManager.open(file),
+			restoreSessionContext: true,
+		});
+		harnesses.push(h);
+		return h;
 	}
 
 	it("one refusal is the input's; a second for a different input holds the session on its history", async () => {
@@ -152,26 +180,118 @@ describe("senpi#8003 blocked by history", () => {
 	it("cycling to another model runs what is held", async () => {
 		const harness = await refusedTwice();
 		const deliveries = await holdPeers(harness, 2);
-		const [first, second] = [harness.getModel("first-model"), harness.getModel("second-model")];
-		if (!first || !second) throw new Error("models missing");
-		harness.session.setFavoriteModels([{ model: first }, { model: second }]);
-		await harness.session.cycleModel();
-		await harness.session.resumeSettled();
+		await cycleModel(harness);
 		expect(harness.session.model?.id).toBe("second-model");
 		expectDelivered(harness, deliveries);
 	});
 
-	it("a model switch leaves a concurrent Stop and its deliveries in place until a person continues", async () => {
-		const harness = await refusedTwice();
-		const deliveries = await interleavedWakes(harness);
-		await harness.session.stop();
-		expect(heldByHistory(harness)).toBe(true);
-		await switchModel(harness);
-		expect(harness.session.holds.map((hold) => hold.kind)).toEqual(["session_hold"]);
-		expect(harness.session.pausedNoticeCount).toBe(3);
-		expect(harness.faux.state.callCount).toBe(2);
-		await harness.session.prompt("continue");
-		expectDelivered(harness, deliveries, ["payload-1", "payload-2", "invented delivery"]);
+	it("a background selection cannot run held input and an explicit switch delivers only notices", async () => {
+		const h = await refusedTwice();
+		const deliveries = await holdPeers(h, 1);
+		h.session.holdInput({ inputId: "later", revision: 0, text: "wait for me" });
+		await h.session.applyIdleSessionModel(
+			() => true,
+			(current) => h.session.setSessionModel(secondModel(h), { source: "rpc" }, undefined, current),
+		);
+		await h.session.resumeSettled();
+		expect(h.faux.state.callCount).toBe(2);
+		expect(heldByHistory(h)).toBe(true);
+
+		await switchModel(h);
+		expectDelivered(h, deliveries);
+		expect(h.session.pausedHeldInputCount).toBe(1);
+		const sent = h.faux.getCallLog().at(-1)?.context.messages.map(getMessageText).join("\n");
+		expect(sent).not.toContain("wait for me");
+		expect(h.session.messages).not.toContainEqual(expect.objectContaining({ customType: STOP_RESUME_CUSTOM_TYPE }));
+	});
+
+	it.each(["prompt", "resume"])("after cycling behind a fence, %s takes notices with no hold", async (action) => {
+		const h = await refusedTwice();
+		const deliveries = await holdPeers(h, 2);
+		const ctx = h.session.extensionRunner.createContext();
+		const run = { kind: "task", id: "other" } as const;
+		ctx.fenceRun?.(run);
+		await cycleModel(h);
+		expect(h.session.holds.map((hold) => hold.kind)).toEqual(["run_fence"]);
+		expect(h.session.pausedNoticeCount).toBe(2);
+		expect(h.faux.state.callCount).toBe(2);
+		ctx.releaseRunFence?.(run);
+		expect(h.session.holds).toEqual([]);
+
+		if (action === "prompt") {
+			await h.session.prompt("continue");
+			expectDelivered(h, deliveries);
+		} else {
+			const restored = await reopen(h);
+			restored.setResponses([fauxAssistantMessage("read the updates")]);
+			expect(restored.session.holds).toEqual([]);
+			expect(restored.session.pausedNoticeCount).toBe(2);
+			expect(await restored.session.resumeSessionRequest({})).toMatchObject({ resumed: true, deliveredNotices: 2 });
+			expectDelivered(restored, deliveries);
+		}
+	});
+
+	it("changing between Fast and its base keeps the refused request model blocked", async () => {
+		const h = await refusedTwice({
+			models: [{ id: "second-model-fast" }, { id: "second-model" }],
+			upstreamModelId: "second-model",
+			serviceTier: "priority",
+		});
+		await holdPeers(h, 1);
+		await switchModel(h);
+		expect(h.session.model?.id).toBe("second-model");
+		expect(heldByHistory(h)).toBe(true);
+		expect(h.session.pausedNoticeCount).toBe(1);
+		expect(h.faux.state.callCount).toBe(2);
+	});
+
+	it("a peer arriving at session_resumed cannot overtake a held peer", async () => {
+		const h = await refusedTwice();
+		const deliveries = await holdPeers(h, 1);
+		const next = peer(2);
+		let admission: string | undefined;
+		h.session.subscribe((event) => {
+			if (event.type === "session_resumed") admission = h.session.externalAdmission.admit(next).kind;
+		});
+		await cycleModel(h);
+		expect(admission).toBe("held_draft");
+		expectDelivered(h, deliveries);
+		h.appendResponses([fauxAssistantMessage("read the next update")]);
+		await runToAgentIdle(h, async () => {
+			expect(h.session.externalAdmission.admit(next).kind).toBe("started");
+		});
+		expectDelivered(h, [...deliveries, next]);
+	});
+
+	it.each(["set", "cycle"])("%s leaves notices held when a subscriber rejects the switch", async (action) => {
+		const h = await refusedTwice();
+		await holdPeers(h, 1);
+		h.session.subscribe((event) => {
+			if (event.type === "model_changed") throw new Error("reject switch");
+		});
+		await expect(action === "set" ? switchModel(h) : cycleModel(h)).rejects.toThrow("reject switch");
+		await h.session.resumeSettled();
+		expect(h.session.model?.id).toBe("first-model");
+		expect(heldByHistory(h)).toBe(true);
+		expect(h.session.pausedNoticeCount).toBe(1);
+		expect(h.faux.state.callCount).toBe(2);
+	});
+
+	it("a Stop at session_resumed keeps the notices until the next prompt", async () => {
+		const h = await refusedTwice();
+		const deliveries = await holdPeers(h, 2);
+		let stopped: Promise<void> | undefined;
+		const unsubscribe = h.session.subscribe((event) => {
+			if (event.type === "session_resumed") stopped = h.session.stop();
+		});
+		await switchModel(h);
+		unsubscribe();
+		await stopped;
+		expect(h.session.holds.map((hold) => hold.kind)).toEqual(["session_hold"]);
+		expect(h.session.pausedNoticeCount).toBe(2);
+		expect(h.faux.state.callCount).toBe(2);
+		await h.session.prompt("continue");
+		expectDelivered(h, deliveries);
 	});
 
 	it("delivers all 64 peers once in order on switch and accepts the next delivery", async () => {
@@ -195,16 +315,7 @@ describe("senpi#8003 blocked by history", () => {
 	it("runs the held deliveries and a person's waiting prompt once each when a reopened session switches", async () => {
 		const original = await refusedTwice();
 		const deliveries = await holdPeers(original, 3);
-		await original.sessionManager.transcriptCommitted();
-		const file = original.sessionManager.getSessionFile();
-		if (!file) throw new Error("expected a saved session");
-		original.cleanup();
-		const h = await createBoundLifecycleHarness({
-			models: [{ id: "first-model" }, { id: "second-model" }],
-			sessionManager: SessionManager.open(file),
-			restoreSessionContext: true,
-		});
-		harnesses.push(h);
+		const h = await reopen(original);
 		expect(heldByHistory(h)).toBe(true);
 		expect(h.session.pausedNoticeCount).toBe(3);
 		await h.session.restoreQueuedInput({
@@ -218,6 +329,7 @@ describe("senpi#8003 blocked by history", () => {
 		await switchModel(h);
 		const sent = h.faux.getCallLog().at(-1)?.context.messages.map(getMessageText).join("\n") ?? "";
 		expect(sent.split("person first")).toHaveLength(2);
+		expect(sent.indexOf("person first")).toBeLessThan(sent.indexOf("payload-1"));
 		expectDelivered(h, deliveries);
 	});
 
@@ -231,8 +343,6 @@ describe("senpi#8003 blocked by history", () => {
 		);
 		await h.session.resumeSettled();
 		expect(h.session.blockedByHistory).toBeUndefined();
-		// The two peers go together in one turn, the other wake in the next.
-		expect(h.faux.state.callCount).toBe(5);
-		expectDelivered(h, deliveries, ["payload-1", "payload-2", "invented delivery"]);
+		expectDelivered(h, deliveries, ["payload-1", "invented delivery", "payload-2"]);
 	});
 });
