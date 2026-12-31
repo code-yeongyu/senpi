@@ -13,6 +13,7 @@
  * a file that still refuses writes.
  */
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { activeProviderScope, runWithProviderScope } from "@earendil-works/pi-ai/node/provider-scope";
 import {
 	type AdmissionHoldReason,
 	type AdmitExternalMessageInput,
@@ -149,6 +150,8 @@ export class ExternalAdmission {
 	private closedReason: string | undefined;
 	private readonly port: ExternalAdmissionPort;
 	private readonly inputHolds = new Set<InputHoldState>();
+	/** The provider scope this session was made in; undefined where sessions have none, as in the terminal. */
+	private readonly scope = activeProviderScope();
 	private readonly settledListeners = new Set<() => void>();
 
 	constructor(port: ExternalAdmissionPort) {
@@ -261,7 +264,14 @@ export class ExternalAdmission {
 			: { can_admit: false, hold_reason: editor.hold_reason, ...base };
 	}
 
+	/** What a delivery starts belongs to this session, wherever it arrived: in another one's, perhaps closed, scope. */
 	admit(input: AdmitExternalMessageInput, stamp: DeliveryStamp = {}): ExternalAdmissionAnswer {
+		const scope = this.scope;
+		if (scope?.state !== "active") return this.admitHere(input, stamp);
+		return runWithProviderScope(scope, () => this.admitHere(input, stamp));
+	}
+
+	private admitHere(input: AdmitExternalMessageInput, stamp: DeliveryStamp): ExternalAdmissionAnswer {
 		const held = this.pending.has(input.delivery_id);
 		const result = this.admitOnce(input, stamp);
 		if (!held && this.pending.has(input.delivery_id))

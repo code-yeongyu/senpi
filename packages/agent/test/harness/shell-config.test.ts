@@ -8,6 +8,7 @@ import {
 	bundledShellBlockedHint,
 	chooseBashMatch,
 	getBashShellConfig,
+	getBundledShellConfig,
 	isWslLauncherPath,
 	mayHaveWslDistribution,
 	wslLauncherFailureHint,
@@ -67,9 +68,13 @@ const found = (bash: string) => ({
 	manifest: { target: "win32-x64" as const, files: {} as never },
 });
 
-/** WSL reads its command from stdin, Git Bash and MSYS2 from the environment (senpi#9822), every other shell from argv. */
+/** WSL reads its command from stdin, Git Bash, MSYS2 (senpi#9822) and the bundled shell (senpi#10142) from the environment. */
 const transportOf = (answer: string | undefined) =>
-	answer === "wsl-bash" ? "stdin" : answer === "git-bash" || answer === "path-bash" ? "env" : undefined;
+	answer === "wsl-bash"
+		? "stdin"
+		: answer === "git-bash" || answer === "path-bash" || answer === "bundled"
+			? "env"
+			: undefined;
 
 it("answers as the shell-resolve model for all 1296 machines (senpi#9395)", async () => {
 	const git = "C:\\Program Files\\Git\\bin\\bash.exe";
@@ -252,10 +257,7 @@ it("forced bundled wins and reports a missing bundled shell", async () => {
 		async () => true,
 		() => found("bundled/bash.exe"),
 	);
-	expect(bundled.ok && bundled.value).toEqual({
-		shell: "bundled/bash.exe",
-		args: ["-c"],
-	});
+	expect(bundled.ok && bundled.value).toEqual(getBundledShellConfig("bundled/bash.exe"));
 	const missing = await getShellConfig(
 		runCommand,
 		undefined,
