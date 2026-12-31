@@ -1,10 +1,10 @@
 import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-services.ts";
-import { presetTrustsProject, projectTrustBasisOf, resolveProjectTrusted } from "../../core/project-trust.ts";
+import { isFullAccessChosen, projectTrustBasisOf, resolveProjectTrusted } from "../../core/project-trust.ts";
 import type { ResourceLoaderReloadOptions } from "../../core/resource-loader.ts";
 import { sessionExtensionFlagValues } from "../../core/session-extension-flags.ts";
 import { SettingsManager } from "../../core/settings-manager.ts";
 import {
-	getSavedProjectTrust,
+	getSavedProjectTrustState,
 	hasTrustRequiringProjectResources,
 	ProjectTrustStore,
 } from "../../core/trust-manager.ts";
@@ -14,6 +14,12 @@ import type { Args } from "../../cli/args.ts";
 import type { CliRuntimeConfiguration } from "../../main.ts";
 import type { LooplessRuntimeProfile } from "./loopless-runtime.ts";
 import { resolveToolSelection } from "../../core/runtime/active-tools.ts";
+import {
+	clearPersonTrustedFolder,
+	launchTrustFor,
+	learnProjectFolder,
+	markPersonTrustedFolder,
+} from "../../core/session-project-trust.ts";
 
 export interface LooplessRuntimeSettings {
 	readonly settingsManager: SettingsManager;
@@ -34,19 +40,22 @@ export async function resolveLooplessSettings(
 ): Promise<LooplessRuntimeSettings> {
 	const { parsed, agentDir, appMode } = configuration;
 	const { cwd, launchProfile } = profile;
+	await Promise.all([learnProjectFolder(configuration.cwd), learnProjectFolder(cwd)]);
+	const launchTrust = launchTrustFor(parsed.projectTrustOverride, configuration.cwd, cwd);
 	const trustStore = new ProjectTrustStore(agentDir);
 	const flagValues = sessionExtensionFlagValues(parsed.unknownFlags, launchProfile);
 	const hasTrustRequiringResources = hasTrustRequiringProjectResources(cwd, agentDir);
-	const savedProjectTrust = await getSavedProjectTrust(trustStore, cwd);
-	const globalPreset = (startupSettingsManager.getGlobalSettings() as { readonly permissionPreset?: unknown })
-		.permissionPreset;
-	const fullAccessTrust =
-		presetTrustsProject(flagValues.get("permission-preset"), globalPreset) && savedProjectTrust !== false;
+	const savedState = await getSavedProjectTrustState(trustStore, cwd);
+	const savedProjectTrust = savedState === "no_inherit" ? null : savedState;
+	if (savedProjectTrust === true && launchTrust !== false) markPersonTrustedFolder(cwd, agentDir);
+	else clearPersonTrustedFolder(cwd, agentDir);
+	const fullAccess = isFullAccessChosen(
+		flagValues.get("permission-preset"),
+		startupSettingsManager.getRawPermissionPreset("global"),
+	);
 	const shouldResolveProjectTrust =
-		parsed.projectTrustOverride === undefined && !fullAccessTrust && hasTrustRequiringResources;
-	const projectTrusted = shouldResolveProjectTrust
-		? false
-		: (parsed.projectTrustOverride ?? (fullAccessTrust || savedProjectTrust === true));
+		launchTrust === undefined && !(fullAccess && savedProjectTrust === true) && hasTrustRequiringResources;
+	const projectTrusted = shouldResolveProjectTrust ? false : (launchTrust ?? savedProjectTrust === true);
 	// Nothing gated at open, so nothing was asked and nothing project-scoped is read: gated content that appears later
 	// asks for a decision at the next load.
 	const trustIsVacuous =
@@ -54,23 +63,20 @@ export async function resolveLooplessSettings(
 			trusted: projectTrusted,
 			nothingGated: !hasTrustRequiringResources,
 			savedProjectTrust,
-			explicit: parsed.projectTrustOverride !== undefined,
+			explicit: launchTrust !== undefined,
 		}) === "vacuous";
-	const trustFromFullAccess =
-		fullAccessTrust && parsed.projectTrustOverride === undefined && savedProjectTrust !== true;
 	const settingsManager = SettingsManager.create(cwd, agentDir, {
 		projectTrusted,
 		projectTrustVacuous: trustIsVacuous,
-		trustFromFullAccess,
-		projectTrustLocked: parsed.projectTrustOverride !== undefined,
-		projectTrustBasis: savedProjectTrust,
+		projectTrustLocked: launchTrust !== undefined,
+		projectTrustBasis: savedState,
 	});
 	const askProjectTrust: NonNullable<ResourceLoaderReloadOptions["resolveProjectTrust"]> = ({ extensionsResult }) =>
 		resolveProjectTrusted({
 			cwd,
 			agentDir,
 			trustStore,
-			trustOverride: parsed.projectTrustOverride,
+			trustOverride: launchTrust,
 			defaultProjectTrust: startupSettingsManager.getDefaultProjectTrust(),
 			extensionsResult,
 			projectTrustContext: createProjectTrustContext({

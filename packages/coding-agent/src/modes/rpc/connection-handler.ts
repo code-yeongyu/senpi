@@ -106,6 +106,8 @@ import { admitInputChain } from "./chain-admission.ts";
 import { handleClientInput } from "./client-input-handler.ts";
 import { ConnectionQuestionBridge, degradeQuestion, sessionQuestionBridges } from "./connection-question-bridge.ts";
 import { refusePromptAtMovedLeaf } from "./prompt-expected-leaf.ts";
+import { SessionHeldError, switchToUnheldSession } from "../../core/foreign-session-holders.ts";
+import { heldBy } from "./session-held.ts";
 import { EXPECTED_SESSION_CAPABILITY, identityRefusal } from "./session-identity-guard.ts";
 import { type PromptPreflight, PromptPreflights } from "./prompt-preflights.ts";
 import { remoteOriginDeclaration, remoteOriginField } from "./remote-origin.ts";
@@ -207,6 +209,7 @@ import {
 	RPC_ERROR_INVALID_EVAL_CELL_REQUEST,
 	RPC_ERROR_MEDIA_NOT_FOUND,
 	RPC_ERROR_MODEL_NOT_FOUND,
+	RPC_ERROR_SESSION_HELD,
 	STEER_AS_TEXT_CAPABILITY,
 	STEER_WHEN_IDLE_CAPABILITY,
 	USER_ACTIVITY_CAPABILITY,
@@ -328,8 +331,11 @@ export interface RpcConnectionHandler {
 	 * identity now, as the outgoing one a later replacement announces.
 	 */
 	sessionPersisted(): void;
-	/** Feed one inbound JSONL line (command or extension_ui_response). */
-	handleInputLine(line: string): Promise<void>;
+	/**
+	 * Feed one inbound JSONL line (command or extension_ui_response). It waits for `ready`, unless `whileStarting` says
+	 * that this command needs no started extension.
+	 */
+	handleInputLine(line: string, whileStarting?: boolean): Promise<void>;
 	/**
 	 * `prompt` calls this handler started that have not settled. The command answers before the
 	 * prompt's preflight ends, so this is the only record of a prompt that has not started its run yet.
@@ -850,7 +856,7 @@ export function createRpcConnectionHandler(
 						(r) => ("cancelled" in r && r.cancelled ? undefined : "value" in r ? r.value : undefined),
 					),
 
-		notify(message: string, type?: "info" | "warning" | "error"): void {
+		notify(message: string, type?: "info" | "warning" | "error", code?: string): void {
 			// Fire and forget - no response needed
 			output({
 				type: "extension_ui_request",
@@ -858,6 +864,7 @@ export function createRpcConnectionHandler(
 				method: "notify",
 				message,
 				notifyType: type,
+				...(code === undefined ? {} : { code }),
 			} as RpcExtensionUIRequest);
 		},
 
@@ -1251,7 +1258,7 @@ export function createRpcConnectionHandler(
 							return { cancelled: result.cancelled, unchanged: result.unchanged, entryId: result.entryId };
 						},
 						switchSession: async (sessionPath, options) => {
-							return runtimeHost.switchSession(sessionPath, options);
+							return switchToUnheldSession(sessionPath, () => runtimeHost.switchSession(sessionPath, options));
 						},
 						reload: async () => {
 							await refreshLoadedSurfacesAfter(async () => {
@@ -1466,6 +1473,10 @@ export function createRpcConnectionHandler(
 		try {
 			return await run();
 		} catch (cause) {
+			if (cause instanceof SessionHeldError)
+				return error(command.id, command.type, RPC_ERROR_SESSION_HELD, RPC_ERROR_SESSION_HELD, {
+					holders: heldBy(cause.holders),
+				});
 			const refusal =
 				cause instanceof ExpectedSessionReplacedError
 					? identityRefusal(command, undefined, "another_session")
@@ -2259,10 +2270,15 @@ export function createRpcConnectionHandler(
 
 			case "switch_session":
 				return replaceSession(command, async () => {
-					const result = await runtimeHost.switchSession(command.sessionPath, {
-						cwdOverride: command.cwdOverride,
-						expectedSessionId: command.expectedDurableSessionId,
-					});
+					const switchTo = () =>
+						runtimeHost.switchSession(command.sessionPath, {
+							cwdOverride: command.cwdOverride,
+							expectedSessionId: command.expectedDurableSessionId,
+						});
+					// A multi-session host has asked already, and knows its own other generations.
+					const result = await (routingSessionId === undefined
+						? switchToUnheldSession(command.sessionPath, switchTo)
+						: switchTo());
 					if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
 						await rebindAfterLocalReplacement();
 					return success(id, "switch_session", result);
@@ -2616,7 +2632,9 @@ export function createRpcConnectionHandler(
 					const data = await session.extensionRunner.requestRpc(
 						name,
 						command.type === "extension_request" ? command.data : command,
-						requestContext,
+						requestContext === undefined
+							? undefined
+							: Object.freeze({ ...requestContext, interactiveUser: hasRole(INTERACTIVE_USER_CAPABILITY) }),
 					);
 					return success(id, command.type, data);
 				} catch (cause) {
@@ -3024,12 +3042,20 @@ export function createRpcConnectionHandler(
 	// as soon as the caller awaits `ready`.
 	let unbindMcpForms: (() => void) | undefined;
 	const ready = rebindSession();
+	let started = false;
+	void ready.then(
+		() => {
+			started = true;
+		},
+		() => {},
+	);
 
 	return {
 		ready,
-		async handleInputLine(line: string) {
+		async handleInputLine(line: string, whileStarting = false) {
 			const requestContext = rpcOwners.capture()?.context;
-			await ready;
+			// Once started every line takes the same path, so a read never overtakes the command sent before it.
+			if (started || !whileStarting) await ready;
 			await handleInputLine(line, requestContext);
 		},
 		pendingPrompts() {

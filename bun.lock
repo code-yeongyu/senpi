@@ -6,7 +6,6 @@
       "name": "senpi-monorepo",
       "devDependencies": {
         "@types/node": "26.6.12",
-        "@typescript/native": "npm:@typescript/native-preview@7.0.0-dev.20260707.2",
         "@typescript/typescript6": "6.0.2",
         "@vitest/coverage-v8": "5.1.2",
         "esbuild": "0.28.2",
@@ -25,11 +24,11 @@
     },
     "packages/agent": {
       "name": "@earendil-works/pi-agent-core",
-      "version": "2026.12.29-2",
+      "version": "2026.12.30-10",
       "dependencies": {
         "@earendil-works/chord": "0.99.1",
-        "@earendil-works/pi-ai": "^2026.12.29-2",
-        "@earendil-works/pi-telemetry": "^2026.12.29-2",
+        "@earendil-works/pi-ai": "^2026.12.30-10",
+        "@earendil-works/pi-telemetry": "^2026.12.30-10",
         "diff": "9.0.0",
         "ignore": "7.0.18",
         "typebox": "1.4.11",
@@ -47,7 +46,7 @@
     },
     "packages/ai": {
       "name": "@earendil-works/pi-ai",
-      "version": "2026.12.29-2",
+      "version": "2026.12.30-10",
       "bin": {
         "pi-ai": "dist/cli.js",
       },
@@ -55,8 +54,8 @@
         "@anthropic-ai/sdk": "0.127.0",
         "@aws-sdk/client-bedrock-runtime": "3.1195.0",
         "@bufbuild/protobuf": "2.17.0",
-        "@earendil-works/pi-realm-registry": "^2026.12.29-2",
-        "@earendil-works/pi-telemetry": "^2026.12.29-2",
+        "@earendil-works/pi-realm-registry": "^2026.12.30-10",
+        "@earendil-works/pi-telemetry": "^2026.12.30-10",
         "@google/genai": "2.23.0",
         "@smithy/node-http-handler": "4.14.2",
         "@smithy/types": "4.21.0",
@@ -87,10 +86,10 @@
     },
     "packages/client": {
       "name": "@earendil-works/pi-client",
-      "version": "2026.12.29-2",
+      "version": "2026.12.30-10",
       "dependencies": {
         "@earendil-works/chord": "0.99.1",
-        "@earendil-works/pi-protocol": "2026.12.29-2",
+        "@earendil-works/pi-protocol": "2026.12.30-10",
       },
       "devDependencies": {
         "shx": "0.4.0",
@@ -99,7 +98,7 @@
     },
     "packages/coding-agent": {
       "name": "@code-yeongyu/senpi",
-      "version": "2026.12.29-2",
+      "version": "2026.12.30-10",
       "bin": {
         "pi": "dist/bundle/cli.js",
         "senpi": "dist/bundle/cli.js",
@@ -107,16 +106,16 @@
       "dependencies": {
         "@anthropic-ai/claude-agent-sdk": "0.3.355",
         "@anthropic-ai/sdk": "0.127.0",
-        "@code-yeongyu/senpi-codemode": "^2026.12.29-2",
-        "@code-yeongyu/senpi-machine-ops": "^2026.12.29-2",
+        "@code-yeongyu/senpi-codemode": "^2026.12.30-10",
+        "@code-yeongyu/senpi-machine-ops": "^2026.12.30-10",
         "@earendil-works/chord": "0.99.1",
-        "@earendil-works/pi-agent-core": "^2026.12.29-2",
-        "@earendil-works/pi-ai": "^2026.12.29-2",
-        "@earendil-works/pi-client": "^2026.12.29-2",
-        "@earendil-works/pi-protocol": "^2026.12.29-2",
-        "@earendil-works/pi-pty": "^2026.12.29-2",
-        "@earendil-works/pi-realm-registry": "^2026.12.29-2",
-        "@earendil-works/pi-tui": "^2026.12.29-2",
+        "@earendil-works/pi-agent-core": "^2026.12.30-10",
+        "@earendil-works/pi-ai": "^2026.12.30-10",
+        "@earendil-works/pi-client": "^2026.12.30-10",
+        "@earendil-works/pi-protocol": "^2026.12.30-10",
+        "@earendil-works/pi-pty": "^2026.12.30-10",
+        "@earendil-works/pi-realm-registry": "^2026.12.30-10",
+        "@earendil-works/pi-tui": "^2026.12.30-10",
         "@modelcontextprotocol/sdk": "1.32.3",
         "@silvia-odwyer/photon-node": "0.3.4",
         "ajv": "8.20.0",
@@ -201,8 +200,8 @@
       "name": "@code-yeongyu/senpi-evals",
       "version": "2026.7.25",
       "devDependencies": {
-        "@code-yeongyu/senpi": "^2026.12.29-2",
-        "@earendil-works/pi-ai": "^2026.12.29-2",
+        "@code-yeongyu/senpi": "^2026.12.30-10",
+        "@earendil-works/pi-ai": "^2026.12.30-10",
         "@types/node": "26.6.12",
         "@vitest-evals/core": "0.19.0",
         "@vitest/coverage-v8": "5.1.2",
@@ -215,10 +214,10 @@
     },
     "packages/machine-ops": {
       "name": "@code-yeongyu/senpi-machine-ops",
-      "version": "2026.12.29-2",
+      "version": "2026.12.30-10",
       "dependencies": {
-        "@earendil-works/pi-pty": "^2026.12.29-2",
-        "@earendil-works/pi-realm-registry": "^2026.12.29-2",
+        "@earendil-works/pi-pty": "^2026.12.30-10",
+        "@earendil-works/pi-realm-registry": "^2026.12.30-10",
       },
       "devDependencies": {
         "@types/node": "26.6.12",
@@ -226,7 +225,7 @@
     },
     "packages/protocol": {
       "name": "@earendil-works/pi-protocol",
-      "version": "2026.12.29-2",
+      "version": "2026.12.30-10",
       "dependencies": {
         "@earendil-works/chord": "0.99.1",
         "typebox": "1.4.11",
@@ -238,7 +237,7 @@
     },
     "packages/pty": {
       "name": "@earendil-works/pi-pty",
-      "version": "2026.12.29-2",
+      "version": "2026.12.30-10",
       "dependencies": {
         "@xterm/headless": "6.0.0",
       },
@@ -248,7 +247,7 @@
     },
     "packages/realm-registry": {
       "name": "@earendil-works/pi-realm-registry",
-      "version": "2026.12.29-2",
+      "version": "2026.12.30-10",
       "devDependencies": {
         "@types/node": "26.6.12",
         "vitest": "5.1.2",
@@ -256,16 +255,16 @@
     },
     "packages/senpi-codemode": {
       "name": "@code-yeongyu/senpi-codemode",
-      "version": "2026.12.29-2",
+      "version": "2026.12.30-10",
       "dependencies": {
         "@babel/parser": "8.1.9",
-        "@earendil-works/pi-ai": "^2026.12.29-2",
-        "@earendil-works/pi-realm-registry": "^2026.12.29-2",
+        "@earendil-works/pi-ai": "^2026.12.30-10",
+        "@earendil-works/pi-realm-registry": "^2026.12.30-10",
         "quickjs-wasi": "3.6.2",
         "typebox": "1.4.11",
       },
       "devDependencies": {
-        "@code-yeongyu/senpi": "2026.12.29-2",
+        "@code-yeongyu/senpi": "2026.12.30-10",
       },
       "peerDependencies": {
         "@code-yeongyu/senpi": "*",
@@ -273,11 +272,11 @@
     },
     "packages/server": {
       "name": "@code-yeongyu/senpi-server",
-      "version": "2026.12.29-2",
+      "version": "2026.12.30-10",
       "dependencies": {
         "@earendil-works/chord": "0.99.1",
-        "@earendil-works/pi-ai": "^2026.12.29-2",
-        "@earendil-works/pi-protocol": "^2026.12.29-2",
+        "@earendil-works/pi-ai": "^2026.12.30-10",
+        "@earendil-works/pi-protocol": "^2026.12.30-10",
       },
       "devDependencies": {
         "shx": "0.4.0",
@@ -288,7 +287,7 @@
       "name": "@earendil-works/pi-storage-sqlite-bun",
       "version": "2026.10.27-2",
       "dependencies": {
-        "@earendil-works/pi-agent-core": "^2026.12.29-2",
+        "@earendil-works/pi-agent-core": "^2026.12.30-10",
       },
       "devDependencies": {
         "vitest": "5.1.2",
@@ -298,8 +297,8 @@
       "name": "@earendil-works/pi-storage-sqlite-node",
       "version": "0.83.0",
       "dependencies": {
-        "@earendil-works/pi-agent-core": "^2026.12.29-2",
-        "@earendil-works/pi-ai": "^2026.12.29-2",
+        "@earendil-works/pi-agent-core": "^2026.12.30-10",
+        "@earendil-works/pi-ai": "^2026.12.30-10",
       },
       "devDependencies": {
         "@vitest/coverage-v8": "5.1.2",
@@ -308,7 +307,7 @@
     },
     "packages/telemetry": {
       "name": "@earendil-works/pi-telemetry",
-      "version": "2026.12.29-2",
+      "version": "2026.12.30-10",
       "devDependencies": {
         "@types/node": "26.6.12",
         "vitest": "5.1.2",
@@ -316,7 +315,7 @@
     },
     "packages/tui": {
       "name": "@earendil-works/pi-tui",
-      "version": "2026.12.29-2",
+      "version": "2026.12.30-10",
       "dependencies": {
         "get-east-asian-width": "1.7.0",
         "marked": "18.0.13",
@@ -334,12 +333,12 @@
   ],
   "overrides": {
     "@anthropic-ai/sandbox-runtime": {
-      "node-forge": "1.4.5",
+      "node-forge": "1.5.0",
       "zod": "4.6.7",
     },
     "@anthropic-ai/sdk": "0.127.0",
     "@earendil-works/gondolin": {
-      "node-forge": "1.4.5",
+      "node-forge": "1.5.0",
       "undici": "6.29.2",
     },
     "@hono/node-server": "2.1.13",
@@ -750,22 +749,6 @@
     "@types/semver": ["@types/semver@7.8.0", "", {}, "sha512-1mAINjtQCXXeLkJ9ehXkwOcBpqtLxiVtKhpUf83DdRNdQKV0iXZpaHYqRr7nj+wvxuJzoAmAwXI+sCNMv1CzLQ=="],
 
     "@types/turndown": ["@types/turndown@5.0.6", "", {}, "sha512-ru00MoyeeouE5BX4gRL+6m/BsDfbRayOskWqUvh7CLGW+UXxHQItqALa38kKnOiZPqJrtzJUgAC2+F0rL1S4Pg=="],
-
-    "@typescript/native": ["@typescript/native-preview@7.0.0-dev.20260707.2", "", { "optionalDependencies": { "@typescript/native-preview-darwin-arm64": "7.0.0-dev.20260707.2", "@typescript/native-preview-darwin-x64": "7.0.0-dev.20260707.2", "@typescript/native-preview-linux-arm": "7.0.0-dev.20260707.2", "@typescript/native-preview-linux-arm64": "7.0.0-dev.20260707.2", "@typescript/native-preview-linux-x64": "7.0.0-dev.20260707.2", "@typescript/native-preview-win32-arm64": "7.0.0-dev.20260707.2", "@typescript/native-preview-win32-x64": "7.0.0-dev.20260707.2" }, "bin": { "tsgo": "bin/tsgo" } }, "sha512-oUGp+Rep/hqMhPunyinsALUwSlzHINSxitifPiSaeqoKOKD2OlR9NE3TaPqwsl4NlGslsOSUXI1JotWQzpYCPg=="],
-
-    "@typescript/native-preview-darwin-arm64": ["@typescript/native-preview-darwin-arm64@7.0.0-dev.20260707.2", "", { "os": "darwin", "cpu": "arm64" }, "sha512-wny2pgKjGbiZtnOIHVa3tXC1UfDqxNEFzyPGmiqybedG8hipG2Nfp0l5UxbaKCjkLacUpH/W5bP2hBOMVhCOzg=="],
-
-    "@typescript/native-preview-darwin-x64": ["@typescript/native-preview-darwin-x64@7.0.0-dev.20260707.2", "", { "os": "darwin", "cpu": "x64" }, "sha512-Afc7M5zOwo+GpfcYwz5Z8HMB2tPVsui7nNIqEuuFB73MPdVqNn/Wmpe4tP4MRri0AtJnJknoHBaTJ/VDAp/Jhw=="],
-
-    "@typescript/native-preview-linux-arm": ["@typescript/native-preview-linux-arm@7.0.0-dev.20260707.2", "", { "os": "linux", "cpu": "arm" }, "sha512-hJm/UOqZTr9FHmR7uNm8VGX4oKtfWk0Jem0zPeJFNC8ckGUfSBueyiEYMZB+XmRc1aG4x1E46y3CplP4CLHvGQ=="],
-
-    "@typescript/native-preview-linux-arm64": ["@typescript/native-preview-linux-arm64@7.0.0-dev.20260707.2", "", { "os": "linux", "cpu": "arm64" }, "sha512-iITBa2WjjTI5N9t5l7Z4KoOSI+2zBlhbvFzsD/f8qX8QoKjz/Y4DPyBDgezYi8nkqjjksbgSOJ3/ykzhwrB9cg=="],
-
-    "@typescript/native-preview-linux-x64": ["@typescript/native-preview-linux-x64@7.0.0-dev.20260707.2", "", { "os": "linux", "cpu": "x64" }, "sha512-du0dzi6y97Po5vDNdPJTyyijHCpaS22JLRnKZEJXBDaO9gCIymOv/5QQokFRuOlQm0bWl3i9PF4OVdGP6uAOQA=="],
-
-    "@typescript/native-preview-win32-arm64": ["@typescript/native-preview-win32-arm64@7.0.0-dev.20260707.2", "", { "os": "win32", "cpu": "arm64" }, "sha512-SsAwfhyHJ1akgBc+99z4+hwdbHsdWaKB8EwCNIMA6JfSLMeUjffrYvxu+vfMyxVtOVOz7RrRXRoiDiu4a2sCtg=="],
-
-    "@typescript/native-preview-win32-x64": ["@typescript/native-preview-win32-x64@7.0.0-dev.20260707.2", "", { "os": "win32", "cpu": "x64" }, "sha512-DL4u27stv0fo71sVhOzHSwE+YMZsbBijVI+kg5dLDLilSH79WFTJ8RSQ46vJrCMt+Gjlv/JOZP1PuLJDfioYeQ=="],
 
     "@typescript/old": ["typescript@6.0.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
@@ -1199,7 +1182,7 @@
 
     "node-fetch": ["node-fetch@3.3.2", "", { "dependencies": { "data-uri-to-buffer": "^4.0.0", "fetch-blob": "^3.1.4", "formdata-polyfill": "^4.0.10" } }, "sha512-dRB78srN/l6gqWulah9SrxeYnxeddIG30+GOqK/9OlLVyLg3HPnr6SqOWTWOXKRwC2eGYCkZ59NNuSgvSrpgOA=="],
 
-    "node-forge": ["node-forge@1.4.5", "", {}, "sha512-z5BfO63F15VDXH2JaidFCClCyILPNIKoy1IewBTLXecAmQGNsSGbepQR+jOpam3QXvs94vj1VP6j6i4QtOojmA=="],
+    "node-forge": ["node-forge@1.5.0", "", {}, "sha512-tgu4P1sZf7VLoFb6MYApMTG1R2wEItBN7GFtY180fgwO7ePGH7yIzRK97YsRiRJJZZTwEFOHnz+naCvz8DJgMQ=="],
 
     "npm-run-path": ["npm-run-path@2.0.2", "", { "dependencies": { "path-key": "^2.0.0" } }, "sha512-lJxZYlT4DW/bRUtFh1MQIWqmLwQfAxnqWG4HhEdjMlkrJYnJn0Jrr2u3mgxqaWsdiBc76TYkTG/mhrnYTuzfHw=="],
 

@@ -2,9 +2,9 @@ import {
 	describeProviderFailureForUser,
 	describeTransportFailureForUser,
 	isRetryableErrorMessage,
+	providerErrorDetail,
 	providerTransportReason,
 	stripTurnRetrySuppressionPrefix,
-	transportErrorText,
 } from "@earendil-works/pi-ai";
 import { usageLimitScope } from "./retry-fallback/usage-limit.ts";
 
@@ -24,15 +24,16 @@ const LEAD: Record<CompactionFailureKind, string> = {
 	"overflow-recovery": "Context overflow recovery failed",
 };
 
+const RESEND = "Send the message again; if it keeps failing, switch to a larger-context model.";
+const COMPACT_AGAIN = "Compact again; if it keeps failing, start a new session or choose another model.";
+
 const STEP_TEXT: Record<Exclude<CompactionFailureStep, "provider" | "self-explained">, string> = {
-	resend:
-		"The conversation is larger than the model's context, and compacting it hit a temporary provider error. Send the message again; if it keeps failing, switch to a larger-context model.",
+	resend: `The conversation is larger than the model's context, and compacting it hit a temporary provider error. ${RESEND}`,
 	"larger-context":
 		"The conversation is larger than the model's context, and compacting it did not finish. Start a new session, or switch to a larger-context model.",
 	"nothing-to-compact":
 		"There is nothing older to summarize yet, so the context was left as it is. No action is needed.",
-	"compact-again":
-		"The summary of the earlier conversation could not be written. Compact again; if it keeps failing, start a new session or choose another model.",
+	"compact-again": `The summary of the earlier conversation could not be written. ${COMPACT_AGAIN}`,
 };
 
 /** The two refusals core raises before any summary request; both already say what happened. */
@@ -48,15 +49,18 @@ function providerText(cause: string, model: string | undefined): string | undefi
 	return describeProviderFailureForUser(cause, { model, usageLimit: usageLimitScope(cause) });
 }
 
-/** Events retain the cause for the retry policy and the log; the terminal shows only the next step. */
-export function compactionFailureForDisplay(error: string): string {
+/** Keep the recovery chosen by formatCompactionFailure, replacing only the diagnostic on screen. */
+export function compactionTransportNotice(error: string): string | undefined {
 	const lead = Object.values(LEAD).find((value) => error.startsWith(`${value}: `));
-	const split = error.lastIndexOf(" Cause: ");
-	if (lead && split !== -1) {
-		const transport = describeTransportFailureForUser(error.slice(split + " Cause: ".length));
-		if (transport) return `${lead}: ${transport}`;
-	}
-	return transportErrorText(error);
+	const split = error.indexOf(" Cause: ");
+	if (!lead || split === -1) return undefined;
+	const cause = error.slice(split + " Cause: ".length);
+	const explanation = error.slice(lead.length + 2, split);
+	const nextStep = [RESEND, COMPACT_AGAIN].find((action) => explanation.endsWith(action));
+	const transport = describeTransportFailureForUser(cause, { nextStep });
+	if (!transport) return undefined;
+	// A watchdog or WebSocket explanation already describes the failure and what to do.
+	return nextStep ? `${lead}: ${transport}` : providerErrorDetail(error.slice(0, split));
 }
 
 /** Which step a failure names: a transient provider error during overflow recovery is worth resending (senpi#4329). */

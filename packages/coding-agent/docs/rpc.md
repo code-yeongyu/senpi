@@ -3724,11 +3724,20 @@ Retirement does not add a file-only session to the resident list.
 
 The store is `<agentDir>/retired-sessions/<durable-id>.json`, keyed by the transcript header.
 When an open overlaps another open of the same durable ID on this host, including a restart
-restore, it waits up to the host's close grace period for its turn. It then acquires the store lock
+restore, it waits up to 45 seconds for its turn (the restore itself up to the host's close grace period, and it
+tries again later). It then acquires the store lock
 and checks the marker for itself. Opens of different IDs proceed independently.
+An open's turn ends when the session is loaded, not when the open is answered. A later open then attaches
+to the loaded session (`attached: true`), even while the first one still waits for its extensions to
+start. Until they have started, the session answers `get_state`, `get_messages`, `get_entries`, `abort` and
+`extension_ui_response`; every other session command waits for them, and so does an `abort` sent after one that
+waits. If a client disconnects while its open still loads the session, the load goes on and the next open
+attaches once it is done. The turn of a session in a worker ends once its extensions have started.
+If the wait for a turn runs out, the answer is `session_path_in_use` with
+`errorData.reason: "open_in_progress"` and `errorData.retry_after_ms`: the store is healthy, so retry.
 Opening and retiring the same session share a lock. After a host exits, a successor can reclaim
 its lock as soon as it confirms the owner is gone. A live or unverifiable owner keeps the lock.
-If contention outlasts the bounded wait, the host returns `retirement_store_unavailable` with
+If another process holds the lock past the bounded wait, the host returns `retirement_store_unavailable` with
 `errorData.action: "check_retirement_store_and_retry"`. Recovery leaves any retirement marker intact.
 
 An absent directory means no retirements. A malformed or unreadable marker refuses that identity
@@ -4820,7 +4829,7 @@ A move hands a session to another host under the same id (capability `move_sessi
 |---|---|---|---|
 | `prepare` | receiver | `moveId`, `cwd?` (absolute), `repository?`, `session?` (`{ id, fileName }`), `sessionDir?` (absolute) | `{ state: "ready", expires_at }` (or `receiving` / `accepted` if it already is); the move must see its bundle within 10 minutes. With `cwd` it first checks that folder's repository and then holds the move to it; capability `move_session_prepare_repository`. With `session` it also refuses a landing file that is already taken (`move_target_occupied`); capability `move_session_prepare_occupied` |
 | `cancel` | receiver | `moveId` | the record: `declined` with reason `cancelled`, unless already `receiving` or `accepted` |
-| `export` | sender | `sessionPath`, `moveId`, `target`, `droppedUserMessages?`, `inline?`, `inlineMaxBytes?` | `{ move_id, session_id, bundle_dir, files }`; `bundle_dir` is the folder to send, kept until `finish`. With `inline`, also `inline_files` when the bundle is small: see "Moving without a bundle folder" |
+| `export` | sender | `sessionPath`, `moveId`, `target`, `droppedUserMessages?`, `forkSessionId?`, `inline?`, `inlineMaxBytes?` | `{ move_id, session_id, bundle_dir, files }`; `bundle_dir` is the folder to send, kept until `finish`. With `inline`, also `inline_files` when the bundle is small: see "Moving without a bundle folder" |
 | `import` | receiver | `cwd` (absolute), `bundleDir` (absolute) or `files`, `from?`, `sessionDir?` (absolute), `open?` | `{ session_id, session_path }`; the session lands in this host's session folder for `cwd`, or in `sessionDir`. With `open`, the opened session's data sits beside it. A move lands in one file only: see below |
 | `status` | receiver | `moveId`, `sessionPath?` or `landing?` | the answer for the sender: `receiving`, `accepted`, or `declined` / `failed` with `reason`; an unknown move is recorded `declined` (`no_record`) before the answer. `accepted` carries `revoked: true` once the import was revoked, with or without `sessionPath`; `revoked: true` wins over `accepted` for writability: that copy refuses every write (`session_moved_away`). A `sessionPath` whose file is not this move's import is refused with `move_mismatch`. Beside `accepted` it says where the move landed (`session_path`, `session_id`, `cwd`, or `landed_file: "gone"`): see below; capability `move_session_status_landed_path`. With the path it says whether that copy can still be written (`writable`, and `sealed_by` when it cannot); capability `move_session_status_writable`. With `landing` the answer comes from the file at the place the move would have landed, before the record: see below; capability `move_session_status_landing` |
 | `finish` | sender | `sessionPath`, `moveId`, `answer` (the `status` data, `revoked` included; the fields that say where the move landed are not read) | `{ ownership: "moved" \| "writable" \| "moving" }`, plus `held_this_move` when `writable`: `false` means the file never held this move and nothing was changed (a move's bundle and staged state are kept per host and folder, so a finish for another file must not remove them); an answer with `revoked: true` takes the session back (`writable`), and is refused with `move_already_moved` if the file was already marked moved |
@@ -4899,6 +4908,19 @@ What this check does not settle:
 - It looks only at the file the caller named. A caller that names one session file and then imports a bundle that carries another gets no early refusal for that other file; the import still refuses it.
 
 A host without `move_session_prepare_occupied` readies the move and ignores `session` and `sessionDir`; its import refuses an occupied landing file as it always did. Read the capability to know whether the early check happened.
+
+#### Forking a session onto another device
+
+With `forkSessionId` (a plain id; capability `move_session_export_fork`) an `export` makes a copy for the other device instead of moving the session. The original may be open; it is only read, and it stays writable where it is. No `release_session` goes before it.
+
+1. Receiver: `prepare`, as for a move.
+2. Sender: `export` with `forkSessionId`. The bundle holds the conversation up to that moment under the new id. `inline` works as for a move. The same request again answers the same bundle, also when the original has gone on since.
+3. Receiver: `import` and `status`, as for a move, with the same checks. The session it lands is new, writable, and names no parent file.
+4. Sender: `finish` with the same `forkSessionId` and the receiver's answer. It removes the bundle, unless the answer is `receiving`, and changes nothing else; `ownership` is the original's.
+
+A fork carries the conversation, not running work: queued input, an active goal, extension state and the approval mode stay with the original. `droppedUserMessages` is refused with `invalid_move_request`, and so is an id the session has or had. A file outside this host's session folder is refused with `fork_source_not_local`, and a `moveId` whose kept bundle holds another session with `move_mismatch`. After a refused or failed export the original and its folder are as they were.
+
+**Check the capability first.** An older host ignores `forkSessionId`: it refuses the export of a session that is not released (`session_open_here` or `move_not_released`), and exports a real move of one that is.
 
 #### Moving without a bundle folder
 
@@ -6293,7 +6315,7 @@ stable within the account (`<limit>:<slot>`, for example `codex:primary` or `cla
 (`5h`, `7d`, `7d opus`), the window length in minutes when the provider sent it, `usedPercent` (0-100) and
 `resetsAt` (ISO) when known. ChatGPT subscriptions report them in `x-codex-primary-*`/`x-codex-secondary-*`
 response headers (one family per metered limit); Claude subscriptions in `anthropic-ratelimit-unified-*`
-headers, and through the Claude SDK lane in its `rate_limit_event` messages. A window the latest response did not mention keeps its last value, and `windowReportedAt` then maps its `id` to the ISO time it was last reported; the map is absent when every window is as old as `reportedAt`. A poll answers with the account's whole window set and replaces it. `plan` is the plan the usage endpoint names (ChatGPT), when it names one; `error` says why the last poll failed (`auth stale - run /login`, `access token expired; renews on this account's next turn`, `rate limited`, `HTTP <status>`, `timed out`, `unreachable`), and the windows beside it are the last ones reported. The next successful report clears it. Every connection also hears a
+headers, and through the Claude SDK lane in its `rate_limit_event` messages. A window the latest response did not mention keeps its last value, and `windowReportedAt` then maps its `id` to the ISO time it was last reported; the map is absent when every window is as old as `reportedAt`. A poll answers with the account's whole window set and replaces it. `plan` is the plan the usage endpoint names (ChatGPT), when it names one; `error` says why the last poll failed (`auth stale - run /login`, `limits can't be read for this kind of sign-in` for Sign in with ChatGPT, whose tokens the usage endpoint refuses although they serve turns, `access token expired; renews on this account's next turn`, `rate limited`, `HTTP <status>`, `timed out`, `unreachable`), and the windows beside it are the last ones reported. The next successful report clears it. Every connection also hears a
 `subscription_limits` record (below) when an account's windows change.
 
 #### get_effect_status
@@ -7336,6 +7358,10 @@ Response:
 
 #### get_entries
 
+For user input, the entry can carry `inputSource` and `inputAttribution` (`"user"` or `"agent"`). The host uses the same decision as the `input` event, including the `interactive_user` and `person_inputs` rules. A plain RPC prompt is `"agent"` even if its payload claims otherwise. Queued input retains that decision when another host reopens the session. Older entries can omit both fields.
+
+An authenticated outside delivery can also carry `inputSender: { id: string, label?: string }`. These fields belong to the [session entry](session-format.md) and stay out of provider requests. Clients cannot set `inputAttribution` or `inputSender` through `append_session_entry`. The host also rejects delivery sender IDs and labels in messages saved for replay in `work-custody` or `session-notice` entries, including every notice in a batch.
+
 Get all session entries in append order (excluding the session header). The session is an append-only tree of entries with stable ids, so an entry id works as a durable cursor: pass the last entry id you have seen as `since` to get only entries strictly after it, even across client restarts. Unlike `get_messages`, this includes pre-compaction history and abandoned branches.
 
 ```json
@@ -7534,7 +7560,9 @@ Response:
 
 #### admit_external_message
 
-Admits a message another agent sent this session (a relayed peer delivery) exactly as `pi.session.admitExternalMessage` does in process (multi-session hosts: session-scoped). The engine writes its own `session_control_delivery` custom entry, with `details.sender` and `details.display_text` for human surfaces: never a `role: "user"` message, never the extension `input` event, and a `/`-led `text` is not dispatched as a command or expanded as a template. Method class `drive`.
+The host records outside deliveries as `"agent"` even when their connection declared `interactive_user`. The RPC sender's `author` string is a display label. Only an in-process gateway that authenticated the author can supply an identity through `pi.session.admitExternalMessage`. The host keeps that identity in `details.sender.id`, optional `details.sender.label` and the entry's `inputSender`. Neither a device name nor message text identifies an author.
+
+Admits a message another agent sent this session (a relayed peer delivery) exactly as `pi.session.admitExternalMessage` does in process (multi-session hosts: session-scoped). The engine writes its own `session_control_delivery` custom entry, with `details.sender` and `details.display_text` for human surfaces: the delivery keeps its custom role. A blocking question may intercept it through the `input` event with source `session_control` and attribution `agent`. A leading `/` in `text` triggers no command or template expansion. Method class `drive`.
 
 ```json
 {"type": "admit_external_message", "sessionId": "rpc-1", "deliveryId": "d7", "text": "[from peer] build is green", "sender": {"kind": "agent", "session_id": "s-42", "name": "reviewer"}, "displayText": "build is green", "deliverAs": "followUp"}
@@ -7630,7 +7658,8 @@ A project's remembered "Always allow" rules, for a client that shows them to the
 
 `data` is `{"rules":[{"permission":"bash","pattern":"git *"}]}`: each rule once, in the order the answers were given. A
 store that cannot be read, or that is a link, is refused with `remembered_permissions_unavailable`. It is never answered
-with an empty list, so "none" always means none.
+with an empty list, so "none" always means none. Answers an older version kept in the project's own folder are listed once
+the person has trusted the project.
 
 #### remove_remembered_permission
 
@@ -7805,8 +7834,8 @@ the terminal: the device's `trust.json` and the project's own settings file.
   only a decision saved for the folder itself.)
 - `requiresTrust`: whether the folder has anything trust gates; a folder without such files counts as trusted.
 - `saved`: the nearest decision saved at or above the folder, or `null`.
-- `locked`: the engine was launched with `--approve` or `--no-approve`; that flag outranks every saved decision,
-  so `set_project_trust` is refused.
+- `locked`: the engine was launched with `--no-approve`, or with `--approve` in this folder; that flag outranks every
+  saved decision, so `set_project_trust` is refused.
 - `choices`: exactly the choices the terminal's `/trust` command offers. `set_project_trust` also takes
   `no_inherit`, which is never listed here.
 
@@ -7825,11 +7854,10 @@ does), `do_not_trust`, or `no_inherit`. The response carries the same `data` as 
 
 `no_inherit` is for clients, not people, and `get_project_trust` never lists it: it saves an explicit `null` for the
 folder in `trust.json`, an entry that holds no decision. The folder then inherits no decision from a folder above it or,
-for a linked git worktree, from its main checkout, so it is decided as if nothing were saved: a Full access session
-trusts it, and a session that may ask asks; an answer the host process gave the folder before the entry was
-saved does not apply either. `saved` reads `null` afterwards. It never adds trust to the session it is
-sent in: a trust that came only from Full access stays, any other trust goes, unless a `project_trust` handler decides
-the folder is trusted (that handler is not overruled, so it never refuses `no_inherit`). An engine older than this
+for a linked git worktree, from its main checkout, so it is decided as if nothing were saved: a session that may ask
+asks, and any other, a Full access session among them, opens it untrusted; an answer the host process gave the folder
+before the entry was saved does not apply either. `saved` reads `null` afterwards. It never adds trust to the session it is
+sent in: the session's trust goes, unless a `project_trust` handler decides the folder is trusted (that handler is not overruled, so it never refuses `no_inherit`). `no_inherit` and `do_not_trust` hold for every other open session of the folder as well, and of a linked worktree that inherits the folder's decision: each drops its trust at its next use of project content. An engine older than this
 answers `invalid_argument`, and reads such an entry as no entry at all, so the folder inherits there as before.
 A later `trust`, `trust_parent` or `do_not_trust` replaces the entry.
 Errors: `invalid_argument` for an unknown choice or an `expectedCwd` that is not a string, `project_cwd_mismatch` when `expectedCwd` names another folder than the session's (nothing is saved or applied), `project_trust_locked` when the launch named the trust, and
@@ -8087,6 +8115,8 @@ Errors: `user_skill_not_listed` (`errorData: { skill }`), `user_skill_file_not_a
 and `invalid_argument`. Both are `device_admin`.
 
 ### extension_request
+
+A handler's second argument, when present, has a read-only `interactiveUser` boolean. The host reads the connection's `interactive_user` role at dispatch. Command fields and `data` cannot set it. It describes the connection only. An outside delivery on that connection still belongs to an agent.
 
 Invoke a request handler registered by an extension through `pi.rpc.handle(name, handler)`:
 

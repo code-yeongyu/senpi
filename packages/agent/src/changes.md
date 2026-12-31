@@ -1,3 +1,79 @@
+## 2026-12-29 - `shellPath: "system"` asks for the shell of the machine (senpi#10005)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `SYSTEM_SHELL` and `shellLookupEnv`.
+- `packages/agent/src/harness/env/shell-config.ts`: `system` is not a path. On Windows it means `SENPI_WINDOWS_SHELL=installed`.
+
+### Why
+
+- The bundled shell comes first now, and a setting has to lead back to the shell of the machine. The value travels wherever `shellPath` does already.
+
+### Why an extension could not handle it
+
+- The engine chooses the shell before an extension sees the command.
+
+### Expected merge conflict zones
+
+- LOW: the first branch of `getShellConfig`.
+
+## 2026-12-29 - On Windows the bundled shell runs first (senpi#10005)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `SENPI_WINDOWS_SHELL` also takes `installed`. `auto` means the bundled shell first.
+- `packages/agent/src/harness/env/shell-config.ts`: follows that order. The bash of the machine runs when the bundled shell cannot.
+- `locateBundledShell` and `explicitWindowsShell` are asynchronous, and so are the readers they take.
+
+### Why
+
+- omp runs commands in its own shell on every machine. senpi carries the same shell and used it only where no other bash was found, so commands behaved differently from one Windows machine to the next.
+
+### Why an extension could not handle it
+
+- The engine chooses the shell before an extension sees the command.
+
+### Expected merge conflict zones
+
+- LOW: the Windows branch of `getShellConfig`.
+
+## 2026-12-28 - Storing a tool result does not copy its images (senpi#9949)
+
+### What changed
+
+- `packages/agent/src/execution/prepared/executor-freeze.ts`: `toStoreValue` shares strings of 32 KiB and more with the value it returns instead of serializing and parsing them.
+
+### Why
+
+- Each image a tool returned was stringified and parsed twice, about four times its size in short-lived strings.
+
+### Why an extension could not handle it
+
+- The prepared executor is engine code.
+
+### Expected merge conflict zones
+
+- LOW: one function.
+
+## 2026-12-28 - A command reaches Git Bash in the environment (senpi#9822)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `getBashShellConfig` answers `commandTransport: { env }` for Git Bash and MSYS2 on Windows. `shellInvocation` turns a shell and a command into arguments, a variable or stdin; `getBundledShellConfig` keeps the bundled shell on arguments.
+- `packages/agent/src/harness/env/nodejs.ts`, `packages/agent/src/harness/env/shell-config.ts`: use both.
+
+### Why
+
+- Git Bash parses its command line again: it cut a command over about 8 KB, exited with 0, and turned `\\` into `\`.
+
+### Why an extension could not handle it
+
+- The engine starts the shell; an extension sees the command only before that.
+
+### Expected merge conflict zones
+
+- MEDIUM: upstream passes the command in a variable as well (earendil-works/pi#12369), with other names, in `nodejs.ts` and the shell config.
+
 ## 2026-12-27 - A reply of nothing but empty thinking blocks is ended (oh-my-openagent#18035)
 
 ### What changed

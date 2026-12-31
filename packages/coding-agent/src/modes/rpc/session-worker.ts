@@ -53,6 +53,7 @@ import type { SecretInputRoute } from "./secret-input-requests.ts";
 import { WorkerSecretRoutes } from "./session-worker-secret-route.ts";
 import { WorkerUsageRefresh } from "./session-worker-usage-refresh.ts";
 import { startupProjectTrusted } from "../../core/project-trust.ts";
+import { setLaunchProjectTrustOverride } from "../../core/session-project-trust.ts";
 
 if (isBunBinary) {
 	const { registerBunRuntimeModules } = await import("../../bun/runtime-modules.ts");
@@ -294,6 +295,7 @@ async function handle(message: HostToSessionWorker): Promise<void> {
 		}
 		case "commit": {
 			if (!prepared || registry) throw new Error("Invalid session commit");
+			setLaunchProjectTrustOverride(prepared.configuration.parsed.projectTrustOverride, prepared.configuration.cwd);
 			const timer = startOpenTimer(`worker-commit:${message.request}`);
 			const startupSettingsManager = SettingsManager.create(
 				prepared.configuration.cwd,

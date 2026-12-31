@@ -19,6 +19,7 @@ import {
 	type AdmittedDeliveries,
 	type ExternalAdmissionResult,
 	type ExternalDeliverAs,
+	inputSenderOf,
 	SESSION_CONTROL_DELIVERY_TYPE,
 	type SessionAdmissionGate,
 	type SessionControlDeliveryDetails,
@@ -577,6 +578,16 @@ function keptThroughDraft(input: AdmitExternalMessageInput, stamp: DeliveryStamp
 }
 
 function deliveryMessage(input: AdmitExternalMessageInput, stamp: DeliveryStamp): SessionControlDeliveryMessage {
+	// Rebuild the external label so a caller's display fields can never supply an authenticated identity.
+	const sender =
+		input.sender?.kind === "external"
+			? {
+					kind: input.sender.kind,
+					platform: input.sender.platform,
+					...(input.sender.author === undefined ? {} : { author: input.sender.author }),
+					...inputSenderOf(input.authenticatedSender),
+				}
+			: input.sender;
 	const message: SessionControlDeliveryMessage = {
 		role: "custom",
 		customType: SESSION_CONTROL_DELIVERY_TYPE,
@@ -586,7 +597,7 @@ function deliveryMessage(input: AdmitExternalMessageInput, stamp: DeliveryStamp)
 			delivery_id: input.delivery_id,
 			source: "session_control",
 			deliverAs: input.deliverAs,
-			...(input.sender === undefined ? {} : { sender: input.sender }),
+			...(sender === undefined ? {} : { sender }),
 			...(input.display_text === undefined ? {} : { display_text: input.display_text }),
 			...(stamp.remoteOrigin === undefined ? {} : { remote_origin: stamp.remoteOrigin }),
 			...(stamp.chainCount === undefined ? {} : { chain_count: stamp.chainCount }),

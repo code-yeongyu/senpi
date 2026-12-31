@@ -126,10 +126,13 @@ afterAll(async () => {
 	await rm(scratch, { recursive: true, force: true });
 });
 
-it("publishes the updated name on session_status (cause: rename) for set_session_name and auto-title", async () => {
+async function subscribe(): Promise<unknown> {
 	const subscribed = await send({ type: "subscribe_sessions" });
-	const subscriptionId = (subscribed.data as { subscriptionId?: unknown } | undefined)?.subscriptionId;
+	return (subscribed.data as { subscriptionId?: unknown } | undefined)?.subscriptionId;
+}
 
+it("publishes the updated name on session_status (cause: rename) for set_session_name", async () => {
+	const subscriptionId = await subscribe();
 	const manual = await send({ type: "open_session", cwd, provider: "faux9968", modelId: "faux-1", auto_title: false });
 	expect(manual.success).toBe(true);
 	const manualId = String((manual.data as { sessionId?: unknown }).sessionId);
@@ -152,7 +155,10 @@ it("publishes the updated name on session_status (cause: rename) for set_session
 	const secondRename = await waitFor(() => renameStatuses(subscriptionId, manualId).length >= 2);
 	expect(secondRename).toBeDefined();
 	expect(renameStatuses(subscriptionId, manualId)[1]?.name).toBe("Second Name");
+});
 
+it("publishes the updated name on session_status (cause: rename) for auto-title", async () => {
+	const subscriptionId = await subscribe();
 	const titled = await send({ type: "open_session", cwd, provider: "faux9968", modelId: "faux-1", auto_title: true });
 	expect(titled.success).toBe(true);
 	const titledId = String((titled.data as { sessionId?: unknown }).sessionId);
@@ -168,4 +174,4 @@ it("publishes the updated name on session_status (cause: rename) for set_session
 			(record.lastChange as { cause?: unknown } | undefined)?.cause === "rename",
 	);
 	expect(autoRename.name).toBe(AUTO_TITLE);
-}, 120_000);
+});

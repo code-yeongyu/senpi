@@ -1,5 +1,23 @@
 # Herdr builtin reporter changes
 
+## 2026-12-31 - Step aside only for an extension that reports (omo#18274)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/herdr/index.ts`: a `herdr-*` extension counts as a reporter when its text contains `pane.report_agent` or `HERDR_REPORTER=`, or can't be read. The notice and the debug line name the file. `readSource` takes the place of `readHeader` and reads up to 1 MiB.
+
+### Why
+
+- Any herdr tool with such a name silenced the status, and nothing said so.
+
+### Why an extension could not handle it
+
+- The reporter is a builtin.
+
+### Expected merge conflict zones
+
+- LOW: `userReporter`.
+
 ## 2026-11-28 - Re-report the resume command so a herdr restart reopens the session (senpi#7632)
 
 ### What changed

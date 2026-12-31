@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AgentSession } from "./agent-session.ts";
-import { cutQuestionNote, type SavedQuestion, savedQuestionOf } from "./extensions/builtin/ask-user/saved-question.ts";
+import { cutQuestionNote } from "./extensions/builtin/ask-user/saved-question.ts";
 import { collectGoalLifecycleFacts, onGoalLifecycleChange } from "./extensions/builtin/goal/lifecycle-facts.ts";
 import { goalStoreRef } from "./extensions/builtin/goal/store-ref.ts";
 import { classifyTurnEnd } from "./extensions/builtin/goal/turn-end-liveness.ts";
@@ -11,6 +11,7 @@ import type { ExtensionRunner } from "./extensions/runner.ts";
 import { StaleExtensionContextError } from "./extensions/stale-context-error.ts";
 import type { AgentEndEvent } from "./extensions/types.ts";
 import { deliveryIdOf, isNoticeDelivery, writtenDeliveryIds } from "./delivery-ids.ts";
+import { openCallsAfter } from "./interrupted-calls.ts";
 import { consumeLifecycleDelivery, lifecycleDeliveryEntries, messageTicket } from "./lifecycle-delivery.ts";
 import { readLifecycleGoal } from "./lifecycle-goal.ts";
 import { lastRunEnd, lifecycleHistory } from "./lifecycle-history.ts";
@@ -324,7 +325,7 @@ export class LifecycleSessionBinding {
 		// continues the session, a Resume, a prompt, a goal or the next host, the model reads it before it can start the
 		// command a second time.
 		const { sessionId, agentDir, sessionManager } = this.session;
-		const cuts: Array<{ readonly from: string | undefined; readonly stillRunning: string }> = [];
+		let waiting: { readonly from: string; readonly stillRunning: string } | undefined;
 		const last = sessionManager
 			.getBranchStructure()
 			.findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
@@ -333,39 +334,38 @@ export class LifecycleSessionBinding {
 			if (last.message.stopReason === "toolUse") {
 				const stillRunning = await stillRunningNote(sessionId, join(agentDir, SESSION_SPAWNS_DIR));
 				if (this.disposed) return;
-				if (stillRunning !== "") cuts.push({ from: last.id, stillRunning });
+				if (stillRunning !== "") waiting = { from: last.id, stillRunning };
 			}
 		}
+		const written = await sessionManager.reduceHistory(lifecycleDeliveryEntries);
+		if (this.disposed) return;
+		const recorded = new Set(
+			entries.flatMap((entry) =>
+				entry.type === "custom" && entry.customType === "interrupted-run" && isRecord(entry.data)
+					? [entry.data.ticketId]
+					: [],
+			),
+		);
+		const deliveries = new Set<string>();
 		for (const record of this.controller.obligations.active) {
 			if (!record.ticketId) continue;
 			if (liveRun !== undefined && record.runId === liveRun) continue;
 			const ticketId = record.ticketId;
-			const entryId = (await this.session.sessionManager.reduceHistory(lifecycleDeliveryEntries)).get(ticketId);
-			const transcript = entryId ? await this.session.sessionManager.getEntry(entryId) : undefined;
-			if (this.disposed) return;
-			if (record.state !== "consumed" && !transcript) continue;
-			if (transcript && record.state !== "consumed")
+			const transcriptEntryId = written.get(ticketId);
+			if (record.state !== "consumed") {
+				if (transcriptEntryId === undefined) continue;
 				this.controller.obligations.consumed(ticketId, {
 					runId: record.runId ?? this.controller.ledger.runId ?? crypto.randomUUID(),
-					transcriptEntryId: transcript.id,
+					transcriptEntryId,
 				});
+			}
 			this.controller.ledger.interrupted = true;
-			if (
-				!entries.some(
-					(entry) =>
-						entry.type === "custom" &&
-						entry.customType === "interrupted-run" &&
-						isRecord(entry.data) &&
-						entry.data.ticketId === ticketId,
-				)
-			)
-				this.hostAppendInterruption(ticketId, record.runId);
-			cuts.push({ from: transcript?.id ?? record.transcriptEntryId, stillRunning: "" });
+			if (!recorded.has(ticketId)) this.hostAppendInterruption(ticketId, record.runId);
+			const from = transcriptEntryId ?? record.transcriptEntryId;
+			if (from !== undefined) deliveries.add(from);
 		}
-		for (const cut of cuts) {
-			await this.recordInterruptedTools(cut.from, cut.stillRunning);
-			if (this.disposed) return;
-		}
+		await this.recordInterruptedTools(deliveries, waiting);
+		if (this.disposed) return;
 		this.restored = true;
 		// Recovery may discover interruption after bindExtensions' initial hold check. Install the hold before
 		// publishing restored state or replaying custody; a saved Resume directive is not new human input.
@@ -433,35 +433,38 @@ export class LifecycleSessionBinding {
 		);
 	}
 
-	/** With `stillRunning` only the call that waited for those commands gets its result here, and says so. */
-	private async recordInterruptedTools(transcriptEntryId: string | undefined, stillRunning: string): Promise<void> {
-		if (!transcriptEntryId) return;
-		let started = false;
-		const pending = new Map<string, { readonly id: string; readonly name: string }>();
-		const questions = new Map<string, SavedQuestion | "unreadable">();
-		// One entry at a time from the consuming transcript entry on: the tool calls it left without a result.
-		for await (const entry of this.session.sessionManager.entries()) {
-			started ||= entry.id === transcriptEntryId;
-			if (!started) continue;
-			const question = savedQuestionOf(entry);
-			if (question !== undefined) questions.set(...question);
-			if (entry.type !== "message") continue;
-			if (entry.message.role === "assistant") {
-				for (const part of entry.message.content) if (part.type === "toolCall") pending.set(part.id, part);
-			} else if (entry.message.role === "toolResult") pending.delete(entry.message.toolCallId);
-		}
-		const calls = [...pending.values()];
-		const cut = stillRunning === "" ? calls : calls.filter(({ id }) => !questions.has(id)).slice(0, 1);
-		for (const call of cut)
+	/**
+	 * Writes the missing result of every call the cut runs left open. Only the call that waited for commands which still
+	 * run says so.
+	 */
+	private async recordInterruptedTools(
+		deliveries: ReadonlySet<string>,
+		waiting: { readonly from: string; readonly stillRunning: string } | undefined,
+	): Promise<void> {
+		const cuts = waiting === undefined ? deliveries : new Set([...deliveries, waiting.from]);
+		if (cuts.size === 0) return;
+		const { sessionManager, agent } = this.session;
+		const open = await openCallsAfter(sessionManager, cuts);
+		if (this.disposed) return;
+		const stillWaits = waiting && open.from(waiting.from).find(({ id }) => !open.questions.has(id));
+		// Each cut's calls end where the history ends, so the earliest delivery's calls hold those of all the others.
+		const left = [...deliveries]
+			.map((delivery) => open.from(delivery))
+			.reduce((most, calls) => (calls.length > most.length ? calls : most), []);
+		const results = [
+			...(waiting && stillWaits ? [{ ...stillWaits, stillRunning: waiting.stillRunning }] : []),
+			...left.filter(({ id }) => id !== stillWaits?.id).map((call) => ({ ...call, stillRunning: "" })),
+		];
+		for (const { id, name, stillRunning } of results)
 			this.write(() =>
-				this.session.sessionManager.appendMessage({
+				sessionManager.appendMessage({
 					role: "toolResult",
-					toolCallId: call.id,
-					toolName: call.name,
+					toolCallId: id,
+					toolName: name,
 					content: [
 						{
 							type: "text",
-							text: `INTERRUPTED: the consuming run ended before this tool result was recorded. Side effects may be partial. The tool was not re-run.${cutQuestionNote(call.name, questions.get(call.id))}${stillRunning}`,
+							text: `INTERRUPTED: the consuming run ended before this tool result was recorded. Side effects may be partial. The tool was not re-run.${cutQuestionNote(name, open.questions.get(id))}${stillRunning}`,
 						},
 					],
 					details: { interrupted: { reason: "host_restart" } },
@@ -469,9 +472,7 @@ export class LifecycleSessionBinding {
 					timestamp: Date.now(),
 				}),
 			);
-		if (this.disposed) return;
-		if (cut.length > 0)
-			this.session.agent.state.messages = (await this.session.sessionManager.buildSessionContext()).messages;
+		if (results.length > 0) agent.state.messages = (await sessionManager.buildSessionContext()).messages;
 	}
 
 	private hostAppendInterruption(ticketId: string, runId: string | undefined): void {

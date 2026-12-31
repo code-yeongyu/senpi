@@ -107,7 +107,7 @@ describe("codemode start without the shell the user asked for (senpi#9395)", () 
 
 	it.each([
 		["bundled", "Bundled shell is not available for this build or host."],
-		["Bundled", "SENPI_WINDOWS_SHELL must be auto or bundled"],
+		["Bundled", "SENPI_WINDOWS_SHELL must be auto, installed or bundled"],
 	])(
 		"SENPI_WINDOWS_SHELL=%s fails the eval call with the reason and creates no kernel manager",
 		async (mode, reason) => {

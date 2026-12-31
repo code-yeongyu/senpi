@@ -1,3 +1,22 @@
+## 2026-12-30 - Report MCP_MRTR_CONTEXT_CHANGED on client close after credential change (senpi#10106)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/modern/request.ts`: register an `onMcpClientClose` observer in `requestWithMrtr` that calls `stop("MCP_MRTR_CONTEXT_CHANGED")` when the client closes while `readCredential() !== credential`, and unsubscribe it in `finally`.
+- `packages/coding-agent/test/mcp/modern-auth-runtime.test.ts`: add a deterministic regression test closing the connection after clearing sign-in between refresh and resend.
+
+### Why
+
+- A background `mcp.list_changed` coalescer refresh (scheduled on connect) checks `entry.credentialsCurrent()` and calls `onCredentialsChanged()` -> `#resyncToLiveSessions` -> `connection.dispose()` when sign-in is cleared. If that close landed before the resend dispatch guard ran on a direct `connection.client` call (without `requestOrigin`), SDK `Protocol._onclose()` rejected the in-flight request with `McpError(-32000, "Connection closed")`, which `requestWithMrtr` wrapped as `MCP_MRTR_TRANSPORT_FAILED` instead of `MCP_MRTR_CONTEXT_CHANGED`.
+
+### Why an extension could not handle it
+
+- `installModernRequestAdapter` owns the MRTR request lifecycle, credential baseline, and error classification inside the builtin MCP runtime.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/extensions/builtin/mcp/modern/request.ts` (`requestWithMrtr` setup and `finally` cleanup).
+
 ## 2026-12-28 - A local server's saved tool list serves sessions in new folders (senpi#9601)
 
 ### What changed

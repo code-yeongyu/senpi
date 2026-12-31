@@ -120,7 +120,7 @@ jobs:
                 printf '\n## upstream/%s\n' "$path" >> "$notices"
                 cat "$path" >> "$notices"
               done
-              cargo tree --locked -p omp-shell --edges normal,build --target "$target" --format "{p}" --prefix none > "$tree"
+              cargo --config 'resolver.feature-unification="package"' tree --locked -p omp-shell --edges normal,build --target "$target" --format "{p}" --prefix none > "$tree"
               node ../scripts/shell-notices-check.mjs --tree "$tree" --notices "$notices"
             )
           done

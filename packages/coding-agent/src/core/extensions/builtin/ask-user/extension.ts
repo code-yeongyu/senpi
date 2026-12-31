@@ -75,10 +75,16 @@ export default function askUserExtension(pi: ExtensionAPI): void {
 		// The runner skips it once this session is retired and reports its rejection.
 		if (!resumesDanglingQuestions(event, ctx)) {
 			if (event.reason === "startup" && !event.sizesOnly)
-				refuseGatingQuestions(pi, findDanglingQuestions(await ctx.sessionManager.getBranch(), sessionId));
+				refuseGatingQuestions(
+					pi,
+					findDanglingQuestions(await ctx.sessionManager.getBranch(undefined, { withoutImages: true }), sessionId),
+				);
 			return;
 		}
-		const dangling = findDanglingQuestions(await ctx.sessionManager.getBranch(), sessionId);
+		const dangling = findDanglingQuestions(
+			await ctx.sessionManager.getBranch(undefined, { withoutImages: true }),
+			sessionId,
+		);
 		const settled = Promise.withResolvers<boolean>();
 		// Known before the start ends: a host restart continues the cut run right behind it.
 		if (dangling.some(heldTheRun)) awaitRestoredAnswer(sessionId, settled.promise);

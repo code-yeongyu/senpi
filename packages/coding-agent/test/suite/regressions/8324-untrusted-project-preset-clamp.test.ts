@@ -109,7 +109,7 @@ describe("an untrusted project may not widen the permission preset (#8324)", () 
 		expect(loaded.preset).toBe("workspace");
 		expect(loaded.notice).toContain('"full-access"');
 		expect(loaded.notice).toContain('"workspace"');
-		expect(loaded.notice).toContain("not trusted");
+		expect(loaded.notice).toContain("haven't trusted this project");
 	});
 
 	it("a live session prompts for an outside write and tells the client which preset it ignored", async () => {

@@ -1,25 +1,26 @@
-import type { Action, PermissionPresetName, Rule, Ruleset } from "./types.ts";
+import { type RuleConfigDiagnostics, rulesFromEntries, type UnknownAction } from "./config.ts";
+import type { PermissionPresetName, Ruleset } from "./types.ts";
 
-export function parsePermissionFlag(value: string): Ruleset {
-	const rules: Rule[] = [];
-	const entries = value.split(",");
+export interface PermissionFlagOptions extends RuleConfigDiagnostics {
+	readonly onUnknownAction?: (entry: UnknownAction) => void;
+}
 
-	for (const entry of entries) {
+export function parsePermissionFlag(value: string, options: PermissionFlagOptions = {}): Ruleset {
+	const { onUnknownAction, ...diagnostics } = options;
+	const entries: { readonly permission: string; readonly pattern: string; readonly value: unknown }[] = [];
+	for (const entry of value.split(",")) {
 		const trimmed = entry.trim();
 		if (!trimmed) continue;
-
 		const match = trimmed.match(/^([^:=]+)(?::([^=]+))?=(.+)$/);
 		if (!match) continue;
-
 		const [, permission, pattern, action] = match;
-		rules.push({
-			permission: permission.trim(),
+		entries.push({
+			permission: (permission ?? "").trim(),
 			pattern: pattern ? pattern.trim() : "*",
-			action: action.trim() as Action,
+			value: (action ?? "").trim(),
 		});
 	}
-
-	return rules;
+	return rulesFromEntries(entries, onUnknownAction, { ...diagnostics, expandPatterns: false });
 }
 
 export function parsePermissionPresetFlag(value: string): PermissionPresetName | undefined {

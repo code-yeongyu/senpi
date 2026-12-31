@@ -65,7 +65,7 @@ function looseEqual(left, right) {
 
 /**
  * Evaluate a GitHub Actions expression over `context` (`{inputs, needs, ...}`); a missing property reads as null.
- * Supports what job conditions use: `&&`, `||`, `!`, `==`, `!=`, parentheses, literals, `always()`, `format()`.
+ * Supports what job conditions use: `&&`, `||`, `!`, `==`, `!=`, parentheses, literals, `always()`, `cancelled()`, `failure()`, `format()`, `fromJSON()`.
  */
 export function evaluateExpression(source, context) {
 	const tokens = tokenize(source);
@@ -80,15 +80,18 @@ export function evaluateExpression(source, context) {
 			return value;
 		}
 		if (token === "always()") return true;
+		if (token === "cancelled()") return context.cancelled === true;
+		if (token === "failure()") return context.failure === true;
 		if (token.endsWith("()")) throw new Error(`unsupported function ${token}`);
 		if (token.endsWith("(")) {
-			if (token !== "format(") throw new Error(`unsupported function ${token})`);
+			if (token !== "format(" && token !== "fromJSON(") throw new Error(`unsupported function ${token})`);
 			const args = [or()];
 			while (peek() === ",") {
 				take();
 				args.push(or());
 			}
 			if (take() !== ")") throw new Error(`unbalanced parentheses in ${source}`);
+			if (token === "fromJSON(") return JSON.parse(args[0]);
 			const [template, ...values] = args;
 			return String(template).replace(/\{(\d+)\}/g, (_match, index) => String(values[Number(index)] ?? ""));
 		}
@@ -141,8 +144,7 @@ export function runnerFor(job, context) {
 
 /**
  * The runner contexts a job's `runs-on` is resolved in: this repository's push, dispatch and schedule runs, a pull
- * request from a branch of this repository, and a pull request from a fork. Only the fork pull request is untrusted: the
- * macOS/Windows switch never applies to it.
+ * request from a branch of this repository, and a pull request from a fork. Neither PR can opt into release runners.
  */
 export const REPOSITORY = "code-yeongyu/senpi";
 export const RUNNER_CONTEXTS = {
@@ -160,28 +162,6 @@ export const RUNNER_CONTEXTS = {
 		event: { pull_request: { head: { repo: { full_name: "someone/senpi", fork: true } } } },
 	},
 };
-
-/**
- * The macOS and Windows runner switch (senpi#3457): a job that needs macOS or Windows runs on macos-latest /
- * windows-latest unless the repository variable (or the run's dispatch input) names another pool, and only for a
- * trusted run; a fork pull request always stays GitHub-hosted. Each list is the labels the variable may hold.
- */
-export const PLATFORM_SWITCHES = {
-	"macos-latest": {
-		variable: "SENPI_MACOS_RUNNER",
-		input: "macos_runner",
-		labels: ["instabox-macos", "blacksmith-6vcpu-macos-15", "blacksmith-6vcpu-macos-26"],
-	},
-	"windows-latest": {
-		variable: "SENPI_WINDOWS_RUNNER",
-		input: "windows_runner",
-		labels: ["blacksmith-4vcpu-windows-2025", "blacksmith-8vcpu-windows-2025"],
-	},
-};
-
-/** The expression a job's runs-on uses to read the switch for `hosted` (`macos-latest` or `windows-latest`). */
-export const switchExpression = (hosted) =>
-	`(github.event.inputs.${PLATFORM_SWITCHES[hosted].input} || vars.${PLATFORM_SWITCHES[hosted].variable})`;
 
 /** True when `runs-on` resolves to a Linux runner (GitHub-hosted Ubuntu) in every context. */
 export function alwaysLinux(job, matrix = {}) {

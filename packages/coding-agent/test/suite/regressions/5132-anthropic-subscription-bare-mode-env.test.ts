@@ -87,8 +87,8 @@ describe("senpi#5132 the Claude Code child never inherits bare mode", () => {
 		expect(environment).toMatchObject(UNRELATED);
 	});
 
-	it("clears it for `claude auth *` spawns of a CLI-store account", () => {
-		const environment = buildClaudeCliEnvironment({ ...UNRELATED, ...BARE_MODE }, { configDir: "/accounts/a" });
+	it("clears it for `claude auth *` spawns of a CLI-store account", async () => {
+		const environment = await buildClaudeCliEnvironment({ ...UNRELATED, ...BARE_MODE }, { configDir: "/accounts/a" });
 
 		expect(environment).not.toHaveProperty("CLAUDE_CODE_SIMPLE");
 		expect(environment).toMatchObject({ ...UNRELATED, CLAUDE_CONFIG_DIR: "/accounts/a" });

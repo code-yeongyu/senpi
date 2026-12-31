@@ -130,7 +130,7 @@ async function persisted(
 	changed: ChangedResource,
 ): Promise<EngineResult<ChangedResource, ResourceConfigCode>> {
 	await settingsManager.flush();
-	const failure = settingsManager.drainErrors()[0];
+	const failure = settingsManager.drainLoadErrors()[0];
 	if (failure !== undefined) return engineError("write_failed", failure.error.message, { diagnostics });
 	return engineOk(changed, diagnostics);
 }

@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { SessionLineSplitter } from "../../../src/core/session-entry-file.ts";
+import { SessionLineBytes } from "../../../src/core/session-entry-file.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
 import { MOVED_STATE_RESTORED, restoreMovedState } from "../../../src/core/session-move/extension-state.ts";
 import { SESSION_MOVED_IN } from "../../../src/core/session-move/ownership.ts";
@@ -12,7 +12,7 @@ import { customTypes, root, writeSession } from "../session-move-fixture.ts";
 async function expectNoRestoreRead(file: string): Promise<void> {
 	const session = await SessionManager.openAsync(file);
 	session.dropMaterializedCaches();
-	const scans = vi.spyOn(SessionLineSplitter.prototype, "finish");
+	const scans = vi.spyOn(SessionLineBytes.prototype, "finish");
 	const pages = vi.spyOn(SessionPageReader.prototype, "readLines");
 	const deliver = vi.fn(async () => false);
 	try {

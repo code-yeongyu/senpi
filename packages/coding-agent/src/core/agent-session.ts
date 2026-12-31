@@ -521,6 +521,7 @@ import {
 	getSessionContextEntryId,
 	inheritSessionContextEntryId,
 	type SessionHeader,
+	type SessionInputMetadata,
 	SessionManager,
 	type SessionRecoveryCause,
 	sessionEntryToContextMessages,
@@ -627,6 +628,7 @@ import {
 import { CustodyViolation, DeliveryTicketRefused, ENGINE_DELIVERY_KEY_PREFIX } from "./work-obligations.ts";
 import { projectHooksFallbackPath } from "./trust-gated-content.ts";
 import { registerSessionProjectTrust } from "./session-project-trust.ts";
+import { registerSessionSettingsManager } from "./session-settings-registry.ts";
 
 /** Sample eval-cell call for an eval-only tool, using the argument name that tool actually takes. */
 function evalHelperCall(name: string): string {
@@ -1473,8 +1475,8 @@ export interface QueuedInputOptions extends ClientMessageIdentity {
 	unknownCommandAsText?: boolean;
 }
 
-/** Internal: the id of the `input` event a queued input passed, so its delivery can report `started`. */
-type QueuedInputEventId = { readonly inputId?: string | undefined };
+/** The event id for reporting delivery and the decision already made before running its hooks. */
+type QueuedInputEvent = { readonly inputId?: string | undefined; readonly inputAttribution?: InputAttribution };
 
 export interface PromptOptions extends ClientMessageIdentity {
 	/** Native audio and video parts appended to the prompt. */
@@ -1874,10 +1876,10 @@ export class AgentSession {
 	/** The exact message object queued for each `queuedId`, so removal and edits hit the native queue by identity. */
 	private readonly _queuedMessages = new Map<string, AgentMessage>();
 	/**
-	 * Input source of each user message this session admitted, written onto its session entry when the
+	 * Input metadata of each user message this session admitted, written onto its session entry when the
 	 * message is persisted. Kept off the message itself so it can never reach a provider request.
 	 */
-	private readonly _userInputSources = new WeakMap<AgentMessage, InputSource>();
+	private readonly _userInputs = new WeakMap<AgentMessage, SessionInputMetadata>();
 	// `queued` then `started` for input queued while a turn runs, keyed by the user message the queue hands over.
 	private readonly _queuedInputDispositions = new QueuedInputDispositions((inputId, disposition) =>
 		this._emitInputDisposition(inputId, disposition),
@@ -2075,6 +2077,8 @@ export class AgentSession {
 	// Retry state
 	private _retryAbortController: AbortController | undefined = undefined;
 	private _retryAttempt = 0;
+	/** Replays on the pool's other logins that one model may still take in this turn; another model starts its own count. */
+	private _poolFailoverRetry: { readonly model: string; left: number } | undefined = undefined;
 	/** Attempt time spent on the current same-model retry sequence and the rung (model and thinking level) it ran on (senpi#9420). */
 	private _sameModelAttemptTimeMs = 0;
 	private _sameModelAttemptSelector: string | undefined = undefined;
@@ -2316,8 +2320,7 @@ export class AgentSession {
 			// Input a move put back, or typed into a TUI that closed, is in the journal only; the session queues it like
 			// any restored input (senpi#6481, senpi#3549).
 			restoreRequeued: (inputs) => {
-				for (const { clientMessageId, text, mode, queuedId } of inputs)
-					this._enqueuePreparedInput({ clientMessageId, text, mode, queuedId });
+				for (const input of inputs) this._enqueuePreparedInput(input);
 			},
 		});
 		const queuedInputPort = this._pendingInputs.queuedInputPort();
@@ -2337,6 +2340,7 @@ export class AgentSession {
 			},
 		};
 		this.settingsManager = config.settingsManager;
+		registerSessionSettingsManager(this.sessionManager, this.settingsManager);
 		this._unsubscribeSettingsSource = this.settingsManager.subscribeToSourceSelection((source) => {
 			this._emit({ type: "settings_source_selected", ...source });
 		});
@@ -4510,7 +4514,7 @@ export class AgentSession {
 			) {
 				const queuedMessages = Array.isArray(messages) ? messages : [messages];
 				const userMessage = queuedMessages.find((message) => message.role === "user");
-				const source = userMessage === undefined ? undefined : this._userInputSources.get(userMessage);
+				const metadata = userMessage === undefined ? undefined : this._userInputs.get(userMessage);
 				// The caller was already told this input started; it now waits in the queue, so persist
 				// it as queued input before it is enqueued, exactly like the regular queue path (source included).
 				const prepared =
@@ -4525,7 +4529,8 @@ export class AgentSession {
 								content: typeof userMessage.content === "string" ? undefined : userMessage.content.filter(part => part.type === "audio" || part.type === "video"),
 								mode: "steer" as const,
 								enqueueOrder: this.reserveQueuedInputOrder(),
-								...(source === undefined ? {} : { source }),
+								...(metadata?.inputSource === undefined ? {} : { source: metadata.inputSource }),
+								...(metadata?.inputAttribution === undefined ? {} : { inputAttribution: metadata.inputAttribution }),
 							}
 						: undefined;
 				if (prepared) onQueuedInput?.(prepared);
@@ -4707,8 +4712,9 @@ export class AgentSession {
 			!lastAssistant ||
 			this._isLocalFailure(lastAssistant) ||
 			lastAssistant.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX) ||
-			(this._forcedToolChoiceRecovery.decide(lastAssistant, this.model, this._manualSwitchAwaitingRequest) !==
-				"recover" &&
+			(!this._canPoolFailoverRetry(lastAssistant) &&
+				this._forcedToolChoiceRecovery.decide(lastAssistant, this.model, this._manualSwitchAwaitingRequest) !==
+					"recover" &&
 				!this._isRetryableError(lastAssistant) &&
 				!this._isHardErrorFallbackEligible(lastAssistant) &&
 				!isCursorZeroTokenResourceExhausted(lastAssistant) &&
@@ -4982,6 +4988,9 @@ export class AgentSession {
 		// providers without a profile.
 		const turnMaxRetries = this._resolveRetryProfile().turn.maxRetries;
 
+		if (this._canPoolFailoverRetry(lastAssistant)) {
+			return true;
+		}
 		if (
 			this._forcedToolChoiceRecovery.decide(lastAssistant, this.model, this._manualSwitchAwaitingRequest) === "recover"
 		) {
@@ -5101,6 +5110,7 @@ export class AgentSession {
 			this._fallbackTurnFailures = [];
 			this._modelPoolRetried.clear();
 			this._forcedToolChoiceRecovery.reset();
+			this._poolFailoverRetry = undefined;
 			const messageText = userMessageText(event.message.content);
 			// Image-only input has no text to match: find it by the message the queue handed to the agent (#3592).
 			const imageOnlyQueued = messageText
@@ -5198,6 +5208,7 @@ export class AgentSession {
 					assistantMsg.stopReason !== "aborted" &&
 					!isClassifierRefusal(assistantMsg);
 				if (succeeded) {
+					this._poolFailoverRetry = undefined;
 					this._retryFallback.noteServed(baseSelector(this._retryFallback.askedModel(assistantMsg)));
 					this._forcedToolChoiceRecovery.recordSuccess(this._modelForMessage(assistantMsg) ?? this.model);
 				}
@@ -5259,10 +5270,14 @@ export class AgentSession {
 			// The one gate for every model-side classifier below (senpi#3890): a failure the session's own bookkeeping
 			// raised (senpi#3866) carries an OS error whose text can read like any provider's wording.
 			const localFailure = this._isLocalFailure(msg);
+			const poolFailoverRetry =
+				!userAbortSuppressedQueuedContinuation &&
+				this.settingsManager.getRetrySettings().enabled &&
+				this._canPoolFailoverRetry(msg);
 			endedInProviderError = msg.stopReason === "error" && !localFailure;
 			if (msg.stopReason !== "error") this._queuedDrainBackoffAttempt = 0;
 			if (msg.stopReason !== "error" && msg.stopReason !== "aborted") this._clearBlockedByHistory();
-			if (endedInProviderError) {
+			if (endedInProviderError && !poolFailoverRetry) {
 				const resetAt = limitResetAt(msg, this._fallbackWallNow());
 				if (resetAt !== undefined) this._runLimitResets.push(resetAt);
 				this._runLimitFailure ||=
@@ -5277,6 +5292,7 @@ export class AgentSession {
 			// whether or not the chain has a candidate left.
 			if (
 				endedInProviderError &&
+				!poolFailoverRetry &&
 				(isHealthExhaustionFailure(msg.errorMessage) || usageLimitScope(msg) === "account") &&
 				this.model
 			) {
@@ -5332,7 +5348,8 @@ export class AgentSession {
 			const retryCanAdmitProvider =
 				!userAbortSuppressedQueuedContinuation &&
 				this.settingsManager.getRetrySettings().enabled &&
-				(forcedToolChoiceRecover ||
+				(poolFailoverRetry ||
+					forcedToolChoiceRecover ||
 					retryableError ||
 					hardErrorFallbackEligible ||
 					cursorZeroTokenRe ||
@@ -5344,7 +5361,7 @@ export class AgentSession {
 				requiredAutoCompaction &&
 				!(requiredAutoCompaction === "threshold" && this._hasPendingPostCompactionUsageExemption(msg))
 			) {
-				this._retireFailedRetryAssistant(msg);
+				await this._retireFailedRetryAssistant(msg);
 				compactedBeforeRetry = await this._runPrePromptCompaction(msg, true, requiredAutoCompaction, true);
 				retryContinuationBlocked =
 					!compactedBeforeRetry && !this._isCompactionDelegated() && !cursorQuotaRe && !hardErrorFallbackEligible;
@@ -5354,7 +5371,15 @@ export class AgentSession {
 			const retryOwnedDeferredQueue = DEFERRED_RETRY_QUEUE_OWNERS.has(this);
 			DEFERRED_RETRY_QUEUE_OWNERS.delete(this);
 			if (!retryContinuationBlocked && !userAbortSuppressedQueuedContinuation) {
-				if (cursorZeroTokenRe) {
+				if (poolFailoverRetry) {
+					const model = `${msg.provider}/${msg.model}`;
+					if (this._poolFailoverRetry?.model !== model) {
+						this._poolFailoverRetry = { model, left: msg.credentialPoolRemainingSlots ?? 0 };
+					}
+					this._poolFailoverRetry.left -= 1;
+					await this._retireFailedRetryAssistant(msg);
+					retryOutcome = await this._handleRetryableError(msg, { sameModelImmediate: true });
+				} else if (cursorZeroTokenRe) {
 					retryOutcome = await this._handleRetryableError(msg, { sameModelRemint: true });
 				} else if (cursorQuotaRe || forcedToolChoiceRecover) {
 					// Mid-turn Cursor errors may retain unpaired tool calls; forced tool_choice stream
@@ -5363,7 +5388,7 @@ export class AgentSession {
 					if (forcedToolChoiceRecover && this.model) {
 						this._forcedToolChoiceRecovery.begin(this.model, msg.errorMessage);
 					}
-					this._retireFailedRetryAssistant(msg);
+					await this._retireFailedRetryAssistant(msg);
 					retryOutcome = await this._handleRetryableError(
 						msg,
 						forcedToolChoiceRecover ? { sameModelImmediate: true } : { hardErrorFallback: true },
@@ -5626,7 +5651,7 @@ export class AgentSession {
 			) {
 				// Regular LLM message - persist as SessionMessageEntry
 				entryId = this.sessionManager.appendOwnedMessage(event.message, {
-					inputSource: this._userInputSources.get(event.message),
+					...this._userInputs.get(event.message),
 					recoveryOwner: recoveryCarrier(event),
 					...(event.message.role === "assistant" ? { bridgedCalls: this._bridgedCallKeys.take() } : {}),
 				});
@@ -5852,19 +5877,42 @@ export class AgentSession {
 	 * active context branch. Otherwise split-turn compaction keeps the failed
 	 * assistant response verbatim and cannot make progress before a retry.
 	 */
-	private _retireFailedRetryAssistant(message: AssistantMessage): void {
+	private async _retireFailedRetryAssistant(message: AssistantMessage): Promise<void> {
 		const position = this.sessionManager.getMessageEntryPosition(message);
 		if (!position) return;
-		// Only the leaf's type and parent are read: structure, without IO (senpi#3968). A usage row of a summary call that
-		// answered meanwhile (senpi#7686) is no conversation and must not keep the failed answer in the context.
-		const entry = this.sessionManager.getBranchStructure().findLast((candidate) => candidate.type !== "usage");
-		if (entry?.id !== position.entryId || entry.type !== "message") return;
+		// Structure, without IO (senpi#3968).
+		const branch = this.sessionManager.getBranchStructure();
+		const failedAt = branch.findLastIndex((entry) => entry.id === position.entryId);
+		const failed = branch[failedAt];
+		if (failed?.type !== "message") return;
+		// Extensions write their state when a turn ends, and a summary call may have answered meanwhile (senpi#7686).
+		// Neither is conversation, so neither keeps the failed answer in the context (senpi#9994).
+		const after = branch.slice(failedAt + 1);
+		if (after.some((entry) => entry.type !== "usage" && entry.type !== "custom" && entry.type !== "session_info")) return;
+		const state = await Promise.all(
+			after.filter((entry) => entry.type !== "usage").map((entry) => this.sessionManager.getEntry(entry.id)),
+		);
+		// Something was written while the state was read: judge the new end of the branch.
+		if (this.sessionManager.getLeafId() !== branch.at(-1)?.id) return this._retireFailedRetryAssistant(message);
 
-		if (entry.parentId === null) {
+		if (failed.parentId === null) {
 			this.sessionManager.resetLeaf();
 		} else {
-			this.sessionManager.branch(entry.parentId);
+			this.sessionManager.branch(failed.parentId);
 		}
+		// The extensions' state stays on the branch the turn goes on with.
+		const kept: string[] = [];
+		for (const entry of state) {
+			if (entry?.type === "session_info") kept.push(this.sessionManager.appendSessionInfo(entry.name ?? ""));
+			if (entry?.type !== "custom") continue;
+			kept.push(
+				this.sessionManager.appendCustomEntry(entry.customType, entry.data, {
+					startupBookkeeping: entry.startupBookkeeping,
+				}),
+			);
+		}
+		// Told only when all of it stands: a listener's own write must come after it.
+		for (const id of kept) this._emitEntryAppended(id);
 		const messageIndex = this.agent.state.messages.lastIndexOf(message);
 		if (messageIndex !== -1) {
 			this.agent.state.messages = this.agent.state.messages.slice(0, messageIndex);
@@ -7345,7 +7393,10 @@ export class AgentSession {
 		const inputId = `${this.sessionManager.getSessionId()}:${++this._nextInputId}`;
 		let handled = false;
 		try {
-			const result = await this._extensionRunner.emitInput(message.content, undefined, "session_control", lane, inputId);
+			// The connection may be interactive, but a delivery is never the operator's own input.
+			const result = await this._extensionRunner.emitInput(
+				message.content, undefined, "session_control", lane, inputId, "agent",
+			);
 			handled = result.action === "handled";
 		} finally {
 			if (handled) {
@@ -7821,11 +7872,12 @@ export class AgentSession {
 			options?.onSessionWorkReady?.();
 		}
 
+		const inputAttribution = attributionOf(options);
 		// Turn boundary: restore the primary model if the fallback cooldown expired.
 		if (!this.isStreaming) {
 			try {
 				await this._maybeRestoreFallbackPrimary();
-				const guarded = this._guardAccountHolds(attributionOf(options));
+				const guarded = this._guardAccountHolds(inputAttribution);
 				claudeRecheckProvider = guarded instanceof Promise ? await guarded : guarded;
 			} catch (error) {
 				releaseStart(false);
@@ -7929,7 +7981,7 @@ export class AgentSession {
 					options?.source ?? "interactive",
 					this.isStreaming ? options?.streamingBehavior : undefined,
 					inputId,
-					attributionOf(options),
+					inputAttribution,
 					undefined,
 					options?.chainCount,
 				);
@@ -7992,9 +8044,9 @@ export class AgentSession {
 				// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
 				releaseStart(false);
 				if (queueBehavior === "followUp") {
-					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId });
+					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId, inputAttribution });
 				} else {
-					await this._queueSteer(expandedText, currentImages, { ...options, inputId });
+					await this._queueSteer(expandedText, currentImages, { ...options, inputId, inputAttribution });
 				}
 				noteJoined();
 				// The run or compaction this input was meant for can end while hooks run or its record is written. When nothing
@@ -8032,9 +8084,9 @@ export class AgentSession {
 				// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
 				releaseStart(false);
 				if (queueBehavior === "followUp") {
-					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId });
+					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId, inputAttribution });
 				} else {
-					await this._queueSteer(expandedText, currentImages, { ...options, inputId });
+					await this._queueSteer(expandedText, currentImages, { ...options, inputId, inputAttribution });
 				}
 				noteJoined();
 				emitPendingCommandInvocation();
@@ -8093,8 +8145,8 @@ export class AgentSession {
 				...clientMessageIdentity(options),
 				...(options?.details === undefined ? {} : { details: options.details }),
 			};
-			this._userInputSources.set(userMessage, options?.source ?? "interactive");
-			markInputTurnOrigin(userMessage, inputTurnMark(options ?? {}), attributionOf(options) === "user");
+			this._userInputs.set(userMessage, { inputSource: options?.source ?? "interactive", inputAttribution });
+			markInputTurnOrigin(userMessage, inputTurnMark(options ?? {}), inputAttribution === "user");
 			messages.push(userMessage);
 
 			// Consume next-turn messages transactionally: a final admission rejection
@@ -8432,11 +8484,12 @@ export class AgentSession {
 			this._throwIfExtensionCommand(text);
 		}
 
+		const inputAttribution = attributionOf(options);
 		const processedInput = await this._runInputHandlers(
 			text,
 			images,
 			options?.source ?? "interactive",
-			attributionOf(options),
+			inputAttribution,
 			this.isStreaming ? behavior : undefined,
 			options?.chainCount,
 		);
@@ -8448,7 +8501,7 @@ export class AgentSession {
 		const templateExpansion = expandPromptTemplateWithMetadata(skillText, expands ? [...this.promptTemplates] : []);
 		const expandedText = templateExpansion.text;
 
-		const queuedOptions = { ...options, inputId: processedInput.inputId };
+		const queuedOptions = { ...options, inputId: processedInput.inputId, inputAttribution };
 		if (behavior === "steer") {
 			await this._queueSteer(expandedText, processedInput.images, queuedOptions);
 		} else {
@@ -8669,7 +8722,7 @@ export class AgentSession {
 	private async _queueSteer(
 		text: string,
 		images?: ImageContent[],
-		options?: QueuedInputOptions & Pick<PromptOptions, "textBlocks"> & QueuedInputEventId,
+		options?: QueuedInputOptions & Pick<PromptOptions, "textBlocks"> & QueuedInputEvent,
 	): Promise<void> {
 		await this._enqueueQueuedInput({ ...options, text, images, mode: "steer" });
 	}
@@ -8680,7 +8733,7 @@ export class AgentSession {
 	private async _queueFollowUp(
 		text: string,
 		images?: ImageContent[],
-		options?: QueuedInputOptions & Pick<PromptOptions, "textBlocks"> & QueuedInputEventId,
+		options?: QueuedInputOptions & Pick<PromptOptions, "textBlocks"> & QueuedInputEvent,
 	): Promise<void> {
 		await this._enqueueQueuedInput({ ...options, text, images, mode: "followUp" });
 	}
@@ -8690,10 +8743,14 @@ export class AgentSession {
 		input: QueuedInputOptions &
 			Omit<PreparedClientInput, "enqueueOrder"> &
 			Pick<PromptOptions, "textBlocks"> &
-			QueuedInputEventId,
+			QueuedInputEvent,
 	): Promise<void> {
 		const clientMessageId = input.clientMessageId;
-		const sourced = { ...input, source: input.source ?? "interactive" };
+		const sourced = {
+			...input,
+			source: input.source ?? "interactive",
+			inputAttribution: input.inputAttribution ?? attributionOf(input),
+		};
 		// Read in the same synchronous step as the enqueue it guards (senpi#5776).
 		const refusal = (): TurnConflictError | undefined => turnConflict(input.expectedTurnId, this.currentTurnId);
 		if (clientMessageId === undefined) {
@@ -8703,7 +8760,7 @@ export class AgentSession {
 			return;
 		}
 		await this._pendingInputs.admit(
-			{ clientMessageId, text: input.text, ...(input.images ? { images: input.images } : {}), content: input.content, mode: input.mode },
+			{ ...sourced, clientMessageId },
 			(queuedId) => this._enqueuePreparedInput({ ...sourced, queuedId }),
 			refusal,
 		);
@@ -8724,7 +8781,7 @@ export class AgentSession {
 		input: QueuedInputOptions &
 			Omit<PreparedClientInput, "enqueueOrder"> &
 			Pick<PromptOptions, "textBlocks"> &
-			QueuedInputEventId & { readonly queuedId?: string },
+			QueuedInputEvent & { readonly queuedId?: string },
 	): void {
 		const ahead = input.ahead === true;
 		const enqueueOrder = input.enqueueOrder ?? (ahead ? this._orderAheadOfQueued() : this.reserveQueuedInputOrder());
@@ -8736,6 +8793,7 @@ export class AgentSession {
 			mode: input.mode,
 			enqueueOrder,
 			...(input.source === undefined ? {} : { source: input.source }),
+			...(input.inputAttribution === undefined ? {} : { inputAttribution: input.inputAttribution }),
 		};
 		input.onQueuedInput?.(prepared);
 		const queue = input.mode === "steer" ? this._steeringMessages : this._followUpMessages;
@@ -8762,10 +8820,11 @@ export class AgentSession {
 		// New input always arrives with a source: `_enqueueQueuedInput` applies the same "interactive" default
 		// `prompt()` does. Only restored input can lack one (a record written before sources were kept), and it
 		// stays unstamped: unknown origin, never defaulted to a trusted source.
-		if (input.source !== undefined) this._userInputSources.set(message, input.source);
+		if (input.source !== undefined || input.inputAttribution !== undefined)
+			this._userInputs.set(message, { inputSource: input.source, inputAttribution: input.inputAttribution });
 		// Restored input with no source keeps no mark: an unmarked turn is engine work, never a trusted origin.
 		if (input.source !== undefined)
-			markInputTurnOrigin(message, inputTurnMark(input), attributionOf(input) === "user");
+			markInputTurnOrigin(message, inputTurnMark(input), input.inputAttribution === "user");
 		else if (recordIsDelegated()) markInputTurnOrigin(message, "delegated");
 		if (input.inputId !== undefined) this._queuedInputDispositions.track(message, input.inputId);
 		this._queuedMessages.set(queuedId, message);
@@ -10597,7 +10656,9 @@ export class AgentSession {
 		if (this._sizesOnlyStartup) {
 			// Size inspection makes no model call (#3483): queue the input instead of starting a turn.
 			try {
-				await this._queueFollowUp(text, images, { content: media, textBlocks, details: options?.details });
+				await this._queueFollowUp(text, images, {
+					content: media, textBlocks, details: options?.details, source: "extension", inputOrigin,
+				});
 			} finally {
 				deferredTurnClaim?.resolve("finished-without-start");
 				resolveBindingPromptReadiness?.();
@@ -10719,7 +10780,7 @@ export class AgentSession {
 				queuedId,
 				mode: input?.mode,
 				ageMs,
-				source: message === undefined ? undefined : this._userInputSources.get(message),
+				source: message === undefined ? undefined : this._userInputs.get(message)?.inputSource,
 			});
 		}
 	}
@@ -11014,6 +11075,7 @@ export class AgentSession {
 			this._fallbackTurnFailures = [];
 			this._modelPoolRetried.clear();
 			this._forcedToolChoiceRecovery.reset();
+			this._poolFailoverRetry = undefined;
 			// The account hold, or a gateway upstream hold on this model's vendor (senpi#4577).
 			const errorMessage = this._retryFallback.spentError(model);
 			// Routing around a remembered failure did not observe another provider failure.
@@ -11038,6 +11100,7 @@ export class AgentSession {
 			this._fallbackTurnFailures = [];
 			this._modelPoolRetried.clear();
 			this._forcedToolChoiceRecovery.reset();
+			this._poolFailoverRetry = undefined;
 			if (!(await this._retryFallback.tryFallback("transient", { errorMessage: heldFamily.errorMessage }, false))) {
 				throw new AccountUsageLimitError(this.model.provider, heldFamily.errorMessage, undefined, [
 					heldFamily.family,
@@ -12066,6 +12129,7 @@ export class AgentSession {
 			this._fallbackTurnFailures = [];
 			this._modelPoolRetried.clear();
 			this._forcedToolChoiceRecovery.reset();
+			this._poolFailoverRetry = undefined;
 			const errorMessage = this._retryFallback.accountError(model.provider);
 			// Routing around a remembered failure did not observe another provider failure.
 			if (!(await this._retryFallback.tryFallback("transient", { errorMessage }, false))) {
@@ -14469,7 +14533,7 @@ export class AgentSession {
 				} else if (this._scheduledContinuationRecompacted) {
 					const tail = this.agent.state.messages.at(-1);
 					if (tail?.role === "assistant" && (tail.stopReason === "error" || tail.stopReason === "aborted")) {
-						this._retireFailedRetryAssistant(tail);
+						await this._retireFailedRetryAssistant(tail);
 						if (this.agent.state.messages.at(-1) === tail) {
 							this.agent.state.messages = this.agent.state.messages.slice(0, -1);
 							this._incrementMessageRevision();
@@ -15673,8 +15737,8 @@ export class AgentSession {
 	}
 
 	/**
-	 * Loads or unloads the project's code after the session's project trust changed (Full access left or
-	 * re-entered, senpi#3420): rebuilds the runtime exactly like reload(), but nothing can cancel it. No
+	 * Loads or unloads the project's code after the session's project trust changed (senpi#3420):
+	 * rebuilds the runtime exactly like reload(), but nothing can cancel it. No
 	 * `session_before_reload` handler runs (a project extension must not keep itself loaded); a prompt
 	 * that is being admitted, or a session start in dispatch, is waited out instead of cancelling, and
 	 * prompts admitted after that wait for the rebuilt runtime. A reload already in flight sees the trust
@@ -15916,6 +15980,13 @@ export class AgentSession {
 		if (this._sessionStartDispatching) return "A session is starting.";
 		// The run is idle, but replacing its runner here would retire the remaining observers (#8681).
 		if (this._agentSettledDelivery.active) return "A turn is settling.";
+		// A run that stopped for a compaction looks idle until its continuation starts, and the extension that sends it
+		// forgets it on a reload (senpi#9998). Under a hold it has become a notice, which a reload keeps.
+		if (
+			this._lifecycleBinding.controller.ledger.compacting === "paused" &&
+			(this._pendingCompactionAdmission !== undefined || !this._engineTurnHold.isHeld())
+		)
+			return "A compacted turn is about to continue.";
 		return undefined;
 	}
 
@@ -15938,6 +16009,16 @@ export class AgentSession {
 	 * Check if an error is retryable (overloaded, rate limit, server errors).
 	 * Context overflow errors are NOT retryable (handled by compaction instead).
 	 */
+	private _canPoolFailoverRetry(message: AssistantMessage): boolean {
+		if (message.stopReason !== "error" || this._isLocalFailure(message)) return false;
+		if (isProviderReplaySuppressed(message)) return false;
+		if (message.content.some((block) => block.type === "toolCall")) return false;
+		const remaining = message.credentialPoolRemainingSlots;
+		if (remaining === undefined || remaining <= 0) return false;
+		const counted = this._poolFailoverRetry;
+		return counted?.model !== `${message.provider}/${message.model}` || counted.left > 0;
+	}
+
 	private _isRetryableError(message: AssistantMessage): boolean {
 		return isTurnRetryableFailure(message, (this._modelForMessage(message) ?? this.model)?.contextWindow ?? 0);
 	}

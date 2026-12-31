@@ -30,6 +30,53 @@ describe("transport errors in the working area (#9986)", () => {
 		for (const h of sessions.splice(0)) h.cleanup();
 	});
 
+	// #10009: a local operation can fail with the same socket code as a model request.
+	it.each(["Could not move session: connect ECONNREFUSED", "Failed to export session: write EPIPE"])(
+		"keeps the local operation in %s",
+		(error) => {
+			const h = view();
+			h.mode.showError(error);
+			expect(h.render(120)).toContain(error);
+			expect(h.render(120)).not.toContain("provider");
+		},
+	);
+
+	// #10009: the step chosen by compaction must survive both routes out of the retry indicator.
+	it.each([
+		["manual", "compaction", false, "Compact again"],
+		["threshold", "auto-compaction", true, "Compact again"],
+		["overflow", "overflow-recovery", true, "Send the message again"],
+	] as const)("keeps one %s recovery step after a reset", async (reason, kind, retried, step) => {
+		const h = view();
+		if (retried) {
+			await h.event({
+				type: "summarization_retry_scheduled",
+				attempt: 1,
+				maxAttempts: 1,
+				delayMs: 2000,
+				errorMessage: reset,
+			});
+			await h.event({ type: "summarization_retry_finished" });
+		}
+		const errorMessage = formatCompactionFailure(kind, reset);
+		await h.event({
+			type: "compaction_end",
+			reason,
+			result: undefined,
+			aborted: false,
+			willRetry: false,
+			errorMessage,
+		});
+		await h.event({ type: "agent_idle" });
+		h.expand();
+		const text = h.render(200);
+		expect(text.split(step)).toHaveLength(2);
+		expect(text.match(/dropped/gi)).toHaveLength(1);
+		expect(text).not.toMatch(/Check your connection and try again|Retrying|\/model/);
+		expect(text).not.toMatch(leaked);
+		expect(errorMessage).toContain(`Cause: ${reset}`);
+	});
+
 	it("shows one countdown, then one next step, without changing stored diagnostics", async () => {
 		const h = view();
 		const message = assistantFailure(reset);

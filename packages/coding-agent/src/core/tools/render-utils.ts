@@ -1,7 +1,13 @@
 import * as os from "node:os";
 import { pathToFileURL } from "node:url";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
-import { getCapabilities, getImageDimensions, hyperlink, imageFallback } from "@earendil-works/pi-tui";
+import {
+	getCapabilities,
+	getImageDimensions,
+	hyperlink,
+	type ImageDimensions,
+	imageFallback,
+} from "@earendil-works/pi-tui";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../utils/ansi.ts";
 import { resolvePath } from "../../utils/paths.ts";
@@ -37,6 +43,27 @@ export function normalizeDisplayText(text: string): string {
 	return text.replace(/\r/g, "");
 }
 
+/** Where a card keeps the pixel size of an image whose data it has let go, so the image is still named with it. */
+const RETAINED_IMAGE_SIZE = Symbol.for("senpi.retainedImageSize");
+
+/**
+ * `part` without its data, still carrying the size that data had. The size is under a symbol: it follows the part
+ * through a spread and is in no serialized form of it.
+ */
+export function withoutImageDataKeepingSize(part: ImageContent): ImageContent {
+	const size = part.data && part.mimeType ? getImageDimensions(part.data, part.mimeType) : null;
+	const kept: ImageContent = { ...part, data: "" };
+	if (size) Object.defineProperty(kept, RETAINED_IMAGE_SIZE, { value: size, enumerable: true });
+	return kept;
+}
+
+function retainedImageSize(part: object): ImageDimensions | undefined {
+	const size: unknown = Reflect.get(part, RETAINED_IMAGE_SIZE);
+	if (typeof size !== "object" || size === null) return undefined;
+	const { widthPx, heightPx } = size as Partial<ImageDimensions>;
+	return typeof widthPx === "number" && typeof heightPx === "number" ? { widthPx, heightPx } : undefined;
+}
+
 export function getTextOutput(
 	result: { content: Array<{ type: string; text?: string; data?: string; mimeType?: string }> } | undefined,
 	showImages: boolean,
@@ -54,7 +81,9 @@ export function getTextOutput(
 			.map((img) => {
 				const mimeType = img.mimeType ?? "image/unknown";
 				const dims =
-					img.data && img.mimeType ? (getImageDimensions(img.data, img.mimeType) ?? undefined) : undefined;
+					img.data && img.mimeType
+						? (getImageDimensions(img.data, img.mimeType) ?? undefined)
+						: retainedImageSize(img);
 				return imageFallback(mimeType, dims);
 			})
 			.join("\n");

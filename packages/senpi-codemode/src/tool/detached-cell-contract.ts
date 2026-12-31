@@ -7,6 +7,8 @@ import type { EvalLanguage, EvalToolDetails } from "./types.ts";
 export type EvalDetachedCellState = "queued" | "running" | "detached" | "completed" | "failed" | "cancelled";
 
 export interface EvalDetachedCellSnapshot {
+	/** The preflight check found a possible file write. */
+	readonly mayWrite?: boolean;
 	readonly cellId: string;
 	readonly language: EvalLanguage;
 	readonly startedAtMs: number;
@@ -62,6 +64,12 @@ export interface EvalDetachedCellManagerOptions {
 	/** Disk budget for settled-cell images spilled under `artifactsDir`; 0 keeps only the count cap. */
 	readonly retainedImagesBytes?: number;
 	readonly onStatusChange?: (entries: readonly EvalDetachedCellStatusEntry[]) => void;
+	/** Remembers across a crash which detached cells still owe the session their end (senpi#10052). */
+	readonly ledger?: {
+		add(cell: { readonly cellId: string; readonly language: EvalLanguage; readonly summary?: string }): void;
+		settle(cellId: string): void;
+		flush(): Promise<void>;
+	};
 	/** Receives a full per-source liveness snapshot on every detached-cell transition; used by the goal builtin. */
 	readonly onWakeSourceState?: (state: WakeSourceState) => void;
 	/**

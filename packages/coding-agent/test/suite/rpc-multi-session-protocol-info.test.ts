@@ -91,6 +91,7 @@ describe("multi-session RPC protocol info", () => {
 					"move_session",
 					"move_session_revoke",
 					"move_session_copy",
+					"move_session_export_fork", // senpi#7457: a fork for another device, the original only read.
 					"move_session_export_inline", // senpi#6267: a move's bundle travels inside the move answers.
 					"move_session_import_files",
 					"move_session_import_session_dir",

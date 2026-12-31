@@ -13,7 +13,12 @@ import type {
 import { getCurrentSystemMessage, normalizeProviderId } from "@earendil-works/pi-ai";
 import { reportsContextUsage } from "@earendil-works/pi-ai/utils/estimate";
 import { beginDeliveryPhase } from "./delivery-timing.ts";
-import { SESSION_CONTROL_DELIVERY_TYPE } from "./extensions/session-control-types.ts";
+import {
+	type InputSender,
+	inputSenderOf,
+	isSessionControlDeliveryDetails,
+	SESSION_CONTROL_DELIVERY_TYPE,
+} from "./extensions/session-control-types.ts";
 import { randomBytes, randomUUID } from "crypto";
 import {
 	appendFileSync,
@@ -38,7 +43,7 @@ import { EventLoopSlicer, mapInSlices, runSync } from "./event-loop-slicer.ts";
 import { refusedTurnIndexes } from "./policy-refusal-exchange.ts";
 import { projectRetainedMessages } from "./extensions/builtin/compaction/retained-message-projection.ts";
 import { resolveMovedPath } from "./extensions/builtin/moved-path-guard/resolve.ts";
-import type { InputSource } from "./extensions/types.ts";
+import type { InputAttribution, InputSource } from "./extensions/types.ts";
 import { LIFECYCLE_ENTRY_TYPES } from "./lifecycle-bookkeeping.ts";
 import { SessionFileCallKeys } from "./session-file-call-keys.ts";
 import type { RecoveryCarrier } from "./session-recovery-identity.ts";
@@ -281,15 +286,23 @@ export interface SessionEntryBase {
 	timestamp: string;
 }
 
-export interface SessionMessageEntry extends SessionEntryBase {
+/** Admission metadata belongs to the entry only. Missing fields on old entries mean unknown. */
+export interface SessionInputMetadata {
+	readonly inputSource?: InputSource;
+	readonly inputAttribution?: InputAttribution;
+	/** Only present when an outside gateway authenticated the sender. */
+	readonly inputSender?: InputSender;
+}
+
+interface MessageAppendOptions extends SessionInputMetadata {
+	readonly recoveryOwner?: RecoveryCarrier;
+	/** The message's bridge-started calls, content index to the key minted with their start (RULING-127 (b)). */
+	readonly bridgedCalls?: ReadonlyMap<number, string>;
+}
+
+export interface SessionMessageEntry extends SessionEntryBase, SessionInputMetadata {
 	type: "message";
 	message: AgentMessage;
-	/**
-	 * Where a user message came from: the `source` its `input` event reported. Stored on the entry, never on
-	 * the message, so it stays in the session record and out of provider requests. Absent on every other
-	 * entry and on user input that ran no `input` event (restored, moved or edited input): unknown origin.
-	 */
-	inputSource?: InputSource;
 }
 
 export interface ThinkingLevelChangeEntry extends SessionEntryBase {
@@ -448,7 +461,7 @@ export interface SessionInfoEntry extends SessionEntryBase {
  * - false: hidden entirely
  * - true: rendered with distinct styling (different from user messages)
  */
-export interface CustomMessageEntry<T = unknown> extends SessionEntryBase {
+export interface CustomMessageEntry<T = unknown> extends SessionEntryBase, SessionInputMetadata {
 	type: "custom_message";
 	customType: string;
 	content: string | (TextContent | ImageContent)[];
@@ -507,6 +520,11 @@ type TokenHistory = {
 export interface ReadOptions {
 	/** Aborts the read: it rejects with the signal's reason and releases its file handle. */
 	readonly signal?: AbortSignal;
+	/**
+	 * Leaves picture payloads of 32 KiB and more on disk: their image parts come back in place with an empty `data`. For
+	 * readers that look for a marker, a count or text. Never build a model request or a new session file from such a read.
+	 */
+	readonly withoutImages?: boolean;
 }
 
 /** Lines of trimmed entries a session remembers: the ends of the pages its askers last read. */
@@ -1436,11 +1454,11 @@ export class SessionManager {
 		generation: () => this.historyGeneration,
 		count: () => this.fullEntryCount,
 		appendedSince: (count) => this._appendedSince(count),
-		readAll: (count, signal, scope) => {
+		readAll: (count, signal, scope, withoutImages) => {
 			const snapshot =
 				scope && "entries" in scope ? async () => scope.entries : this._historySnapshot(scope?.branch, count, false);
 			// Only a complete reduction owns its progress through the file. Public iterators and selections stay exact.
-			return this._streamEntries(snapshot, signal, scope === undefined);
+			return this._streamEntries(snapshot, { signal, withoutImages }, scope === undefined);
 		},
 	});
 	// The mirror's entries without its header, token-bearing; rebuilt after a mutation.
@@ -2858,14 +2876,9 @@ export class SessionManager {
 	 */
 	appendOwnedMessage(
 		message: Message | CustomMessage | BashExecutionMessage,
-		options?: {
-			readonly inputSource?: InputSource | undefined;
-			readonly recoveryOwner?: RecoveryCarrier;
-			/** The message's bridge-started calls, content index to the key minted with their start (RULING-127 (b)). */
-			readonly bridgedCalls?: ReadonlyMap<number, string>;
-		},
+		options?: MessageAppendOptions,
 	): string {
-		return this._appendMessage(message, true, options?.inputSource, options?.recoveryOwner, options?.bridgedCalls);
+		return this._appendMessage(message, true, options);
 	}
 
 	/** `entry` as the session file holds it: its persisted call keys back in place (RULING-127 (c)). */
@@ -2876,10 +2889,9 @@ export class SessionManager {
 	private _appendMessage(
 		message: Message | CustomMessage | BashExecutionMessage,
 		owned: boolean,
-		inputSource?: InputSource,
-		recoveryOwner?: RecoveryCarrier,
-		bridgedCalls?: ReadonlyMap<number, string>,
+		options?: MessageAppendOptions,
 	): string {
+		const { inputSource, inputAttribution, inputSender, recoveryOwner, bridgedCalls } = options ?? {};
 		const entry: SessionMessageEntry = {
 			type: "message",
 			id: generateId(this.idsInUse),
@@ -2887,6 +2899,8 @@ export class SessionManager {
 			timestamp: new Date().toISOString(),
 			message,
 			...(inputSource === undefined ? {} : { inputSource }),
+			...(inputAttribution === undefined ? {} : { inputAttribution }),
+			...(inputSender === undefined ? {} : { inputSender }),
 		};
 		if (message.role === "assistant") this.callKeys.recordAssistant(entry, recoveryOwner?.messageId, bridgedCalls);
 		if (message.role === "toolResult") this.callKeys.recordResult(entry, this.leafId, (id) => this.byId.get(id));
@@ -3281,6 +3295,9 @@ export class SessionManager {
 		details?: T,
 		options?: { readonly recoveryOwner?: RecoveryCarrier },
 	): string {
+		// All delivery paths (immediate, ticket consumption, queued and replayed) write here.
+		const delivery = customType === SESSION_CONTROL_DELIVERY_TYPE && isSessionControlDeliveryDetails(details);
+		const inputSender = delivery && details.sender?.kind === "external" ? inputSenderOf(details.sender) : undefined;
 		const entry: CustomMessageEntry<T> = {
 			type: "custom_message",
 			customType,
@@ -3290,6 +3307,8 @@ export class SessionManager {
 			id: generateId(this.idsInUse),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
+			...(delivery ? { inputAttribution: "agent" as const } : {}),
+			...(inputSender === undefined ? {} : { inputSender }),
 		};
 		// Ticket consumption can append at message_start, before message_end sees the existing entry.
 		const finish = customType === SESSION_CONTROL_DELIVERY_TYPE ? beginDeliveryPhase("persist") : undefined;
@@ -3679,7 +3698,7 @@ export class SessionManager {
 	 * `SessionDisposedError`.
 	 */
 	entries(options: EntriesOptions = {}): AsyncIterableIterator<SessionEntry> {
-		const { branch, signal, tail } = options;
+		const { branch, tail } = options;
 		if (tail !== undefined && (!Number.isInteger(tail) || tail < 1)) throw new RangeError("Invalid entry tail");
 		let snapshot: EntrySnapshot | undefined;
 		// Only the verbatim suffix is guaranteed to match file order after compaction.
@@ -3700,12 +3719,12 @@ export class SessionManager {
 				const whole = snapshot;
 				snapshot = async (reader) => {
 					const newest: SessionEntry[] = [];
-					const { kind } = await this.walkHistory({ from: "newest", signal }, (entry) => newest.push(entry) < tail);
+					const { kind } = await this.walkHistory({ from: "newest", signal: options.signal }, (entry) => newest.push(entry) < tail);
 					return kind === "walked" ? newest.reverse() : whole(reader);
 				};
 			}
 		}
-		return this._streamEntries(snapshot, signal);
+		return this._streamEntries(snapshot, options);
 	}
 
 	/**
@@ -3731,7 +3750,7 @@ export class SessionManager {
 		const beforeAt = before === undefined ? held.length : held.findIndex((entry) => entry.id === before);
 		const heldRange = beforeAt === -1 ? [] : held.slice(sinceAt + 1, beforeAt);
 		if (from === "newest") heldRange.reverse();
-		const reader = this._openReader(signal);
+		const reader = this._openReader({ signal });
 		let older: OlderSessionEntries | undefined;
 		try {
 			for (const part of from === "newest" ? (["held", "older"] as const) : (["older", "held"] as const)) {
@@ -3783,6 +3802,11 @@ export class SessionManager {
 		// A file below the current version is migrated in memory: its lines are not its entries.
 		if (!this.sessionFile || !this.flushed || this.pages?.paging === false) return false;
 		if (this.fullEntryCount === this.verbatimFromCount) return false;
+		return !this.repeatsEntryIds();
+	}
+
+	/** Whether an entry id stands more than once in this history (#1247). Such an id means the first of its entries. */
+	repeatsEntryIds(): boolean {
 		const { generation, count } = this.repeatedIds;
 		if (generation !== this.historyGeneration || count !== this.verbatimFromCount) {
 			const mirror = this._tokenEntries();
@@ -3796,7 +3820,7 @@ export class SessionManager {
 					mirror.some((entry) => this.trimmedIds.has(entry.id)),
 			};
 		}
-		return !this.repeatedIds.found;
+		return this.repeatedIds.found;
 	}
 
 	/**
@@ -4117,12 +4141,11 @@ export class SessionManager {
 							};
 						}
 						combined = aligned.tail.length > 0 ? [...diskEntries, ...aligned.tail] : diskEntries;
-					} else if (diskEntries.length < count && attempt === 0) {
-						// A mid-read compaction trimmed entries between `diskEntries.length` and `verbatimFromCount`; the
-						// completed flight has cleared, so one sequential retry catches up without overlapping reads.
-						continue;
 					}
 				}
+				// The shared read may have reached EOF before this caller's last write. A trim can hide the tail,
+				// and a reload or fork makes the live mirror unsafe to use. Retry once against the captured file.
+				if (combined.length < count && attempt === 0) continue;
 				return pick(combined);
 			}
 			return pick([]);
@@ -4141,10 +4164,10 @@ export class SessionManager {
 	/** The snapshot's entries with their bodies, one at a time, through one reader (senpi#3968). */
 	private async *_streamEntries(
 		snapshot: EntrySnapshot,
-		signal: AbortSignal | undefined,
+		options: ReadOptions,
 		sequential = false,
 	): AsyncGenerator<SessionEntry, void, undefined> {
-		const reader = this._openReader(signal, sequential);
+		const reader = this._openReader(options, sequential);
 		// Several rows can now resolve without a trip through the filesystem. Keep sockets and timers running.
 		const slicer = sequential ? new EventLoopSlicer() : undefined;
 		try {
@@ -4161,7 +4184,7 @@ export class SessionManager {
 
 	/** One awaited read: a reader over the indexes the session's entries may name, closed when `read` settles. */
 	private async _read<T>(options: ReadOptions | undefined, read: (reader: SessionBodyReader) => Promise<T>): Promise<T> {
-		const reader = this._openReader(options?.signal);
+		const reader = this._openReader(options);
 		try {
 			return await read(reader);
 		} finally {
@@ -4169,7 +4192,8 @@ export class SessionManager {
 		}
 	}
 
-	private _openReader(signal: AbortSignal | undefined, sequential = false): SessionBodyReader {
+	private _openReader(options: ReadOptions | undefined, sequential = false): SessionBodyReader {
+		const { signal, withoutImages } = options ?? {};
 		const sessionFile = this.sessionFile;
 		const generation = this.historyGeneration;
 		const pagers = [this.pages, this.pagedHistory?.pages].filter((pages) => pages !== undefined);
@@ -4178,6 +4202,7 @@ export class SessionManager {
 				residentStore: this.residentStore,
 				pagers,
 				sequential,
+				withoutImages,
 				recover: async (ids, readSignal) => {
 					const found = new Map<string, SessionEntry>();
 					if (sessionFile === undefined) return found;

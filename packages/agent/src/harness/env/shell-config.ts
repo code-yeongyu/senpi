@@ -11,6 +11,9 @@ import {
 	gitBashCandidates,
 	mayHaveWslDistribution,
 	noBashShellMessage,
+	readWindowsShellMode,
+	SYSTEM_SHELL,
+	shellLookupEnv,
 	wslLauncherFailureHint,
 } from "./windows-bash.ts";
 
@@ -46,7 +49,7 @@ async function findBashOnPath(pathExists: typeof defaultPathExists, runCommand: 
 }
 
 /** Finds the bundled Windows shell. The package that depends on the shell packages supplies it with their pin. */
-export type BundledShellLocator = () => BundledShellResult;
+export type BundledShellLocator = () => BundledShellResult | Promise<BundledShellResult>;
 
 const noBundledShell: BundledShellLocator = () => ({ kind: "missing", searched: [] });
 
@@ -69,20 +72,24 @@ export async function getShellConfig(
 	pathExists = defaultPathExists,
 	locateBundled = noBundledShell,
 ): Promise<Result<BashShellConfig, ExecutionError>> {
-	if (customShellPath) {
+	if (customShellPath && customShellPath !== SYSTEM_SHELL) {
 		if (await pathExists(customShellPath)) {
 			return ok(getBashShellConfig(customShellPath));
 		}
 		return err(new ExecutionError("shell_unavailable", `Custom shell path not found: ${customShellPath}`));
 	}
 	if (process.platform === "win32") {
-		const explicit = explicitWindowsShell(process.env, locateBundled);
+		const env = shellLookupEnv(customShellPath, process.env);
+		const explicit = await explicitWindowsShell(env, locateBundled);
 		if (explicit) {
 			return "bash" in explicit
 				? ok(getBundledShellConfig(explicit.bash))
 				: err(new ExecutionError("shell_unavailable", explicit.failure));
 		}
-		const candidates = gitBashCandidates(process.env);
+		// omp's order: its own shell runs, and a bash of this machine is the way out when that shell cannot (senpi#10005).
+		const first = readWindowsShellMode(env) === "auto" ? await locateBundled() : undefined;
+		if (first?.kind === "found") return ok(getBundledShellConfig(first.bash));
+		const candidates = gitBashCandidates(env);
 		for (const candidate of candidates) {
 			if (await pathExists(candidate)) {
 				return ok(getBashShellConfig(candidate));
@@ -92,7 +99,7 @@ export async function getShellConfig(
 		const installed = bashOnPath ? getBashShellConfig(bashOnPath) : undefined;
 		// Only the WSL launcher reads its command from stdin. It is installed without a distribution too (senpi#9497).
 		if (installed && installed.commandTransport !== "stdin") return ok(installed);
-		const bundled = locateBundled();
+		const bundled = first ?? (await locateBundled());
 		// A WSL launcher known to have no distribution counts as no shell, so a corrupt bundle reaches its recovery message.
 		if (installed && mayHaveWslDistribution()) {
 			return ok(bundled.kind === "found" ? { ...installed, failureHint: wslLauncherFailureHint() } : installed);

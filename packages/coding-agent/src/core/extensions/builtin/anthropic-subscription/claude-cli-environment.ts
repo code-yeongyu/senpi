@@ -1,4 +1,6 @@
+import { join } from "node:path";
 import { stripManagedAuthEnvironment } from "./auth-environment.ts";
+import { separatePersonHome } from "./person-home.ts";
 
 /**
  * Host variables that would redirect a `claude` CLI-store account away from its own dir: the secure-store redirect
@@ -20,18 +22,52 @@ export type ClaudeCliEnvironmentOptions = {
 };
 
 /**
- * Environment for every `claude auth *` spawn of a CLI-store account. An inherited `CLAUDE_CODE_OAUTH_TOKEN` or
+ * Environment for every `claude` spawn of a CLI-store account. An inherited `CLAUDE_CODE_OAUTH_TOKEN` or
  * `ANTHROPIC_API_KEY` takes precedence over the stored claude.ai login inside the CLI, so they are stripped with the
- * rest of the managed auth set before the account dir is pinned.
+ * rest of the managed auth set before the account dir is pinned. An engine with a home of its own also pins the dir
+ * Claude Code reads Anthropic profiles from, so every run uses the account's own sign-in and no other.
  */
-export function buildClaudeCliEnvironment(
+export async function buildClaudeCliEnvironment(
 	parent: NodeJS.ProcessEnv,
 	options: ClaudeCliEnvironmentOptions,
-): NodeJS.ProcessEnv {
+): Promise<NodeJS.ProcessEnv> {
 	const environment = stripManagedAuthEnvironment(parent);
 	for (const name of [...HOST_REDIRECT_NAMES, ...INHERITED_CREDENTIAL_DESCRIPTORS]) delete environment[name];
 	environment.CLAUDE_CONFIG_DIR = options.configDir;
 	environment.NO_COLOR = "1";
 	if (options.browser !== undefined) environment.BROWSER = options.browser;
+	if ((await separatePersonHome(parent)) !== undefined)
+		environment.ANTHROPIC_CONFIG_DIR = join(options.configDir, "anthropic");
 	return environment;
+}
+
+/**
+ * Environment for the runs that handle the sign-in itself: login, status, renewal, logout. An engine with a home of its
+ * own gives only these the person's home, where the login keychain is, with Claude Code's config dirs and memory and
+ * git's config set apart from it. In every other case this is `buildClaudeCliEnvironment`, unchanged.
+ */
+export async function buildClaudeSignInEnvironment(
+	parent: NodeJS.ProcessEnv,
+	options: ClaudeCliEnvironmentOptions,
+): Promise<NodeJS.ProcessEnv> {
+	const environment = await buildClaudeCliEnvironment(parent, options);
+	const person = await separatePersonHome(parent);
+	if (person === undefined) return environment;
+	return {
+		...environment,
+		...person,
+		CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+		GIT_CONFIG_GLOBAL: "/dev/null",
+		GIT_CONFIG_NOSYSTEM: "1",
+	};
+}
+
+/** No tools, no settings (and so no hooks), no MCP servers. `auth` refuses global options that stand behind it. */
+const SIGN_IN_ONLY_OPTIONS = ["--tools=", "--setting-sources=", "--settings={}", "--strict-mcp-config"] as const;
+
+export async function claudeSignInArguments(
+	parent: NodeJS.ProcessEnv,
+	args: readonly string[],
+): Promise<readonly string[]> {
+	return (await separatePersonHome(parent)) === undefined ? args : [...SIGN_IN_ONLY_OPTIONS, ...args];
 }

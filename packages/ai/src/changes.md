@@ -1,3 +1,17 @@
+## 2026-12-29 - Count usable logins after a limit (#9994)
+
+### What changed
+- `packages/ai/src/types.ts` adds `credentialPoolRemainingSlots` to failed assistant messages.
+
+### Why
+- A usage limit on one login need not end the turn.
+
+### Why an extension could not handle it
+- The retry decision reads the core message type synchronously.
+
+### Expected merge conflict zones
+- LOW: `AssistantMessage` error fields.
+
 ## 2026-12-25 - Google credentials are looked up each time (senpi#9732)
 
 ### What changed
