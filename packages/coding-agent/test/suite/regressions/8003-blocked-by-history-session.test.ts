@@ -154,7 +154,7 @@ describe("senpi#8003 blocked by history", () => {
 		const deliveries = await holdPeers(harness, 2);
 		const [first, second] = [harness.getModel("first-model"), harness.getModel("second-model")];
 		if (!first || !second) throw new Error("models missing");
-		harness.session.setScopedModels([{ model: first }, { model: second }]);
+		harness.session.setFavoriteModels([{ model: first }, { model: second }]);
 		await harness.session.cycleModel();
 		await harness.session.resumeSettled();
 		expect(harness.session.model?.id).toBe("second-model");
@@ -231,7 +231,8 @@ describe("senpi#8003 blocked by history", () => {
 		);
 		await h.session.resumeSettled();
 		expect(h.session.blockedByHistory).toBeUndefined();
-		expect(h.faux.state.callCount).toBe(6);
+		// The two peers go together in one turn, the other wake in the next.
+		expect(h.faux.state.callCount).toBe(5);
 		expectDelivered(h, deliveries, ["payload-1", "payload-2", "invented delivery"]);
 	});
 });
