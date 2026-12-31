@@ -476,7 +476,7 @@ it.each(["Stop", "terminate"])("does not restart work ended by %s when the next 
 });
 
 // senpi#10102. A kept steer and a monitor wake can both start a run without a fresh prompt.
-it.each(["kept steering", "steering kept through Stop", "monitor notice"])(
+it.each(["kept steering", "steering kept through Stop", "steering behind a deadline", "monitor notice"])(
 	"leaves an interrupted tool alone when the provider refuses %s",
 	async (next) => {
 		const started = Promise.withResolvers<void>();
@@ -504,7 +504,9 @@ it.each(["kept steering", "steering kept through Stop", "monitor notice"])(
 		const kept = next === "steering kept through Stop" ? h.session.keepPersonQueuedThroughStop() : undefined;
 		const abort = kept
 			? h.session.stop().finally(() => kept.release())
-			: h.session.abort({ goesOn: true, keepQueued: !monitor });
+			: next === "steering behind a deadline"
+				? h.session.abortTurnForDeadline()
+				: h.session.abort({ goesOn: true, keepQueued: !monitor });
 		release.resolve();
 		await Promise.all([first, abort]);
 		await h.session.waitForIdle();

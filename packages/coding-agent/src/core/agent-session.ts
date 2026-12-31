@@ -6783,6 +6783,8 @@ export class AgentSession {
 
 	/** Adapter for the deadline owner interface: end the turn through the normal system abort. */
 	async abortTurnForDeadline(): Promise<void> {
+		// Input queued behind it starts new work; a refusal of that input must not restart the timed-out tools.
+		this._refusalTools.closed = true;
 		await this._abortActiveAgentAndRetry("system");
 		// An abort that joined an open agent_end boundary returns at once; the run is still held until it settles.
 		if (!this.isIdle) await this._waitForIdleAfterAbort();
