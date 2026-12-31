@@ -1,6 +1,6 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
-import { FrameScheduler, HOLD_STALL_MS } from "../src/frame-scheduler.ts";
+import { FrameScheduler, HOLD_LIMIT_MS } from "../src/frame-scheduler.ts";
 
 function flushNextTick(): Promise<void> {
 	return new Promise((resolve) => process.nextTick(resolve));
@@ -56,7 +56,7 @@ describe("FrameScheduler", () => {
 		await flushNextTick();
 		first();
 		first();
-		t.mock.timers.tick(HOLD_STALL_MS - 1);
+		t.mock.timers.tick(HOLD_LIMIT_MS - 1);
 		assert.strictEqual(paints, 0);
 
 		second();
@@ -64,7 +64,7 @@ describe("FrameScheduler", () => {
 		assert.strictEqual(paints, 1);
 	});
 
-	it("gives a hold up that is never released, and counts from the last release", async (t) => {
+	it("holds frames for the limit at most, whatever is released or held meanwhile", async (t) => {
 		t.mock.timers.enable({ apis: ["setTimeout"] });
 		let paints = 0;
 		const frames = new FrameScheduler(
@@ -76,14 +76,13 @@ describe("FrameScheduler", () => {
 		frames.request();
 		await flushNextTick();
 
-		t.mock.timers.tick(HOLD_STALL_MS - 1);
+		t.mock.timers.tick(HOLD_LIMIT_MS - 1);
 		released();
-		t.mock.timers.tick(HOLD_STALL_MS - 1);
 		frames.hold();
 		assert.strictEqual(paints, 0);
 
 		t.mock.timers.tick(1);
-		t.mock.timers.tick(8);
+		frames.hold();
 		assert.strictEqual(paints, 1);
 	});
 });

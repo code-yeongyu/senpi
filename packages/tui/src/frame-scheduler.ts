@@ -1,5 +1,5 @@
-/** Holds are given up when none was released for this long: a stuck producer must not freeze the screen. */
-export const HOLD_STALL_MS = 3000;
+/** The longest time frames are held in one go. */
+export const HOLD_LIMIT_MS = 3000;
 
 export interface FrameTarget {
 	paint(): void;
@@ -25,7 +25,7 @@ export class FrameScheduler {
 	#immediate = false;
 	#stopped = false;
 	readonly #holds = new Set<symbol>();
-	#stall: ReturnType<typeof setTimeout> | undefined;
+	#holdLimit: ReturnType<typeof setTimeout> | undefined;
 	#timer: ReturnType<typeof setTimeout> | undefined;
 	#cancelDrain: (() => void) | undefined;
 
@@ -76,29 +76,34 @@ export class FrameScheduler {
 		});
 	}
 
-	/** Requested frames wait until every hold is released or given up, then share one frame. Returns the release. */
+	/**
+	 * Requested frames wait until every hold is released or given up, then share one frame. Returns the release.
+	 *
+	 * The limit counts from the first hold and no release restarts it: many producers, or one that is stuck while others
+	 * finish, must not keep the screen and the user's typing waiting.
+	 */
 	hold(): () => void {
 		const hold = Symbol();
 		this.#holds.add(hold);
-		if (this.#stall === undefined) this.#watchHolds();
+		if (this.#holdLimit === undefined) {
+			this.#holdLimit = setTimeout(() => {
+				this.#endHolds();
+				// At once: a hold taken before the next slot would keep this frame back for another limit.
+				this.#paintRequested();
+			}, HOLD_LIMIT_MS);
+			this.#holdLimit.unref();
+		}
 		return () => {
-			if (!this.#holds.delete(hold)) return;
-			this.#watchHolds();
+			if (!this.#holds.delete(hold) || this.#holds.size > 0) return;
+			this.#endHolds();
 			this.#schedule();
 		};
 	}
 
-	/** Restarted by every release, not by a new hold: while one producer is stuck, others may keep asking. */
-	#watchHolds(): void {
-		clearTimeout(this.#stall);
-		this.#stall = undefined;
-		if (this.#holds.size === 0) return;
-		this.#stall = setTimeout(() => {
-			this.#stall = undefined;
-			this.#holds.clear();
-			this.#schedule();
-		}, HOLD_STALL_MS);
-		this.#stall.unref();
+	#endHolds(): void {
+		clearTimeout(this.#holdLimit);
+		this.#holdLimit = undefined;
+		this.#holds.clear();
 	}
 
 	paintNow(): void {
