@@ -16,7 +16,7 @@ import { isMainScript } from "./shell-pin.mjs";
 const SCOPE = "@code-yeongyu";
 
 /** What a registry answers about the packages in `packed`, by name, and their tarballs, by file name. */
-export function readPacked(packed) {
+function readPacked(packed) {
 	const packages = new Map();
 	const tarballs = new Map();
 	for (const entry of readdirSync(packed, { recursive: true })) {
@@ -48,7 +48,7 @@ function answer({ packages, tarballs }, url, origin) {
 }
 
 /** Run `command` in the current directory with the scope's registry set to `packed`; resolves to its exit code. */
-export async function installFromPacked(packed, [command, ...args]) {
+async function installFromPacked(packed, [command, ...args]) {
 	const content = readPacked(packed);
 	const server = createServer((request, response) => {
 		const body = answer(content, request.url, `http://${request.headers.host}`);
