@@ -252,7 +252,14 @@ jobs:
         run: |
           set -euo pipefail
           zig="zig-$(uname -m)-linux-0.14.1"
-          curl -fsSL "https://ziglang.org/download/0.14.1/$zig.tar.xz" | tar -xJ -C "$RUNNER_TEMP"
+          # From https://ziglang.org/download/index.json, as in native-prebuilds.yml.
+          case "$zig" in
+            zig-x86_64-*) sum=24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c ;;
+            zig-aarch64-*) sum=f7a654acc967864f7a050ddacfaa778c7504a0eca8d2b678839c21eea47c992b ;;
+          esac
+          curl -fsSL -o "$RUNNER_TEMP/$zig.tar.xz" "https://ziglang.org/download/0.14.1/$zig.tar.xz"
+          echo "$sum  $RUNNER_TEMP/$zig.tar.xz" | sha256sum --check --strict
+          tar -xJf "$RUNNER_TEMP/$zig.tar.xz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$zig" >> "$GITHUB_PATH"
           cargo install cargo-zigbuild --locked --version 0.25.1
       - name: Build shell

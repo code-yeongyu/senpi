@@ -355,9 +355,11 @@ jobs:
           case "$(uname -m)" in
             x86_64)
               zig_arch="x86_64"
+              zig_sha256="24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c"
               ;;
             aarch64|arm64)
               zig_arch="aarch64"
+              zig_sha256="f7a654acc967864f7a050ddacfaa778c7504a0eca8d2b678839c21eea47c992b"
               ;;
             *)
               echo "::error::Unsupported runner architecture for Zig: $(uname -m)"
@@ -365,9 +367,11 @@ jobs:
               ;;
           esac
 
+          # The sums are those of https://ziglang.org/download/index.json for ZIG_VERSION; change them together.
           # Zig 0.14.1 renamed release tarballs from zig-<os>-<arch> to zig-<arch>-<os>.
           zig_dir="zig-${zig_arch}-linux-${ZIG_VERSION}"
           curl -fsSLO "https://ziglang.org/download/${ZIG_VERSION}/${zig_dir}.tar.xz"
+          echo "${zig_sha256}  ${zig_dir}.tar.xz" | sha256sum --check --strict
           tar -xf "${zig_dir}.tar.xz"
           echo "${PWD}/${zig_dir}" >> "${GITHUB_PATH}"
 
