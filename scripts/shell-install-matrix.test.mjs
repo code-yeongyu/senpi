@@ -154,4 +154,10 @@ test("the command measures nothing while the pin publishes nothing, and needs on
 		assert.match(result.stdout, /publishes no shell yet/);
 	}
 	for (const args of [[], ["--pack", "a", "--packed", "b"]]) assert.match(run(...args).stderr, /usage/);
+	// The packages can come from another commit, which publishes another shell than this checkout.
+	process.env.SHELL_PUBLISHED = '{"version":"1.2.3"}';
+	t.after(() => delete process.env.SHELL_PUBLISHED);
+	const other = run("--packed", join(checkout, "absent"));
+	assert.equal(other.status, 1, other.stdout);
+	assert.match(other.stderr, /run it on Windows|does not exist/);
 });
