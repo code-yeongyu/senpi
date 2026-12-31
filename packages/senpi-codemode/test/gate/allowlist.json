@@ -8656,7 +8656,8 @@
 				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) keeps a lone Python 3.10 usable and adds a one-line notice",
 				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) accepts an explicit languages.pyInterpreter on 3.10 with the notice",
 				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) adds no notice for 3.11 and later",
-				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) does not look up numbered names on Windows"
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) does not look up numbered names on Windows",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 minimum (senpi#8868) accepts 3.10.0, with the end-of-life notice (senpi#9929)"
 			],
 			"reason": "senpi#9929: Python 3.10 stays supported (product owner decision of 2026-12-28). Detection now also tries python3.20 down to python3.10 outside Windows, prefers any Python newer than 3.10, and a Python 3.10 that is used carries a one-line notice that it no longer gets upstream updates. The new contracts pin the numbered-name discovery, the notice on detected and explicit 3.10, no notice on 3.11+, and no numbered names on Windows. No prompt, schema or import changes.",
 			"changes": []

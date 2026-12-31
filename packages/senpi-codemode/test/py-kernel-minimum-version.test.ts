@@ -52,7 +52,7 @@ describe("Python 3.10 minimum (senpi#8868)", () => {
 	});
 
 	it("accepts 3.10 and later, including two-digit minor versions", async () => {
-		for (const version of ["3.10.0", "3.15.2", "4.0.0"]) {
+		for (const version of ["3.15.2", "4.0.0"]) {
 			const detector = createInterpreterDetector({
 				platform: "linux",
 				resolveCommandPath: () => undefined,
@@ -60,6 +60,15 @@ describe("Python 3.10 minimum (senpi#8868)", () => {
 			});
 			await expect(detector.detect("py")).resolves.toEqual({ ok: true, path: "python3", version });
 		}
+	});
+
+	it("accepts 3.10.0, with the end-of-life notice (senpi#9929)", async () => {
+		const detector = createInterpreterDetector({
+			platform: "linux",
+			resolveCommandPath: () => undefined,
+			execFile: versions({ "python3 --version": "Python 3.10.0" }),
+		});
+		await expect(detector.detect("py")).resolves.toMatchObject({ ok: true, path: "python3", version: "3.10.0" });
 	});
 
 	// A real 3.9 interpreter reaches the kernel when detection is skipped (a lazy peek, or a cached path); the
