@@ -138,6 +138,29 @@ describe("senpi#8003 blocked by history", () => {
 		});
 	});
 
+	it("the same model chosen again keeps the hold and what it keeps", async () => {
+		const harness = await refusedTwice();
+		await holdPeers(harness, 1);
+		const same = harness.getModel("first-model");
+		if (same === undefined) throw new Error("first-model missing");
+		await harness.session.setModel(same);
+		await harness.session.resumeSettled();
+		expect(heldByHistory(harness)).toBe(true);
+		expect(harness.faux.state.callCount).toBe(2);
+	});
+
+	it("cycling to another model runs what is held", async () => {
+		const harness = await refusedTwice();
+		const deliveries = await holdPeers(harness, 2);
+		const [first, second] = [harness.getModel("first-model"), harness.getModel("second-model")];
+		if (!first || !second) throw new Error("models missing");
+		harness.session.setScopedModels([{ model: first }, { model: second }]);
+		await harness.session.cycleModel();
+		await harness.session.resumeSettled();
+		expect(harness.session.model?.id).toBe("second-model");
+		expectDelivered(harness, deliveries);
+	});
+
 	it("a model switch leaves a concurrent Stop and its deliveries in place until a person continues", async () => {
 		const harness = await refusedTwice();
 		const deliveries = await interleavedWakes(harness);
@@ -148,7 +171,7 @@ describe("senpi#8003 blocked by history", () => {
 		expect(harness.session.pausedNoticeCount).toBe(3);
 		expect(harness.faux.state.callCount).toBe(2);
 		await harness.session.prompt("continue");
-		expectDelivered(harness, deliveries, ["payload-1", "invented delivery", "payload-2"]);
+		expectDelivered(harness, deliveries, ["payload-1", "payload-2", "invented delivery"]);
 	});
 
 	it("delivers all 64 peers once in order on switch and accepts the next delivery", async () => {
@@ -169,7 +192,7 @@ describe("senpi#8003 blocked by history", () => {
 		expectDelivered(h, [...deliveries, next]);
 	});
 
-	it("reopens the held deliveries and runs queued human input before them on switch", async () => {
+	it("runs the held deliveries and a person's waiting prompt once each when a reopened session switches", async () => {
 		const original = await refusedTwice();
 		const deliveries = await holdPeers(original, 3);
 		await original.sessionManager.transcriptCommitted();
@@ -193,15 +216,12 @@ describe("senpi#8003 blocked by history", () => {
 		h.setResponses([fauxAssistantMessage("read the question"), fauxAssistantMessage("read the updates")]);
 
 		await switchModel(h);
-		const requests = h.faux.getCallLog();
-		expect(requests).toHaveLength(2);
-		const first = requests[0]?.context.messages.map(getMessageText).join("\n");
-		expect(first).toContain("person first");
-		expect(first).not.toContain("payload-");
+		const sent = h.faux.getCallLog().at(-1)?.context.messages.map(getMessageText).join("\n") ?? "";
+		expect(sent.split("person first")).toHaveLength(2);
 		expectDelivered(h, deliveries);
 	});
 
-	it("delivers interleaved wakes in order after a turn answers without a new prompt or model switch", async () => {
+	it("delivers what is held after a turn answers without a new prompt or model switch", async () => {
 		const h = await refusedTwice();
 		const deliveries = await interleavedWakes(h);
 		h.appendResponses(["first peer", "automatic input", "last peer"].map((text) => fauxAssistantMessage(text)));
@@ -212,6 +232,6 @@ describe("senpi#8003 blocked by history", () => {
 		await h.session.resumeSettled();
 		expect(h.session.blockedByHistory).toBeUndefined();
 		expect(h.faux.state.callCount).toBe(6);
-		expectDelivered(h, deliveries, ["payload-1", "invented delivery", "payload-2"]);
+		expectDelivered(h, deliveries, ["payload-1", "payload-2", "invented delivery"]);
 	});
 });

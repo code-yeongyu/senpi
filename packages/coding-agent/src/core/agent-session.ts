@@ -9804,7 +9804,6 @@ export class AgentSession {
 	private async _resumeOnce(
 		request: ResumeSessionRequest,
 		onQueued?: () => void,
-		cause: "resume_session" | "input" = "resume_session",
 	): Promise<{ answer: ResumeSessionAnswer; settled: Promise<void> }> {
 		const pauseSeq = this._engineTurnHold.currentPauseSeq;
 		const holds = this._engineTurnHold.holds;
@@ -9897,29 +9896,10 @@ export class AgentSession {
 			this._engineTurnHold,
 			async (message, admit) => {
 				const generation = this._userAbortGeneration;
-				// A restored prompt has no active run to take it. Give it the first turn after a model switch.
-				if (
-					cause === "input" &&
-					this.hasQueuedPersonInput &&
-					!this._promptStartPending &&
-					this._canRunKeptQueue()
-				)
-					this._runKeptQueue();
 				await this.waitForIdle();
-				const stillReleased = () =>
-					cause !== "input" ||
-					(!this._disposed && !this._engineTurnHold.held && generation === this._userAbortGeneration);
-				if (!stillReleased()) return false;
 				const claim = new DeferredTurnClaim();
 				if (firstAdmission) void claim.disposition.then((result) => firstAdmission.resolve(result === "started"));
-				await this.sendCustomMessage(
-					message,
-					{ triggerTurn: true },
-					claim,
-					() => (guard?.() ?? true) && stillReleased() && admit(),
-					undefined,
-					onQueued,
-				);
+				await this.sendCustomMessage(message, { triggerTurn: true }, claim, () => (guard?.() ?? true) && admit(), undefined, onQueued);
 				if ((await claim.disposition) !== "started") return false;
 				await this.waitForIdle();
 				if (generation !== this._userAbortGeneration) {
@@ -9930,7 +9910,6 @@ export class AgentSession {
 				return true;
 			},
 			(sources) => this._extensionRunner.emitHeldWakesReleased(sources),
-			cause,
 		);
 		const turnStarted = firstAdmission
 			? await Promise.race([firstAdmission.promise, settled.then(() => false)])
@@ -10556,19 +10535,20 @@ export class AgentSession {
 			this._engineTurnHold.addHold("blocked_by_history", { key: BLOCKED_BY_HISTORY_HOLD_KEY, data: this._policyRefusals.blocked });
 	}
 
-	/** An answered turn or a model switch ends the streak and lifts its hold. */
+	/**
+	 * An answered turn or a switch to another model ends the streak and lifts its hold. What only this hold kept runs as
+	 * after a person's Resume; without that nothing would ever look at it again (senpi#10102).
+	 */
 	private _clearBlockedByHistory(): void {
 		this._policyRefusals.reset();
 		const hold = this._engineTurnHold;
-		if (!hold.getHold(BLOCKED_BY_HISTORY_HOLD_KEY)) return;
-		if (hold.holds.length > 1 || hold.noticeCount === 0 || hold.releasing) {
-			hold.release([BLOCKED_BY_HISTORY_HOLD_KEY], "input");
+		if (hold.holds.length === 1 && hold.getHold(BLOCKED_BY_HISTORY_HOLD_KEY) && hold.noticeCount > 0 && !hold.releasing) {
+			this._resumeSettlement = this._resumeOnce({})
+				.then(({ settled }) => settled)
+				.catch((error: unknown) => this._sessionLogger.warn("history_hold_release_failed", { error: String(error) }));
 			return;
 		}
-		// Resume must claim the notices while the hold still exists. An answered turn cannot await its own idle edge.
-		this._resumeSettlement = this._resumeOnce({}, undefined, "input")
-			.then(({ settled }) => settled)
-			.catch((error: unknown) => this._sessionLogger.warn("history_release_failed", { error: String(error) }));
+		hold.release([BLOCKED_BY_HISTORY_HOLD_KEY], "input");
 	}
 
 	/** The interrupted-run hold; on a reopen after a restart it names why a cut continuation stays held (senpi#7079). */
@@ -12584,7 +12564,8 @@ export class AgentSession {
 			// /compact followed by a manual retry applies the switch here, and the stale
 			// hold would compact and re-switch again on the next message.
 			this._clearPendingModelSwitch();
-			this._clearBlockedByHistory();
+			// The same model, chosen again or at another thinking level, would refuse the same history.
+			if (modelIdentityChanged) this._clearBlockedByHistory();
 			// Emit only after all admission hooks have accepted the candidate.
 			this._emit({
 				type: "model_changed",
@@ -12809,7 +12790,10 @@ export class AgentSession {
 			// has to supersede a held switch itself - otherwise cycling onto a model that
 			// fits leaves an older hold to reclaim the session on the next message.
 			this._clearPendingModelSwitch();
-			if (modelIdentityChanged) this._handOffRetryToManualModel();
+			if (modelIdentityChanged) {
+				this._handOffRetryToManualModel();
+				this._clearBlockedByHistory();
+			}
 			// Post-switch, same contract as _switchActiveModel: the level in force AFTER the cycle.
 			this._emit({
 				type: "model_changed",

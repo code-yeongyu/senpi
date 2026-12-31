@@ -45,8 +45,6 @@ export type HeldItem = {
  */
 export class EngineTurnHoldNotices {
 	private wakes: Record<string, HeldWake> = Object.create(null);
-	private readonly arrival = new Map<string, number>();
-	private nextArrival = 0;
 	private readonly append: (type: string, data: unknown) => unknown;
 	private readonly warn: (error: unknown) => void;
 
@@ -152,7 +150,7 @@ export class EngineTurnHoldNotices {
 	}
 
 	messages(): Array<{ source: string; noticeIds: readonly string[]; message: CustomMessage }> {
-		const messages = Object.entries(this.wakes).flatMap(([source, wake]) => {
+		return Object.entries(this.wakes).flatMap(([source, wake]) => {
 			const items = [...wake.items].map(([noticeId, message]) => ({
 				source,
 				noticeIds: [noticeId, ...duplicatesOf(wake, noticeId)],
@@ -169,9 +167,6 @@ export class EngineTurnHoldNotices {
 					: [{ type: "text" as const, text: prefix }, ...message.content];
 			return [{ source, noticeIds, message: { ...message, content } }, ...items];
 		});
-		// Group by source for coalescing, then restore ledger order before folding adjacent peer deliveries.
-		const position = ({ noticeIds }: (typeof messages)[number]) => this.arrival.get(noticeIds[0] ?? "") ?? 0;
-		return messages.sort((a, b) => position(a) - position(b));
 	}
 
 	/** The single held -> released transition. Append before removal; failure retains custody. Returns the consumed ids. */
@@ -196,7 +191,6 @@ export class EngineTurnHoldNotices {
 	}
 
 	private remember(notice: HeldNotice): void {
-		this.arrival.set(notice.noticeId, this.nextArrival++);
 		const wake = this.wakes[notice.producer] ?? { noticeIds: [], items: new Map(), duplicates: new Map() };
 		wake.noticeIds.push(notice.noticeId);
 		// Peer messages are independent inputs, never successive snapshots of one wake source.
@@ -220,7 +214,6 @@ export class EngineTurnHoldNotices {
 		for (const [id, primary] of wake.duplicates) if (gone.has(primary)) gone.add(id);
 		wake.noticeIds = wake.noticeIds.filter((id) => !gone.has(id));
 		for (const id of gone) {
-			this.arrival.delete(id);
 			wake.items.delete(id);
 			wake.duplicates.delete(id);
 		}
