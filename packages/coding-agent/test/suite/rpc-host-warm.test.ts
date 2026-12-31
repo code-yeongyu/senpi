@@ -187,7 +187,7 @@ describe("warm (senpi#2314)", () => {
 		expect(probeLog().filter((record) => record.event === "login_start")).toEqual([
 			{ event: "login_start", role: "session" },
 		]);
-	}, 60_000);
+	});
 
 	it("refuses bad inputs with the open_session codes and does not remember a failed load", async () => {
 		const host = await realHost();

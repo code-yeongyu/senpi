@@ -9,16 +9,23 @@ interface LoginStartRunner {
 	readonly isRunning: () => boolean;
 }
 
-/** The runners built inside each session's scope, oldest first: the session's own, then those of its subagents. */
-const runnersByScope = new WeakMap<ProviderScope, Set<LoginStartRunner>>();
+/** The runners built inside each session's scope: the session's own first, then those of its subagents. */
+const runnersByScope = new WeakMap<ProviderScope, LoginStartRunner[]>();
 
 /** Makes `runner` answer for the logins of the session whose scope it is built in. Returns how it leaves again. */
 export function joinSessionLogins(runner: LoginStartRunner): () => void {
 	const scope = activeProviderScope();
 	if (scope === undefined) return () => {};
-	const runners = runnersByScope.get(scope) ?? new Set();
-	runnersByScope.set(scope, runners.add(runner));
-	return () => runners.delete(runner);
+	const runners = runnersByScope.get(scope) ?? [];
+	runnersByScope.set(scope, runners);
+	// A reload builds the new runner once the old one has shut down. It goes before the old one, which starts again if
+	// the reload fails, and so before the subagents.
+	const stopped = runners.findIndex((other) => !other.isRunning());
+	runners.splice(stopped < 0 ? runners.length : stopped, 0, runner);
+	return () => {
+		const at = runners.indexOf(runner);
+		if (at >= 0) runners.splice(at, 1);
+	};
 }
 
 /**
@@ -28,8 +35,7 @@ export function joinSessionLogins(runner: LoginStartRunner): () => void {
  */
 function emitInSession(event: ProviderLoginStartEvent, registered: EmitLoginStart): Promise<void> {
 	const scope = activeProviderScope();
-	const runners = scope && runnersByScope.get(scope);
-	const session = runners && [...runners].find((runner) => runner.isRunning());
+	const session = scope && runnersByScope.get(scope)?.find((runner) => runner.isRunning());
 	return session ? session.emitProviderLoginStart(event) : registered(event);
 }
 

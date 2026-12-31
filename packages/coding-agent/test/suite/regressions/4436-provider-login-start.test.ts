@@ -268,6 +268,23 @@ describe("provider_login_start on a host with several extension loads (senpi#102
 		expect([own.events.length, child.events.length]).toEqual([1, 0]);
 	});
 
+	it("reaches the session's new runner after a reload while a subagent is alive", async () => {
+		const [before, child] = twoLoads();
+		const after = createHarness(child.env);
+		const models = await createModels();
+		const session = new ProviderScope();
+		const old = await runWithProviderScope(session, () => openSession(before, models));
+		await runWithProviderScope(session, () => openSession(child, models));
+		await old.emit({ type: "session_shutdown", reason: "reload" });
+		await runWithProviderScope(session, () => openSession(after, models));
+		old.invalidate();
+		for (const harness of [before, child, after]) harness.releaseHandler.resolve();
+
+		await loginIn(session, models);
+
+		expect([before.events.length, child.events.length, after.events.length]).toEqual([0, 0, 1]);
+	});
+
 	it("reaches the runner that replaced the session's first one on a reload", async () => {
 		const [before, after] = twoLoads();
 		const models = await createModels();
