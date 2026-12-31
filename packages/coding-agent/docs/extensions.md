@@ -1687,6 +1687,12 @@ pi.on("tool_result", async (event, ctx) => {
 
 Control flow helpers. `ctx.isIdle()` is false while senpi is processing an agent run, automatic retry, auto-compaction retry, or queued continuation.
 
+### ctx.endResponse()
+
+Call it from a `message_update` handler to end the response that update belongs to as a completed reply (`stopReason: "stop"`). The run goes on: queued input runs next and `agent_end` is not marked aborted. Use `ctx.abort()` to stop the run instead.
+
+Returns `false` and changes nothing when that response is already over, was aborted, or holds a tool call. Return a replacement from `message_end` to change the text that is kept.
+
 ### ctx.shutdown()
 
 Request a graceful shutdown of senpi.
