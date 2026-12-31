@@ -36,6 +36,7 @@ interface SessionConnectionOptions {
 	readonly artifacts: McpOutputArtifacts;
 	readonly shouldReconnect: (entry: McpConnectionEntry) => boolean;
 	readonly credentialIdentity?: string;
+	readonly projectFolder?: string;
 	readonly credentialsCurrent?: () => boolean;
 	readonly onCredentialsChanged?: () => Promise<void>;
 }
@@ -98,6 +99,7 @@ export function createMcpSessionConnection(options: SessionConnectionOptions): M
 		cacheRefreshedAfterConnect: false,
 		isCurrent: () => options.shouldReconnect(entry),
 		credentialIdentity: options.credentialIdentity,
+		...(options.projectFolder === undefined ? {} : { projectFolder: options.projectFolder }),
 		credentialsCurrent: options.credentialsCurrent,
 		onCredentialsChanged: options.onCredentialsChanged,
 		key,

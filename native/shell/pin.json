@@ -4,25 +4,25 @@
   },
   "overlay": {
     "dir": "native/shell/overlay",
-    "sha256": "ded24f167c57eaebb9c3670b7d82e2dc4f7e45e52e8f1087c814373163d3e04c"
+    "sha256": "6c2a4a0a4164d8816524100ea15b384dac1c3cb2097b8734c323df7ab2ae4976"
   },
   "published": {
     "commit": "83588ff44170f7d425c20e3d09a708fb8ee18a76",
     "tag": "v19.8.16",
-    "version": "1.1.1",
+    "version": "1.1.2",
     "artifacts": {
       "win32-arm64": {
         "files": {
           "bash.exe": {
-            "sha256": "3d1180fa556f1379f5cbbadd4489971026ffad7dc3921b042b8e024f9757eeee",
+            "sha256": "4d1ee1d2988abf4cca668ac33b4e50ebe27c5a2570b08036f65fe67c8e18a387",
             "size": 68099072
           },
           "sh.exe": {
-            "sha256": "9c7ed25f9ca6257289f5f8dd2fcfdbf83f51364ec48fb8a03e8e51999795e00b",
+            "sha256": "cb912c5069a961d5b471998820bae72fdfb2bed91b23fe3eba462a4f00766425",
             "size": 318464
           },
           "tools/timeout.exe": {
-            "sha256": "05d974208aaee4c0f5991174fb76f4e8267d8c9f439cd2b2a834c9b4f370124e",
+            "sha256": "02e8ea67d979f0448241083d0033fdcf9dd2b06927b128a28ae4c355ead4e273",
             "size": 411648
           }
         }
@@ -30,15 +30,15 @@
       "win32-x64": {
         "files": {
           "bash.exe": {
-            "sha256": "9c460328fd66e146048fc95eeb242ac5aa1b10541ed2249b2c382c2a8ffcbede",
-            "size": 75651072
+            "sha256": "608a9169d20593419a0a39df203eb4910e4a8499cf2bfa00c358624849707eb1",
+            "size": 75650560
           },
           "sh.exe": {
-            "sha256": "404710396a93c9882024bcd67ed7a4f1a6b424dc2d5431c61d91f120535f7484",
+            "sha256": "14e45d83d00f4dd01a5f37c6a5e2c4e15c048f44804d3297205cc9805f6a3ae4",
             "size": 328192
           },
           "tools/timeout.exe": {
-            "sha256": "c138cc23d0eb2e10b88d5873a973542e417bf09bd870c7b00fc2524bfc87910b",
+            "sha256": "61fd0e5bf2a1a2493f3a25bf55434667182324c8f22856194892d64e8d2bde3a",
             "size": 425472
           }
         }

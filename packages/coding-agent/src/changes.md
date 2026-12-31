@@ -1,3 +1,21 @@
+## 2026-12-31 - A client's abort says that the session goes on (senpi#9479)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts`, `packages/coding-agent/src/modes/interactive/session-control-rpc-commands.ts`: `abort` and `interrupt` pass `goesOn`.
+
+### Why
+
+- An abort that leaves the session must not start a turn in it.
+
+### Why an extension could not handle it
+
+- The commands are the host's.
+
+### Expected merge conflict zones
+
+- LOW: the `abort` and `interrupt` commands.
+
 ## 2026-12-31 - Print mode refuses to switch onto a held session (senpi#10053)
 
 ### What changed

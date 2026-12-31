@@ -186,6 +186,8 @@ export interface McpConnectionEntry {
 	readonly authPlan?: ServerAuthPlan;
 	readonly isCurrent?: () => boolean;
 	readonly credentialIdentity?: string;
+	/** The project a server of its config runs for, where sessions of several projects share a service (senpi#9615). */
+	readonly projectFolder?: string;
 	readonly credentialsCurrent?: () => boolean;
 	readonly onCredentialsChanged?: () => Promise<void>;
 	cachedCatalog?: McpCachedServerCatalog;

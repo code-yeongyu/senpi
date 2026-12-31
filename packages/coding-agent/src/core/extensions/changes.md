@@ -1,3 +1,58 @@
+## 2026-12-31 - The echoed-tag rule of #10151 is taken back
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: as before #10151.
+- `packages/coding-agent/src/core/extensions/types.ts`: as before #10151.
+
+### Why
+
+- It counted equal blocks in a code block as a loop and cut text after engine tags (senpi#10148).
+
+### Why an extension could not handle it
+
+- The change it takes back was in the core.
+
+### Expected merge conflict zones
+
+- LOW.
+
+## 2026-12-31 - `ctx.endResponse()` (senpi#10148)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`, `packages/coding-agent/src/core/extensions/runner.ts`: optional `endResponse()` on the extension context, false when nothing was ended.
+
+### Why
+
+- `ctx.abort()` was the only way to stop a stream, and it stops the run.
+
+### Why an extension could not handle it
+
+- It is the extension API itself.
+
+### Expected merge conflict zones
+
+- LOW: beside `abort` in both files.
+
+## 2026-12-31 - A handler wait knows whose start it prepares (senpi#9479)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/handler-budget.ts`, `packages/coding-agent/src/core/extensions/runner.ts`: preflight waits carry the signal of their prompt, so one prompt's handlers can be released and its walk stops there.
+
+### Why
+
+- Releasing all preflight waits would let other prompts go on without their handlers.
+
+### Why an extension could not handle it
+
+- The host owns the waits.
+
+### Expected merge conflict zones
+
+- LOW: `emitInput`'s parameters and `walkHandlers`.
+
 ## 2026-12-30 - Extensions can read the connection role and record a verified outside author (senpi#10117)
 
 ### What changed

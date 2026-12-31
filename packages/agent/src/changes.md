@@ -1,3 +1,63 @@
+## 2026-12-31 - The echoed-tag rule of #10151 is taken back
+
+### What changed
+
+- `packages/agent/src/agent-loop.ts`: as before #10151.
+- `packages/agent/src/agent.ts`: as before #10151.
+- `packages/agent/src/assistant-terminal-state.ts`: as before #10151.
+- `packages/agent/src/internal-events.ts`: as before #10151.
+
+### Why
+
+- It counted equal blocks in a code block as a loop and cut text after engine tags (senpi#10148).
+
+### Why an extension could not handle it
+
+- The change it takes back was in the core.
+
+### Expected merge conflict zones
+
+- LOW.
+
+## 2026-12-31 - One response can end without its run (senpi#10148)
+
+### What changed
+
+- `packages/agent/src/agent.ts`: `responseId` names the response being streamed and `endResponse(id)` ends that one as a completed reply.
+- `packages/agent/src/agent-loop.ts`: the loop hands out the end of each response, finalizes the partial message with `stop`, drops a tool call that opened meanwhile, and lets a caller's abort win.
+- `packages/agent/src/assistant-terminal-state.ts`: `ResponseEndedError`.
+- `packages/agent/src/internal-events.ts`: `onResponseOpen` on the internal loop config.
+
+### Why
+
+- Aborting the run parks queued input, marks `agent_end` aborted and drops the finished answer from later requests. A stream rule only needs the response to end. `specs/tla/response-end.tla.ts` holds the contract.
+
+### Why an extension could not handle it
+
+- Only the loop owns the provider request and the partial message.
+
+### Expected merge conflict zones
+
+- MEDIUM: the idle-as-stop branch and the terminal event case in `streamAssistantResponse`; LOW: `createLoopConfig` in `agent.ts`.
+
+## 2026-12-31 - What a command leaves with & runs on in the bundled shell (senpi#10133)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: the bundled shell's configuration carries `SENPI_SHELL_ANSWER`.
+
+### Why
+
+- omp's standalone shell ends everything it started when it exits, and loops and pipes run inside its own process.
+
+### Why an extension could not handle it
+
+- The shell and the code that starts it have to agree on how the shell answers before it exits.
+
+### Expected merge conflict zones
+
+- LOW: `getBundledShellConfig` and `shellInvocation` exist only in this fork.
+
 ## 2026-12-31 - The bundled shell gets its command in the environment (senpi#10142)
 
 ### What changed
