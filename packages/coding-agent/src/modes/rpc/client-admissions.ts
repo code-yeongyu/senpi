@@ -194,6 +194,7 @@ export class ClientAdmissions {
 		const {
 			source: _source,
 			inputAttribution: _attribution,
+			inputProof: _proof,
 			inputText: _text,
 			inputUnchanged: _unchanged,
 			...prepared

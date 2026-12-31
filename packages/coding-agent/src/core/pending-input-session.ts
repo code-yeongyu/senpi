@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { AgentMessage, QueuedInputPort } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
-import { type PreparedInputOrigin, recordedInputText } from "./client-message-identity.ts";
+import { type PreparedInputOrigin, preparedInputText } from "./client-message-identity.ts";
 import type { PromptMedia } from "./tools/media-file.ts";
 import { SessionPendingInputJournal } from "./pending-input-journal.ts";
 import { type PendingInputProjection, projectDelivery, type QueuedDelivery } from "./pending-input-projection.ts";
@@ -208,7 +208,7 @@ export class SessionPendingInputs {
 					requestedMode: input.mode,
 					source: input.source,
 					inputAttribution: input.inputAttribution,
-					...recordedInputText(input),
+					...preparedInputText(input.inputProof, input),
 				});
 			} catch (error) {
 				if (isUncertainAppend(error))
@@ -540,7 +540,7 @@ function requeuedInputs(store: PendingInputStore): RequeuedInput[] {
 			: {
 					source: input.source,
 					inputAttribution: input.inputAttribution,
-					...recordedInputText(input),
+					...preparedInputText(input.inputProof, input),
 				}),
 	}));
 }

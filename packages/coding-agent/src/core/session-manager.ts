@@ -12,7 +12,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import { getCurrentSystemMessage, normalizeProviderId } from "@earendil-works/pi-ai";
 import { reportsContextUsage } from "@earendil-works/pi-ai/utils/estimate";
-import { type RecordedInputText, recordedInputText } from "./client-message-identity.ts";
+import { INPUT_SENDER, type InputDecision, type RecordedInputText, recordedInputText } from "./client-message-identity.ts";
 import { beginDeliveryPhase } from "./delivery-timing.ts";
 import {
 	type InputSender,
@@ -295,11 +295,18 @@ export interface SessionInputMetadata extends RecordedInputText {
 	readonly inputSender?: InputSender;
 }
 
-interface MessageAppendOptions extends SessionInputMetadata {
+/** An entry can be read without a sender proof. Writing an original requires a fresh or restored decision. */
+export type InputWrite = SessionInputMetadata & InputDecision;
+
+type MessageAppendOptions = (InputWrite | (SessionInputMetadata & {
+	readonly inputText?: never;
+	readonly inputUnchanged?: never;
+	readonly [INPUT_SENDER]?: never;
+})) & {
 	readonly recoveryOwner?: RecoveryCarrier;
 	/** The message's bridge-started calls, content index to the key minted with their start (RULING-127 (b)). */
 	readonly bridgedCalls?: ReadonlyMap<number, string>;
-}
+};
 
 export interface SessionMessageEntry extends SessionEntryBase, SessionInputMetadata {
 	type: "message";
@@ -2901,7 +2908,7 @@ export class SessionManager {
 			message,
 			...(inputSource === undefined ? {} : { inputSource }),
 			...(inputAttribution === undefined ? {} : { inputAttribution }),
-			...(message.role === "user" ? recordedInputText(options) : {}),
+			...(message.role === "user" ? recordedInputText(options?.[INPUT_SENDER], options) : {}),
 			...(inputSender === undefined ? {} : { inputSender }),
 		};
 		if (message.role === "assistant") this.callKeys.recordAssistant(entry, recoveryOwner?.messageId, bridgedCalls);
@@ -3284,9 +3291,9 @@ export class SessionManager {
 
 	// A resume is a ticketed custom message. Its content array survives admission through the
 	// message_start write, so the original can stay off every copy of the provider message.
-	private readonly resumeInputs = new WeakMap<object, SessionInputMetadata>();
+	private readonly resumeInputs = new WeakMap<object, InputWrite>();
 
-	noteResumeInput(content: (TextContent | ImageContent)[], metadata: SessionInputMetadata): void {
+	noteResumeInput(content: (TextContent | ImageContent)[], metadata: InputWrite): void {
 		this.resumeInputs.set(content, metadata);
 	}
 
@@ -3303,7 +3310,7 @@ export class SessionManager {
 		content: string | (TextContent | ImageContent)[],
 		display: boolean,
 		details?: T,
-		options?: SessionInputMetadata & { readonly recoveryOwner?: RecoveryCarrier },
+		options?: MessageAppendOptions,
 	): string {
 		// All delivery paths (immediate, ticket consumption, queued and replayed) write here.
 		const delivery = customType === SESSION_CONTROL_DELIVERY_TYPE && isSessionControlDeliveryDetails(details);
@@ -3321,7 +3328,7 @@ export class SessionManager {
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 			...(inputAttribution === undefined ? {} : { inputAttribution }),
-			...(delivery ? {} : recordedInputText(input)),
+			...(delivery ? {} : recordedInputText(input?.[INPUT_SENDER], input)),
 			...(inputSender === undefined ? {} : { inputSender }),
 		};
 		// Ticket consumption can append at message_start, before message_end sees the existing entry.

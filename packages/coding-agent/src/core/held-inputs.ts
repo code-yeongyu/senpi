@@ -61,6 +61,7 @@ function isHeldInputData(value: unknown): value is HeldInputData {
 		typeof data.revision === "number" &&
 		typeof data.text === "string" &&
 		(data.inputAttribution === undefined || data.inputAttribution === "user" || data.inputAttribution === "agent") &&
+		(data.inputProof === undefined || data.inputProof === "terminal" || data.inputProof === "interactive_user") &&
 		(data.inputText === undefined || typeof data.inputText === "string") &&
 		(data.inputUnchanged === undefined || data.inputUnchanged === true) &&
 		(data.content === undefined ||

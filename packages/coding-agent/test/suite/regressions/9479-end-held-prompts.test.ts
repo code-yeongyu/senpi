@@ -11,6 +11,7 @@ import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtim
 import type { AdmitExternalMessageInput } from "../../../src/core/extensions/session-control-types.ts";
 import type { ExtensionAPI, InputEventResult } from "../../../src/core/extensions/types.ts";
 import type { PromptTemplate } from "../../../src/core/prompt-templates.ts";
+import { INPUT_SENDER } from "../../../src/core/client-message-identity.ts";
 import { DEFAULT_EXTENSION_EVENT_HANDLER_WARN_MS } from "../../../src/core/settings-manager.ts";
 import { createSyntheticSourceInfo } from "../../../src/core/source-info.ts";
 import { abortAndSettle } from "../../../src/modes/rpc/session-release-interrupt.ts";
@@ -159,7 +160,7 @@ describe.each(STAGES)("a prompt held in a %s handler", (stage) => {
 	});
 
 	it("is kept by a Stop, with what was typed behind it, and runs once after a resume", async () => {
-		const { sent } = await hold(stage, () => harness.session.prompt("/greet"));
+		const { sent } = await hold(stage, () => harness.session.prompt("/greet", { [INPUT_SENDER]: "terminal" }));
 		await harness.session.prompt("typed", { streamingBehavior: "followUp" });
 		await harness.session.stop();
 		await harness.session.waitForSettledSessionWork();
@@ -250,7 +251,7 @@ describe("a prompt that a Stop kept before its input handlers were done", () => 
 		};
 		harness = await createHarness({ persistSession: true, extensionFactories: [extension] });
 		harness.setResponses(["one", "two", "three"].map((text) => fauxAssistantMessage(text)));
-		const sent = harness.session.prompt("secret");
+		const sent = harness.session.prompt("secret", { [INPUT_SENDER]: "terminal" });
 		await entered.promise;
 		await harness.session.stop();
 		await sent;

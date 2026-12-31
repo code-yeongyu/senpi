@@ -2,7 +2,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
-import type { PreparedClientInput } from "../../../src/core/client-message-identity.ts";
+import { INPUT_SENDER, type PreparedClientInput } from "../../../src/core/client-message-identity.ts";
 import type { ExtensionAPI } from "../../../src/index.ts";
 import { clientAdmissionRecordSchema } from "../../../src/modes/rpc/client-admission-record.ts";
 import { createHarness, getMessageText, type Harness } from "../harness.ts";
@@ -147,6 +147,7 @@ describe("omo#10378 persisted user input source", () => {
 			});
 
 			const run = harness.session.prompt("raced rpc prompt", {
+				[INPUT_SENDER]: interactiveUser ? "interactive_user" : "agent",
 				interactiveUser,
 				source: "rpc",
 				onQueuedInput: (input) => handOff?.(input),

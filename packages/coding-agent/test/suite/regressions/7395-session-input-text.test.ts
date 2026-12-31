@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
+import { INPUT_SENDER } from "../../../src/core/client-message-identity.ts";
 import { estimateProjectedContextTokens } from "../../../src/core/compaction/index.ts";
 import { convertToLlm } from "../../../src/core/messages.ts";
 import { SessionPendingInputJournal } from "../../../src/core/pending-input-journal.ts";
@@ -118,6 +119,8 @@ describe("original session input", () => {
 		for (const message of seen) {
 			expect(message).not.toHaveProperty("inputText");
 			expect(message).not.toHaveProperty("inputUnchanged");
+			expect(message).not.toHaveProperty("inputProof");
+			expect(Object.getOwnPropertySymbols(message)).not.toContain(INPUT_SENDER);
 		}
 	});
 
@@ -155,7 +158,7 @@ describe("original session input", () => {
 		await fixture.session.prompt("work");
 		const paused = await fixture.session.pauseForRun({ ...parent, runRef: { kind: "dag", id: "r1" } });
 		if (!("childSeq" in paused)) throw new Error("pause refused");
-		await fixture.session.prompt("guidance");
+		await fixture.session.prompt("guidance", { [INPUT_SENDER]: "terminal" });
 		await fixture.reopen();
 		const session = fixture.session;
 		const live: SessionEntry[] = [];
@@ -169,7 +172,8 @@ describe("original session input", () => {
 		await session.resumeSettled();
 		await session.waitForIdle();
 		await session.stop();
-		for (const text of ["first", "second"]) session.holdInput({ inputId: text, revision: 0, text });
+		for (const text of ["first", "second"])
+			session.holdInput({ [INPUT_SENDER]: "terminal", inputId: text, revision: 0, text });
 		await session.resumeSession();
 		await session.resumeSettled();
 		await session.waitForIdle();
@@ -216,8 +220,8 @@ describe("original session input", () => {
 	it("uses newline-joined text blocks, ignoring images and preserving empty text", async () => {
 		const { session } = await setup();
 		const images = [{ type: "image" as const, data: "AA==", mimeType: "image/png" }];
-		await session.prompt("one\ntwo", { textBlocks: ["one", "two"], images });
-		await session.prompt("", { images });
+		await session.prompt("one\ntwo", { [INPUT_SENDER]: "terminal", textBlocks: ["one", "two"], images });
+		await session.prompt("", { [INPUT_SENDER]: "terminal", images });
 		const entries = users(await session.sessionManager.getEntries());
 		expect(entries).toHaveLength(2);
 		expect(entries[0].message).toMatchObject({ content: [{ text: "one" }, { text: "two" }, ...images] });
@@ -237,13 +241,17 @@ describe("original session input", () => {
 		});
 		const { session } = fixture;
 		for (const text of ["original", "edit"]) {
-			await session.followUp(text, undefined, { clientMessageId: tuiInputId(session.sessionId) });
+			await session.followUp(text, undefined, {
+				[INPUT_SENDER]: "terminal",
+				clientMessageId: tuiInputId(session.sessionId),
+			});
 		}
 		await session.changeQueuedInput(session.getQueuedInputs()[1].queuedId, "edited");
 		const transitions = await new SessionPendingInputJournal(session.sessionManager).read();
 		expect(transitions.at(-1)?.input).toMatchObject({ text: "edited", hasEdits: true });
 		expect(transitions.at(-1)?.input).not.toHaveProperty("inputText");
 		expect(transitions.at(-1)?.input).not.toHaveProperty("inputUnchanged");
+		expect(transitions.at(-1)?.input).not.toHaveProperty("inputProof");
 		const next = await fixture.reopen();
 		await next.send({ type: "get_state" });
 		await fixture.session.getPendingInputs();
@@ -274,8 +282,11 @@ describe("original session input", () => {
 				},
 			],
 		});
-		await session.prompt("same " + secret);
-		await session.steer(secret, undefined, { clientMessageId: tuiInputId(session.sessionId) });
+		await session.prompt("same " + secret, { [INPUT_SENDER]: "terminal" });
+		await session.steer(secret, undefined, {
+			[INPUT_SENDER]: "terminal",
+			clientMessageId: tuiInputId(session.sessionId),
+		});
 		await session.prompt("drain");
 		await session.waitForIdle();
 		const file = session.sessionManager.getSessionFile();
@@ -301,8 +312,8 @@ describe("original session input", () => {
 				},
 			],
 		});
-		await fixture.session.prompt(typed);
-		await fixture.session.prompt("plain");
+		await fixture.session.prompt(typed, { [INPUT_SENDER]: "terminal" });
+		await fixture.session.prompt("plain", { [INPUT_SENDER]: "terminal" });
 		const { sessionManager } = await fixture.openSettled();
 		const entries = users(await sessionManager.getEntries());
 		expect(entries[0]).toHaveProperty("inputText", typed);
@@ -316,7 +327,8 @@ describe("original session input", () => {
 		const { body } = await wireItemsFor(target, { messages });
 		expect(body).toContain("public replacement");
 		expect(body).toContain("plain");
-		for (const hidden of ["private-original", "inputText", "inputUnchanged"]) expect(body).not.toContain(hidden);
+		for (const hidden of ["private-original", "inputText", "inputUnchanged", "inputProof"])
+			expect(body).not.toContain(hidden);
 	});
 
 	it("keeps the recorded fields through compaction, fork, copy and move", async () => {
@@ -331,8 +343,8 @@ describe("original session input", () => {
 		});
 		const manager = session.sessionManager;
 		manager.appendCustomEntry(REPOSITORY_IDENTITY_ENTRY_TYPE, REPO);
-		await session.prompt("raw");
-		await session.prompt("plain");
+		await session.prompt("raw", { [INPUT_SENDER]: "terminal" });
+		await session.prompt("plain", { [INPUT_SENDER]: "terminal" });
 		const entries = users(await manager.getEntries());
 		manager.appendCompaction("summary", entries[1].id, 20);
 		const sourceFile = manager.getSessionFile();
@@ -389,6 +401,7 @@ describe("original session input", () => {
 				["pending_input_transition", { input: claim }],
 				["pending_input_transition", { batch: [claim] }],
 				["held-input", claim],
+				["held-input", { inputProof: "terminal" }],
 			] as const) {
 				expect(error({ ...entry, type: "custom", customType, data })).toBe(
 					"append_session_entry entry is malformed.",

@@ -1,5 +1,6 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
+import { INPUT_SENDER } from "../../../src/core/client-message-identity.ts";
 import { convertToLlm } from "../../../src/core/messages.ts";
 import { tuiInputId } from "../../../src/core/pending-input-session.ts";
 import { rpcCommandPayloadError } from "../../../src/modes/rpc/rpc-input-validation.ts";
@@ -61,7 +62,10 @@ describe("senpi#10117 session input attribution", () => {
 		await rpc.send({ type: "set_client_info", capabilities: ["interactive_user"] });
 		await rpc.send({ type: "steer", message: "adjust", clientMessageId: "steering" });
 		await rpc.send({ type: "follow_up", message: "next", clientMessageId: "follow" });
-		await fixture.session.followUp("typed", undefined, { clientMessageId: tuiInputId(fixture.session.sessionId) });
+		await fixture.session.followUp("typed", undefined, {
+			[INPUT_SENDER]: "terminal",
+			clientMessageId: tuiInputId(fixture.session.sessionId),
+		});
 		// A different client can edit a queued message. Its replacement never ran the original input hook.
 		await rpc.send({ type: "follow_up", message: "original", clientMessageId: "replace" });
 		const queuedId = fixture.session.getQueuedInputs().find((item) => item.clientMessageId === "replace")?.queuedId;

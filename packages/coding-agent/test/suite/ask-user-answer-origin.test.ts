@@ -3,6 +3,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
+import { INPUT_SENDER, type InputSurface } from "../../src/core/client-message-identity.ts";
 import askUserExtension from "../../src/core/extensions/builtin/ask-user/index.ts";
 import type { QuestionRequest, QuestionResponse } from "../../src/core/extensions/types.ts";
 import { startRunResumeTurn } from "../../src/core/run-resume-turn.ts";
@@ -18,7 +19,7 @@ afterEach(() => {
 describe("async ask-user answer origin", () => {
 	it.each(["followUp", "steer", "selection"] as const)("records the source of a %s answer", async (mode) => {
 		const asked = Promise.withResolvers<QuestionRequest>();
-		const answer = Promise.withResolvers<QuestionResponse>();
+		const answer = Promise.withResolvers<QuestionResponse & InputSurface>();
 		const waiting = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
 		const queued = Promise.withResolvers<void>();
@@ -96,6 +97,7 @@ describe("async ask-user answer origin", () => {
 		}
 		answering = true;
 		answer.resolve({
+			[INPUT_SENDER]: "interactive_user",
 			status: "answered",
 			answers: {
 				[request.questions[0].id]: mode === "selection" ? { selected: ["alpha"] } : { selected: [], text: "alpha" },
@@ -112,7 +114,7 @@ describe("async ask-user answer origin", () => {
 		await harness.session.waitForSettledSessionWork();
 		const frame = getMessageText(rpcEntry.message);
 		// A user can type the exact same frame; that message must remain unmarked.
-		await harness.session.prompt(frame);
+		await harness.session.prompt(frame, { [INPUT_SENDER]: "terminal" });
 		await harness.session.waitForSettledSessionWork();
 		const sessionFile = harness.sessionManager.getSessionFile();
 		if (!sessionFile) throw new Error("expected a persisted session");

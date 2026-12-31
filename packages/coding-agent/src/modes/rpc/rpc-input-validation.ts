@@ -65,7 +65,11 @@ function claimsInputMetadata(value: unknown): boolean {
 	return (
 		typeof value === "object" &&
 		value !== null &&
-		("inputAttribution" in value || "inputSender" in value || "inputText" in value || "inputUnchanged" in value)
+		("inputAttribution" in value ||
+			"inputSender" in value ||
+			"inputProof" in value ||
+			"inputText" in value ||
+			"inputUnchanged" in value)
 	);
 }
 
