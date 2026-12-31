@@ -63,8 +63,6 @@ Windows has its own programs named `find` and `sort`. In the bundled shell, `fin
 
 ### Not provided by the bundled shell
 
-A program that a command leaves in the background with `&` ends together with its command. In Git Bash it runs on until senpi ends.
-
 The bundled shell has no `nohup` or `setsid`: both exit 127. To keep a command running, use a background session of the [terminal tools](terminal-tools.md).
 
 `timeout` is a separate program beside the shell with GNU-style options. If you give it only a number, or options that start with `/` such as `/t 5`, it runs the Windows `timeout` instead, as a batch file expects.
