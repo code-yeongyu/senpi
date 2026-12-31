@@ -100,6 +100,8 @@ jobs:
             New-Item -ItemType Directory "upstream/crates/shell/src/bin/$name" | Out-Null
             Copy-Item "native/shell/overlay/$name/main.rs" "upstream/crates/shell/src/bin/$name/main.rs"
           }
+          $PSNativeCommandUseErrorActionPreference = $true
+          git -C upstream apply --verbose --ignore-whitespace ../native/shell/overlay/background-work.patch
       - name: Build and test shell
         working-directory: upstream
         env:

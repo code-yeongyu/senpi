@@ -392,6 +392,15 @@ faults["windows-plain-command"] = [
 	['  if (command !== "running") return\n  command = "ended"', '  if (command !== "running") return\n  command = "ended"\n  program = "ended"', "backgroundStays", "commandExits"],
 ];
 
+faults["shell-background-work"] = [
+	['  if (work === "inside") return\n  shell = "gone"', '  shell = "gone"', "insideWorkHasItsShell", "shellLeaves"],
+	['  if (work === "starting") return\n', "", "programIsStartedBeforeTheShellLeaves", "shellDecides"],
+	["    told = true\n", "", "stayingShellHasAnswered", "shellDecides"],
+	['  if (shell !== "running" || script !== "done") return', '  if (shell !== "running") return', "answerNeedsTheScriptsEnd", "exitSeen"],
+	['  endAll()\n  result = "stopped"', '  result = "stopped"', "stopLeavesNothing", "stop"],
+	['  senpi = "gone"\n  endAll()', '  senpi = "gone"', "senpiLeavesNothing", "senpiEnds"],
+];
+
 faults["shell-timeout"] = [
 	['  if (step !== "assigned") return', '  if (step !== "spawned") return\n  shellInJob = false', "noDescendantOutlivesDeadline", "deadlinePasses"],
 	['    shell = "dead"\n    result = "internalFailure"', '    result = "internalFailure"', "failedStartRanNothing", "assign"],
