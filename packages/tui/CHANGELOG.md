@@ -1,14 +1,19 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.31-3] - 2026-12-31
 
 ### Breaking Changes
 
 ### Added
 
+- `TUI.holdFrames()` holds requested frames for content that is ready within moments ([#10140](https://github.com/code-yeongyu/senpi/pull/10140))
+
 ### Changed
 
 ### Fixed
+
+- Resizing or focusing a multiplexer pane no longer writes the whole transcript into its scrollback again when the transcript has images ([#10141](https://github.com/code-yeongyu/senpi/pull/10141))
+- A multiplexer pane that is resized and back at once no longer loses the rows at its bottom ([#10141](https://github.com/code-yeongyu/senpi/pull/10141))
 
 ### Removed
 

@@ -1,3 +1,24 @@
+## 2026-12-31 - A route's stated input limit becomes the model's window (senpi#10143)
+
+### What changed
+
+- `packages/coding-agent/src/core/route-input-limits.ts` (new): limits by provider, base URL and model, kept in `route-input-limits.json` beside `models.json` for 24 hours. The file is read when a runtime is created and written without blocking the session; a change touches only its own route.
+- `packages/coding-agent/src/core/agent-session.ts`: `_checkCompaction` learns the limit from a recognised overflow error, sizes the selected model by it and emits `route_input_limit_learned`. A model picked by hand drops the limit of its route.
+- `packages/coding-agent/src/core/model-runtime.ts`: the models it hands out have the window their route takes, as copies: catalog entries are shared by all runtimes of the process.
+- `packages/coding-agent/src/core/provider-composer.ts`: a custom entry of a GPT-6 Astra model takes the catalog's budget before an advertised window.
+
+### Why
+
+- A router in front of `gpt-6.3-astra` stops at 272,000 tokens. senpi recovered by compacting, but forgot the number and was refused again on every turn that reached it.
+
+### Why an extension could not handle it
+
+- The window sizes compaction, admission and model switches inside the session.
+
+### Expected merge conflict zones
+
+- LOW: the start of `_checkCompaction` and of `_setModel` in `agent-session.ts`; the model getters of `model-runtime.ts`; `modelFromJson` in `provider-composer.ts`.
+
 ## 2026-12-30 - Session entries keep the input event's attribution (senpi#10117)
 
 ### What changed

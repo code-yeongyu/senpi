@@ -1,10 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.31-3] - 2026-12-31
 
 ### Breaking Changes
 
 ### Added
+
+- `statedInputLimit()` reads the input limit an overflow error names ([#10144](https://github.com/code-yeongyu/senpi/pull/10144))
 
 ### Changed
 
