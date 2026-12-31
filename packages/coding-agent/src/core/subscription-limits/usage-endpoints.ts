@@ -20,16 +20,18 @@ export interface UsageReading {
 	readonly plan?: string;
 }
 
-/** A refused usage request: the status and how long the endpoint asked to be left alone. */
+/** A refused usage request: the status, how long the endpoint asked to be left alone, and the reason it names. */
 export class UsageHttpError extends Error {
 	readonly status: number;
 	readonly retryAfterMs: number | undefined;
+	readonly code: string | undefined;
 
-	constructor(status: number, retryAfterMs: number | undefined) {
+	constructor(status: number, retryAfterMs: number | undefined, code?: string) {
 		super(`HTTP ${status}`);
 		this.name = "UsageHttpError";
 		this.status = status;
 		this.retryAfterMs = retryAfterMs;
+		this.code = code;
 	}
 }
 
@@ -42,10 +44,18 @@ export const USAGE_TIMEOUT_MS = 10_000;
 export const fetchUsageJson: UsageFetch = async (url, headers) => {
 	const response = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(USAGE_TIMEOUT_MS) });
 	if (!response.ok) {
-		throw new UsageHttpError(response.status, retryAfterMs(response.headers.get("retry-after"), Date.now()));
+		const wait = retryAfterMs(response.headers.get("retry-after"), Date.now());
+		throw new UsageHttpError(response.status, wait, await refusalCode(response));
 	}
 	return await response.json();
 };
+
+/** `error.code` of a refusal's body; a body that is no JSON, or doesn't arrive, names none. */
+async function refusalCode(response: Response): Promise<string | undefined> {
+	const body = record(await response.json().catch(() => undefined));
+	const code = record(body?.error)?.code;
+	return typeof code === "string" ? code : undefined;
+}
 
 function retryAfterMs(value: string | null, now: number): number | undefined {
 	if (value === null) return undefined;

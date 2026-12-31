@@ -150,6 +150,20 @@ export async function close(
 	}
 }
 
+/** End a ready binding before its session's scope closes, even if disposal fails or stalls. */
+export async function disposeReadyBinding(
+	host: RouterContext,
+	sessionId: string,
+	binding: RpcSessionBinding | undefined,
+): Promise<void> {
+	try {
+		await disposeWithinGrace(binding, host.registry.closeGraceMs, sessionId);
+	} catch (cause) {
+		process.stderr.write(`senpi rpc binding dispose for session ${sessionId} failed: ${String(cause)}\n`);
+	}
+	host.bindings.delete(sessionId);
+}
+
 /**
  * Runs the finalizer side of a close for a handle whose beginClose() made this
  * caller the owner: dispose the binding, complete the registry teardown, emit
@@ -168,12 +182,7 @@ export async function finalizeClose(
 	try {
 		const workerExit = host.registry.peek(sessionId)?.worker?.exited;
 		endStartingBinding(host, sessionId);
-		try {
-			await disposeWithinGrace(binding, host.registry.closeGraceMs, sessionId);
-		} catch (cause) {
-			process.stderr.write(`senpi rpc binding dispose for session ${sessionId} failed: ${String(cause)}\n`);
-		}
-		host.bindings.delete(sessionId);
+		await disposeReadyBinding(host, sessionId, binding);
 		try {
 			await host.registry.closeMarked(sessionId);
 		} catch (cause) {

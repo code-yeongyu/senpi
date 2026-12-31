@@ -89,8 +89,8 @@ function askLocator({ dir, programFiles }) {
 		script,
 		`import { getShellConfig, locateBundledWindowsShell } from "${SENPI}";
 process.env.ProgramFiles = ${JSON.stringify(programFiles)};
-const { kind, bash } = locateBundledWindowsShell();
-console.log(JSON.stringify({ arch: process.arch, kind, bash, shell: getShellConfig().shell }));
+const { kind, bash } = await locateBundledWindowsShell();
+console.log(JSON.stringify({ arch: process.arch, kind, bash, shell: (await getShellConfig()).shell }));
 `,
 	);
 	const env = { ...process.env };

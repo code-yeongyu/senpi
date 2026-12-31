@@ -9037,6 +9037,19 @@
 			],
 			"reason": "senpi#9778: the settings file in the session's agent directory is read before the one in ~/.senpi/agent. Seven contracts cover the order, a blank directory, blanks around a directory, an agent directory inside an untrusted project, a file with a mistake, and the interpreter of a real session start. No prompt, schema, helper or import changes.",
 			"changes": []
+		},
+		"senpi#9864": {
+			"additions": [
+				"legacyContracts/test/py-kernel-idle-retirement.test.ts/Python idle kernel retirement and GC/trim (K1, #8072) with memory.idleParkMinutes (senpi#9864) closes an idle kernel that holds a global, and names what is lost",
+				"legacyContracts/test/py-kernel-idle-retirement.test.ts/Python idle kernel retirement and GC/trim (K1, #8072) with memory.idleParkMinutes (senpi#9864) keeps a kernel with a thread alive in it",
+				"legacyContracts/test/py-kernel-idle-retirement.test.ts/Python idle kernel retirement and GC/trim (K1, #8072) with memory.idleParkMinutes (senpi#9864) keeps a kernel with a timer alive in it",
+				"legacyContracts/test/py-kernel-idle-retirement.test.ts/Python idle kernel retirement and GC/trim (K1, #8072) with memory.idleParkMinutes (senpi#9864) keeps a kernel with a child process alive in it",
+				"legacyContracts/test/py-kernel-idle-retirement.test.ts/Python idle kernel retirement and GC/trim (K1, #8072) with memory.idleParkMinutes (senpi#9864) keeps a kernel whose cell defined a @tool",
+				"legacyContracts/test/py-kernel-idle-retirement.test.ts/Python idle kernel retirement and GC/trim (K1, #8072) with memory.idleParkMinutes (senpi#9864) keeps a kernel that holds a global when it is not set",
+				"legacyContracts/test/py-kernel-idle-retirement.test.ts/Python idle kernel retirement and GC/trim (K1, #8072) with memory.idleParkMinutes (senpi#9864) keeps a kernel that holds a global when it is 0"
+			],
+			"reason": "senpi#9864: an idle window that a person set closes a Python kernel that holds globals; the default keeps it. Seven contracts with a real Python process cover the loss notice, live work of four kinds, the default and 0. The retire offer gains one optional field; no prompt, tool schema, helper or import changes.",
+			"changes": []
 		}
 	}
 }
