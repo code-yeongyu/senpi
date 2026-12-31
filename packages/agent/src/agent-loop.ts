@@ -34,6 +34,7 @@ import {
 import {
 	createTerminalFailureAssistantMessage,
 	isStreamIdleTimeoutError,
+	ResponseEndedError,
 	normalizeTerminalAssistantMessage,
 	settleStopReason,
 	shouldFinalizeIdleAsStop,
@@ -697,6 +698,14 @@ async function streamAssistantResponse(
 			detachCallerAbort = () => signal.removeEventListener("abort", onCallerAbort);
 		}
 	}
+	config.onResponseOpen?.(() => {
+		// A call whose arguments are still arriving is an action the model meant: that response is left to finish.
+		if (requestAbortController.signal.aborted || !partialMessage) return false;
+		if (providerToolResults.length > 0 || partialMessage.content.some((block) => block.type === "toolCall"))
+			return false;
+		requestAbortController.abort(new ResponseEndedError("The response was ended by a stream rule"));
+		return true;
+	});
 
 	try {
 		// The start bound (or, without one, the idle bound) runs from here, not from the first stream read: the
@@ -850,6 +859,9 @@ async function streamAssistantResponse(
 
 				case "done":
 				case "error": {
+					// The provider can report the abort before the reader does.
+					const ended = requestAbortController.signal.reason;
+					if (event.type === "error" && ended instanceof ResponseEndedError) throw ended;
 					const finalMessage = settleStopReason(normalizeTerminalAssistantMessage(await result(), event));
 					stampTiming(finalMessage);
 					if (addedPartial) {
@@ -886,10 +898,17 @@ async function streamAssistantResponse(
 		await emit({ type: "message_end", message: finalMessage });
 		return { message: finalMessage, providerToolResults };
 	} catch (error) {
-		if (isStreamIdleTimeoutError(error) && shouldFinalizeIdleAsStop(partialMessage, providerToolResults)) {
+		const endedByRule = error instanceof ResponseEndedError && signal?.aborted !== true;
+		if (
+			endedByRule ||
+			(isStreamIdleTimeoutError(error) && shouldFinalizeIdleAsStop(partialMessage, providerToolResults))
+		) {
 			const finalMessage = settleStopReason({
 				role: "assistant",
-				content: partialMessage?.content ?? [{ type: "text", text: "" }],
+				content: (partialMessage?.content ?? [{ type: "text" as const, text: "" }]).filter(
+					// A call that opened while the end was on its way has truncated arguments and must not run.
+					(block) => !endedByRule || block.type !== "toolCall",
+				),
 				api: partialMessage?.api ?? config.model.api,
 				provider: partialMessage?.provider ?? config.model.provider,
 				model: partialMessage?.model ?? config.model.id,
@@ -944,6 +963,7 @@ async function streamAssistantResponse(
 		await emit({ type: "message_end", message: finalMessage });
 		return { message: finalMessage, providerToolResults };
 	} finally {
+		config.onResponseOpen?.(undefined);
 		silence?.dispose();
 		requestAbortController.abort();
 		detachCallerAbort?.();
