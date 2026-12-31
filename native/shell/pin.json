@@ -4,7 +4,7 @@
   },
   "overlay": {
     "dir": "native/shell/overlay",
-    "sha256": "14aeafe695bb64f7b9a6c5202f2a85b1597d3870ac35bedc06237cbe009653c3"
+    "sha256": "f1c32a64b0348db83a1b7fae5cd26caf760a3e2f0afc9b14f8431739ef460d10"
   },
   "published": {
     "commit": "83588ff44170f7d425c20e3d09a708fb8ee18a76",
@@ -45,5 +45,17 @@
       }
     }
   },
-  "candidate": null
+  "candidate": {
+    "commit": "83588ff44170f7d425c20e3d09a708fb8ee18a76",
+    "tag": "v19.8.16",
+    "version": "1.2.0",
+    "targets": [
+      "win32-x64",
+      "win32-arm64",
+      "darwin-x64",
+      "darwin-arm64",
+      "linux-x64",
+      "linux-arm64"
+    ]
+  }
 }

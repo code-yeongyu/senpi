@@ -87,9 +87,9 @@ function askLocator({ dir, programFiles }) {
 	const script = join(dir, "locate.mjs");
 	writeFileSync(
 		script,
-		`import { getShellConfig, locateBundledWindowsShell } from "${SENPI}";
+		`import { getShellConfig, locateHostBundledShell } from "${SENPI}";
 process.env.ProgramFiles = ${JSON.stringify(programFiles)};
-const { kind, bash } = await locateBundledWindowsShell();
+const { kind, bash } = await locateHostBundledShell();
 console.log(JSON.stringify({ arch: process.arch, kind, bash, shell: (await getShellConfig()).shell }));
 `,
 	);

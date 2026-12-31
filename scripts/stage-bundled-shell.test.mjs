@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, truncateSync, write
 import { join } from "node:path";
 import test from "node:test";
 import { COMMIT, candidatePin, editJson, npmServing, OTHER_COMMIT, publish, tamper, tempDir, writeCheckout } from "./shell-package.test-support.mjs";
-import { describeFile, SHELL_EXECUTABLES, SHELL_TARGETS } from "./shell-pin.mjs";
+import { describeFile, shellExecutables, targetsOf } from "./shell-pin.mjs";
 
 const SCRIPTS = ["stage-bundled-shell.mjs", "shell-artifact-verify.mjs", "shell-pack.mjs", "shell-pin.mjs", "npm-pack-json.mjs"];
 const PACKAGE_FILES = ["LICENSE", "THIRD-PARTY-NOTICES.txt", "bash.exe", "manifest.json", "sh.exe", "tools"];
@@ -23,7 +23,7 @@ function staging(t, { published, tarballs }) {
 test("stages the registry's pinned bytes for the asked targets and verifies them", (t) => {
 	const registry = publish(t);
 	const { run, shells } = staging(t, registry);
-	for (const targets of [["win32-x64"], SHELL_TARGETS]) {
+	for (const targets of [["win32-x64"], targetsOf(registry.published)]) {
 		mkdirSync(join(shells, "win32-x64"), { recursive: true });
 		writeFileSync(join(shells, "win32-x64/stale.exe"), "from an earlier version");
 		const staged = run("--targets", targets.join(), "--from-registry");
@@ -31,7 +31,7 @@ test("stages the registry's pinned bytes for the asked targets and verifies them
 		assert.deepEqual(readdirSync(shells).sort(), [...targets].sort());
 		for (const target of targets) {
 			assert.deepEqual(readdirSync(join(shells, target)).sort(), PACKAGE_FILES);
-			for (const file of SHELL_EXECUTABLES) assert.deepEqual(describeFile(join(shells, target, file)), registry.published.artifacts[target].files[file]);
+			for (const file of shellExecutables(target)) assert.deepEqual(describeFile(join(shells, target, file)), registry.published.artifacts[target].files[file]);
 		}
 		const verified = run("--targets", targets.join(), "--verify");
 		assert.equal(verified.status, 0, verified.stderr);
@@ -105,7 +105,7 @@ test("while nothing is published, staging succeeds without a shell and --verify 
 	for (const mode of ["--from-registry", "--from-node-modules", "--verify"]) {
 		const result = run("--targets", "win32-x64", mode);
 		assert.equal(result.status, 0, result.stderr);
-		assert.match(result.stdout, /publishes no shell yet/);
+		assert.match(result.stdout, /publishes no shell for .* yet/);
 		assert.equal(existsSync(dest), false);
 	}
 	mkdirSync(join(shells, "win32-x64"), { recursive: true });
@@ -116,9 +116,9 @@ test("while nothing is published, staging succeeds without a shell and --verify 
 
 test("refuses an unknown target and anything but one mode", (t) => {
 	const { run } = staging(t, { published: null, tarballs: {} });
-	const unknown = run("--targets", "linux-x64", "--from-registry");
+	const unknown = run("--targets", "sunos-x64", "--from-registry");
 	assert.equal(unknown.status, 1);
-	assert.match(unknown.stderr, /unknown target linux-x64/);
+	assert.match(unknown.stderr, /unknown target sunos-x64/);
 	for (const modes of [[], ["--from-registry", "--verify"]]) {
 		const result = run("--targets", "win32-x64", ...modes);
 		assert.equal(result.status, 1);

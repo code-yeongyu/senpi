@@ -5,7 +5,7 @@ import {
 	createSessionLogger,
 	explicitWindowsShell,
 	type ExtensionContext,
-	locateBundledWindowsShell,
+	locateHostBundledShell,
 	SettingsManager,
 	shellFailureLogFields,
 	shellLookupEnv,
@@ -13,7 +13,7 @@ import {
 	withBundledBunCommands,
 } from "@code-yeongyu/senpi";
 
-type BundledShell = Awaited<ReturnType<typeof locateBundledWindowsShell>>;
+type BundledShell = Awaited<ReturnType<typeof locateHostBundledShell>>;
 type BundledShellLocator = () => BundledShell | Promise<BundledShell>;
 
 export interface KernelPathEnvOptions {
@@ -82,7 +82,7 @@ interface KernelBash {
 async function resolveKernelBash(
 	env: NodeJS.ProcessEnv,
 	isFile: (path: string) => boolean,
-	{ readShellPath, locateBundled = locateBundledWindowsShell, agentDir }: KernelPathEnvOptions,
+	{ readShellPath, locateBundled = locateHostBundledShell, agentDir }: KernelPathEnvOptions,
 ): Promise<KernelBash | undefined> {
 	const systemRoot = env.SystemRoot ?? env.windir;
 	const usable = (candidate: string) => !isWslLauncher(candidate, systemRoot) && isFile(candidate);

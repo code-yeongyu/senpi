@@ -65,7 +65,7 @@ function looseEqual(left, right) {
 
 /**
  * Evaluate a GitHub Actions expression over `context` (`{inputs, needs, ...}`); a missing property reads as null.
- * Supports what job conditions use: `&&`, `||`, `!`, `==`, `!=`, parentheses, literals, `always()`, `cancelled()`, `failure()`, `format()`, `fromJSON()`.
+ * Supports what job conditions use: `&&`, `||`, `!`, `==`, `!=`, parentheses, literals, `always()`, `cancelled()`, `failure()`, `format()`, `fromJSON()`, `contains()` on text.
  */
 export function evaluateExpression(source, context) {
 	const tokens = tokenize(source);
@@ -84,7 +84,7 @@ export function evaluateExpression(source, context) {
 		if (token === "failure()") return context.failure === true;
 		if (token.endsWith("()")) throw new Error(`unsupported function ${token}`);
 		if (token.endsWith("(")) {
-			if (token !== "format(" && token !== "fromJSON(") throw new Error(`unsupported function ${token})`);
+			if (token !== "format(" && token !== "fromJSON(" && token !== "contains(") throw new Error(`unsupported function ${token})`);
 			const args = [or()];
 			while (peek() === ",") {
 				take();
@@ -93,6 +93,7 @@ export function evaluateExpression(source, context) {
 			if (take() !== ")") throw new Error(`unbalanced parentheses in ${source}`);
 			if (token === "fromJSON(") return JSON.parse(args[0]);
 			const [template, ...values] = args;
+			if (token === "contains(") return String(template).toLowerCase().includes(String(values[0]).toLowerCase());
 			return String(template).replace(/\{(\d+)\}/g, (_match, index) => String(values[Number(index)] ?? ""));
 		}
 		if (token.startsWith("'")) return token.slice(1, -1).replaceAll("''", "'");

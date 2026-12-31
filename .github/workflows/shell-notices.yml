@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify Windows shell third-party notices
+    name: Verify bundled shell third-party notices
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -105,11 +105,11 @@ jobs:
           fi
           cargo-about --version
 
-      - name: Generate and verify notices for Windows targets
+      - name: Generate and verify notices for every target
         shell: bash
         run: |
           set -euo pipefail
-          for target in x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
+          for target in {x86_64,aarch64}-pc-windows-msvc {x86_64,aarch64}-apple-darwin {x86_64,aarch64}-unknown-linux-gnu; do
             echo "=== Verifying notices for $target ==="
             notices="$RUNNER_TEMP/THIRD-PARTY-NOTICES-$target.txt"
             tree="$RUNNER_TEMP/cargo-tree-$target.txt"

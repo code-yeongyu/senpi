@@ -11,20 +11,22 @@ import { execFileSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { assertRegistryPackagesKnown, queryNpmRegistry } from "./npm-registry.mjs";
 import { assertLiveRunOnMain } from "./release-ref-guard.mjs";
-import { isMainScript, readShellPin, SHELL_TARGETS, shellPackageName } from "./shell-pin.mjs";
+import { isMainScript, readShellPin, shellPackageName, targetsOf } from "./shell-pin.mjs";
 
 const PREBUILD_WORKFLOW = ".github/workflows/shell-prebuild.yml";
 const PUBLISH_WORKFLOW = ".github/workflows/publish-npm.yml";
 const SHELL_INPUTS = new Set(["shell_run_id", "dry_run"]);
 
 // Job names as GitHub renders them: the build matrix joins its row values, a reusable-workflow job is "<caller> / <job>".
-const requiredJobs = SHELL_TARGETS.flatMap((target) => {
-	const arch = target.slice("win32-".length);
+const requiredJobs = (targets) => targets.flatMap((target) => {
+	// The Windows legs carried the arch alone before there were others.
+	const host = target.replace("win32-", "");
+	const legs = target.startsWith("win32-") ? ["oracle", "git-free"] : ["oracle"];
 	return [
 		{ label: `build ${target}`, matches: (name) => name.startsWith("build (") && name.slice("build (".length, -1).split(", ").includes(target) },
-		...["oracle", "git-free"].map((leg) => ({
-			label: `conformance ${arch} / ${leg}`,
-			matches: (name) => name.startsWith(`shell conformance (${arch} / ${leg})`),
+		...legs.map((leg) => ({
+			label: `conformance ${host} / ${leg}`,
+			matches: (name) => name.startsWith(`shell conformance (${host} / ${leg})`),
 		})),
 	];
 });
@@ -51,24 +53,24 @@ export function assertTestedRun({ run, jobs, relation, testedPin, pin }) {
 	if (run.event !== "push" && run.event !== "workflow_dispatch") refuse(`was started by ${run.event}, not push or workflow_dispatch`);
 	if (run.head_branch !== "main") refuse(`ran on ${run.head_branch}, not main`);
 	if (run.conclusion !== "success") refuse(`is ${run.conclusion ?? run.status}, not success`);
-	for (const { label, matches } of requiredJobs) {
+	if (!pin.candidate) throw new Error("native/shell/pin.json has no candidate to publish");
+	for (const { label, matches } of requiredJobs(targetsOf(pin.candidate))) {
 		const found = jobs.filter(({ name }) => matches(name));
 		if (found.length !== 1) refuse(`has ${found.length} jobs for ${label}, expected 1`);
 		if (found[0].conclusion !== "success") refuse(`has ${label} ${found[0].conclusion ?? found[0].status}, not success`);
 	}
 	if (relation !== "ahead" && relation !== "identical") refuse(`tested ${run.head_sha}, which is not an ancestor of the dispatched commit (${relation})`);
-	if (!pin.candidate) throw new Error("native/shell/pin.json has no candidate to publish");
 	if (!isDeepStrictEqual(testedPin.candidate, pin.candidate)) {
 		refuse(`tested candidate ${JSON.stringify(testedPin.candidate)}, main now has ${JSON.stringify(pin.candidate)}`);
 	}
 }
 
 /** `view(spec, field)` answers an `npm view`, or null when npm does not have `spec`. */
-export function assertUnpublished({ version, view }) {
-	const names = SHELL_TARGETS.map(shellPackageName);
+export function assertUnpublished({ version, targets, view }) {
+	const names = targets.map(shellPackageName);
 	assertRegistryPackagesKnown(names, (name) => view(name, "name"));
 	const taken = names.filter((name) => view(`${name}@${version}`, "version") !== null);
-	if (taken.length === names.length) throw new Error(`${version} is already published for both arches; promote it or raise candidate.version`);
+	if (taken.length === names.length) throw new Error(`${version} is already published for every target; promote it or raise candidate.version`);
 	if (taken.length > 0) {
 		throw new Error(`${version} is abandoned: npm has it for ${taken.join(", ")} only. Set candidate.version to the next patch version`);
 	}
@@ -76,16 +78,17 @@ export function assertUnpublished({ version, view }) {
 
 /**
  * `attempts` are the shell-release jobs that got as far as recording `version`. A publish step that ran is taken as
- * accepted unless npm refused it, and only an attempt npm refused before the other arch's turn leaves the version free.
+ * accepted unless npm refused it, and only an attempt npm refused at its first target leaves the version free.
  */
-export function assertNeverAttempted({ version, attempts }) {
+export function assertNeverAttempted({ version, targets, attempts }) {
 	for (const { run_id: runId, steps } of attempts) {
-		const [first, second] = SHELL_TARGETS.map((target) => steps.find(({ name }) => name === `Publish ${target}`)?.conclusion);
-		if (first === "skipped" || (first === "failure" && second === "skipped")) continue;
-		if (first === "success" && second === "success") {
+		const ended = targets.map((target) => steps.find(({ name }) => name === `Publish ${target}`)?.conclusion);
+		const [first, ...others] = ended;
+		if (first === "skipped" || (first === "failure" && others.every((one) => one === "skipped"))) continue;
+		if (ended.every((one) => one === "success")) {
 			throw new Error(`${version} was already published by run ${runId}. A 404 from npm means its scan is not over: re-run that run's failed availability check, never publish again`);
 		}
-		throw new Error(`${version} is abandoned: run ${runId} ended with ${SHELL_TARGETS[0]} ${first}, ${SHELL_TARGETS[1]} ${second}. Set candidate.version to the next patch version`);
+		throw new Error(`${version} is abandoned: run ${runId} ended with ${targets.map((target, index) => `${target} ${ended[index]}`).join(", ")}. Set candidate.version to the next patch version`);
 	}
 }
 
@@ -123,8 +126,9 @@ function main(argv, env) {
 	const api = githubApi(env.GITHUB_REPOSITORY);
 	assertTestedRun({ ...readRunFacts(runId, api, env), pin });
 	const { version } = pin.candidate;
-	assertNeverAttempted({ version, attempts: readAttempts(version, api, env) });
-	assertUnpublished({ version, view: queryNpmRegistry });
+	const targets = targetsOf(pin.candidate);
+	assertNeverAttempted({ version, targets, attempts: readAttempts(version, api, env) });
+	assertUnpublished({ version, targets, view: queryNpmRegistry });
 	console.log(`run ${runId} tested ${pin.candidate.commit} (${pin.candidate.tag}); ${version} may be published from it`);
 }
 

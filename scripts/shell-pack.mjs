@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// Pack the two Windows shell packages from one shell-prebuild run's artifacts:
+// Pack the shell packages of the candidate from one shell-prebuild run's artifacts:
 //   node scripts/shell-pack.mjs --artifacts <dir> --out <dir>
 // <artifacts>/<target>/ holds a downloaded artifact. Every check runs before the first tarball is written. Prints one
 // JSON line per arch; its `files` is that arch's `published.artifacts` entry in the promotion of native/shell/pin.json.
@@ -10,13 +10,13 @@
 // workflow run tested that version, so it takes no other flag and refuses to run where a publish credential is present.
 
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseNpmPackJson } from "./npm-pack-json.mjs";
 import { assertShellDirectory, readShellManifest } from "./shell-artifact-verify.mjs";
-import { isMainScript, readShellPin, SHELL_TARGETS, shellBuildTarget } from "./shell-pin.mjs";
+import { isMainScript, readShellPin, shellBuildTarget, shellExecutables, targetsOf } from "./shell-pin.mjs";
 
 const templates = fileURLToPath(new URL("../native/shell/packages/", import.meta.url));
 const PUBLISH_CREDENTIAL = /^(NPM_TOKEN|NODE_AUTH_TOKEN|ACTIONS_ID_TOKEN_REQUEST_TOKEN|npm_config_.*_auth(token)?)$/i;
@@ -25,7 +25,7 @@ const PUBLISH_CREDENTIAL = /^(NPM_TOKEN|NODE_AUTH_TOKEN|ACTIONS_ID_TOKEN_REQUEST
 export const readShellTemplate = (target) => JSON.parse(readFileSync(join(templates, target, "package.json"), "utf8"));
 
 function checkArtifact({ dir, target, pin }) {
-	if (!existsSync(dir)) throw new Error(`${target}: no artifact at ${dir}; both arches form one release`);
+	if (!existsSync(dir)) throw new Error(`${target}: no artifact at ${dir}; all targets form one release`);
 	const manifest = readShellManifest(dir, target);
 	if (manifest.target !== target) throw new Error(`${target}: the artifact was built for ${manifest.target}`);
 	if (manifest.overlaySha256 !== pin.overlay.sha256) {
@@ -42,6 +42,8 @@ function packTarget({ dir, target, version, out }) {
 	const staged = join(out, target);
 	mkdirSync(staged, { recursive: true });
 	for (const file of template.files) cpSync(join(dir, file), join(staged, file));
+	// A workflow artifact keeps no permissions, and npm packs the ones it finds.
+	for (const file of shellExecutables(target)) chmodSync(join(staged, file), 0o755);
 	writeFileSync(join(staged, "package.json"), `${JSON.stringify({ ...template, version }, null, "\t")}\n`);
 	const output = execFileSync("npm", ["pack", staged, "--json", "--ignore-scripts", "--pack-destination", out], { encoding: "utf8" });
 	const [packed] = parseNpmPackJson(output);
@@ -54,7 +56,7 @@ function packTarget({ dir, target, version, out }) {
 export function packShells({ artifacts, out, pin }) {
 	if (!pin.candidate) throw new Error("native/shell/pin.json has no candidate to pack");
 	const { version } = pin.candidate;
-	const checked = SHELL_TARGETS.map((target) => {
+	const checked = targetsOf(pin.candidate).map((target) => {
 		const dir = join(artifacts, target);
 		return { target, dir, files: checkArtifact({ dir, target, pin }) };
 	});

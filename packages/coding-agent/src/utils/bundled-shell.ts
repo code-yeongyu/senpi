@@ -36,20 +36,25 @@ function start(file: string, args: string[], verbatim = false): Promise<StartOut
 	});
 }
 
+function startThroughSystem(bashPath: string): Promise<StartOutcome> {
+	if (process.platform !== "win32") return start("/bin/sh", ["-c", 'exec "$0" -c "exit 0"', bashPath]);
+	const cmd = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe");
+	return start(cmd, ["/d", "/s", "/c", `""${bashPath}" -c "exit 0""`], true);
+}
+
 /**
  * Asks the operating system once per path whether it lets an executable start: antivirus software or Smart App Control
  * can refuse an unsigned one. A slow first start is not a refusal.
  *
- * Windows holds the caller of a start until security software has looked at the file, and `spawn` calls it on this
- * thread. cmd.exe makes that first start and waits in our place. It hides the cause of a refusal, so only a start that
- * failed there is made once more from here.
+ * The system holds the caller of a start until security software has looked at the file, and `spawn` calls it on this
+ * thread. The system's own shell makes that first start and waits in our place. It hides the cause of a refusal, so only
+ * a start that failed there is made once more from here.
  */
 export function createStartProbe(): (bashPath: string) => Promise<StartAnswer> {
 	const allowed = new Set<string>();
 	return async (bashPath) => {
 		if (allowed.has(bashPath)) return { ok: true };
-		const cmd = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe");
-		const first = await start(cmd, ["/d", "/s", "/c", `""${bashPath}" -c "exit 0""`], true);
+		const first = await startThroughSystem(bashPath);
 		// No exit code: ended at the deadline, which is slow and not refused.
 		if (!("exitCode" in first) || (first.exitCode !== 0 && first.exitCode !== null)) {
 			const again = await start(bashPath, ["-c", "exit 0"]);
@@ -166,10 +171,10 @@ async function locate(): Promise<BundledShellResult> {
 let running: Promise<BundledShellResult> | undefined;
 
 /**
- * The one place every caller learns whether this Windows host has a usable bundled shell. Commands that ask at the same
+ * The one place every caller learns whether this host has a usable bundled shell. Commands that ask at the same
  * time share one look, so the files of a new shell are read once.
  */
-export function locateBundledWindowsShell(): Promise<BundledShellResult> {
+export function locateHostBundledShell(): Promise<BundledShellResult> {
 	running ??= locate().finally(() => {
 		running = undefined;
 	});

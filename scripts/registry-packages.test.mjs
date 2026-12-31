@@ -37,5 +37,5 @@ test("the shell packages are published on their own, outside the lockstep releas
 	const lockstep = [...registryPackageNames.values()];
 	assert.deepEqual(names.filter((name) => lockstep.includes(name)), []);
 	assert.deepEqual(names.filter(isUnpublishedForkPackage), []);
-	assert.equal(isUnpublishedForkPackage("@code-yeongyu/senpi-shell-linux-x64"), true);
+	assert.equal(isUnpublishedForkPackage("@code-yeongyu/senpi-shell-freebsd-x64"), true);
 });

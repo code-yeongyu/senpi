@@ -78,7 +78,7 @@ function matrixRows(file, name, job) {
 	const key = runsOn.match(/matrix\.(\w+)/)?.[1];
 	if (!key) return [[null, {}]];
 	if (file === "native-prebuilds.yml" && name === "build") return nativeTargets.map((row) => [row.runner, row]);
-	if (file === "shell-prebuild.yml" && name === "build") return job.strategy.matrix.include.map((row) => [row.runner, row]);
+	if (file === "shell-prebuild.yml" && Array.isArray(job.strategy.matrix.include)) return job.strategy.matrix.include.map((row) => [row.runner, row]);
 	const values = job.strategy?.matrix?.[key];
 	const labels = Array.isArray(values) ? values : String(values ?? "").match(/(ubuntu|macos|windows)-[\w.]+/g);
 	assert.ok(labels?.length, `${file}: ${name}: cannot list matrix.${key}`);

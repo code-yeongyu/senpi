@@ -148,8 +148,12 @@ async function main() {
 	const argv = process.argv.slice(2);
 	const input = parseArgs(argv);
 	if (argv.includes("--require-integrity")) {
-		input.packages = argv.includes("--shell") ? [...independentlyPublishedPackages] : [...registryPackageNames.values()];
 		input.integrities = JSON.parse(process.env.NPM_PUBLISH_INTEGRITIES || "{}");
+		// A shell version need not have every target; the upload job has checked which ones this one has.
+		input.packages = argv.includes("--shell")
+			? [...independentlyPublishedPackages].filter((name) => name in input.integrities)
+			: [...registryPackageNames.values()];
+		if (input.packages.length === 0) throw new Error("NPM_PUBLISH_INTEGRITIES names no package to read back");
 		if (!input.gitCommit) throw new Error("The hosted readback requires a provenance commit");
 	}
 	await verifyNpmPublish(input);

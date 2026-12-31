@@ -11,7 +11,7 @@ import { isDeepStrictEqual } from "node:util";
 import { detectJsonIndent, registryMetadataError, serializeLockfile } from "./install-lock-utils.mjs";
 import { resolveOptionalRegistryPackage } from "./publish-lock-optional-registry.mjs";
 import { readShellTemplate } from "./shell-pack.mjs";
-import { assertShellDependencies, isMainScript, readShellPin, SHELL_TARGETS, shellPackageName } from "./shell-pin.mjs";
+import { assertShellDependencies, isMainScript, readShellPin, SHELL_TARGETS, shellPackageName, targetsOf } from "./shell-pin.mjs";
 
 const lockPath = join(import.meta.dirname, "..", "package-lock.json");
 const entryPath = (target) => `node_modules/${shellPackageName(target)}`;
@@ -19,19 +19,19 @@ const entryPath = (target) => `node_modules/${shellPackageName(target)}`;
 function lockError(lock, target, published) {
 	const path = entryPath(target);
 	const entry = lock.packages[path];
-	if (!published) return entry && `${path} is locked, but native/shell/pin.json publishes no shell`;
+	if (!published || !targetsOf(published).includes(target)) return entry && `${path} is locked, but native/shell/pin.json publishes no shell for ${target}`;
 	if (!entry) return `${path} is missing`;
 	if (entry.version !== published.version) return `${path} is locked at ${entry.version}, the pin publishes ${published.version}`;
-	const { os, cpu } = readShellTemplate(target);
-	if (entry.optional !== true || !isDeepStrictEqual([entry.os, entry.cpu], [os, cpu])) return `${path} is not an optional ${target} package`;
+	const { os, cpu, libc } = readShellTemplate(target);
+	if (entry.optional !== true || !isDeepStrictEqual([entry.os, entry.cpu, entry.libc], [os, cpu, libc])) return `${path} is not an optional ${target} package`;
 	return registryMetadataError(path, entry);
 }
 
-/** Bring `lock`'s two shell entries to what `published` names. Returns the targets it changed. */
+/** Bring `lock`'s shell entries to what `published` names. Returns the targets it changed. */
 export async function lockShellPackages(lock, published, options = {}) {
 	const stale = SHELL_TARGETS.filter((target) => lockError(lock, target, published));
 	for (const target of stale) {
-		if (published) lock.packages[entryPath(target)] = await resolveOptionalRegistryPackage(shellPackageName(target), published.version, options);
+		if (published && targetsOf(published).includes(target)) lock.packages[entryPath(target)] = await resolveOptionalRegistryPackage(shellPackageName(target), published.version, options);
 		else delete lock.packages[entryPath(target)];
 	}
 	return stale;
@@ -50,7 +50,7 @@ async function main(check) {
 	const changed = check ? [] : await lockShellPackages(lock, published);
 	checkShellLock(lock, published);
 	if (changed.length > 0) writeFileSync(lockPath, serializeLockfile(lock, detectJsonIndent(source)));
-	console.log(published ? `Both shell packages are locked at ${published.version}.` : "native/shell/pin.json publishes no shell yet: the lock names none.");
+	console.log(published ? `The shell packages for ${targetsOf(published).join(", ")} are locked at ${published.version}.` : "native/shell/pin.json publishes no shell yet: the lock names none.");
 }
 
 if (isMainScript(import.meta.url)) {

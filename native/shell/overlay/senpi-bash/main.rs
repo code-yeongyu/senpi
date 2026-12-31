@@ -1,5 +1,5 @@
-//! senpi-bash: the pinned omp-shell engine as a plain process shell for Windows.
-//! Utilities come ahead of PATH so POSIX tools never resolve to same-named Windows programs.
+//! senpi-bash: the pinned omp-shell engine as a plain process shell.
+//! Utilities come ahead of PATH, as in omp's own shell, so on Windows POSIX tools never resolve to same-named programs.
 //! Its own directory and its tools directory go first on PATH, so a nested `bash`, `sh` or `timeout`
 //! is the one shipped beside it.
 //! A script operand that is only on PATH is resolved here with the platform's PATH separator: the engine's own
@@ -11,7 +11,7 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use bstr::BString;
+use bstr::{BString, ByteSlice, ByteVec};
 use omp_shell::bash::invocation::{Input, ShellArgs};
 
 fn own_dirs_first(path: Option<OsString>) -> Option<OsString> {
@@ -52,9 +52,10 @@ fn main() {
 		// SAFETY: single-threaded here; nothing else reads the environment before the shell starts.
 		unsafe { env::set_var("PATH", path) };
 	}
-	let mut argv: Vec<BString> = env::args_os().map(|a| BString::from(a.to_string_lossy().into_owned())).collect();
+	let mut argv: Vec<BString> = env::args_os().map(|a| BString::from(Vec::from_os_str_lossy(&a).into_owned())).collect();
 	if let Some((index, found)) = script_on_path(&argv, path.as_ref()) {
-		argv[index] = BString::from(found.to_string_lossy().replace('\\', "/"));
+		let found = Vec::from_path_lossy(&found).into_owned();
+		argv[index] = BString::from(if cfg!(windows) { found.replace("\\", "/") } else { found });
 	}
 	let opts = omp_shell::process::ProcessOptions {
 		embedded: false,

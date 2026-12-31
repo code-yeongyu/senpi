@@ -8,10 +8,10 @@ import {
 	bundledShellBlockedHint,
 	noBashShellMessage,
 } from "@earendil-works/pi-agent-core/node";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as bunBinary from "../../src/bun-global-launcher.ts";
 import * as pin from "../../src/utils/bundled-shell-pin.generated.ts";
-import { createStartProbe, locateBundledWindowsShell, shellFailureLogFields } from "../../src/utils/bundled-shell.ts";
+import { createStartProbe, locateHostBundledShell, shellFailureLogFields } from "../../src/utils/bundled-shell.ts";
 import { getShellConfig } from "../../src/utils/shell.ts";
 import { answerStarts } from "./bundled-shell-starts.ts";
 
@@ -31,6 +31,9 @@ afterEach(() => {
 const CMD = join("C:\\Windows", "System32", "cmd.exe");
 
 describe("start probe (senpi#9395)", () => {
+	const on = (value: string) => Object.defineProperty(process, "platform", { configurable: true, value });
+	beforeEach(() => on("win32"));
+
 	it.each(["error", "throw"] as const)(
 		"counts a start that ends in an %s as a refusal, with its code",
 		async (how) => {
@@ -67,6 +70,15 @@ describe("start probe (senpi#9395)", () => {
 		]);
 	});
 
+	it("lets /bin/sh make the first start on macOS and Linux", async () => {
+		on("darwin");
+		answerStarts(() => 0);
+		await createStartProbe()("/a b/bash");
+		expect(vi.mocked(childProcess.spawn).mock.calls.map(([file, args]) => [file, args])).toEqual([
+			["/bin/sh", ["-c", 'exec "$0" -c "exit 0"', "/a b/bash"]],
+		]);
+	});
+
 	it("probes a refused start again on the next command and keeps only a good answer", async () => {
 		let allowed = false;
 		const starts = answerStarts((file) => (allowed ? 0 : file === CMD ? 1 : { how: "error", code: "EACCES" }));
@@ -99,11 +111,11 @@ describe("the production locator", () => {
 				Object.defineProperty(process, key, { configurable: true, value });
 			vi.spyOn(pin as { BUNDLED_SHELL_PIN: unknown }, "BUNDLED_SHELL_PIN", "get").mockReturnValue({
 				version: "1.0.0",
-				artifacts: {},
+				artifacts: { "win32-x64": { files: {} } },
 			});
 			vi.spyOn(fs.promises, "stat").mockRejectedValue(Object.assign(new Error("EPERM"), { code: "EPERM" }));
 			syncBuiltinESMExports();
-			expect(await locateBundledWindowsShell()).toMatchObject({ kind: "missing", install });
+			expect(await locateHostBundledShell()).toMatchObject({ kind: "missing", install });
 		},
 	);
 

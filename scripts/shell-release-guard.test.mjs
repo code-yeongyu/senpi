@@ -90,12 +90,24 @@ test("refuses a run that did not test today's candidate on main, and names the r
 	}
 });
 
+const WINDOWS = ["win32-x64", "win32-arm64"];
+
 test("publishes a version only when npm knows both names and has neither arch of it", () => {
 	const registry = (specs) => (spec) => (specs.includes(spec) ? spec : null);
-	assertUnpublished({ version: "1.2.3", view: registry([X64, ARM64, `${X64}@1.2.2`]) });
-	assert.throws(() => assertUnpublished({ version: "1.2.3", view: registry([X64]) }), /does not know these .*senpi-shell-win32-arm64/);
-	assert.throws(() => assertUnpublished({ version: "1.2.3", view: registry([X64, ARM64, `${X64}@1.2.3`]) }), /1\.2\.3 is abandoned: npm has it for @code-yeongyu\/senpi-shell-win32-x64 only\. .*next patch version/);
-	assert.throws(() => assertUnpublished({ version: "1.2.3", view: registry([X64, ARM64, `${X64}@1.2.3`, `${ARM64}@1.2.3`]) }), /already published for both arches/);
+	assertUnpublished({ version: "1.2.3", targets: WINDOWS, view: registry([X64, ARM64, `${X64}@1.2.2`]) });
+	assert.throws(() => assertUnpublished({ version: "1.2.3", targets: WINDOWS, view: registry([X64]) }), /does not know these .*senpi-shell-win32-arm64/);
+	assert.throws(() => assertUnpublished({ version: "1.2.3", targets: WINDOWS, view: registry([X64, ARM64, `${X64}@1.2.3`]) }), /1\.2\.3 is abandoned: npm has it for @code-yeongyu\/senpi-shell-win32-x64 only\. .*next patch version/);
+	assert.throws(() => assertUnpublished({ version: "1.2.3", targets: WINDOWS, view: registry([X64, ARM64, `${X64}@1.2.3`, `${ARM64}@1.2.3`]) }), /already published for every target/);
+});
+
+test("a run has to have built and tested every target the candidate names", () => {
+	const facts = greenRun();
+	for (const pin of [facts.pin, facts.testedPin]) pin.candidate.targets = [...WINDOWS, "linux-x64"];
+	assert.throws(() => assertTestedRun(facts), /has 0 jobs for build linux-x64/);
+	facts.jobs.push({ name: "build (ubuntu-latest, linux-x64)", conclusion: "success" });
+	assert.throws(() => assertTestedRun(facts), /has 0 jobs for conformance linux-x64 \/ oracle/);
+	facts.jobs.push({ name: "shell conformance (linux-x64 / oracle) / conformance", conclusion: "success" });
+	assertTestedRun(facts);
 });
 
 const attempt = (x64, arm64, extra = {}) => ({
@@ -104,7 +116,7 @@ const attempt = (x64, arm64, extra = {}) => ({
 });
 
 test("reads from earlier attempts whether npm accepted the version, because npm answers 404 during its scan", () => {
-	const refuse = (...attempts) => () => assertNeverAttempted({ version: "1.2.3", attempts });
+	const refuse = (...attempts) => () => assertNeverAttempted({ version: "1.2.3", targets: WINDOWS, attempts });
 	refuse()();
 	refuse(attempt("skipped", "skipped"), attempt("failure", "skipped"))();
 	assert.throws(refuse(attempt("success", "success")), /already published by run 40\. A 404 from npm means its scan is not over: re-run that run's failed availability check, never publish again/);

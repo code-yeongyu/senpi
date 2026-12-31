@@ -34,7 +34,7 @@ describe("config commands and the bundled Windows shell", () => {
 
 	/** Runs the command with the platform's own shell standing in for cmd.exe and records what was started. */
 	async function resolveRecorded(command: string, state: "absent" | "ok" | "corrupt") {
-		vi.spyOn(bundledShell, "locateBundledWindowsShell").mockResolvedValue(bundledShellIn(state));
+		vi.spyOn(bundledShell, "locateHostBundledShell").mockResolvedValue(bundledShellIn(state));
 		const spawn = childProcess.spawn;
 		const started: unknown[] = [];
 		vi.spyOn(childProcess, "spawnSync").mockReturnValue({

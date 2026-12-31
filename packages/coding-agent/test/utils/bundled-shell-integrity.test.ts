@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as pin from "../../src/utils/bundled-shell-pin.generated.ts";
-import { createDamageCheck, locateBundledWindowsShell } from "../../src/utils/bundled-shell.ts";
+import { createDamageCheck, locateHostBundledShell } from "../../src/utils/bundled-shell.ts";
 import { getShellConfig } from "../../src/utils/shell.ts";
 import { answerStarts, type StartAnswer } from "./bundled-shell-starts.ts";
 
@@ -101,7 +101,7 @@ describe("the content of the bundled shell", () => {
 			const started = windowsHost();
 			writeFileSync(join(dir, name), flipped(CONTENT[name]));
 
-			expect(await locateBundledWindowsShell()).toMatchObject({
+			expect(await locateHostBundledShell()).toMatchObject({
 				kind: "invalid",
 				dir,
 				reason: expect.stringMatching(new RegExp(`^${name}: .*pin 1\\.0\\.0`)),
@@ -120,7 +120,7 @@ describe("the content of the bundled shell", () => {
 				syncBuiltinESMExports();
 			}
 			const isRefused = async () =>
-				expect(await locateBundledWindowsShell()).toMatchObject({
+				expect(await locateHostBundledShell()).toMatchObject({
 					kind: "invalid",
 					reason: "refused to start (EACCES)",
 					blocked: true,
@@ -133,7 +133,7 @@ describe("the content of the bundled shell", () => {
 			expect(started.filter((file) => file === bash)).toHaveLength(3);
 
 			answer = 0;
-			const isFound = async () => expect(await locateBundledWindowsShell()).toMatchObject({ kind: "found", dir });
+			const isFound = async () => expect(await locateHostBundledShell()).toMatchObject({ kind: "found", dir });
 			expect(await opened(isFound)).toEqual([]);
 		},
 	);
@@ -154,6 +154,28 @@ describe("the content of the bundled shell", () => {
 		expect(held).toEqual([]);
 		expect(read).toEqual(Object.keys(CONTENT));
 		expect(started).toHaveLength(1);
+	});
+
+	it("is checked without holding the thread on Linux too", async () => {
+		const started = windowsHost();
+		const host = join(root, "native", "shell", "linux-x64");
+		const pinned = { bash: pinOf("ELF bash") };
+		mkdirSync(host, { recursive: true });
+		writeFileSync(join(host, "bash"), "ELF bash");
+		writeFileSync(join(host, "manifest.json"), JSON.stringify({ target: "linux-x64", files: pinned }));
+		Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
+		vi.spyOn(pin as { BUNDLED_SHELL_PIN: unknown }, "BUNDLED_SHELL_PIN", "get").mockReturnValue({
+			version: "1.0.0",
+			artifacts: { "linux-x64": { files: pinned } },
+		});
+		vi.stubEnv("SENPI_GIT_BASH_PATH", undefined);
+		let shell = "";
+		const held = await heldBy(async () => {
+			shell = (await getShellConfig()).shell;
+		});
+		expect(shell).toBe(join(host, "bash"));
+		expect(held).toEqual([]);
+		expect(started).toEqual(["/bin/sh"]);
 	});
 
 	it("is read once per install: neither the next command nor the next process reads it again", async () => {

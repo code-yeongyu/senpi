@@ -1,0 +1,26 @@
+{
+	"name": "@code-yeongyu/senpi-shell-darwin-arm64",
+	"version": "0.0.0",
+	"description": "Bundled bash for senpi on macOS arm64",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/code-yeongyu/senpi.git",
+		"directory": "native/shell/packages/darwin-arm64"
+	},
+	"os": [
+		"darwin"
+	],
+	"cpu": [
+		"arm64"
+	],
+	"files": [
+		"bash",
+		"manifest.json",
+		"LICENSE",
+		"THIRD-PARTY-NOTICES.txt"
+	],
+	"publishConfig": {
+		"access": "public"
+	}
+}

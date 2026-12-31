@@ -1,0 +1,29 @@
+{
+	"name": "@code-yeongyu/senpi-shell-linux-arm64",
+	"version": "0.0.0",
+	"description": "Bundled bash for senpi on Linux arm64",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/code-yeongyu/senpi.git",
+		"directory": "native/shell/packages/linux-arm64"
+	},
+	"os": [
+		"linux"
+	],
+	"cpu": [
+		"arm64"
+	],
+	"libc": [
+		"glibc"
+	],
+	"files": [
+		"bash",
+		"manifest.json",
+		"LICENSE",
+		"THIRD-PARTY-NOTICES.txt"
+	],
+	"publishConfig": {
+		"access": "public"
+	}
+}

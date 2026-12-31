@@ -1,8 +1,10 @@
 import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import {
+	asksForSystemShell,
 	type CommandTransport,
 	chooseBashMatch,
+	getBundledShellConfig,
 	listWindowsProcessRowsSync,
 	shellLookupEnv,
 	SYSTEM_SHELL,
@@ -16,6 +18,7 @@ import { agentChildEnvironmentOf } from "../core/engine-only-env.ts";
 import { withKillGuardRuntime } from "../core/kill-guard/runtime.ts";
 import { getBashShellConfig, resolveWindowsBashShell } from "./windows-bash-shell.ts";
 import { withBundledBunCommands } from "./bundled-bun.ts";
+import { locateHostBundledShell } from "./bundled-shell.ts";
 
 /** Family of a resolved shell executable, used to pick invocation arguments. */
 export type ShellKind = "bash" | "sh" | "cmd" | "powershell";
@@ -112,7 +115,7 @@ function findExecutableOnPath(executable: string): string | null {
  * 1. User-specified shellPath; `system` puts the machine's own shell before the bundled one instead
  * 2. On Windows: the bundled shell, else Git Bash in known locations, bash on PATH. SENPI_WINDOWS_SHELL=installed puts
  *    the bundled shell last, =bundled allows no other
- * 3. On Unix: /bin/bash, then bash on PATH, then fallback to sh
+ * 3. On Unix: the bundled shell, /bin/bash, then bash on PATH, then fallback to sh
  */
 export async function getShellConfig(
 	customShellPath?: string,
@@ -141,7 +144,9 @@ export async function getShellConfig(
 		);
 	}
 
-	// Unix: try /bin/bash, then bash on PATH, then fallback to sh
+	// Unix: the bundled shell as omp does (senpi#10005), /bin/bash, then bash on PATH, then fallback to sh
+	const own = asksForSystemShell(customShellPath, process.env) ? undefined : await locateHostBundledShell();
+	if (own?.kind === "found") return { ...getBundledShellConfig(own.bash), kind: "bash" };
 	if (existsSync("/bin/bash")) {
 		return getBashShellConfig("/bin/bash");
 	}

@@ -63,7 +63,6 @@ const found = (bash: string) => ({
 	kind: "found" as const,
 	dir: "bundled",
 	bash,
-	sh: "bundled/sh.exe",
 	manifest: { target: "win32-x64" as const, files: {} as never },
 });
 
@@ -179,12 +178,19 @@ it("answers as the shell-resolve model for several where matches, including the 
 	expect(wrong).toEqual([]);
 });
 
-it("off Windows takes /bin/bash, then bash on PATH, then sh", async () => {
+it("off Windows takes the bundled shell, /bin/bash, then bash on PATH, then sh", async () => {
 	Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
 	const onPath = "/opt/bin/bash";
 	const which = async (command: string, args: string[]) =>
 		command === "which" && args[0] === "bash" ? { stdout: `${onPath}\n`, status: 0 } : { stdout: "", status: 1 };
-	expect(shell(await getShellConfig(which, undefined, async () => true))).toBe("/bin/bash");
+	const any = async () => true;
+	const bundled = () => found("bundled/bash");
+	expect(shell(await getShellConfig(which, undefined, any, bundled))).toBe("bundled/bash");
+	expect(shell(await getShellConfig(which, "system", any, bundled))).toBe("/bin/bash");
+	vi.stubEnv("SENPI_SHELL", "system");
+	expect(shell(await getShellConfig(which, undefined, any, bundled))).toBe("/bin/bash");
+	vi.stubEnv("SENPI_SHELL", undefined);
+	expect(shell(await getShellConfig(which, undefined, any))).toBe("/bin/bash");
 	expect(shell(await getShellConfig(which, undefined, async (path) => path === onPath))).toBe(onPath);
 	expect(shell(await getShellConfig(runCommand, undefined, async () => false))).toBe("sh");
 });

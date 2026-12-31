@@ -9,7 +9,7 @@ import {
 	readWindowsShellMode,
 	wslLauncherFailureHint,
 } from "@earendil-works/pi-agent-core/node";
-import { locateBundledWindowsShell } from "./bundled-shell.ts";
+import { locateHostBundledShell } from "./bundled-shell.ts";
 import type { ShellCaller, ShellConfig } from "./shell.ts";
 
 /** `SENPI_WINDOWS_SHELL` names a shell that cannot be given, so nothing may run instead. */
@@ -26,7 +26,7 @@ export async function resolveWindowsBashShell(
 	exists: (path: string) => boolean,
 	findOnPath: (name: string) => string | null,
 	caller: ShellCaller,
-	locateBundled: () => Promise<BundledShellResult> = locateBundledWindowsShell,
+	locateBundled: () => Promise<BundledShellResult> = locateHostBundledShell,
 ): Promise<ShellConfig> {
 	const explicit = await explicitWindowsShell(env, locateBundled);
 	if (explicit) {

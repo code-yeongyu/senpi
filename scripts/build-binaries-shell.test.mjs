@@ -5,7 +5,7 @@ import { delimiter, join } from "node:path";
 import test from "node:test";
 import { runReleaseDriver, writeReleaseInputs } from "./build-binaries-staging.test-support.mjs";
 import { candidatePin, npmServing, publish, tempDir, writeArtifacts, writeCheckout, writeFakeCommand } from "./shell-package.test-support.mjs";
-import { describeFile, SHELL_EXECUTABLES } from "./shell-pin.mjs";
+import { describeFile, SHELL_TARGETS, shellExecutables } from "./shell-pin.mjs";
 
 const SCRIPTS = ["stage-bundled-shell.mjs", "shell-artifact-verify.mjs", "shell-pack.mjs", "shell-pin.mjs", "npm-pack-json.mjs"];
 const PACKAGE_FILES = ["LICENSE", "THIRD-PARTY-NOTICES.txt", "bash.exe", "manifest.json", "sh.exe", "tools/timeout.exe"];
@@ -31,7 +31,7 @@ function release(t, { platform = "windows-x64", published, tarballs = {}, leftov
 	const extracted = join(root, "release", platform);
 	const list = () => {
 		const archive = platform.startsWith("windows-") ? ["unzip", ["-Z1", `pi-${platform}.zip`]] : ["tar", ["-tzf", `pi-${platform}.tar.gz`]];
-		return execFileSync(...archive, { cwd: join(root, "release"), encoding: "utf8" }).split("\n").filter((path) => /native\/shell\/.*[^/]$/.test(path)).sort();
+		return execFileSync(...archive, { cwd: join(root, "release"), encoding: "utf8" }).split("\n").map((path) => path.replace(/^pi\//, "")).filter((path) => /native\/shell\/.*[^/]$/.test(path)).sort();
 	};
 	return { ...result, extracted, list };
 }
@@ -46,7 +46,7 @@ test("a Windows archive carries the pinned shell, and the host smoke runs it", (
 	const { status, stdout, stderr, extracted, list } = release(t, registry);
 	assert.equal(status, 0, stderr);
 	assert.deepEqual(list(), PACKAGE_FILES.map((file) => `native/shell/win32-x64/${file}`));
-	for (const file of SHELL_EXECUTABLES) {
+	for (const file of shellExecutables("win32-x64")) {
 		assert.deepEqual(describeFile(join(extracted, "native/shell/win32-x64", file)), registry.published.artifacts["win32-x64"].files[file]);
 	}
 	assert.equal(readFileSync(join(extracted, "native/windows-process-list.jscript"), "utf8"), "listing");
@@ -69,7 +69,7 @@ test("an archive built before the first publication ships without a shell", (t) 
 	assert.equal(status, 0, stderr);
 	assert.deepEqual(list(), []);
 	assert.equal(existsSync(join(extracted, "native/shell")), false);
-	assert.match(stdout, /publishes no shell yet/);
+	assert.match(stdout, /publishes no shell for .* yet/);
 	assert.doesNotMatch(stdout, /bundled shell smoke/);
 });
 
@@ -84,6 +84,15 @@ require("node:fs").truncateSync("native/shell/win32-x64/bash.exe", 5);
 	assert.match(stderr, /win32-x64: bash\.exe size is 5, expected \d+/);
 });
 
+test("a Linux archive carries its own shell once the pin has one", (t) => {
+	const pin = { ...candidatePin, candidate: { ...candidatePin.candidate, targets: SHELL_TARGETS } };
+	const artifacts = writeArtifacts(join(tempDir(t), "artifacts"), { bash: '#!/bin/sh\nexec sh "$@"\n' }, pin);
+	const { status, stderr, list, extracted } = release(t, { ...publish(t, artifacts, pin), platform: "linux-x64" });
+	assert.equal(status, 0, stderr);
+	assert.deepEqual(list(), ["LICENSE", "THIRD-PARTY-NOTICES.txt", "bash", "manifest.json"].map((file) => `native/shell/linux-x64/${file}`));
+	assert.equal(execFileSync(join(extracted, "native/shell/linux-x64/bash"), ["-c", "echo ran"], { encoding: "utf8" }), "ran\n");
+});
+
 test("no other archive carries a Windows shell", (t) => {
 	const registry = runnableShells(t);
 	const clean = release(t, { ...registry, platform: "linux-x64" });
@@ -91,5 +100,5 @@ test("no other archive carries a Windows shell", (t) => {
 	assert.deepEqual(clean.list(), []);
 	const mixed = release(t, { ...registry, platform: "linux-x64", leftover: "native/shell/win32-x64/bash.exe" });
 	assert.notEqual(mixed.status, 0);
-	assert.match(mixed.stderr, /pi-linux-x64\.tar\.gz carries the Windows shell/);
+	assert.match(mixed.stderr, /native\/shell holds win32-x64, native\/shell\/pin\.json allows none/);
 });

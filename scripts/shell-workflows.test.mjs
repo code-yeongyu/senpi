@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { parse, stringify } from "yaml";
+import { SHELL_TARGETS } from "./shell-pin.mjs";
 import { evaluateExpression, isTruthy } from "./workflow-text.test-support.mjs";
 
 const source = readFileSync(new URL("../.github/workflows/shell-prebuild.yml", import.meta.url), "utf8");
@@ -126,6 +127,26 @@ test("prebuild only runs manually or on relevant pushes to main", () => {
 test("both Windows builds require checkout verification and Defender", () => verifyBuild(source));
 test("built x64 and arm64 artifacts run both conformance legs", () => verifyConformanceGate(source));
 
+test("macOS and Linux build every other target from the checked commit and test the uploaded program", () => {
+	const { "build-unix": build, "conformance-unix": conformance } = parse(source).jobs;
+	const others = SHELL_TARGETS.filter((target) => !target.startsWith("win32-"));
+	for (const job of [build, conformance]) {
+		assert.deepEqual(job.strategy.matrix.include.map(({ host }) => host), others);
+		for (const item of [job, ...job.strategy.matrix.include, ...job.steps]) assert.equal(item["continue-on-error"], undefined, "every target is required");
+		assert.equal(job.if, undefined);
+	}
+	// scripts/shell-release-guard.mjs finds the jobs by these names.
+	assert.equal(build.name, "build (${{ matrix.runner }}, ${{ matrix.host }})");
+	assert.equal(conformance.name, "shell conformance (${{ matrix.host }} / oracle)");
+	assert.equal(conformance.needs, "build-unix");
+	const at = (text) => build.steps.findIndex(({ run }) => run?.includes(text));
+	assert.ok(at("--assert-checkout upstream") >= 0 && at("--profile ci -p omp-shell") > at("--assert-checkout upstream"), "checkout assertion must precede the build");
+	const upload = build.steps.find(({ uses }) => uses?.startsWith("actions/upload-artifact@"));
+	const download = conformance.steps.find(({ uses }) => uses?.startsWith("actions/download-artifact@"));
+	assert.equal(download.with.name, upload.with.name);
+	assert.ok(conformance.steps.at(-1).run.includes("shell-conformance-summary.mjs --log"), "a run that collected nothing must fail");
+});
+
 test("rejects checkout verification moved after the build", () => {
 	const workflow = parse(source);
 	const { steps } = workflow.jobs.build;
@@ -140,7 +161,7 @@ test("rejects a best-effort arm64 build", () => {
 	assert.throws(() => verifyBuild(stringify(workflow)), /both architectures must be required/);
 });
 
-test("PR-time shell notices workflow verifies both Windows targets on notice and dependency changes", () => {
+test("PR-time shell notices workflow verifies every target on notice and dependency changes", () => {
 	const { on, jobs } = parse(noticesWorkflowSource);
 	assert.deepEqual(Object.keys(on).sort(), ["pull_request", "push", "workflow_dispatch"]);
 	const expectedPaths = [
@@ -157,10 +178,9 @@ test("PR-time shell notices workflow verifies both Windows targets on notice and
 	const checkout = steps.findIndex(step => step.run?.includes("--assert-checkout upstream"));
 	const cargo = steps.findIndex(step => /\bcargo\s/.test(step.run));
 	assert.ok(checkout >= 0 && cargo > checkout, "checkout assertion must precede every cargo command");
-	const verifyStep = steps.find(step => step.name === "Generate and verify notices for Windows targets");
+	const verifyStep = steps.find(step => step.name === "Generate and verify notices for every target");
 	assert.ok(verifyStep);
-	assert.match(verifyStep.run, /x86_64-pc-windows-msvc/);
-	assert.match(verifyStep.run, /aarch64-pc-windows-msvc/);
+	for (const system of ["pc-windows-msvc", "apple-darwin", "unknown-linux-gnu"]) assert.ok(verifyStep.run.includes(`{x86_64,aarch64}-${system}`), system);
 	assert.match(verifyStep.run, /cargo about generate --manifest-path crates\/shell\/Cargo\.toml --target "\$target"/);
 	assert.match(verifyStep.run, /cargo --config 'resolver\.feature-unification="package"' tree --locked -p omp-shell --edges normal,build --target "\$target" --format "\{p\}" --prefix none/);
 	assert.match(verifyStep.run, /shell-notices-check\.mjs --tree "\$tree" --notices "\$notices"/);
