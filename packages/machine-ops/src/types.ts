@@ -195,6 +195,8 @@ export interface ExecShell {
 	 * that `args` read it from. Default "argv".
 	 */
 	readonly commandTransport?: "argv" | "stdin" | { readonly env: string };
+	/** What this shell needs in its environment, beside the command's own. */
+	readonly env?: Readonly<Record<string, string>>;
 }
 
 export interface ExecRequest {

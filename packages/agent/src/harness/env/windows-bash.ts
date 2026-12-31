@@ -37,6 +37,8 @@ export interface BashShellConfig {
 	shell: string;
 	args: string[];
 	commandTransport?: CommandTransport;
+	/** What this shell needs in its environment. */
+	env?: Record<string, string>;
 	/** The way out named when this shell is the WSL launcher and it fails, beside a usable bundled shell. */
 	failureHint?: string;
 }
@@ -116,17 +118,22 @@ export function getBashShellConfig(shell: string): BashShellConfig {
 
 /** A command line is at most 32,767 characters on Windows; the environment has no such limit (senpi#10142). */
 export function getBundledShellConfig(shell: string): BashShellConfig {
-	return { shell, args: ["-c", RUN_COMMAND_FROM_ENV], commandTransport: { env: COMMAND_ENV } };
+	// It stays for loops and pipes a command left with `&`, and answers whoever takes the answer before it ends: on Windows
+	// the job helper of packages/pty, elsewhere packages/machine-ops. Nobody else understands `inherit`, and then only
+	// programs run on (senpi#10133).
+	const env = { SENPI_SHELL_ANSWER: "inherit" };
+	return { shell, args: ["-c", RUN_COMMAND_FROM_ENV], commandTransport: { env: COMMAND_ENV }, env };
 }
 
 /** What to start `config`'s shell with so that it runs `command`: the arguments, and what else carries the command. */
 export function shellInvocation(
-	{ args, commandTransport = "argv" }: Pick<BashShellConfig, "args" | "commandTransport">,
+	{ args, commandTransport = "argv", env }: Pick<BashShellConfig, "args" | "commandTransport" | "env">,
 	command: string,
 ): { args: string[]; env?: Record<string, string>; stdin?: string } {
-	if (commandTransport === "argv") return { args: [...args, command] };
-	if (commandTransport === "stdin") return { args: [...args], stdin: command };
-	return { args: [...args], env: { [commandTransport.env]: command } };
+	const own = env === undefined ? {} : { env };
+	if (commandTransport === "argv") return { args: [...args, command], ...own };
+	if (commandTransport === "stdin") return { args: [...args], stdin: command, ...own };
+	return { args: [...args], env: { ...env, [commandTransport.env]: command } };
 }
 
 type Host = "win32-x64" | "win32-arm64";

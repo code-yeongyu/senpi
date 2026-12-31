@@ -73,7 +73,7 @@ describe("a command for Git Bash on Windows", () => {
 
 	it("goes to the bundled shell through the environment: a Windows command line is limited (senpi#10142)", () => {
 		const { args, env, stdin } = shellInvocation(getBundledShellConfig("C:\\s\\bash.exe"), "echo hi");
-		expect(Object.values(env ?? {})).toEqual(["echo hi"]);
+		expect(env).toEqual({ SENPI_SHELL_COMMAND: "echo hi", SENPI_SHELL_ANSWER: "inherit" });
 		expect([args.join(" ").includes("echo hi"), stdin]).toEqual([false, undefined]);
 	});
 });

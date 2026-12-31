@@ -297,6 +297,17 @@
       "description": "A plain Windows command gets its stdin also when Windows refuses the job, and a stopped one leaves no program"
     },
     {
+      "id": "shell-background-work",
+      "spec": "specs/tla/shell-background-work.tla.ts",
+      "watch": [
+        "native/shell/overlay/background-work.patch",
+        "packages/pty/runtime/windows-job-supervisor.mjs",
+        "packages/machine-ops/src/process/exec-child.ts",
+        "packages/machine-ops/src/process/wait-child.ts"
+      ],
+      "description": "What a command leaves with & in the bundled shell runs on after the answer, and a stop or the end of senpi leaves nothing"
+    },
+    {
       "id": "shell-timeout",
       "spec": "specs/tla/shell-timeout.tla.ts",
       "watch": [

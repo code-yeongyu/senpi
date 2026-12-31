@@ -73,7 +73,11 @@ async function sessionOptions(shellPath?: string) {
 
 it("maps nul redirects and launches the bash tool as Git Bash does", async () => {
 	const [own, git] = [await execRequest(), await execRequest(INSTALLED_BASH)];
-	expect(own.shell).toMatchObject({ path: BUNDLED_BASH, commandTransport: { env: "SENPI_SHELL_COMMAND" } });
+	expect(own.shell).toMatchObject({
+		path: BUNDLED_BASH,
+		commandTransport: { env: "SENPI_SHELL_COMMAND" },
+		env: { SENPI_SHELL_ANSWER: "inherit" },
+	});
 	expect(own.rest).toEqual(git.rest);
 	expect(own.rest).toMatchObject({ command: "echo x >/dev/null 2>/dev/null", timeoutMs: 7000, env: { KEPT: "1" } });
 });
@@ -81,7 +85,11 @@ it("maps nul redirects and launches the bash tool as Git Bash does", async () =>
 it("starts a terminal session with the options Git Bash gets", async () => {
 	const [own, git] = [await sessionOptions(), await sessionOptions(INSTALLED_BASH)];
 	expect(own.command).toBe(BUNDLED_BASH);
-	const env = { KEPT: "1", SENPI_SHELL_COMMAND: "echo x >/dev/null 2>/dev/null" };
+	const env = {
+		KEPT: "1",
+		SENPI_SHELL_COMMAND: "echo x >/dev/null 2>/dev/null",
+		SENPI_SHELL_ANSWER: "inherit",
+	};
 	expect({ ...own.rest, args: [] }).toEqual({ ...git.rest, args: [], env: expect.objectContaining(env) });
 	expect(own.rest).toMatchObject({ redactSecretsInOutput: true });
 });
