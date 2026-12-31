@@ -33,17 +33,16 @@ export async function resolveWindowsBashShell(
 		if ("failure" in explicit) throw new BundledShellUnavailableError(explicit.failure);
 		return { ...getBundledShellConfig(explicit.bash), kind: "bash" };
 	}
-	// omp's order: its own shell runs, and a bash of this machine is the way out when that shell cannot (senpi#10005).
-	// A config command written for the platform shell would change meaning under bash, so it moves only when asked to.
-	const first = caller !== "config" && readWindowsShellMode(env) === "auto" ? await locateBundled() : undefined;
-	if (first?.kind === "found") return { ...getBundledShellConfig(first.bash), kind: "bash" };
+	// Until a program left with `&` survives its command in the bundled shell, a real bash of this machine comes first (senpi#10133).
 	const gitBashSearched = gitBashCandidates(env);
 	const path = gitBashSearched.find(exists) ?? findOnPath("bash.exe");
 	const installed = path ? getBashShellConfig(path) : undefined;
 	// Only the WSL launcher reads its command from stdin. It is installed without a distribution too (senpi#9497).
 	if (installed && installed.commandTransport !== "stdin") return installed;
-	const bundled: BundledShellResult =
-		first ?? (caller === "config" ? { kind: "missing", searched: [] } : await locateBundled());
+	// A config command written for the platform shell would change meaning under bash, so it moves only when asked to.
+	const bundled: BundledShellResult = caller === "config" ? { kind: "missing", searched: [] } : await locateBundled();
+	if (bundled.kind === "found" && readWindowsShellMode(env) === "auto")
+		return { ...getBundledShellConfig(bundled.bash), kind: "bash" };
 	// A WSL launcher known to have no distribution counts as no shell, so a corrupt bundle reaches its recovery message.
 	if (installed && (caller === "config" || mayHaveWslDistribution())) {
 		// The launcher is kept first, so its failure tells the user the way out when a usable bundle exists.

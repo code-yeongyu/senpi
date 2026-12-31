@@ -788,7 +788,13 @@ faults["shell-resolve"].push(
 		"resolve",
 	],
 	['  if (withBundled && startUsable()) return "bundled"\n', "", "errorOnlyWithoutAnyShell", "resolve"],
-	['  if (withBundled && mode === "auto" && startUsable()) return "bundled"\n', "", "bundledRunsFirst", "resolve"],
+	['  if (withBundled && mode === "auto" && startUsable()) return "bundled"\n', "", "bundledRunsWithoutARealBash", "resolve"],
+	[
+		'  const onPath = pathMatch()\n  if (gitBash',
+		'  if (withBundled && mode === "auto" && startUsable()) return "bundled"\n  const onPath = pathMatch()\n  if (gitBash',
+		"realBashRunsFirst",
+		"resolve",
+	],
 	[
 		'if (withBundled && mode === "auto" && startUsable()) return "bundled"',
 		'if (withBundled && mode === "auto") return startUsable() ? "bundled" : nothing()',

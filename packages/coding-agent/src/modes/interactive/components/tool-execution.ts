@@ -101,10 +101,14 @@ export class ToolExecutionComponent extends Container {
 					this.ui.requestRender();
 				},
 			);
-			this.images = new ToolExecutionImages(() => {
-				this.invalidateRenderCache();
-				this.ui.requestRender();
-			});
+			this.images = new ToolExecutionImages(
+				() => {
+					this.invalidateRenderCache();
+					this.ui.requestRender();
+				},
+				// Fullscreen redraws any row it shows; a main-screen row that scrolled away stays as it was painted.
+				() => (this.ui.mode === "regular" ? this.ui.holdFrames() : () => {}),
+			);
 			this.addChild(new Spacer(1));
 			this.addChild(this.renderer);
 			this.addChild(this.images);

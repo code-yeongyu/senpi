@@ -5993,7 +5993,8 @@
         ],
         "timestamp": "<ts:message.timestamp:5>"
        },
-       "inputSource": "rpc"
+       "inputSource": "rpc",
+       "inputAttribution": "agent"
       }
      },
      {
@@ -6616,7 +6617,8 @@
         ],
         "timestamp": "<ts:message.timestamp:14>"
        },
-       "inputSource": "rpc"
+       "inputSource": "rpc",
+       "inputAttribution": "agent"
       }
      },
      {
@@ -7196,7 +7198,8 @@
         ],
         "timestamp": "<ts:message.timestamp:21>"
        },
-       "inputSource": "rpc"
+       "inputSource": "rpc",
+       "inputAttribution": "agent"
       }
      },
      {
@@ -8543,7 +8546,8 @@
       ],
       "timestamp": "<ts:message.timestamp:1>"
      },
-     "inputSource": "rpc"
+     "inputSource": "rpc",
+     "inputAttribution": "agent"
     },
     {
      "type": "custom_message",
@@ -8702,7 +8706,8 @@
       ],
       "timestamp": "<ts:message.timestamp:3>"
      },
-     "inputSource": "rpc"
+     "inputSource": "rpc",
+     "inputAttribution": "agent"
     },
     {
      "type": "message",
@@ -8852,7 +8857,8 @@
       ],
       "timestamp": "<ts:message.timestamp:5>"
      },
-     "inputSource": "rpc"
+     "inputSource": "rpc",
+     "inputAttribution": "agent"
     },
     {
      "type": "message",

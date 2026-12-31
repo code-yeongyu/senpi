@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { readProcessStartMs } from "../../core/extensions/builtin/terminal/process-start-probe.ts";
 import { foreignSessionHolders } from "../../core/foreign-session-holders.ts";
+import type { SessionHolder } from "../../core/session-holders.ts";
 import { processStartTimeMs, windowsPowerShell, windowsProcessStartsCommand } from "../../utils/process-identity.ts";
 import { holderGenerationEnded } from "./host-stalled-evidence.ts";
 import type { RpcInboundRecord } from "./rpc-types.ts";
@@ -95,6 +96,16 @@ export async function readProcessStarts(
 	return starts;
 }
 
+/** What a `session_held` refusal tells about the holders. */
+export function heldBy(holders: readonly SessionHolder[]) {
+	return holders.map(({ pid, cwd, host_socket, host_instance }) => ({
+		pid,
+		...(cwd === undefined ? {} : { cwd }),
+		...(host_socket === undefined ? {} : { host_socket }),
+		...(host_instance === undefined ? {} : { host_instance }),
+	}));
+}
+
 /** Fresh leases at each boundary; daemon identity resolution is lazy and scoped to one command. */
 export function sessionHeldCheck(
 	resolveDaemonPids?: (observedStarts: ReadonlyMap<number, number | undefined>) => Promise<readonly number[]>,
@@ -130,12 +141,7 @@ export function sessionHeldCheck(
 		const foreign = holders.filter((holder) => !family.includes(holder.pid));
 		if (foreign.length > 0)
 			throw new RpcSessionRegistryError(RPC_ERROR_SESSION_HELD, undefined, {
-				holders: foreign.map(({ pid, cwd, host_socket, host_instance }) => ({
-					pid,
-					...(cwd === undefined ? {} : { cwd }),
-					...(host_socket === undefined ? {} : { host_socket }),
-					...(host_instance === undefined ? {} : { host_instance }),
-				})),
+				holders: heldBy(foreign),
 			});
 	};
 }

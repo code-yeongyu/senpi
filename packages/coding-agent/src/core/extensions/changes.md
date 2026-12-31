@@ -1,3 +1,22 @@
+## 2026-12-30 - Extensions can read the connection role and record a verified outside author (senpi#10117)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/rpc-context.ts` exposes read-only `interactiveUser`.
+- `packages/coding-agent/src/core/extensions/session-control-types.ts` accepts a gateway's authenticated author and describes the stored sender.
+
+### Why
+
+A connection can carry a person's own requests and mail from other senders.
+
+### Why an extension could not handle it
+
+Only the host owns connection roles and the delivery entry format.
+
+### Expected merge conflict zones
+
+ExtensionRpcRequestContext and the external delivery input and details types.
+
 ## 2026-12-30 - The goal records an extension's pause (senpi#10098)
 
 ### What changed

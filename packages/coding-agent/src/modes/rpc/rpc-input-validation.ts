@@ -1,9 +1,11 @@
 import { isBrowserEngine } from "../../core/browser-engine.ts";
 import { clientMessageIdentitySchema } from "../../core/client-message-identity.ts";
+import { SESSION_CONTROL_DELIVERY_TYPE } from "../../core/extensions/session-control-types.ts";
+import { PENDING_INPUT_TRANSITION } from "../../core/pending-input-store.ts";
 import { isTelemetryConsent } from "../../core/telemetry-consent.ts";
 import { MAX_TOOL_BARRIER_ID_LENGTH, toolBarrierSpecError } from "../../core/tool-barrier.ts";
 import { admitExternalMessageFieldError } from "./admit-external-message-wire.ts";
-import { HOST_MINTED_ID_PREFIX } from "./client-admission-record.ts";
+import { CLIENT_ADMISSION_ENTRY, HOST_MINTED_ID_PREFIX } from "./client-admission-record.ts";
 import { validatePauseCommand } from "./pause-command-validation.ts";
 
 export const MAX_RPC_MESSAGE_CHARACTERS = 1_000_000;
@@ -48,10 +50,46 @@ function validBaseEntry(entry: Record<string, unknown>): boolean {
 	);
 }
 
+/** The authenticated author of a delivery can only come through external admission. */
+function claimsDeliveryAuthor(value: unknown): boolean {
+	if (typeof value !== "object" || value === null || !("customType" in value)) return false;
+	if (value.customType !== SESSION_CONTROL_DELIVERY_TYPE || !("details" in value)) return false;
+	const details = value.details;
+	if (typeof details !== "object" || details === null || !("sender" in details)) return false;
+	const sender = details.sender;
+	return typeof sender === "object" && sender !== null && ("id" in sender || "label" in sender);
+}
+
+function claimsInputMetadata(value: unknown): boolean {
+	return typeof value === "object" && value !== null && ("inputAttribution" in value || "inputSender" in value);
+}
+
+function carriesDeliveryAuthor(record: unknown): boolean {
+	return typeof record === "object" && record !== null && "message" in record && claimsDeliveryAuthor(record.message);
+}
+
+/** Reject client claims before replay makes them indistinguishable from host-written metadata. */
+function claimsStoredInputMetadata(customType: string, data: unknown): boolean {
+	if (typeof data !== "object" || data === null) return false;
+	if (customType === "work-custody") return "payload" in data && carriesDeliveryAuthor(data.payload);
+	if (customType === "session-notice") {
+		return (
+			carriesDeliveryAuthor(data) ||
+			("notices" in data && Array.isArray(data.notices) && data.notices.some(carriesDeliveryAuthor))
+		);
+	}
+	if (customType === CLIENT_ADMISSION_ENTRY) return "prepared" in data && claimsInputMetadata(data.prepared);
+	if (customType !== PENDING_INPUT_TRANSITION) return false;
+	return (
+		("input" in data && claimsInputMetadata(data.input)) ||
+		("batch" in data && Array.isArray(data.batch) && data.batch.some(claimsInputMetadata))
+	);
+}
+
 function validSessionEntry(entry: unknown): boolean {
 	if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return false;
 	const value = entry as Record<string, unknown>;
-	if (!validBaseEntry(value)) return false;
+	if (!validBaseEntry(value) || claimsInputMetadata(value) || claimsDeliveryAuthor(value)) return false;
 	switch (value.type) {
 		case "message": {
 			const message = value.message;
@@ -76,7 +114,7 @@ function validSessionEntry(entry: unknown): boolean {
 		case "branch_summary":
 			return typeof value.fromId === "string" && typeof value.summary === "string";
 		case "custom":
-			return typeof value.customType === "string";
+			return typeof value.customType === "string" && !claimsStoredInputMetadata(value.customType, value.data);
 		case "custom_message":
 			return (
 				typeof value.customType === "string" && validContent(value.content) && typeof value.display === "boolean"
@@ -168,6 +206,9 @@ export function rpcCommandPayloadError(command: unknown): string | undefined {
 	) {
 		return "client_id must be a string of 1 to 256 characters.";
 	}
+	if (value.type === "park_session" && value.ownerEvents !== undefined && typeof value.ownerEvents !== "boolean") {
+		return "ownerEvents must be a boolean.";
+	}
 	if (value.type === "unload_session") {
 		if (value.children !== undefined && value.children !== "refuse" && value.children !== "detach")
 			return 'children must be "refuse" or "detach".';
@@ -223,6 +264,8 @@ export function rpcCommandPayloadError(command: unknown): string | undefined {
 	if (value.type === "append_user_message" && !validContent(value.content)) {
 		return "append_user_message content must be a string or text/image content array.";
 	}
+	if (value.type === "send_custom_message" && claimsDeliveryAuthor(value))
+		return "A custom message cannot supply an authenticated delivery author.";
 	if (value.type === "append_session_entry" && !validSessionEntry(value.entry)) {
 		return "append_session_entry entry is malformed.";
 	}

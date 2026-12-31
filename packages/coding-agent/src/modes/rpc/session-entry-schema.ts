@@ -28,8 +28,19 @@ const entry = <T extends SessionEntry["type"], S extends z.ZodRawShape>(type: T,
 		...shape,
 	});
 
+function inputMetadata() {
+	return {
+		inputAttribution: z.enum(["user", "agent"]).optional(),
+		inputSender: z.object({ id: z.string().min(1), label: z.string().optional() }).optional(),
+	};
+}
+
 const BY_TYPE = {
-	message: entry("message", { message: agentMessageSchema, inputSource: z.enum(INPUT_SOURCES).optional() }),
+	message: entry("message", {
+		...inputMetadata(),
+		message: agentMessageSchema,
+		inputSource: z.enum(INPUT_SOURCES).optional(),
+	}),
 	thinking_level_change: entry("thinking_level_change", { thinkingLevel: z.string() }),
 	configuration_update: entry("configuration_update", { reasoning: z.looseObject({ effort: z.string() }) }),
 	model_change: entry("model_change", { provider: z.string(), modelId: z.string() }),
@@ -49,6 +60,7 @@ const BY_TYPE = {
 	branch_summary: entry("branch_summary", { fromId: z.string(), summary: z.string(), usage: usageSchema.optional() }),
 	custom: entry("custom", { customType: z.string() }),
 	custom_message: entry("custom_message", {
+		...inputMetadata(),
 		customType: z.string(),
 		content: userContentSchema,
 		display: z.boolean(),

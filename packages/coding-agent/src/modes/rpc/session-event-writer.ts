@@ -156,6 +156,33 @@ export class SessionEventWriter extends SessionEventWriterDestinations {
 		this.requestFlush();
 	}
 
+	/** Queue one `extension_event` from a parked session to its owning connection (senpi#9821). */
+	enqueueParkedExtensionEvent(sessionId: string, owner: string | undefined, value: object): boolean {
+		return this.enqueueParkedOwnerRecord(sessionId, owner, value);
+	}
+
+	/** Queue the direct reply to the owner's `extension_request` for a parked session. */
+	enqueueParkedReply(sessionId: string, owner: string | undefined, value: object): boolean {
+		return this.enqueueParkedOwnerRecord(sessionId, owner, value);
+	}
+
+	private enqueueParkedOwnerRecord(sessionId: string, owner: string | undefined, value: object): boolean {
+		if (this.sealedSessions.has(sessionId)) return false;
+		const tagged = normalizeJsonValue({ ...withReceipt(value, owner), sessionId }).value as RpcRecord;
+		const line = serializeJsonLine(tagged);
+		if (owner === undefined) {
+			if (!this.fanout.isEmpty()) return false;
+			this.appendSessionRecord(sessionId, tagged);
+			this.requestFlush();
+			return true;
+		}
+		const target = this.fanout.get(owner);
+		if (target === undefined) return false;
+		target.actor.enqueue(line, undefined, undefined, undefined, isCorrelatedReply(tagged));
+		this.requestFlush();
+		return true;
+	}
+
 	/** Queue one untagged host-control response for the given connection (defaults to the current one). */
 	enqueueControl(value: object, targetOverride?: string): Promise<void> {
 		const peer = targetOverride ?? this.currentConnection();

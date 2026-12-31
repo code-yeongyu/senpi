@@ -43,12 +43,13 @@ describe("moved-path-guard while names are looked up (#9445)", () => {
 
 	it("still checks other commands and reads files while five lookups hang", async () => {
 		const { project, run } = await setup();
-		const ended: Promise<unknown>[] = [];
+		// The lookups hang until the test ends them, so a slow computer can't let them finish first.
+		const release: (() => void)[] = [];
 		const five = [1, 2, 3, 4, 5].map((n) =>
 			lookUpHosts([`silent-${n}`], {
-				deadlineMs: 3000,
+				deadlineMs: 60_000,
 				program: NEVER,
-				onSpawn: (child) => ended.push(new Promise((resolve) => child.once("exit", resolve))),
+				onSpawn: (child) => release.push(() => child.kill("SIGKILL")),
 			}),
 		);
 		let over = false;
@@ -60,7 +61,19 @@ describe("moved-path-guard while names are looked up (#9445)", () => {
 		expect(await readFile(import.meta.filename, "utf8")).toContain("#9445");
 		expect(over).toBe(false);
 
+		for (const end of release) end();
 		expect((await Promise.all(five)).map((answers) => answers.size)).toEqual([0, 0, 0, 0, 0]);
+	});
+
+	it("ends a lookup that hangs at its deadline", async () => {
+		const ended: Promise<unknown>[] = [];
+		const answers = await lookUpHosts(["silent"], {
+			deadlineMs: 100,
+			program: NEVER,
+			onSpawn: (child) => ended.push(new Promise((resolve) => child.once("exit", resolve))),
+		});
+
+		expect(answers.size).toBe(0);
 		await Promise.all(ended);
 	});
 

@@ -9,7 +9,8 @@ import { SessionEventWriter } from "../../src/modes/rpc/session-event-writer.ts"
 // The exact capability list a multi-session host advertises: the wire contract clients negotiate against.
 
 function routerFor() {
-	const registry = { list: () => [] } as never;
+	// An in-process registry has its agent directory; without one the host moves no sessions (senpi#10114).
+	const registry = { list: () => [], agentDir: "/tmp" } as never;
 	return new SessionCommandRouter(registry, new SessionEventWriter(() => {}), { cwd: "/tmp" });
 }
 
