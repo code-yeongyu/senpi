@@ -6984,6 +6984,10 @@
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
     },
+    "packages/coding-agent/src/core/extensions/provider-login-start.ts#runnersByScope": {
+      "class": "per-copy-safe",
+      "reason": "weak map keyed by the session's scope; the runner that joins and the login wrapper that asks come from the copy that loaded the session's extensions"
+    },
     "packages/coding-agent/src/core/extensions/runner.ts#QUEUED_LIFECYCLE_EVENTS": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
