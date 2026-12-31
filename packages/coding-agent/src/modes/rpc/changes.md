@@ -1,3 +1,23 @@
+## 2026-12-30 - `move_session` `export` and `finish` take `forkSessionId` (senpi#7457)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-move-commands.ts`, `session-move-request.ts`, `session-move-wire.ts`, `session-move-refusals.ts`, `method-classes-schema-host.ts`: the field, its checks and the answer.
+- `packages/coding-agent/src/modes/rpc/host-capabilities.ts`: `move_session_export_fork`.
+- `packages/coding-agent/src/modes/rpc/session-router-open-fork.ts`: its folder check is exported.
+
+### Why
+
+- A client forks a session onto another device in the steps it already has for a move.
+
+### Why an extension could not handle it
+
+- The command and its capabilities are the host's.
+
+### Expected merge conflict zones
+
+- MEDIUM: `session-move-commands.ts`, the `export` case.
+
 ## 2026-12-30 - A user command stopped during the shell look-up does not start (senpi#10005)
 
 ### What changed

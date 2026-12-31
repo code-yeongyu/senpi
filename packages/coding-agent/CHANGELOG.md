@@ -12,6 +12,51 @@
 
 ### Removed
 
+## [2026.12.30-10] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The published files are built with TypeScript 7.1.2, the version that checks them, instead of a preview and 6.0.3 ([#9765](https://github.com/code-yeongyu/senpi/issues/9765))
+
+### Fixed
+
+### Removed
+
+## [2026.12.30-9] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- On macOS, an engine with a home of its own keeps its Claude sign-in in the login keychain
+- An extension named `herdr-*` no longer silences the built-in herdr status unless it reports the pane itself, and then a notice at startup names it ([oh-my-openagent#18274](https://github.com/code-yeongyu/oh-my-openagent/issues/18274))
+
+### Removed
+
+## [2026.12.30-8] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+- RPC: `move_session` can export a fork of an open session for another device (`forkSessionId`, capability `move_session_export_fork`). The original stays as it is ([#7457](https://github.com/code-yeongyu/senpi/issues/7457))
+
+### Changed
+
+### Fixed
+
+- Modern MCP requests now report `MCP_MRTR_CONTEXT_CHANGED` instead of `MCP_MRTR_TRANSPORT_FAILED` when the client closes after credentials change or sign-in is cleared in flight ([#10106](https://github.com/code-yeongyu/senpi/issues/10106))
+
+### Removed
+
 ## [2026.12.30-7] - 2026-12-30
 
 ### Breaking Changes

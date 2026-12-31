@@ -14,6 +14,7 @@ import {
 	providerTransportReason,
 } from "@earendil-works/pi-ai";
 import type { AgentSessionRuntime } from "../core/agent-session-runtime.ts";
+import { switchToUnheldSession } from "../core/foreign-session-holders.ts";
 import type { PromptMedia } from "../core/tools/media-file.ts";
 import {
 	describeExtensionError,
@@ -129,7 +130,7 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 					return { cancelled: result.cancelled, unchanged: result.unchanged, entryId: result.entryId };
 				},
 				switchSession: async (sessionPath, switchOptions) => {
-					return runtimeHost.switchSession(sessionPath, switchOptions);
+					return switchToUnheldSession(sessionPath, () => runtimeHost.switchSession(sessionPath, switchOptions));
 				},
 				reload: async () => {
 					await session.reload();
