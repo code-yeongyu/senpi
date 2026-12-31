@@ -2,6 +2,25 @@
 
 Vendored from [`code-yeongyu/pi-nested-agents-md`](https://github.com/code-yeongyu/pi-nested-agents-md) (see `external-versions.json`).
 
+## 2026-12-29 - Skip AGENTS.md files already loaded as session context files (senpi#10038)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/nested-agents-md/index.ts`: record paths and realpaths from `event.systemPromptOptions.contextFiles` on `before_agent_start` (per session, retained across `session_compact`, cleared on `session_shutdown`, skipped when `event.preview === true`) and pass them as `skipPaths` to `injectDirectoryContext`.
+- `packages/coding-agent/src/core/extensions/builtin/nested-agents-md/core/inject-directory-context.ts`: accept optional `skipPaths?: ReadonlySet<string>` and skip matching candidates by path or realpath.
+
+### Why
+
+When an embedder supplies nested context files below `cwd` via `agentsFilesOverride`, the builtin appended the same `AGENTS.md` again on `read`, duplicating it in the provider request. The `rules` builtin already deduplicates against `systemPromptOptions.contextFiles`. Covered by `packages/coding-agent/test/suite/regressions/issue-10038-nested-agents-context-dedup.test.ts`.
+
+### Why an extension could not handle it
+
+This builtin owns the read-time injection loop and cache; external code cannot filter which candidates it appends.
+
+### Expected merge conflict zones
+
+- LOW: `before_agent_start` handler in `index.ts` and the `skipPaths` check in `core/inject-directory-context.ts`.
+
 ## 2026-10-22 - Inject AGENTS.override.md instead of AGENTS.md (senpi#3948)
 
 ### What changed
