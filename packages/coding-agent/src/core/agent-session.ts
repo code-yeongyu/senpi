@@ -136,6 +136,8 @@ import {
 	clientMessageIdentity,
 	type PreparedClientInput,
 	readClientMessageIdentity,
+	type RecordedInputText,
+	recordedInputText,
 } from "./client-message-identity.ts";
 import {
 	type CacheFriendlySummaryOptions,
@@ -234,6 +236,7 @@ import { reportExtensionHandlerStall } from "./extension-handler-stall-report.ts
 import { ANTHROPIC_SUBSCRIPTION_PROVIDER_ID } from "./extensions/builtin/anthropic-subscription/account-management.ts";
 import { TOOL_CALL_WORK_SETTLE_MS, type ToolCallWork } from "./extensions/tool-call-work.ts";
 import { isSignInAgainError } from "./extensions/builtin/anthropic-subscription/sign-in-again.ts";
+import { readUserWordBlocks } from "./extensions/builtin/ask-user/user-words.ts";
 import { askUserAnswerDisplayText } from "./extensions/builtin/ask-user/format.ts";
 import { hasBlockingQuestion, restoredAnswer } from "./extensions/builtin/ask-user/registry.ts";
 import { getPromptCachePrewarmUsage } from "./extensions/builtin/cache-keepalive/prewarm-entry.ts";
@@ -1410,6 +1413,7 @@ export interface ResumeSessionRequest {
 	readonly expectedSeq?: number;
 	readonly mode?: "continue" | "release" | "interrupted";
 	readonly message?: string;
+	readonly inputAttribution?: InputAttribution;
 	readonly effectId?: string;
 	/** Resume nothing while a person's Stop or a parent's run hold is live: a resume a peer asks for (senpi#7016). */
 	readonly unlessStopped?: boolean;
@@ -1492,7 +1496,11 @@ export interface QueuedInputOptions extends ClientMessageIdentity {
 }
 
 /** The event id for reporting delivery and the decision already made before running its hooks. */
-type QueuedInputEvent = { readonly inputId?: string | undefined; readonly inputAttribution?: InputAttribution };
+type QueuedInputEvent = {
+	readonly inputId?: string | undefined;
+	readonly inputAttribution?: InputAttribution;
+	readonly originalText?: string;
+};
 
 export interface PromptOptions extends ClientMessageIdentity {
 	/** Native audio and video parts appended to the prompt. */
@@ -4573,7 +4581,8 @@ export class AgentSession {
 					userMessage?.role === "user"
 						? {
 								...readClientMessageIdentity(userMessage),
-								text: userMessageText(userMessage.content),
+								text: this._secretScrub.text(userMessageText(userMessage.content)),
+								...recordedInputText(metadata),
 								images:
 									typeof userMessage.content === "string"
 										? undefined
@@ -4609,6 +4618,8 @@ export class AgentSession {
 	private _handleAgentEvent = (event: AgentEvent, signal: AbortSignal): void => {
 		redactAssistantErrorText(event);
 		// Before any listener, the transcript or agent state reads it: the event's message is the state's own object.
+		if (event.type === "message_start" || event.type === "message_end")
+			this._secretScrub.inPlace(this._userInputs.get(event.message));
 		if (this._secretScrub.inPlace(event)) {
 			for (const message of messagesOfEvent(event)) this.sessionManager.noteMessageEdited(message);
 		}
@@ -5693,9 +5704,8 @@ export class AgentSession {
 		try {
 			const refusal = this._transcriptWriteFailures.refusal(event.message);
 			if (refusal) throw refusal.error;
-			// Check if this is a custom message from extensions
+			const metadata = this._userInputs.get(event.message);
 			if (event.message.role === "custom") {
-				// Persist as CustomMessageEntry
 				entryId =
 					consumedEntry ??
 					this.sessionManager.appendCustomMessageEntry(
@@ -5703,12 +5713,8 @@ export class AgentSession {
 						event.message.content,
 						event.message.display,
 						event.message.details,
-						{ recoveryOwner: recoveryCarrier(event) },
+						{ recoveryOwner: recoveryCarrier(event), ...metadata },
 					);
-				this._incrementMessageRevision();
-				this.externalAdmission.observePersisted(event.message);
-				this._recordWrittenTicket(event.message, entryId);
-				this._takePersistWatcher(event.message)?.persisted(entryId);
 			} else if (
 				event.message.role === "user" ||
 				event.message.role === "assistant" ||
@@ -5716,13 +5722,21 @@ export class AgentSession {
 			) {
 				// Regular LLM message - persist as SessionMessageEntry
 				entryId = this.sessionManager.appendOwnedMessage(event.message, {
-					...this._userInputs.get(event.message),
+					...metadata,
 					recoveryOwner: recoveryCarrier(event),
 					...(event.message.role === "assistant" ? { bridgedCalls: this._bridgedCallKeys.take() } : {}),
 				});
-				this._emitEntryAppended(entryId);
+			}
+			if (entryId !== undefined) {
+				// Ticketed custom entries were already announced at message_start.
+				if (event.message.role !== "custom" || (metadata && consumedEntry === undefined))
+					this._emitEntryAppended(entryId);
 				this._incrementMessageRevision();
 				this.externalAdmission.observePersisted(event.message);
+				if (event.message.role === "custom") {
+					this._recordWrittenTicket(event.message, entryId);
+					this._takePersistWatcher(event.message)?.persisted(entryId);
+				}
 			}
 		} catch (error) {
 			// The session manager kept nothing, so the turn goes on; the run's owner reports it.
@@ -7741,6 +7755,14 @@ export class AgentSession {
 		);
 	}
 
+	private _heldText(text: string, inputAttribution: InputAttribution, original = text, options?: PromptOptions) {
+		return {
+			text: this._secretScrub.text(text),
+			inputAttribution,
+			...this._recordInputText(inputAttribution, original, text, options),
+		};
+	}
+
 	/**
 	 * Hold a person's raw input for the parent's run Resume under its client id, so a replay is held once; its
 	 * commands, skills and templates run when it is delivered. The child's own Stop goes only once the input is held.
@@ -7756,7 +7778,7 @@ export class AgentSession {
 		const held = this._heldInputs.hold({
 			inputId: options?.clientMessageId ?? `prompt-${crypto.randomUUID()}`,
 			revision: 0,
-			text,
+			...this._heldText(text, attributionOf(options), text, options),
 			...(images === undefined || images.length === 0 ? {} : { images }),
 			...(options?.content?.length ? {content: options.content} : {}),
 			...((options?.expandPromptTemplates ?? true) ? { prepare: true as const } : {}),
@@ -7771,6 +7793,7 @@ export class AgentSession {
 	 */
 	private _holdPromptInput(
 		text: string,
+		original: string,
 		images: ImageContent[] | undefined,
 		options: PromptOptions,
 		raw: Pick<HeldInput, "prepare" | "unjudged"> = {},
@@ -7778,7 +7801,7 @@ export class AgentSession {
 		this._heldInputs.hold({
 			inputId: options.clientMessageId ?? `prompt-${crypto.randomUUID()}`,
 			revision: 0,
-			text,
+			...this._heldText(text, attributionOf(options), original, options),
 			...(images === undefined || images.length === 0 ? {} : { images }),
 			...(options.content?.length ? {content: options.content} : {}),
 			...raw,
@@ -8009,7 +8032,7 @@ export class AgentSession {
 			images: ImageContent[] | undefined,
 			raw?: Pick<HeldInput, "prepare" | "unjudged">,
 		): Promise<void> => {
-			this._holdPromptInput(held, images, options, raw);
+			this._holdPromptInput(held, text, images, options, raw);
 			if (consumedNextTurnMessages !== undefined && consumedNextTurnMessages.length > 0)
 				this._pendingNextTurnMessages = [...consumedNextTurnMessages, ...this._pendingNextTurnMessages];
 			options.onHeldByNewerStop?.();
@@ -8167,9 +8190,9 @@ export class AgentSession {
 				// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
 				releaseStart(false);
 				if (queueBehavior === "followUp") {
-					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId, inputAttribution });
+					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId, inputAttribution, originalText: text });
 				} else {
-					await this._queueSteer(expandedText, currentImages, { ...options, inputId, inputAttribution });
+					await this._queueSteer(expandedText, currentImages, { ...options, inputId, inputAttribution, originalText: text });
 				}
 				noteJoined();
 				// The run or compaction this input was meant for can end while hooks run or its record is written. When nothing
@@ -8207,9 +8230,9 @@ export class AgentSession {
 				// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
 				releaseStart(false);
 				if (queueBehavior === "followUp") {
-					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId, inputAttribution });
+					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId, inputAttribution, originalText: text });
 				} else {
-					await this._queueSteer(expandedText, currentImages, { ...options, inputId, inputAttribution });
+					await this._queueSteer(expandedText, currentImages, { ...options, inputId, inputAttribution, originalText: text });
 				}
 				noteJoined();
 				emitPendingCommandInvocation();
@@ -8270,7 +8293,11 @@ export class AgentSession {
 				...clientMessageIdentity(options),
 				...(options?.details === undefined ? {} : { details: options.details }),
 			};
-			this._userInputs.set(userMessage, { inputSource: options?.source ?? "interactive", inputAttribution });
+			this._userInputs.set(userMessage, {
+				inputSource: options?.source ?? "interactive",
+				inputAttribution,
+				...this._recordInputText(inputAttribution, text, expandedText, options),
+			});
 			markInputTurnOrigin(userMessage, inputTurnMark(options ?? {}), inputAttribution === "user");
 			messages.push(userMessage);
 
@@ -8629,7 +8656,7 @@ export class AgentSession {
 		const templateExpansion = expandPromptTemplateWithMetadata(skillText, expands ? [...this.promptTemplates] : []);
 		const expandedText = templateExpansion.text;
 
-		const queuedOptions = { ...options, inputId: processedInput.inputId, inputAttribution };
+		const queuedOptions = { ...options, inputId: processedInput.inputId, inputAttribution, originalText: text };
 		if (behavior === "steer") {
 			await this._queueSteer(expandedText, processedInput.images, queuedOptions);
 		} else {
@@ -8866,6 +8893,23 @@ export class AgentSession {
 		await this._enqueueQueuedInput({ ...options, text, images, mode: "followUp" });
 	}
 
+	private _recordInputText(
+		attribution: InputAttribution,
+		original: string,
+		delivered: string,
+		options?: Pick<PromptOptions, "source" | "details" | "textBlocks">,
+	): RecordedInputText {
+		if (attribution !== "user") return {};
+		// The engine supplies the question frame and labels. Only the answer blocks are the person's words.
+		if (options?.source === "extension" && options.details?.origin === "ask-user-answer") {
+			const blocks = options.textBlocks?.slice(1) ?? [];
+			const words = readUserWordBlocks(blocks.map((text) => ({ type: "text", text })));
+			if (!words) return {};
+			original = joinUserTextBlocks(words.map((word) => word.text));
+		}
+		return original === delivered ? { inputUnchanged: true } : { inputText: this._secretScrub.text(original) };
+	}
+
 	/** Identified input is admitted into durable custody and enqueued in one gated step; other input as before. */
 	private async _enqueueQueuedInput(
 		input: QueuedInputOptions &
@@ -8874,10 +8918,13 @@ export class AgentSession {
 			QueuedInputEvent,
 	): Promise<void> {
 		const clientMessageId = input.clientMessageId;
+		const inputAttribution = input.inputAttribution ?? attributionOf(input);
 		const sourced = {
 			...input,
 			source: input.source ?? "interactive",
-			inputAttribution: input.inputAttribution ?? attributionOf(input),
+			inputAttribution,
+			...this._recordInputText(inputAttribution, input.originalText ?? input.text, input.text, input),
+			text: this._secretScrub.text(input.text),
 		};
 		// Read in the same synchronous step as the enqueue it guards (senpi#5776).
 		const refusal = (): TurnConflictError | undefined => turnConflict(input.expectedTurnId, this.currentTurnId);
@@ -8922,6 +8969,7 @@ export class AgentSession {
 			enqueueOrder,
 			...(input.source === undefined ? {} : { source: input.source }),
 			...(input.inputAttribution === undefined ? {} : { inputAttribution: input.inputAttribution }),
+			...recordedInputText(input),
 		};
 		input.onQueuedInput?.(prepared);
 		const queue = input.mode === "steer" ? this._steeringMessages : this._followUpMessages;
@@ -8949,7 +8997,11 @@ export class AgentSession {
 		// `prompt()` does. Only restored input can lack one (a record written before sources were kept), and it
 		// stays unstamped: unknown origin, never defaulted to a trusted source.
 		if (input.source !== undefined || input.inputAttribution !== undefined)
-			this._userInputs.set(message, { inputSource: input.source, inputAttribution: input.inputAttribution });
+			this._userInputs.set(message, {
+				inputSource: input.source,
+				inputAttribution: input.inputAttribution,
+				...recordedInputText(input),
+			});
 		// Restored input with no source keeps no mark: an unmarked turn is engine work, never a trusted origin.
 		if (input.source !== undefined)
 			markInputTurnOrigin(message, inputTurnMark(input), input.inputAttribution === "user");
@@ -9873,7 +9925,7 @@ export class AgentSession {
 			this._heldInputs.hold({
 				inputId: `resume-${request.effectId ?? crypto.randomUUID()}`,
 				revision: 0,
-				text: request.message,
+				...this._heldText(request.message, request.inputAttribution ?? "user"),
 			});
 		const deliveredNotices = this._engineTurnHold.noticeCount;
 		const deliveredHeldInputs = this._heldInputs.pending().length;
@@ -10030,6 +10082,18 @@ export class AgentSession {
 		}
 	}
 
+	/** A held record may predate original-text recording. Never guess from the rendered message. */
+	private _heldInputMetadata(held: HeldInput, delivered: string): SessionInputMetadata | undefined {
+		if (held.inputAttribution === undefined) return undefined;
+		// If no further preparation changed the held text, keep the decision made before masking.
+		if (held.text === delivered) return { inputAttribution: held.inputAttribution, ...recordedInputText(held) };
+		const original = held.inputUnchanged ? held.text : held.inputText;
+		return {
+			inputAttribution: held.inputAttribution,
+			...(original === undefined ? {} : this._recordInputText(held.inputAttribution, original, delivered)),
+		};
+	}
+
 	private _startResumeTurnWith(
 		generation: number,
 		continues: ReadonlySet<string>,
@@ -10046,8 +10110,17 @@ export class AgentSession {
 			heldInputs: () => heldInputs,
 			continueInputs: () => [...continues],
 			heldWakes: () => heldWakes,
-			send: (message) =>
-				this.sendCustomMessage(message, { triggerTurn: true }, claim, guard ?? (() => true), undefined, onQueued),
+			send: (message) => {
+				// Preparation may have expanded the text. Read the original from its still-held record.
+				const single = heldInputs.length === 1
+					? this._heldInputs.pending().find((held) => held.entryId === heldInputs[0].entryId)
+					: undefined;
+				if (single && Array.isArray(message.content)) {
+					const metadata = this._heldInputMetadata(single, userMessageText(message.content));
+					if (metadata) this.sessionManager.noteResumeInput(message.content, metadata);
+				}
+				return this.sendCustomMessage(message, { triggerTurn: true }, claim, guard ?? (() => true), undefined, onQueued);
+			},
 			turnStarted: (until) => claim
 				? Promise.race([claim.disposition.then((result) => result === "started" ? String(this.externalAdmission.turnEpoch) : undefined), until.then(() => undefined)])
 				: this._nextTurnStart(until),
@@ -10067,7 +10140,7 @@ export class AgentSession {
 
 	/** Human input kept while a run-owned hold blocks turns; idempotent by input id (senpi#3811). */
 	holdInput(input: { inputId: string; revision: number; text: string; images?: ImageContent[] }): HoldInputResult {
-		return this._heldInputs.hold(input);
+		return this._heldInputs.hold({ ...input, ...this._heldText(input.text, "user") });
 	}
 
 	withdrawHeldInput(inputId: string): boolean {
@@ -10183,7 +10256,7 @@ export class AgentSession {
 					}
 					if (typeof input === "string") return undefined;
 					const text = await this._preparedHeldText(input);
-					return input.content?.length ? {
+					const delivered: HeldInputMessage = input.content?.length ? {
 						role: "user",
 						content: [{type:"text",text}, ...input.content, ...(input.images ?? [])],
 						details: input.details,
@@ -10197,6 +10270,9 @@ export class AgentSession {
 						...(input.details === undefined ? {} : { details: input.details }),
 						timestamp,
 					};
+					const metadata = this._heldInputMetadata(held, text);
+					if (metadata) this._userInputs.set(delivered, metadata);
+					return delivered;
 				})();
 				// The prompt that sends these awaits them and sees any failure; this branch only keeps an unsent one quiet.
 				message.catch(() => {});

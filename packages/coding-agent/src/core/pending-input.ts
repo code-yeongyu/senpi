@@ -1,3 +1,4 @@
+import { recordedInputText } from "./client-message-identity.ts";
 import { answer, reduceMutation } from "./pending-input-mutations.ts";
 import type {
 	DeliveryToken,
@@ -47,6 +48,7 @@ function submit(current: PendingInput | undefined, event: SubmitEvent): PendingI
 		requestedMode: event.requestedMode,
 		...(event.source === undefined ? {} : { source: event.source }),
 		...(event.inputAttribution === undefined ? {} : { inputAttribution: event.inputAttribution }),
+		...recordedInputText(event),
 		phase: "queued",
 		attemptCount: 0,
 		superseded: [],

@@ -12,6 +12,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import { getCurrentSystemMessage, normalizeProviderId } from "@earendil-works/pi-ai";
 import { reportsContextUsage } from "@earendil-works/pi-ai/utils/estimate";
+import { type RecordedInputText, recordedInputText } from "./client-message-identity.ts";
 import { beginDeliveryPhase } from "./delivery-timing.ts";
 import {
 	type InputSender,
@@ -287,7 +288,7 @@ export interface SessionEntryBase {
 }
 
 /** Admission metadata belongs to the entry only. Missing fields on old entries mean unknown. */
-export interface SessionInputMetadata {
+export interface SessionInputMetadata extends RecordedInputText {
 	readonly inputSource?: InputSource;
 	readonly inputAttribution?: InputAttribution;
 	/** Only present when an outside gateway authenticated the sender. */
@@ -2900,6 +2901,7 @@ export class SessionManager {
 			message,
 			...(inputSource === undefined ? {} : { inputSource }),
 			...(inputAttribution === undefined ? {} : { inputAttribution }),
+			...(message.role === "user" ? recordedInputText(options) : {}),
 			...(inputSender === undefined ? {} : { inputSender }),
 		};
 		if (message.role === "assistant") this.callKeys.recordAssistant(entry, recoveryOwner?.messageId, bridgedCalls);
@@ -3280,6 +3282,14 @@ export class SessionManager {
 		return this.settledCache;
 	}
 
+	// A resume is a ticketed custom message. Its content array survives admission through the
+	// message_start write, so the original can stay off every copy of the provider message.
+	private readonly resumeInputs = new WeakMap<object, SessionInputMetadata>();
+
+	noteResumeInput(content: (TextContent | ImageContent)[], metadata: SessionInputMetadata): void {
+		this.resumeInputs.set(content, metadata);
+	}
+
 	/**
 	 * Append a custom message entry (for extensions) that participates in LLM context.
 	 * @param customType Extension identifier for filtering on reload
@@ -3293,11 +3303,14 @@ export class SessionManager {
 		content: string | (TextContent | ImageContent)[],
 		display: boolean,
 		details?: T,
-		options?: { readonly recoveryOwner?: RecoveryCarrier },
+		options?: SessionInputMetadata & { readonly recoveryOwner?: RecoveryCarrier },
 	): string {
 		// All delivery paths (immediate, ticket consumption, queued and replayed) write here.
 		const delivery = customType === SESSION_CONTROL_DELIVERY_TYPE && isSessionControlDeliveryDetails(details);
 		const inputSender = delivery && details.sender?.kind === "external" ? inputSenderOf(details.sender) : undefined;
+		const resumeInput = Array.isArray(content) ? this.resumeInputs.get(content) : undefined;
+		const input = resumeInput ?? options;
+		const inputAttribution = delivery ? "agent" : input?.inputAttribution;
 		const entry: CustomMessageEntry<T> = {
 			type: "custom_message",
 			customType,
@@ -3307,13 +3320,15 @@ export class SessionManager {
 			id: generateId(this.idsInUse),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
-			...(delivery ? { inputAttribution: "agent" as const } : {}),
+			...(inputAttribution === undefined ? {} : { inputAttribution }),
+			...(delivery ? {} : recordedInputText(input)),
 			...(inputSender === undefined ? {} : { inputSender }),
 		};
 		// Ticket consumption can append at message_start, before message_end sees the existing entry.
 		const finish = customType === SESSION_CONTROL_DELIVERY_TYPE ? beginDeliveryPhase("persist") : undefined;
 		try {
 			this._appendEntry(entry, undefined, options?.recoveryOwner);
+			if (resumeInput && Array.isArray(content)) this.resumeInputs.delete(content);
 		} finally {
 			finish?.();
 		}

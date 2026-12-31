@@ -178,6 +178,12 @@ describe.each(STAGES)("a prompt held in a %s handler", (stage) => {
 			expect.stringMatching(/^The user wrote while the run was paused:\nGood morning/),
 		]);
 		expect(texts.filter((text) => text.includes("/greet"))).toEqual([]);
+		// senpi#7395: Stop can land either before or after template expansion.
+		const entries = await harness.sessionManager.getEntries();
+		expect(entries.find((e) => e.type === "custom_message" && e.customType === "session-resumed")).toMatchObject({
+			inputAttribution: "user",
+			inputText: "/greet",
+		});
 		expect(texts.filter((text) => text === "typed")).toHaveLength(1);
 		expect(harness.session.pausedHeldInputCount).toBe(0);
 	});
@@ -273,6 +279,11 @@ describe("a prompt that a Stop kept before its input handlers were done", () => 
 		expect(verdicts).toEqual([]);
 		expect(requests()).toContain("public");
 		expect(requests()).not.toContain("secret");
+		// senpi#7395: each release path records the original on the delivered entry only.
+		const entries = await harness.sessionManager.getEntries();
+		expect(
+			entries.find((e) => e.type === "custom_message" && JSON.stringify(e.content).includes("public")),
+		).toMatchObject({ inputAttribution: "user", inputText: "secret" });
 		expect(harness.session.pausedHeldInputCount).toBe(0);
 	});
 

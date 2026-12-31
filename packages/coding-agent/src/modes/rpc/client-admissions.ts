@@ -191,7 +191,13 @@ export class ClientAdmissions {
 		const record = this.records.get(clientMessageId);
 		if (record?.state !== "queued") return;
 		// The replacement never ran the original input hook. Match the live replacement on reopen.
-		const { source: _source, inputAttribution: _attribution, ...prepared } = record.prepared;
+		const {
+			source: _source,
+			inputAttribution: _attribution,
+			inputText: _text,
+			inputUnchanged: _unchanged,
+			...prepared
+		} = record.prepared;
 		this.save({ ...record, prepared: { ...prepared, text } });
 	}
 

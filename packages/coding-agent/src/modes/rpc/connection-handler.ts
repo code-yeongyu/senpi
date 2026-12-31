@@ -1628,6 +1628,7 @@ export function createRpcConnectionHandler(
 			case "resume_session": {
 				turnRequested = true;
 				const { answer, settled } = await session.beginResume({
+					inputAttribution: hasRole(INTERACTIVE_USER_CAPABILITY) ? "user" : "agent",
 					expectedSeq: command.expectedSeq,
 					mode: command.mode,
 					message: command.message,

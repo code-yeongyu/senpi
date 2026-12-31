@@ -16,7 +16,7 @@ afterEach(() => {
 
 // senpi#3888: the stored message and RPC entry event, not frame-shaped prose, identify an engine answer.
 describe("async ask-user answer origin", () => {
-	it.each(["followUp", "steer"] as const)("persists positive origin for %s delivery only", async (mode) => {
+	it.each(["followUp", "steer", "selection"] as const)("records the source of a %s answer", async (mode) => {
 		const asked = Promise.withResolvers<QuestionRequest>();
 		const answer = Promise.withResolvers<QuestionResponse>();
 		const waiting = Promise.withResolvers<void>();
@@ -55,7 +55,14 @@ describe("async ask-user answer origin", () => {
 		harness.setResponses([
 			fauxAssistantMessage(
 				fauxToolCall("ask_user_question", {
-					questions: [{ header: "Name", question: "Which name?", multiSelect: false }],
+					questions: [
+						{
+							header: "Name",
+							question: "Which name?",
+							multiSelect: false,
+							...(mode === "selection" ? { options: [{ label: "alpha" }, { label: "beta" }] } : {}),
+						},
+					],
 					waitForAnswer: false,
 				}),
 				{ stopReason: "toolUse" },
@@ -90,7 +97,9 @@ describe("async ask-user answer origin", () => {
 		answering = true;
 		answer.resolve({
 			status: "answered",
-			answers: { [request.questions[0].id]: { selected: [], text: "alpha" } },
+			answers: {
+				[request.questions[0].id]: mode === "selection" ? { selected: ["alpha"] } : { selected: [], text: "alpha" },
+			},
 			unanswered: [],
 		});
 		if (mode === "steer") {
@@ -117,6 +126,11 @@ describe("async ask-user answer origin", () => {
 		);
 		expect(frames).toHaveLength(2);
 		expect(frames[0]).toEqual(rpcEntry);
+		// senpi#7395: the question frame and labels come from the engine. The second frame was typed.
+		expect(rpcEntry).toMatchObject({ inputAttribution: "user", inputText: mode === "selection" ? "" : "alpha" });
+		expect(rpcEntry).not.toHaveProperty("inputUnchanged");
+		expect(frames[1]).toHaveProperty("inputUnchanged", true);
+		expect(frames[1]).not.toHaveProperty("inputText");
 		expect(frames[0].message).toHaveProperty("details", {
 			origin: "ask-user-answer",
 			requestId: request.requestId,

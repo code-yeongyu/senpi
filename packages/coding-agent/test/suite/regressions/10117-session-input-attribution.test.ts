@@ -75,18 +75,19 @@ describe("senpi#10117 session input attribution", () => {
 		await next.send({ type: "prompt", message: "resume" });
 		await Promise.all(next.handler.pendingPrompts());
 		await fixture.session.waitForIdle();
+		// senpi#7395: the replacement loses the original marker with its attribution.
 		const entries = (await fixture.session.sessionManager.getEntries()).flatMap((e) =>
 			e.type === "message" && e.message.role === "user"
-				? [[getMessageText(e.message), e.inputSource, e.inputAttribution]]
+				? [[getMessageText(e.message), e.inputSource, e.inputAttribution, e.inputUnchanged, e.inputText]]
 				: [],
 		);
 		expect(entries).toEqual(
 			expect.arrayContaining([
-				["resume", "rpc", "agent"],
-				["adjust", "rpc", "user"],
-				["next", "rpc", "user"],
-				["typed", "interactive", "user"],
-				["edited", undefined, undefined],
+				["resume", "rpc", "agent", undefined, undefined],
+				["adjust", "rpc", "user", true, undefined],
+				["next", "rpc", "user", true, undefined],
+				["typed", "interactive", "user", true, undefined],
+				["edited", undefined, undefined, undefined, undefined],
 			]),
 		);
 	});
@@ -255,6 +256,10 @@ describe("senpi#10117 session input attribution", () => {
 		const fixture = await setup();
 		fixture.session.sessionManager.appendMessage({ role: "user", content: "legacy", timestamp: 0 });
 		const [entry] = await fixture.session.sessionManager.getEntries();
+		expect(entry).not.toHaveProperty("inputText");
+		expect(entry).not.toHaveProperty("inputUnchanged");
+		expect(isSessionEntry({ ...entry, inputAttribution: "user", inputText: 1 })).toBe(false);
+		expect(isSessionEntry({ ...entry, inputAttribution: "user", inputUnchanged: false })).toBe(false);
 		expect(entry).not.toHaveProperty("inputAttribution");
 		expect(entry).not.toHaveProperty("inputSender");
 		expect(isSessionEntry(entry)).toBe(true);

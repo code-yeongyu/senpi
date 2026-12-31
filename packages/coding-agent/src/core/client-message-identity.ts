@@ -13,8 +13,23 @@ export const clientMessageIdentitySchema = z.object({
 
 export type ClientMessageIdentity = Readonly<z.infer<typeof clientMessageIdentitySchema>>;
 
+/** Compare before masking. Absence of both fields means the original was not recorded. */
+export interface RecordedInputText {
+	readonly inputText?: string;
+	readonly inputUnchanged?: true;
+}
+
+/** Only copy a recorded original alongside the user's attribution, including on replay. */
+export function recordedInputText(
+	input?: RecordedInputText & { readonly inputAttribution?: InputAttribution },
+): RecordedInputText {
+	if (input?.inputAttribution !== "user") return {};
+	if (input.inputUnchanged === true) return { inputUnchanged: true };
+	return typeof input.inputText === "string" ? { inputText: input.inputText } : {};
+}
+
 /** The admission decision survives a restart even when the original connection is gone. */
-export interface PreparedInputOrigin {
+export interface PreparedInputOrigin extends RecordedInputText {
 	readonly source?: InputSource;
 	readonly inputAttribution?: InputAttribution;
 }
