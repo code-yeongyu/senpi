@@ -186,6 +186,8 @@ const WINDOWS_PARTS = {
 			{ id: "expired_sign_in", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/regressions/5350-login-expired-recovery.test.ts test/suite/regressions/5350-login-expired-lane.test.ts test/suite/regressions/5350-login-expired-notice.test.ts --reporter=verbose" },
 			// senpi#9588: only this runner spells the temp folder two ways.
 			{ id: "subscription_skill_read", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/regressions/6107-subscription-skill-read.test.ts --reporter=verbose" },
+			// senpi#9573: only Windows starts cmd.exe for a command that does not exist.
+			{ id: "mcp_missing_command", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/mcp/diagnose.test.ts -t 'missing stdio commands|Windows command' --reporter=verbose" },
 		] },
 	},
 	"windows-combined-build": {
