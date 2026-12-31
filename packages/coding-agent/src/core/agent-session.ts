@@ -2144,6 +2144,9 @@ export class AgentSession {
 	private _hadClearedQueuedMessages = false;
 	private _closedOnRequest = false;
 	private _extensionEventSignal: AbortSignal | undefined = undefined;
+	/** The response each queued update came from: extensions read it after the agent may have moved on (senpi#10148). */
+	private readonly _updateResponseIds = new WeakMap<AgentEvent, number>();
+	private _extensionEventResponseId: number | undefined;
 
 	// Bash execution state
 	private readonly _bashAbortControllers = new Set<AbortController>();
@@ -4594,6 +4597,8 @@ export class AgentSession {
 			for (const message of messagesOfEvent(event)) this.sessionManager.noteMessageEdited(message);
 		}
 		let queuedEvent: AgentEvent = event;
+		if (event.type === "message_update" && this.agent.responseId !== undefined)
+			this._updateResponseIds.set(event, this.agent.responseId);
 		let pendingMessage: AgentMessage | undefined;
 		// Lifecycle events this event raises are delivered just before it, in the same queue (LifecycleEventSequencer).
 		const heldLifecycle = this._lifecycleEvents.hold(() => {
@@ -5184,10 +5189,12 @@ export class AgentSession {
 		// Emit to extensions first. Agent event persistence is intentionally
 		// asynchronous, so retain the source run signal while dispatching.
 		this._extensionEventSignal = signal;
+		this._extensionEventResponseId = this._updateResponseIds.get(event);
 		try {
 			await this._emitExtensionEvent(event, agentEndWillRetry);
 		} finally {
 			this._extensionEventSignal = undefined;
+			this._extensionEventResponseId = undefined;
 		}
 		if (event.type === "agent_end" && this._abortProvenance.takeLateUserJoin()) await this._emitSessionAbort();
 		// Notify all listeners
@@ -15302,6 +15309,8 @@ export class AgentSession {
 					if (this._extensionAbortHandler) return this._extensionAbortHandler();
 					void this.abort();
 				},
+				endResponse: () =>
+					this._extensionEventResponseId !== undefined && this.agent.endResponse(this._extensionEventResponseId),
 				hasPendingMessages: () => this.pendingMessageCount > 0,
 				hasQueuedPersonInput: () => this.hasQueuedPersonInput,
 				isCompacting: () => this.isCompacting,
