@@ -29,6 +29,9 @@
 		"OPENGATEWAY_API_KEY": {
 			"description": "(Optional) OpenGateway API key (https://opengateway.ai/api-keys)."
 		},
+		"VOIGHT_API_KEY": {
+			"description": "(Optional) Voight API key (https://dashboard.voight.xyz/keys)."
+		},
 		"GEMINI_API_KEY": {
 			"description": "(Optional) Google Gemini API key (senpi's default provider is google)."
 		},

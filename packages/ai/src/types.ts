@@ -98,6 +98,7 @@ export type KnownProvider =
 	| "openrouter"
 	| "vercel-ai-gateway"
 	| "opengateway"
+	| "voight"
 	| "zai"
 	| "zai-coding-cn"
 	| "mistral"
