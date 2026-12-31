@@ -208,8 +208,10 @@ export function policyRefusalRemoval(
 	const start = turnsOf(messages).at(-1)?.start ?? 0;
 	const input = messages[start];
 	const edits = refusedExchangeEdits(messages, entryIdOf);
-	const id = input && entryIdOf(input);
-	const kind = humanMessage(input) ? "the latest user message" : "the latest automatic message";
+	// A directive can open the turn a person's held input runs in. Name the person's message then.
+	const named = messages.slice(start).find(humanMessage) ?? input;
+	const id = named && entryIdOf(named);
+	const kind = humanMessage(named) ? "the latest user message" : "the latest automatic message";
 	return {
 		edits,
 		input: newestTurnInput(messages),

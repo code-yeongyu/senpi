@@ -470,7 +470,9 @@ it.each(["Stop", "terminate"])("does not restart work ended by %s when the next 
 	await h.session.waitForIdle();
 	expect(calls(h)).toHaveLength(2);
 	expect(calls(h)[1].text).toContain(marker);
-	expect(h.session.messages.at(-1)).toEqual(tail);
+	// Resume's reminder stays behind the stopped tool; nothing of the refused prompt does.
+	expect(h.session.messages.filter((message) => message.role !== "custom").at(-1)).toEqual(tail);
+	expect(h.session.messages.map(getMessageText).join("\n")).not.toContain(marker);
 	expect(notices(h)).toMatch(/user message/i);
 	expect(notices(h)).not.toMatch(/tool result/i);
 });
