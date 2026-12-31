@@ -140,7 +140,7 @@ describe("Python 3.10 end-of-life notice and numbered names (senpi#9929)", () =>
 			version: "3.10.0",
 			resolvedPath: "/opt/venv/bin/python",
 			notice:
-				'languages.pyInterpreter "/opt/venv/bin/python" is Python 3.10.0, which no longer gets upstream updates; install Python 3.11 or newer, or set languages.pyInterpreter',
+				'languages.pyInterpreter "/opt/venv/bin/python" is Python 3.10.0, which no longer gets upstream updates; point languages.pyInterpreter at Python 3.11 or newer',
 		});
 	});
 

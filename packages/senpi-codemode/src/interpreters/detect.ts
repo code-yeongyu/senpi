@@ -11,6 +11,8 @@ import {
 	defaultExecFileProbe,
 	type ExecFileProbe,
 	minimumPython,
+	configuredPythonAdvice,
+	detectedPythonAdvice,
 	pythonEndOfLifeNotice,
 	runVersionProbe,
 } from "./version-probe.ts";
@@ -173,7 +175,7 @@ function peekLanguage(
 		if (resolvedPath === undefined) continue;
 		const cached = sharedCache.peek(resolvedPath, args)?.version ?? "";
 		// An end-of-life Python stays unsettled so the first cell runs the full detection that looks for a newer one.
-		const settled = language !== "py" || pythonEndOfLifeNotice(candidate, cached) === undefined;
+		const settled = language !== "py" || pythonEndOfLifeNotice(candidate, cached, detectedPythonAdvice) === undefined;
 		return { ok: true, path: candidate, version: settled ? cached : "", resolvedPath };
 	}
 	return unavailable;
@@ -203,7 +205,7 @@ async function probeExplicit(
 	const run = (): Promise<ProbeRunOutcome> => runVersionProbe("python", path, [], probe);
 	const outcome = resolvedPath === undefined ? await run() : await sharedCache.getOrProbe(resolvedPath, [], run);
 	if (!outcome.ok) return explicitUnavailable(path, outcome.detail);
-	const notice = pythonEndOfLifeNotice(`languages.pyInterpreter "${path}"`, outcome.version);
+	const notice = pythonEndOfLifeNotice(`languages.pyInterpreter "${path}"`, outcome.version, configuredPythonAdvice);
 	return { ok: true, path, version: outcome.version, resolvedPath: path, ...(notice === undefined ? {} : { notice }) };
 }
 
@@ -233,7 +235,8 @@ async function detectUncached(
 				version: outcome.version,
 				...(resolvedPath === undefined ? {} : { resolvedPath }),
 			};
-			const notice = language === "py" ? pythonEndOfLifeNotice(candidate, outcome.version) : undefined;
+			const notice =
+				language === "py" ? pythonEndOfLifeNotice(candidate, outcome.version, detectedPythonAdvice) : undefined;
 			if (notice === undefined) return detected;
 			// Keep looking for a newer Python (e.g. one installed only as python3.12); fall back to this one.
 			endOfLife ??= { ...detected, notice };
@@ -252,6 +255,7 @@ async function detectUncached(
 
 // A missing name costs only a PATH lookup; numbered names are probed only when python3 and python are missing, too
 // old, or end of life, so a newer Python installed only as python3.12 and so on is found (senpi#9929).
+// Raise this cap as new Python releases appear; a Python only installed as python3.21+ is not found until then.
 const newestNumberedPythonMinor = 20;
 
 const probeLabels = { py: "python", rb: "ruby", jl: "julia" } as const;

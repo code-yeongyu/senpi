@@ -253,3 +253,41 @@ describe("L10 lazy and (path, mtime)-cached interpreter detection (senpi#8072)",
 		expect(defaultCodemodeSettings.languages.py).toBe(true);
 	});
 });
+
+describe("a cached Python 3.10 is not settled by peek (senpi#9929)", () => {
+	function warmDetector(python3Version: string) {
+		const dir = mkdtempSync(join(tmpdir(), "senpi-9929-peek-"));
+		tempDirs.push(dir);
+		const paths: Record<string, string> = {
+			python3: makeFakeExecutable(dir, "python3"),
+			"python3.12": makeFakeExecutable(dir, "python3.12"),
+		};
+		const outputs: Record<string, string> = {
+			[paths.python3 ?? ""]: `Python ${python3Version}`,
+			[paths["python3.12"] ?? ""]: "Python 3.12.3",
+		};
+		const sharedCache = createInterpreterProbeCache();
+		const options = {
+			platform: "linux" as const,
+			resolveCommandPath: (command: string) => paths[command],
+			sharedCache,
+			execFile: async (command: string) => ({ stdout: outputs[paths[command] ?? command] ?? "", stderr: "" }),
+		};
+		return { first: createInterpreterDetector(options), next: createInterpreterDetector(options) };
+	}
+
+	it("returns an empty version for a cached 3.10 python3, and the full detection then finds python3.12", async () => {
+		const { first, next } = warmDetector("3.10.12");
+		await first.detect("py");
+
+		expect(next.peek?.("py")).toMatchObject({ ok: true, path: "python3", version: "" });
+		await expect(next.detect("py")).resolves.toMatchObject({ ok: true, path: "python3.12", version: "3.12.3" });
+	});
+
+	it("keeps the cached version of a 3.11+ python3", async () => {
+		const { first, next } = warmDetector("3.11.9");
+		await first.detect("py");
+
+		expect(next.peek?.("py")).toMatchObject({ ok: true, path: "python3", version: "3.11.9" });
+	});
+});

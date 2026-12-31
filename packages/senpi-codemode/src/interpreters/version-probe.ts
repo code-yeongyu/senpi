@@ -94,11 +94,17 @@ export const minimumPython = [3, 10] as const;
 // used only when no newer Python is found, and it carries a one-line notice.
 const newestEndOfLifePython = [3, 10] as const;
 
-export function pythonEndOfLifeNotice(label: string, version: string): string | undefined {
+/** Only for versions at or above {@link minimumPython}; older ones are refused before this runs. */
+export function pythonEndOfLifeNotice(label: string, version: string, advice: string): string | undefined {
 	const [major = 0, minor = 0] = version.split(".").map(Number);
+	if (belowPythonMinimum(version)) return undefined;
 	if (major !== newestEndOfLifePython[0] || minor > newestEndOfLifePython[1]) return undefined;
-	return `${label} is Python ${version}, which no longer gets upstream updates; install Python 3.${newestEndOfLifePython[1] + 1} or newer, or set languages.pyInterpreter`;
+	return `${label} is Python ${version}, which no longer gets upstream updates; ${advice}`;
 }
+
+const newerPython = `Python 3.${newestEndOfLifePython[1] + 1} or newer`;
+export const detectedPythonAdvice = `install ${newerPython}, or set languages.pyInterpreter`;
+export const configuredPythonAdvice = `point languages.pyInterpreter at ${newerPython}`;
 
 function belowPythonMinimum(version: string): boolean {
 	const [major = 0, minor = 0] = version.split(".").map(Number);
