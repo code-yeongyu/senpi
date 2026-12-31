@@ -245,6 +245,10 @@ export class ToolExecutionComponent extends Container {
 		return this.renderCache.revision;
 	}
 
+	pictureKey(): string | undefined {
+		return this.images?.pictureKey();
+	}
+
 	override render(width: number): string[] {
 		if (this.presentation === "grok") return super.render(width);
 

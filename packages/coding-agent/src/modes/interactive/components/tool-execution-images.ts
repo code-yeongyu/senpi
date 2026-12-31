@@ -105,6 +105,12 @@ export class ToolExecutionImages extends Container {
 		this.holdFrames = holdFrames;
 	}
 
+	/** Names the pictures this card draws, or undefined when it draws none. */
+	pictureKey(): string | undefined {
+		if (this.slots.length === 0 || !this.options.showImages || !getCapabilities().images) return undefined;
+		return this.slots.map((slot) => slot.fingerprint).join();
+	}
+
 	updateOptions(options: ToolExecutionImageOptions): void {
 		const normalizedOptions = {
 			...options,

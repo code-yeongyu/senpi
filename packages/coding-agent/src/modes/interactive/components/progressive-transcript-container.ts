@@ -33,6 +33,8 @@ export type ProgressiveTranscriptOptions = {
 	readonly tailBudget: number;
 	readonly warmChunkSize: number;
 	readonly requestRender: () => void;
+	/** The last frames of a session that ends are painted whole. */
+	readonly exiting?: () => boolean;
 	/** Line shown above the kept history on the main screen; `hidden` counts the earlier messages left out. */
 	readonly historyMarker?: (hidden: number) => string;
 	/**
@@ -89,6 +91,8 @@ function keptHistoryLineTarget(rows: number): number {
 const RETENTION_SCREENS = 3;
 
 /** Trailing children painted on the first frame; roughly two tall viewports of messages. */
+/** Between two cards with new pictures in a DoriTerm pane. Half of it still lost none of 100 pictures. */
+const PICTURE_INTERVAL_MS = 1000 / 60;
 export const DEFAULT_TAIL_BUDGET = 60 as const;
 
 /** Earlier children warmed per macrotask during background hydration. */
@@ -332,8 +336,14 @@ export class ProgressiveTranscriptContainer extends Container {
 	/** What the last fullscreen frame kept real, for the warm chunks that measure the head after it. */
 	private lastRetained: RetainedRanges | undefined;
 
+	private readonly exiting: (() => boolean) | undefined;
+	private readonly paintedCards = new WeakSet<Component>();
+	private readonly paintedPictures = new Set<string>();
+	private pictureTimer: ReturnType<typeof setTimeout> | undefined;
+
 	constructor(options: ProgressiveTranscriptOptions) {
 		super();
+		this.exiting = options.exiting;
 		this.tailBudget = options.tailBudget;
 		this.warmChunkSize = options.warmChunkSize;
 		this.requestRender = options.requestRender;
@@ -371,7 +381,8 @@ export class ProgressiveTranscriptContainer extends Container {
 		this.hydrationFloor = floor;
 		// Fullscreen renders the transcript inside a scroll view that publishes its content rows (claimFrameRow).
 		const view = regular || frameRow === undefined ? undefined : this.viewport?.();
-		const lines = this.paintFrame(width, frameRow, total, floor, key, view);
+		const end = regular ? this.pacedEnd(floor, total) : total;
+		const lines = this.paintFrame(width, frameRow, end, floor, key, view);
 		if (regular) this.releaseAboveWindow(floor);
 		else if (view !== undefined) this.releaseFarOutput(key);
 		// Any other render builds the far children again.
@@ -1188,7 +1199,33 @@ export class ProgressiveTranscriptContainer extends Container {
 		}
 	}
 
+	/**
+	 * Where this frame ends in a DoriTerm pane. The pane drops the pictures of cards that scroll away between two of its
+	 * paints, so cards with new pictures come one per interval. A card that was painted, or whose pictures were, is never
+	 * held back: rows that are on the screen stay there (senpi#10147).
+	 */
+	private pacedEnd(floor: number, total: number): number {
+		if (!process.env.HC_TERMINAL_ID || this.exiting?.()) return total;
+		for (let index = floor; index < total; index++) {
+			const child = this.children[index] as Component & { pictureKey?(): string | undefined };
+			if (child.pictureKey === undefined || this.paintedCards.has(child)) continue;
+			const key = child.pictureKey();
+			if (key !== undefined && !this.paintedPictures.has(key)) {
+				if (this.pictureTimer !== undefined) return index;
+				this.pictureTimer = setTimeout(() => {
+					this.pictureTimer = undefined;
+					this.requestRender();
+				}, PICTURE_INTERVAL_MS);
+				this.paintedPictures.add(key);
+			}
+			this.paintedCards.add(child);
+		}
+		return total;
+	}
+
 	private cancelHydration(): void {
+		clearTimeout(this.pictureTimer);
+		this.pictureTimer = undefined;
 		// Bumping the generation makes any already-queued macrotask a no-op, so a
 		// clear + rebuild cannot warm components that no longer belong to the tree.
 		this.hydrationGeneration += 1;

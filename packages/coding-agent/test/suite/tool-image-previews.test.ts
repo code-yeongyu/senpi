@@ -15,6 +15,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { getKittyImageMetadata } from "../../../tui/src/terminal-image.ts";
 import { withBuiltInRenderers } from "../../src/core/tools/renderers/index.ts";
 import { imagePreviewBox } from "../../src/modes/interactive/components/image-preview-store.ts";
+import { ProgressiveTranscriptContainer } from "../../src/modes/interactive/components/progressive-transcript-container.ts";
 import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
 import { ToolExecutionImages } from "../../src/modes/interactive/components/tool-execution-images.ts";
 import type { ToolRenderers } from "../../src/modes/interactive/components/tool-execution-types.ts";
@@ -134,6 +135,74 @@ describe("the images of a tool card", () => {
 		expect(shown).toHaveLength(held.length);
 		expect(pixels(transmittedPng(shown))).toEqual({ width: 960, height: 600 });
 		images.dispose();
+	});
+
+	it("come one card per interval in a DoriTerm pane, and never take painted rows back", () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		vi.stubEnv("HC_TERMINAL_ID", "t1");
+		const terminal = { start() {}, stop() {}, hideCursor() {}, showCursor() {}, setTitle() {}, write() {} };
+		const tui = new TUI({ ...terminal, columns: 100, rows: 30 } as unknown as ProcessTerminal);
+		const transcript = new ProgressiveTranscriptContainer({
+			tailBudget: 60,
+			warmChunkSize: 10,
+			requestRender: () => {},
+		});
+		const card = (name: string) => new ToolExecutionComponent("custom_tool", name, {}, {}, undefined, tui, "/");
+		const result = (name: string, shade: number) => {
+			const image = imageResult(png(32, 32, shade));
+			return { ...image, content: [{ type: "text" as const, text: name }, ...image.content] };
+		};
+		let painted: string[] = [];
+		const paint = () => {
+			tui.renderNow();
+			return painted.join("\n").match(/card-\d|answer/g) ?? [];
+		};
+		const render = transcript.render.bind(transcript);
+		vi.spyOn(transcript, "render").mockImplementation((width) => {
+			painted = render(width);
+			return painted;
+		});
+		const open = () => {
+			const cards = [1, 2, 3].map((n) => {
+				const child = card(`c${n}`);
+				child.updateResult(result(`card-${n}`, n));
+				transcript.addChild(child);
+				return child;
+			});
+			transcript.addChild(new Text("answer", 0, 0));
+			return cards;
+		};
+		tui.addChild(transcript);
+		try {
+			open();
+			expect(paint()).toEqual(["card-1"]);
+			expect(paint()).toEqual(["card-1"]);
+			vi.advanceTimersByTime(17);
+			expect(paint()).toEqual(["card-1", "card-2"]);
+			vi.advanceTimersByTime(17);
+			const all = ["card-1", "card-2", "card-3", "answer"];
+			expect(paint()).toEqual(all);
+
+			// A shown card with a new picture, and the transcript built again from the same pictures.
+			transcript.clear();
+			const [first] = open();
+			expect(paint()).toEqual(all);
+			first?.updateResult(result("card-1", 9));
+			expect(paint()).toEqual(all);
+
+			// Pictures that arrive for cards already on the screen.
+			const late = [card("d1"), card("d2")];
+			for (const child of late) transcript.addChild(child);
+			transcript.addChild(new Text("answer", 0, 0));
+			paint();
+			late.forEach((child, index) => child.updateResult(result(`card-${index + 4}`, index + 20)));
+			expect(paint()).toEqual([...all, "card-4", "card-5", "answer"]);
+		} finally {
+			transcript.clear();
+			tui.stop();
+			vi.unstubAllEnvs();
+			vi.useRealTimers();
+		}
 	});
 
 	it.each(["png", "jpeg"] as const)(
