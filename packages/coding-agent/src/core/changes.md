@@ -1,3 +1,76 @@
+## 2026-12-31 - An unanswered delivery's turn runs once more (senpi#10150)
+
+### What changed
+
+- `packages/coding-agent/src/core/unanswered-delivery.ts` (new): which failure left a peer's delivery without an answer, and that its turn ran again already.
+- `packages/coding-agent/src/core/agent-session.ts`: such a failure takes the immediate same-model retry, after every other recovery declined. The delivery stays in the transcript once.
+
+### Why
+
+- A delivery is settled when it is written. If its turn then died in the client, before a request went out, the sender had "ok" and nobody sent the message again.
+
+### Why an extension could not handle it
+
+- Retries and the settlement of deliveries are the session's.
+
+### Expected merge conflict zones
+
+- LOW: the recovery branches after `agent_end` in `agent-session.ts`.
+
+## 2026-12-31 - A delivery's turn runs in its own session's provider scope (senpi#10150)
+
+### What changed
+
+- `packages/coding-agent/src/core/external-admission.ts`: `admit` runs in the provider scope its session was made in.
+
+### Why
+
+- The scope travels with the async context. A gateway shared by a host's sessions answers in the context of the session that opened it; once that one was closed, every turn a delivery started had a closed scope. It showed only when the turn had to look a provider up, for Claude subscriptions after a compaction.
+
+### Why an extension could not handle it
+
+- The scope belongs to the host's session.
+
+### Expected merge conflict zones
+
+- LOW: `ExternalAdmission.admit`.
+
+## 2026-12-30 - Keep Desktop readiness separate from Stop (senpi#10019)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` gates a live session's next model request, restart continuation and handed-over input under a dedicated Desktop startup hold.
+
+### Why
+
+- `packages/coding-agent/src/core/agent-session.ts` can restore queued input after binding, or schedule work after Desktop has restarted on an existing host. Releasing readiness must leave user and parent holds intact.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/agent-session.ts` owns request preparation and the two orderings of input restoration and extension binding.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/agent-session.ts`: request projection, `_runHandedOverInput`, `_continueAfterHostRestart` and binding.
+
+## 2026-12-24 - models.json accepts supportsResumption (senpi#9606)
+
+### What changed
+
+- `packages/coding-agent/src/core/model-config.ts`: the Anthropic Messages compat schema gains optional `supportsResumption`.
+
+### Why
+
+- Users can turn resuming on for a model or a provider.
+
+### Why an extension could not handle it
+
+- The `models.json` schema is validated before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: `AnthropicMessagesCompatSchema`.
+
 ## 2026-12-31 - A route's stated input limit becomes the model's window (senpi#10143)
 
 ### What changed

@@ -1,3 +1,21 @@
+## 2026-12-30 - Check Desktop release ordering (senpi#10019)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs` plants faults for premature recovery, stale release and a release racing close.
+
+### Why
+
+- `scripts/check-tla-mutations.mjs` requires a counterexample for every registered model.
+
+### Why an extension could not handle it
+
+- `scripts/check-tla-mutations.mjs` runs outside the CLI.
+
+### Expected merge conflict zones
+
+- `scripts/check-tla-mutations.mjs`: the table of planted faults.
+
 ## 2026-12-30 - Check release inputs and registry integrity on every publish (senpi#10065)
 
 ### What changed
