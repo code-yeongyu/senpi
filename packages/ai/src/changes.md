@@ -1,3 +1,21 @@
+## 2026-12-24 - AnthropicMessagesCompat.supportsResumption (senpi#9606)
+
+### What changed
+
+- `packages/ai/src/types.ts`: `AnthropicMessagesCompat` gains optional `supportsResumption`.
+
+### Why
+
+- Lets a model or provider opt in or out of resuming paused responses.
+
+### Why an extension could not handle it
+
+- The compat type is part of the public model contract in `pi-ai`.
+
+### Expected merge conflict zones
+
+- LOW: the end of `AnthropicMessagesCompat` in `packages/ai/src/types.ts`.
+
 ## 2026-12-29 - Count usable logins after a limit (#9994)
 
 ### What changed

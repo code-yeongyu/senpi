@@ -1,14 +1,26 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.31-4] - 2026-12-31
 
 ### Breaking Changes
 
 ### Added
 
+- Claude responses over the Anthropic API that stop at the output limit, at the server timeout or with `pause_turn` can continue in the same message; set `supportsResumption` to `true` for the model in `models.json` (off by default) ([#9606](https://github.com/code-yeongyu/senpi/pull/9606) by [@audreyt](https://github.com/audreyt))
+- Desktop can hold automatic work on a dedicated host until controls are ready. Stop works during a hold, and an update carries a pending hold to the new host (#10019).
+
 ### Changed
 
+- Updated `ws` to 8.23.4 ([#10155](https://github.com/code-yeongyu/senpi/pull/10155))
+
 ### Fixed
+
+- Explain why `host stop` refuses and when `host stop --all` found nothing to stop. A `stop --all` that leaves something running now says `action: "refuse"` instead of `"stopped_all"`; its exit code is still 3 ([#10021](https://github.com/code-yeongyu/senpi/issues/10021)).
+- On Windows a command longer than about 32 KB did not start in the shell senpi brings ([#10142](https://github.com/code-yeongyu/senpi/issues/10142))
+- Tool image previews are made many times faster, so a session with many screenshots opens without a long wait ([#10147](https://github.com/code-yeongyu/senpi/pull/10147))
+- Pictures of tool results no longer go missing in a DoriTerm pane when a session with many of them is opened ([#10147](https://github.com/code-yeongyu/senpi/pull/10147))
+- Another session's message no longer fails with "Provider scope is closed" before the model is asked. Its turn runs in the session that got the message, also when it came in through a connection that a closed session had opened ([#10150](https://github.com/code-yeongyu/senpi/issues/10150))
+- Another session's message whose turn fails before any server answered gets its turn once more, instead of staying without an answer while its sender was told "ok" ([#10150](https://github.com/code-yeongyu/senpi/issues/10150))
 
 ### Removed
 

@@ -1,5 +1,23 @@
 # changes — senpi-monorepo root
 
+## 2026-12-31 - ws 8.23.4 in every lock
+
+### What changed
+
+- `package.json`: the `ws` override is 8.23.4, as in `package-lock.json`, `bun.lock` and the coding agent's install lock.
+
+### Why
+
+- The daily npm audit names 8.23.3.
+
+### Why an extension could not handle it
+
+- The locks decide what a build contains.
+
+### Expected merge conflict zones
+
+- LOW: the `overrides` block in `package.json`.
+
 ## 2026-12-31 - Windows takes a Bash of the machine first again, for a limited time (senpi#10133)
 
 ### What changed

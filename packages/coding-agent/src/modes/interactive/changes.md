@@ -1,3 +1,24 @@
+## 2026-12-31 - Tool image previews are decoded in parallel (senpi#10147)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/image-preview-store.ts` uses the built-in Bun.Image pipeline when available for PNG and JPEG and up to four fallback workers. Previews are still reused by content, and the newest request comes first.
+- `packages/coding-agent/src/modes/interactive/components/tool-execution-images.ts` compares whole images. A sampled fingerprint took an edited picture of the same length for the old one.
+- `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts` paints cards with new pictures one per 1/60 s in a DoriTerm pane. `packages/coding-agent/src/modes/interactive/components/tool-execution.ts` names the pictures of a card for it, and `packages/coding-agent/src/modes/interactive/interactive-mode.ts` ends this on exit.
+
+### Why
+
+- The main screen waits for the previews of its cards, up to three seconds. Made one at a time, 100 screenshots took longer than that.
+- A DoriTerm pane drops the pictures of cards that scroll away between two of its paints: of 100, a viewer got 8.
+
+### Why an extension could not handle it
+
+- The preview queue is internal to the interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the preview queue and the image slots of a tool card.
+
 ## 2026-12-31 - A learned route limit is shown once (senpi#10143)
 
 ### What changed

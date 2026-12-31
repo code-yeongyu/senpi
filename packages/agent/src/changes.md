@@ -1,3 +1,21 @@
+## 2026-12-31 - The bundled shell gets its command in the environment (senpi#10142)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `getBundledShellConfig` uses the environment transport of Git Bash.
+
+### Why
+
+- A Windows command line is at most 32,767 characters, so a longer command did not start.
+
+### Why an extension could not handle it
+
+- The shell look-up decides how a command reaches the shell.
+
+### Expected merge conflict zones
+
+- LOW: `getBundledShellConfig` exists only in this fork.
+
 ## 2026-12-31 - Windows takes a Bash of the machine first again, for a limited time (senpi#10133)
 
 ### What changed
