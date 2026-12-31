@@ -3,6 +3,9 @@ import { z } from "zod";
 import type { InputAttribution, InputSource } from "./extensions/types.ts";
 import type { PromptMedia } from "./tools/media-file.ts";
 
+/** Custom transcript entry for a client's message and what became of it; a waiting one holds its text. */
+export const CLIENT_ADMISSION_ENTRY = "rpc_client_message_admission";
+
 export const clientMessageIdentitySchema = z.object({
 	clientMessageId: z.string().min(1).max(256).optional(),
 	clientTurnId: z.string().min(1).max(256).optional(),

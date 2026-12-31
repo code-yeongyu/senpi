@@ -34,7 +34,13 @@ import { hostGeneration } from "./protocol-identity.ts";
 import { exitForTelemetryContainment } from "./session-router-telemetry.ts";
 export class RouterContext {
 	readonly routes = new PredecessorRoutes(this);
-	readonly parks = new HostParkLedger((opened) => closePark(this, opened));
+	readonly parks = new HostParkLedger(
+		(opened) => closePark(this, opened),
+		(opened) => {
+			const entry = this.registry.peek(opened.sessionId);
+			if (entry !== undefined) entry.parkClosed = true;
+		},
+	);
 	readonly admissions = compactUpdatesEnabled()
 		? new CompactAdmissions(ADMISSION_LIMITS, (socketEpoch, admissionId) =>
 				this.writer.routesAdmission(socketEpoch, admissionId),
@@ -155,6 +161,9 @@ export class RouterContext {
 	idleSweep: Promise<void> | undefined;
 
 	readonly handoffClosed = new Set<string>();
+
+	/** Handles of recently retired speculative parks: an extension_request naming one stays unknown_session. */
+	readonly retiredParkSessions = new Set<string>();
 
 	/** Sessions whose automatic turns this draining generation already held (senpi#3114, `session-drain-hold.ts`). */
 	readonly drainHeldSessions = new Set<string>();

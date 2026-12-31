@@ -42,6 +42,8 @@ export async function statusHost(
 		tokenSize?: { readonly min: number; readonly max: number };
 		/** Runs in every session beside the faux provider: how a test registers a provider of its own. */
 		extension?: (pi: ExtensionAPI) => void;
+		/** Extra per-session extension factories, for tests that need a session's own extension API. */
+		extensionFactories?: ReadonlyArray<(pi: ExtensionAPI) => void>;
 	} = {},
 ) {
 	const scratch = await mkdtemp(join(tmpdir(), "senpi-session-status-"));
@@ -89,6 +91,7 @@ export async function statusHost(
 						extensionApis.set(ctx.sessionManager.getSessionId(), pi);
 					});
 				},
+				...(options.extensionFactories ?? []),
 			],
 		},
 	);
