@@ -24,7 +24,12 @@ import {
 import { adoptMcpCachedServer, legacyMcpCacheIdentity } from "./catalog-cache-adoption.ts";
 import { seedCatalogProblem, seedCatalogToCachedServer, selectServerCatalog } from "./catalog-seed.ts";
 import { loadMcpConfig, mergeExtensionMcpServers, visitSpawnableMcpServers } from "./config.ts";
-import { type McpConfigGeneration, mcpConnectionIdentity, resolveWantedMcpGenerations } from "./config-generation.ts";
+import {
+	type McpConfigGeneration,
+	mcpConnectionIdentity,
+	resolveWantedMcpGenerations,
+	type WantedMcpServer,
+} from "./config-generation.ts";
 import { folderFreeHash } from "./config-identity.ts";
 import type { McpServerDeclaredConfig, ResolvedMcpConfig, ResolvedMcpServer } from "./config-schema.ts";
 import type { ServerConnection } from "./connection.ts";
@@ -139,6 +144,11 @@ interface McpDeclaredServer {
 	readonly credentialIdentity: string | undefined;
 }
 
+/** A server a sync wants a connection for, and the session it is opened for. */
+interface McpWantedServer extends WantedMcpServer {
+	readonly declarer: McpConfigOwner;
+}
+
 /** One connection a sync opens: its server and keyed identity, and the session it is opened for. */
 interface McpConnectionPlan {
 	readonly name: string;
@@ -196,10 +206,10 @@ export class McpService {
 	readonly #deferredAttach = new McpDeferredAttach();
 	#latestWireStatus: McpWireStatusSnapshot = { servers: [] };
 	readonly #wireStatusBySession = new Map<string, McpWireStatusSnapshot>();
+	/** By key: two sessions that declare one name with different settings or credentials have a connection each (#9615). */
 	readonly #connections = new Map<string, McpConnectionEntry>();
-	readonly #connectionKeysByName = new Map<string, string>();
 	readonly #outputArtifacts = new McpOutputArtifacts();
-	/** Servers whose references failed in the latest sync; each one is reported, never connected (senpi#3858). */
+	/** Servers whose references failed in the latest sync, by `wantedId`; each is reported, never connected (senpi#3858). */
 	readonly #referenceErrors = new Map<string, ConfigReferenceError>();
 
 	readonly #registry: HostMcpRegistry;
@@ -838,7 +848,6 @@ export class McpService {
 		this.#latestWireStatus = { servers: [] };
 		const entries = [...this.#connections.values()];
 		this.#connections.clear();
-		this.#connectionKeysByName.clear();
 		// Quitting is senpi's own exit: servers get the short shutdown stages, not the full stdin-close grace.
 		const mode = reason === "quit" ? "exit" : "graceful";
 		await Promise.all(entries.map((entry) => disposeEntryConnection(entry, this.#registry, this, mode)));
@@ -855,22 +864,22 @@ export class McpService {
 		return this.#disposed;
 	}
 
-	getConnection(name: string): ServerConnection | undefined {
-		const key = this.#connectionKeysByName.get(name);
-		const entry = key === undefined ? undefined : this.#connections.get(key);
+	/** With `pi`, the connection that session declares, never a peer's of the same name (#9615). */
+	getConnection(name: string, pi?: object): ServerConnection | undefined {
+		const entry = this.#entryFor(name, this.#callerOf(pi));
 		return entry?.credentialsCurrent?.() === false ? undefined : entry?.connection;
 	}
 
-	async reconnectServer(name: string): Promise<void> {
+	async reconnectServer(name: string, pi?: object): Promise<void> {
 		// senpi#6538: a credentials re-key (another holder's refresh rotated the grant) retires the connection a manual
 		// reconnect acts on, and a reconnect on a retired connection returns quietly. Re-key first, let every re-key already
 		// queued land, then reconnect the connection that is current.
-		const stale = this.#entryForName(name);
+		const stale = this.#entryFor(name, this.#callerOf(pi));
 		if (stale?.credentialsCurrent?.() === false) await stale.onCredentialsChanged?.();
 		await this.#attachQueue;
 		// A service disposed while the re-key landed reconnects nothing.
 		if (this.#disposed) return;
-		const entry = this.#entryForName(name);
+		const entry = this.#entryFor(name, this.#callerOf(pi));
 		if (entry === undefined) throw new Error(`Unknown MCP server: ${name || "<missing>"}`);
 		if (await entry.generationChanged?.()) {
 			await entry.onCredentialsChanged?.();
@@ -878,7 +887,7 @@ export class McpService {
 		}
 		// senpi#7655 review: the connection that was current all along takes the same path as a re-keyed one, so a re-key
 		// or a removal that lands during its reconnect is followed and reported, never answered with the retired state.
-		await this.#reconnectCurrent(entry);
+		await this.#reconnectCurrent(entry, () => this.#entryFor(name, this.#callerOf(pi)));
 	}
 
 	/**
@@ -894,13 +903,13 @@ export class McpService {
 	 * that outcome describes a retired connection, so follow the current one again. Past the bound the reconnect throws,
 	 * naming the way back, instead of acting on a moving target.
 	 */
-	async #reconnectCurrent(start: McpConnectionEntry): Promise<void> {
+	async #reconnectCurrent(start: McpConnectionEntry, current: () => McpConnectionEntry | undefined): Promise<void> {
 		let entry = start;
 		for (let hop = 1; ; hop++) {
 			await entry.startupCatalogClaim?.settled().catch(() => undefined);
 			await this.#attachQueue;
 			if (this.#disposed) return;
-			let next = this.#entryForName(entry.name);
+			let next = current();
 			if (next === undefined) throw noLongerConfigured(entry.name);
 			if (next === entry) {
 				let failure: unknown;
@@ -911,7 +920,7 @@ export class McpService {
 				}
 				await this.#attachQueue;
 				if (this.#disposed) return;
-				next = this.#entryForName(entry.name);
+				next = current();
 				// senpi#7653: a server removed from the config while it reconnected has nothing left to reconnect; say so
 				// instead of resolving quietly or reporting the retired connection's state.
 				if (next === undefined) throw noLongerConfigured(entry.name);
@@ -941,7 +950,7 @@ export class McpService {
 		for (const entry of this.#connections.values()) names.add(entry.name);
 		return [...names]
 			.sort()
-			.map((name) => this.#serverSnapshot(name, this.#config?.servers[name], this.#entryForName(name)));
+			.map((name) => this.#serverSnapshot(name, this.#config?.servers[name], this.#entryFor(name)));
 	}
 
 	/** What `/mcp` and its manager show and act on: the servers the session of `pi` declares, never a peer's (senpi#3001). */
@@ -960,22 +969,21 @@ export class McpService {
 		if (owner === undefined) return [];
 		return Object.keys(owner.config.servers)
 			.sort()
-			.map((name) => this.#serverSnapshot(name, owner.config.servers[name], this.#entryForName(name)));
+			.map((name) => this.#serverSnapshot(name, owner.config.servers[name], this.#entryFor(name, owner)));
 	}
 
-	getLogLines(name: string, maxLines: number): string[] {
-		const key = this.#connectionKeysByName.get(name);
-		const lines = key === undefined ? [] : (this.#connections.get(key)?.logger.getRingBuffer() ?? []);
+	getLogLines(name: string, maxLines: number, pi?: object): string[] {
+		const lines = this.#entryFor(name, this.#callerOf(pi))?.logger.getRingBuffer() ?? [];
 		return lines.slice(Math.max(0, lines.length - maxLines));
 	}
 
-	async getServerExposureStatus(name: string): Promise<McpServerExposureStatus> {
-		return await getMcpServiceExposureStatus(name, this.#config, this.#entryForName(name));
+	async getServerExposureStatus(name: string, pi?: object): Promise<McpServerExposureStatus> {
+		const owner = this.#callerOf(pi);
+		return await getMcpServiceExposureStatus(name, owner?.config ?? this.#config, this.#entryFor(name, owner));
 	}
 
-	recordCall(name: string, elapsedMs: number, failed: boolean): void {
-		const key = this.#connectionKeysByName.get(name);
-		const entry = key === undefined ? undefined : this.#connections.get(key);
+	recordCall(name: string, elapsedMs: number, failed: boolean, pi?: object): void {
+		const entry = this.#entryFor(name, this.#callerOf(pi));
 		if (entry === undefined) return;
 		entry.counters.callCount += 1;
 		entry.counters.totalLatencyMs += elapsedMs;
@@ -1010,10 +1018,27 @@ export class McpService {
 	}
 
 	/**
-	 * Bring the connections in line with `config`. Each server spawns with the options and cwd of a session that
-	 * declares it: `owner` (the attaching session) when it does, otherwise the live binding whose config
-	 * `#effectiveConfig` took it from, so one session's trust, env and credentials never decide another's (senpi#2986).
+	 * Every server a connection is wanted for: those of `config`, then those of each live session that differ from them in
+	 * settings or credentials (#9615). Each has a declarer: `owner` (the attaching session) when it declares the server,
+	 * otherwise a live session that does, so one session's trust, env and credentials never decide another's (senpi#2986).
 	 */
+	#wantedServers(config: ResolvedMcpConfig, owner: McpConfigOwner): Map<string, McpWantedServer> {
+		const wanted = new Map<string, McpWantedServer>();
+		const want = (name: string, server: ResolvedMcpServer, declarer: McpConfigOwner): void => {
+			const id = wantedId(name, server, declarer);
+			if (!wanted.has(id)) wanted.set(id, { name, server, declarer, scope: declarer.options });
+		};
+		const live = this.#liveBindings();
+		visitSpawnableMcpServers(config, (name, server) => {
+			want(name, server, [owner, ...live].find((peer) => declares(peer.config, name, server.configHash)) ?? owner);
+		});
+		for (const peer of live) {
+			visitSpawnableMcpServers(peer.config, (name, server) => want(name, server, peer));
+		}
+		return wanted;
+	}
+
+	/** Bring the connections in line with `config` and the live sessions: one for each of `#wantedServers`. */
 	async #syncFromConfig(
 		config: ResolvedMcpConfig,
 		owner: McpConfigOwner,
@@ -1023,61 +1048,51 @@ export class McpService {
 	): Promise<void> {
 		const hadConnectionsBeforeSync = this.#connections.size > 0;
 		this.#refreshActiveSetWhenNoTools = Object.keys(config.servers).length > 0 || hadConnectionsBeforeSync;
-		const wanted = new Map<string, ResolvedMcpServer>();
-		const credentialIdentities = new Map<string, string | undefined>();
-		const candidates = [owner, ...this.#liveBindings()];
-		const declarers = new Map<string, McpConfigOwner>();
-		visitSpawnableMcpServers(config, (name, server) => {
-			wanted.set(name, server);
-			const declarer = candidates.find((candidate) => declares(candidate.config, name, server.configHash)) ?? owner;
-			declarers.set(name, declarer);
-			if (server.config !== undefined) {
-				const { agentDir, env } = declarer.options;
-				credentialIdentities.set(name, mcpCredentialIdentity(server.config, name, agentDir, env));
-			}
-		});
+		const wanted = this.#wantedServers(config, owner);
 		// The catalog caches are read first, as the sync's first await: resolving the generations (which may read
 		// referenced files) comes after, so a release landing meanwhile still finds the cache read under way.
-		const agentDirs = new Set([owner, ...declarers.values()].map((declarer) => declarer.options.agentDir));
+		const declarers = [...wanted.values()].map(({ declarer }) => declarer);
+		const agentDirs = new Set([owner, ...declarers].map((declarer) => declarer.options.agentDir));
 		const caches = new Map<string | undefined, McpCatalogCacheFile>();
 		for (const agentDir of agentDirs) {
 			caches.set(agentDir, await readMcpCatalogCache(agentDir));
 			// A dispose that landed during an await closed every connection; one created now would never be closed.
 			if (this.#disposed) return;
 		}
-		const generations = await resolveWantedMcpGenerations(
-			wanted,
-			(name) => (declarers.get(name) ?? owner).options,
-			this.#referenceErrors,
-		);
+		const generations = await resolveWantedMcpGenerations(wanted, this.#referenceErrors);
 		if (this.#disposed) return;
+		const plans = new Map<
+			string,
+			McpWantedServer & { readonly generation: McpConfigGeneration; readonly identity: string }
+		>();
+		for (const [id, server] of wanted) {
+			const generation = generations.get(id);
+			if (server.server.configHash === undefined || generation === undefined) continue;
+			const identity = mcpConnectionIdentity(server.server.configHash, generation.configHash);
+			plans.set(`${server.name}\0${identity}\0${credentialIdentityOf(server) ?? "unknown"}`, {
+				...server,
+				generation,
+				identity,
+			});
+		}
 		const disposals: Promise<void>[] = [];
 		for (const entry of this.#connections.values()) {
-			const server = wanted.get(entry.name);
-			const key =
-				server?.configHash === undefined
-					? undefined
-					: `${entry.name}\0${mcpConnectionIdentity(server.configHash, generations.get(entry.name)?.configHash)}\0${credentialIdentities.get(entry.name) ?? "unknown"}`;
 			// A connection whose credentials went stale is re-created with its declarer's options, never kept under an
 			// unchanged key: kept, it would refuse every session sharing it until the service is disposed.
-			if (key === entry.key && entry.credentialsCurrent?.() !== false) continue;
+			if (plans.has(entry.key) && entry.credentialsCurrent?.() !== false) continue;
 			this.#connections.delete(entry.key);
-			this.#connectionKeysByName.delete(entry.name);
 			disposals.push(disposeEntryConnection(entry, this.#registry, this));
 		}
 		await Promise.all(disposals);
 		if (this.#disposed) return;
 
 		const connects: Promise<void>[] = [];
-		for (const [name, server] of wanted) {
-			const generation = generations.get(name);
-			if (server.config === undefined || server.configHash === undefined || generation === undefined) continue;
-			const declarer = declarers.get(name) ?? owner;
+		for (const [key, plan] of plans) {
+			const { name, server, declarer, generation, identity } = plan;
+			if (server.config === undefined || server.configHash === undefined) continue;
 			const options = declarer.options;
 			const cache = caches.get(options.agentDir);
-			const credentialIdentity = credentialIdentities.get(name);
-			const identity = mcpConnectionIdentity(server.configHash, generation.configHash);
-			const key = `${name}\0${identity}\0${credentialIdentity ?? "unknown"}`;
+			const credentialIdentity = credentialIdentityOf(plan);
 			const savedCatalog =
 				useCache && credentialIdentity !== undefined && cache !== undefined
 					? await adoptMcpCachedServer({
@@ -1111,7 +1126,6 @@ export class McpService {
 					// The seed is gone and no list is left to serve: drop the idle seeded entry so the normal
 					// non-seeded path below decides whether to connect.
 					this.#connections.delete(key);
-					this.#connectionKeysByName.delete(name);
 					await disposeEntryConnection(existing, this.#registry, this);
 					if (this.#disposed) return;
 				} else {
@@ -1177,7 +1191,7 @@ export class McpService {
 			// Re-key from the current live state, never the config this sync saw: any attach, release or skill attach
 			// may have replaced `#config` since, and an OAuth token refresh still has to reach this connection.
 			onCredentialsChanged: async () => {
-				if (this.#disposed || this.#entryForName(name) !== entry) return;
+				if (this.#disposed || !this.#isCurrent(entry)) return;
 				await this.#resyncToLiveSessions({ owner: declarer });
 			},
 			session: plan.declarer.options,
@@ -1194,14 +1208,14 @@ export class McpService {
 			artifacts: this.#outputArtifacts,
 			shouldReconnect: (current) =>
 				!this.#disposed &&
-				this.#entryForName(name) === current &&
-				this.#config?.servers[name]?.state === "enabled" &&
-				this.#config.servers[name]?.configHash === current.configHash,
+				this.#isCurrent(current) &&
+				[this.#config, ...this.#liveBindings().map((binding) => binding.config)].some(
+					(config) => config?.servers[name]?.state === "enabled" && declares(config, name, current.configHash),
+				),
 		});
 		entry.cachedCatalog = plan.cachedCatalog;
 		entry.seededCatalog = plan.seededCatalog;
 		this.#connections.set(plan.key, entry);
-		this.#connectionKeysByName.set(name, plan.key);
 		this.#wireListChanged(entry);
 		// Every startup connect is bounded by the startup race and continues in
 		// the background past the deadline (eager/keep-alive always; a cold lazy
@@ -1257,7 +1271,7 @@ export class McpService {
 			serverConfig: declared,
 			// A later attach does not supersede this catalog: it registers in every live session. Skip it only
 			// once the service is gone or this connection was replaced (#2524 review).
-			shouldRefreshTools: () => !this.#disposed && this.#entryForName(name) === entry,
+			shouldRefreshTools: () => !this.#disposed && this.#isCurrent(entry),
 			deadlineMs: 0,
 			onDeferred: (settled) => {
 				this.#deferredAttach.track(settled);
@@ -1296,7 +1310,7 @@ export class McpService {
 	}
 
 	async #handleServerToolsChanged(entry: McpConnectionEntry, connectOnly: boolean): Promise<void> {
-		const config = this.#config;
+		const config = this.#liveBindings().find((binding) => offersConnection(binding, entry))?.config ?? this.#config;
 		if (config === null || this.#liveBindings().length === 0) return;
 		// Resolved when the refresh registers, not when it starts: a session that attaches while the
 		// refresh is still listing tools must receive the refreshed catalog too.
@@ -1348,9 +1362,7 @@ export class McpService {
 					),
 				// A new attach of this session replaces its binding (and with it its config); a peer's attach does not.
 				isCurrent: (entry) =>
-					!this.#disposed &&
-					this.#bindings.get(binding.pi) === binding &&
-					this.#entryForName(entry.name) === entry,
+					!this.#disposed && this.#bindings.get(binding.pi) === binding && this.#isCurrent(entry),
 				publishCurrent: async () => {
 					if (this.#bindings.get(binding.pi) === binding) await this.#registerDirectTools(binding);
 				},
@@ -1389,7 +1401,10 @@ export class McpService {
 		const connection = entry?.credentialsCurrent?.() === false ? undefined : entry?.connection;
 		connection?.refreshCapturedDiagnostics();
 		const snapshot = buildMcpServerSnapshot(name, server, connection, entry);
-		const referenceError = entry === undefined ? this.#referenceErrors.get(name) : undefined;
+		const referenceError =
+			entry !== undefined || server === undefined
+				? undefined
+				: [...this.#referenceErrors].find(([id]) => id.startsWith(`${name}\0${server.configHash}\0`))?.[1];
 		if (referenceError !== undefined)
 			return redactResolvedReferenceData({
 				...snapshot,
@@ -1453,8 +1468,7 @@ export class McpService {
 	/** Only a connection resolving `owner`'s own credentials counts: a peer's catalog and login never show in its status. */
 	async #captureWireStatusServer(name: string, owner: McpConfigOwner): Promise<McpWireStatusServer> {
 		const server = owner.config.servers[name];
-		const shared = this.#entryForName(name);
-		const entry = shared !== undefined && resolvesSameCredentials(owner, shared) ? shared : undefined;
+		const entry = this.#entryFor(name, owner);
 		const connection = entry?.credentialsCurrent?.() === false ? undefined : entry?.connection;
 		const connected = connection?.state === "connected";
 		const diagnostic = this.#serverSnapshot(name, server, entry);
@@ -1497,9 +1511,22 @@ export class McpService {
 		};
 	}
 
-	#entryForName(name: string): McpConnectionEntry | undefined {
-		const key = this.#connectionKeysByName.get(name);
-		return key === undefined ? undefined : this.#connections.get(key);
+	/** The connection of `name` that `owner` declares with its own credentials; without an owner, the merged config's. */
+	#entryFor(name: string, owner?: McpConfigOwner): McpConnectionEntry | undefined {
+		const named = [...this.#connections.values()].filter((entry) => entry.name === name);
+		if (owner !== undefined) return named.find((entry) => resolvesSameCredentials(owner, entry));
+		const { configHash } = this.#config?.servers[name] ?? {};
+		return named.find((entry) => entry.configHash === configHash) ?? named.at(-1);
+	}
+
+	/** Whether `entry` still serves: a re-key or a removal retires it under its key. */
+	#isCurrent(entry: McpConnectionEntry): boolean {
+		return this.#connections.get(entry.key) === entry;
+	}
+
+	/** The session a command of `pi` acts for; undefined for a caller that names none, or that no attach bound. */
+	#callerOf(pi: object | undefined): McpSessionBinding | undefined {
+		return pi === undefined ? undefined : this.#bindings.get(pi);
 	}
 
 	/**
@@ -1507,7 +1534,7 @@ export class McpService {
 	 * live session that declares it, never the last attach's (senpi#2986).
 	 */
 	#credentialOptions(name: string): Pick<McpSessionOptions, "agentDir" | "env"> | undefined {
-		const entry = this.#entryForName(name);
+		const entry = this.#entryFor(name);
 		if (entry !== undefined) return { agentDir: entry.agentDir, env: entry.env };
 		const configHash = this.#config?.servers[name]?.configHash;
 		return this.#liveBindings().find((binding) => declares(binding.config, name, configHash))?.options;
@@ -1686,13 +1713,22 @@ export class McpService {
 	}
 
 	/** Live auth status without fetching catalogs or exposing credentials. */
-	getServerAuthStatus(name: string): McpWireAuthStatus {
-		return wireAuthStatus(this.#entryForName(name), this.#config?.servers[name], this.#credentialOptions(name));
+	getServerAuthStatus(name: string, pi?: object): McpWireAuthStatus {
+		const owner = this.#callerOf(pi);
+		return wireAuthStatus(
+			this.#entryFor(name, owner),
+			(owner?.config ?? this.#config)?.servers[name],
+			owner?.options ?? this.#credentialOptions(name),
+		);
 	}
 
-	getCachedInstructions(name: string): string | undefined {
-		const entry = this.#entryForName(name);
-		return entry?.credentialsCurrent?.() === false ? undefined : entry?.cachedCatalog?.instructions;
+	/** The instructions of the server `name` as the session declares it, or as the merged config does without one. */
+	getServerInstructions(name: string, sessionId?: string): string | undefined {
+		const entry = this.#entryFor(name, sessionId === undefined ? undefined : this.#statusOwner(sessionId));
+		if (entry === undefined || entry.credentialsCurrent?.() === false) return undefined;
+		return entry.connection.state === "connected"
+			? entry.connection.client.getInstructions()
+			: entry.cachedCatalog?.instructions;
 	}
 
 	/** Resolved `settings.nativeToolSearch` (auto | true | false | undefined).
@@ -1729,6 +1765,16 @@ function resolvesSameCredentials(owner: McpConfigOwner, entry: McpConnectionEntr
 		mcpCredentialIdentity(server.config, entry.name, agentDir, env) ===
 		mcpCredentialIdentity(server.config, entry.name, entry.agentDir, entry.env)
 	);
+}
+
+function credentialIdentityOf({ name, server, declarer }: Pick<McpWantedServer, "name" | "server" | "declarer">) {
+	const { agentDir, env } = declarer.options;
+	return server.config === undefined ? undefined : mcpCredentialIdentity(server.config, name, agentDir, env);
+}
+
+/** What makes two declarations one connection: name, settings and credentials. */
+function wantedId(name: string, server: ResolvedMcpServer, declarer: McpConfigOwner): string {
+	return `${name}\0${server.configHash}\0${credentialIdentityOf({ name, server, declarer }) ?? "unknown"}`;
 }
 
 /** Whether `config` declares `name` as the same server, by config hash. */
