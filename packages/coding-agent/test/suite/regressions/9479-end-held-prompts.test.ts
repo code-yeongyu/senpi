@@ -9,7 +9,7 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
 import type { AdmitExternalMessageInput } from "../../../src/core/extensions/session-control-types.ts";
-import type { ExtensionAPI } from "../../../src/core/extensions/types.ts";
+import type { ExtensionAPI, InputEventResult } from "../../../src/core/extensions/types.ts";
 import type { PromptTemplate } from "../../../src/core/prompt-templates.ts";
 import { DEFAULT_EXTENSION_EVENT_HANDLER_WARN_MS } from "../../../src/core/settings-manager.ts";
 import { createSyntheticSourceInfo } from "../../../src/core/source-info.ts";
@@ -220,6 +220,102 @@ describe.each(STAGES)("a prompt held in a %s handler", (stage) => {
 		expect(await sent).toBeUndefined();
 		expect(getUserTexts(harness)).toContain("held");
 		expect(dispositions[0]).toBe("started");
+	});
+});
+
+describe("a prompt that a Stop kept before its input handlers were done", () => {
+	const RELEASES = [
+		["a resume", async () => void (await harness.session.resumeSession())],
+		["the next message", () => harness.session.prompt("next")],
+	] as const;
+	let verdicts: (() => Promise<InputEventResult> | InputEventResult)[];
+
+	const neverAfter = (reached: PromiseWithResolvers<void>): Promise<never> => {
+		reached.resolve();
+		return new Promise(() => {});
+	};
+
+	/** The first call of the handler never answers; every later one takes the next of `answers`. */
+	async function stopped(...answers: typeof verdicts): Promise<void> {
+		const entered = Promise.withResolvers<void>();
+		verdicts = [() => neverAfter(entered), ...answers];
+		const extension = (pi: ExtensionAPI) => {
+			pi.on("input", ({ text }) => (text.startsWith("secret") ? verdicts.shift()?.() : undefined));
+		};
+		harness = await createHarness({ persistSession: true, extensionFactories: [extension] });
+		harness.setResponses(["one", "two", "three"].map((text) => fauxAssistantMessage(text)));
+		const sent = harness.session.prompt("secret");
+		await entered.promise;
+		await harness.session.stop();
+		await sent;
+		expect(harness.session.pausedHeldInputCount).toBe(1);
+	}
+
+	/** What the model was sent. */
+	const requests = () => JSON.stringify(harness.faux.getCallLog().map(({ context }) => context.messages));
+
+	it.each(RELEASES)("isn't sent with %s when a handler takes it", async (_name, goOn) => {
+		await stopped(() => ({ action: "handled" }));
+		await goOn();
+		await harness.session.waitForSettledSessionWork();
+
+		expect(verdicts).toEqual([]);
+		expect(harness.faux.getCallLog()).toHaveLength(1);
+		expect(requests()).not.toContain("secret");
+		expect(harness.session.pausedHeldInputCount).toBe(0);
+	});
+
+	it.each(RELEASES)("goes with %s as a handler changed it", async (_name, goOn) => {
+		await stopped(() => ({ action: "transform", text: "public" }));
+		await goOn();
+		await harness.session.waitForSettledSessionWork();
+
+		expect(verdicts).toEqual([]);
+		expect(requests()).toContain("public");
+		expect(requests()).not.toContain("secret");
+		expect(harness.session.pausedHeldInputCount).toBe(0);
+	});
+
+	it.each(RELEASES)("stays kept when a Stop comes again before %s has its verdict", async (_name, goOn) => {
+		const again = Promise.withResolvers<void>();
+		await stopped(
+			() => neverAfter(again),
+			() => ({ action: "transform", text: "public" }),
+		);
+		const going = goOn();
+		await again.promise;
+		await harness.session.stop();
+		await going;
+		await harness.session.waitForSettledSessionWork();
+		expect(harness.faux.getCallLog()).toEqual([]);
+
+		await harness.session.resumeSession();
+		await harness.session.waitForSettledSessionWork();
+		expect(requests().match(/public/g)).toHaveLength(1);
+		expect(requests()).not.toContain("secret");
+		expect(harness.session.pausedHeldInputCount).toBe(0);
+	});
+
+	it("stays kept when a peer's delivery ends its handler, and the message that waited for it runs", async () => {
+		const again = Promise.withResolvers<void>();
+		await stopped(() => neverAfter(again));
+		const going = harness.session.prompt("next");
+		await again.promise;
+		vi.advanceTimersByTime(DEFAULT_EXTENSION_EVENT_HANDLER_WARN_MS);
+		// "next" is on its way, so the peer's sender keeps its message.
+		const answer = harness.session.externalAdmission.admit({
+			delivery_id: "peer-1",
+			text: "peer-1",
+			deliverAs: "followUp",
+			whenIdle: "start",
+		});
+		expect(answer).toMatchObject({ kind: "held_draft" });
+		await going;
+		await harness.session.waitForSettledSessionWork();
+
+		expect(requests()).toContain("next");
+		expect(requests()).not.toContain("secret");
+		expect(harness.session.pausedHeldInputCount).toBe(1);
 	});
 });
 

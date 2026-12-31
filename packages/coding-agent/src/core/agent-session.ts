@@ -657,6 +657,9 @@ const OVERFLOW_RECOVERY_EXHAUSTED_MESSAGE =
 	"Context overflow recovery failed after two compact-and-retry attempts. Try reducing context or switching to a larger-context model.";
 const DEFERRED_RETRY_QUEUE_OWNERS = new WeakSet<object>();
 
+/** A held input as its turn carries it, or undefined when an `input` handler took it or its wait was ended. */
+type HeldInputMessage = CustomMessage | UserMessage | undefined;
+
 /** A continuation on its way to its run. `endsRun`: the stop found the previous run still open, so it must be settled. */
 interface ScheduledContinuation {
 	stopped?: { readonly endsRun: boolean };
@@ -1848,7 +1851,7 @@ export class AgentSession {
 	private _deliveredHeldInputIds: string[] = [];
 	private _heldCommandRun: Promise<void> | undefined;
 	/** Held person input is captured synchronously but its skills are read asynchronously, so it waits here as a promise. */
-	private readonly _releaseExtras: (CustomMessage | Promise<CustomMessage | UserMessage>)[] = [];
+	private readonly _releaseExtras: (CustomMessage | Promise<HeldInputMessage>)[] = [];
 	private _releaseExtrasGeneration = 0;
 	private _engineTurnPauseRecorded = false;
 	// The pause warning is shown once per pause: a stream of refused events would otherwise add one line each (senpi#2537).
@@ -7737,12 +7740,15 @@ export class AgentSession {
 		if (held.kind === "held") this._runHolds.releaseDirectStops();
 	}
 
-	/** Hold a person's input under its client id, so a replay is held once. `prepare`: its text is not expanded yet. */
+	/**
+	 * Hold a person's input under its client id, so a replay is held once. `prepare`: its text is not expanded yet;
+	 * `unjudged`: its `input` handlers had not finished.
+	 */
 	private _holdPromptInput(
 		text: string,
 		images: ImageContent[] | undefined,
 		options: PromptOptions,
-		prepare = false,
+		raw: Pick<HeldInput, "prepare" | "unjudged"> = {},
 	): void {
 		this._heldInputs.hold({
 			inputId: options.clientMessageId ?? `prompt-${crypto.randomUUID()}`,
@@ -7750,7 +7756,7 @@ export class AgentSession {
 			text,
 			...(images === undefined || images.length === 0 ? {} : { images }),
 			...(options.content?.length ? {content: options.content} : {}),
-			...(prepare ? { prepare: true as const } : {}),
+			...raw,
 			...(options.details === undefined ? {} : { details: options.details }),
 		});
 	}
@@ -7951,7 +7957,7 @@ export class AgentSession {
 		let messages: AgentMessage[] | undefined;
 		let titlePrompt: string | undefined;
 		let consumedNextTurnMessages: CustomMessage[] | undefined;
-		let consumedReleaseExtras: (CustomMessage | Promise<CustomMessage | UserMessage>)[] | undefined;
+		let consumedReleaseExtras: (CustomMessage | Promise<HeldInputMessage>)[] | undefined;
 		let inputId: string | undefined;
 		let pendingCommandInvocation: CommandInvocation | undefined;
 		const emitPendingCommandInvocation = (): void => {
@@ -7976,9 +7982,9 @@ export class AgentSession {
 		const keepForResume = async (
 			held: string,
 			images: ImageContent[] | undefined,
-			prepare = false,
+			raw?: Pick<HeldInput, "prepare" | "unjudged">,
 		): Promise<void> => {
-			this._holdPromptInput(held, images, options, prepare);
+			this._holdPromptInput(held, images, options, raw);
 			if (consumedNextTurnMessages !== undefined && consumedNextTurnMessages.length > 0)
 				this._pendingNextTurnMessages = [...consumedNextTurnMessages, ...this._pendingNextTurnMessages];
 			options.onHeldByNewerStop?.();
@@ -8067,7 +8073,14 @@ export class AgentSession {
 					handled();
 				}
 				if (endedByStop(start.cancel.signal)) {
-					await keepForResume(text, options.images, expandPromptTemplates);
+					await keepForResume(text, options.images, {
+						...(expandPromptTemplates ? { prepare: true as const } : {}),
+						unjudged: {
+							source: options.source ?? "interactive",
+							attribution: inputAttribution,
+							...(options.chainCount === undefined ? {} : { chainCount: options.chainCount }),
+						},
+					});
 					return;
 				}
 				throwIfCancelled();
@@ -8215,7 +8228,9 @@ export class AgentSession {
 				consumedReleaseExtras = releaseExtras.filter((_, index) => prepared[index]?.status === "fulfilled");
 				const rejected = prepared.find((result) => result.status === "rejected");
 				if (rejected !== undefined) throw rejected.reason;
-				messages.push(...prepared.flatMap((result) => (result.status === "fulfilled" ? [result.value] : [])));
+				messages.push(
+					...prepared.flatMap((result) => (result.status === "fulfilled" && result.value ? [result.value] : [])),
+				);
 			}
 			messages.push(...turnInput);
 			const userContent: InputContent[] = userTextContent(expandedText, options?.textBlocks);
@@ -9962,11 +9977,20 @@ export class AgentSession {
 					heldInputs = pending.map((input) => prepared.get(input.inputId) ?? input);
 					break;
 				}
+				// Whoever ends a handler's wait leaves all input in custody.
+				let ended = false;
 				await Promise.all(
 					unread.map(async (input) => {
-						prepared.set(input.inputId, { ...input, text: await this._preparedHeldText(input) });
+						const judged = await this._judgeHeldInput(input);
+						if (judged === "ended") ended = true;
+						else if (judged !== "handled")
+							prepared.set(input.inputId, { ...judged, text: await this._preparedHeldText(judged) });
 					}),
 				);
+				if (ended) {
+					settlement.resolve();
+					return { turnId: undefined, delivered: Promise.resolve(false) };
+				}
 				// The hold is already released: include new or re-held input before sending, and omit withdrawals.
 			}
 			const started = await this._startResumeTurnWith(generation, continues, heldInputs, onQueued, resumeCause, guard);
@@ -10073,28 +10097,73 @@ export class AgentSession {
 		return { run, continues };
 	}
 
+	/**
+	 * The verdict of the `input` handlers on a held input they had not finished with when a Stop came: it as it is or as
+	 * they changed it, "handled" when one took it, which settles it, or "ended" when their wait was ended (senpi#9479).
+	 */
+	private async _judgeHeldInput(input: HeldInput): Promise<HeldInput | "handled" | "ended"> {
+		if (input.unjudged === undefined || !this._extensionRunner.hasHandlers("input")) return input;
+		const { source, attribution, chainCount } = input.unjudged;
+		const cancel = new AbortController();
+		const handled = this._heldStarts.hold({ stage: "input", cancel });
+		const eventId = `${this.sessionManager.getSessionId()}:${++this._nextInputId}`;
+		let result: Awaited<ReturnType<ExtensionRunner["emitInput"]>>;
+		try {
+			result = await this._extensionRunner.emitInput(
+				input.text,
+				input.images,
+				source,
+				undefined,
+				eventId,
+				attribution,
+				undefined,
+				chainCount,
+				cancel.signal,
+			);
+		} finally {
+			handled();
+		}
+		if (cancel.signal.aborted) return "ended";
+		await this._emitInputDisposition(eventId, result.action === "handled" ? "handled" : "queued");
+		if (result.action === "handled") {
+			this._heldInputs.consume([input.inputId]);
+			return "handled";
+		}
+		return result.action === "transform"
+			? { ...input, text: result.text, ...(result.images === undefined ? {} : { images: result.images }) }
+			: input;
+	}
+
 	/** A held person input's text as the model receives it: skills and prompt templates expanded. */
 	private async _preparedHeldText(input: HeldInput): Promise<string> {
 		if (input.prepare !== true) return input.text;
 		return expandPromptTemplateWithMetadata(await this._expandSkillCommand(input.text), [...this.promptTemplates]).text;
 	}
 
-	private _takeHeldInputs(): { messages: Promise<CustomMessage | UserMessage>[]; commands: Promise<void> | undefined } {
+	private _takeHeldInputs(): { messages: Promise<HeldInputMessage>[]; commands: Promise<void> | undefined } {
 		const { run, continues } = this._takeHeldCommands();
 		const pending = this._heldInputs.pending();
 		// Consumed at settlement only if the releasing turn was delivered; a "." rides that turn without a message.
 		this._deliveredHeldInputIds.push(...pending.map((input) => input.inputId));
 		const messages = pending
 			.filter((input) => !continues.has(input.inputId))
-			.map((input): Promise<CustomMessage | UserMessage> => {
+			.map((held): Promise<HeldInputMessage> => {
 				const timestamp = Date.now();
-				const message = this._preparedHeldText(input).then(
-					(text): CustomMessage | UserMessage => input.content?.length ? {
+				const message = (async (): Promise<HeldInputMessage> => {
+					const input = await this._judgeHeldInput(held);
+					if (input === "ended") {
+						// It stays in custody: the turn this prompt starts does not carry it.
+						const at = this._deliveredHeldInputIds.indexOf(held.inputId);
+						if (at >= 0) this._deliveredHeldInputIds.splice(at, 1);
+					}
+					if (typeof input === "string") return undefined;
+					const text = await this._preparedHeldText(input);
+					return input.content?.length ? {
 						role: "user",
 						content: [{type:"text",text}, ...input.content, ...(input.images ?? [])],
 						details: input.details,
 						timestamp,
-					} : ({
+					} : {
 						role: "custom",
 						customType: HELD_INPUT_ENTRY,
 						content: input.images === undefined ? text : [{ type: "text", text }, ...input.images],
@@ -10102,8 +10171,8 @@ export class AgentSession {
 						// The delivered message keeps the held input's own metadata (senpi#3888: an ask-user answer's origin).
 						...(input.details === undefined ? {} : { details: input.details }),
 						timestamp,
-					}),
-				);
+					};
+				})();
 				// The prompt that sends these awaits them and sees any failure; this branch only keeps an unsent one quiet.
 				message.catch(() => {});
 				return message;

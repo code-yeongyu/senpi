@@ -16,7 +16,7 @@ export type StartEnder = "interrupt" | "stop" | "peer_delivery";
 export interface HeldStart {
 	readonly stage: "input" | "before_agent_start";
 	readonly cancel: AbortController;
-	readonly claim: JoinableStart | undefined;
+	readonly claim?: JoinableStart | undefined;
 	/** At once, not when the ended start unwinds: whoever ends it reads the session's state right after. */
 	readonly onEnded?: () => void;
 	readonly since: number;

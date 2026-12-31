@@ -1,4 +1,5 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { InputAttribution, InputSource } from "./extensions/types.ts";
 import type { PromptMedia } from "./tools/media-file.ts";
 import type { HistoryReducer } from "./session-history-reduce.ts";
 import type { SessionEntry } from "./session-manager.ts";
@@ -6,6 +7,13 @@ import type { SessionEntry } from "./session-manager.ts";
 export const HELD_INPUT_ENTRY = "held-input";
 const HELD_INPUT_WITHDRAWN_ENTRY = "held-input-withdrawn";
 const HELD_INPUTS_CONSUMED_ENTRY = "held-inputs-consumed";
+
+/** Who sent an input whose `input` handlers had not finished when it was held: they run before it is delivered. */
+export interface UnjudgedInput {
+	readonly source: InputSource;
+	readonly attribution: InputAttribution;
+	readonly chainCount?: number;
+}
 
 export interface HeldInput {
 	readonly inputId: string;
@@ -15,6 +23,7 @@ export interface HeldInput {
 	readonly content?: PromptMedia[];
 	/** A person's input held before preparation: its commands, skills and templates run when it is delivered. */
 	readonly prepare?: true;
+	readonly unjudged?: UnjudgedInput;
 	/** The held input's own message metadata (senpi#3888: an ask-user answer's origin), carried by the resume turn. */
 	readonly details?: Record<string, unknown>;
 	readonly entryId: string;
@@ -47,6 +56,7 @@ type HeldInputData = {
 	images?: ImageContent[];
 	content?: PromptMedia[];
 	prepare?: true;
+	unjudged?: UnjudgedInput;
 	details?: Record<string, unknown>;
 };
 type SettledInput = { inputId: string; revision: number };
@@ -68,6 +78,7 @@ function isHeldInputData(value: unknown): value is HeldInputData {
 						typeof part.mimeType === "string",
 				))) &&
 		(data.prepare === undefined || data.prepare === true) &&
+		(data.unjudged === undefined || (typeof data.unjudged === "object" && data.unjudged !== null)) &&
 		(data.details === undefined ||
 			(typeof data.details === "object" && data.details !== null && !Array.isArray(data.details))) &&
 		(data.images === undefined || (Array.isArray(data.images) && data.images.every(isImageContent)))
