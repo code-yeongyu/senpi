@@ -126,7 +126,6 @@ import { type BashResult, executeBashWithOperations } from "./bash-executor.ts";
 import { envValue } from "./brand.ts";
 import { QueuedInputDispositions } from "./queued-input-dispositions.ts";
 import { isTurnRetryableFailure, TURN_RETRY_SUPPRESSION_PREFIX } from "./turn-retry-eligibility.ts";
-import { UnansweredDelivery } from "./unanswered-delivery.ts";
 import { BridgedCallKeys } from "./session-call-keys.ts";
 import { CLOSING_HOLD_KEY, SESSION_CLOSED_ENTRY, type SessionClosedRecord } from "./session-closed.ts";
 import { carryRecovery, recoveryCarrier, SessionRecoveryIdentity } from "./session-recovery-identity.ts";
@@ -2093,7 +2092,6 @@ export class AgentSession {
 	private _retryAttempt = 0;
 	/** Replays on the pool's other logins that one model may still take in this turn; another model starts its own count. */
 	private _poolFailoverRetry: { readonly model: string; left: number } | undefined = undefined;
-	private readonly _unansweredDelivery = new UnansweredDelivery();
 	/** Attempt time spent on the current same-model retry sequence and the rung (model and thinking level) it ran on (senpi#9420). */
 	private _sameModelAttemptTimeMs = 0;
 	private _sameModelAttemptSelector: string | undefined = undefined;
@@ -5065,7 +5063,7 @@ export class AgentSession {
 		}
 
 		if (!retryableError) {
-			return this._mayRepeatDeliveryTurn(lastAssistant);
+			return false;
 		}
 
 		if (this._retryAttempt + 1 > turnMaxRetries || this._waitBudgetCallsForFallback()) {
@@ -5388,16 +5386,6 @@ export class AgentSession {
 			const cursorZeroTokenRe = mayRecoverCursor && isCursorZeroTokenResourceExhausted(msg);
 			const cursorQuotaRe = mayRecoverCursor && isCursorQuotaResourceExhausted(msg, this.model?.contextWindow ?? 0);
 			const claudeSdkSameModelRemint = mayReplay && this._isClaudeSdkSameModelRemintError(msg);
-			// Last: every other recovery knows more about its failure.
-			const repeatsDeliveryTurn =
-				mayReplay &&
-				!forcedToolChoiceRecover &&
-				!retryableError &&
-				!hardErrorFallbackEligible &&
-				!cursorZeroTokenRe &&
-				!cursorQuotaRe &&
-				!claudeSdkSameModelRemint &&
-				this._mayRepeatDeliveryTurn(msg);
 			const retryCanAdmitProvider =
 				!userAbortSuppressedQueuedContinuation &&
 				this.settingsManager.getRetrySettings().enabled &&
@@ -5407,8 +5395,7 @@ export class AgentSession {
 					hardErrorFallbackEligible ||
 					cursorZeroTokenRe ||
 					cursorQuotaRe ||
-					claudeSdkSameModelRemint ||
-					repeatsDeliveryTurn);
+					claudeSdkSameModelRemint);
 			let compactedBeforeRetry = false;
 			if (
 				retryCanAdmitProvider &&
@@ -5425,14 +5412,12 @@ export class AgentSession {
 			const retryOwnedDeferredQueue = DEFERRED_RETRY_QUEUE_OWNERS.has(this);
 			DEFERRED_RETRY_QUEUE_OWNERS.delete(this);
 			if (!retryContinuationBlocked && !userAbortSuppressedQueuedContinuation) {
-				if (poolFailoverRetry || repeatsDeliveryTurn) {
-					if (poolFailoverRetry) {
-						const model = `${msg.provider}/${msg.model}`;
-						if (this._poolFailoverRetry?.model !== model) {
-							this._poolFailoverRetry = { model, left: msg.credentialPoolRemainingSlots ?? 0 };
-						}
-						this._poolFailoverRetry.left -= 1;
-					} else this._unansweredDelivery.noteRepeated(msg, this.agent.state.messages);
+				if (poolFailoverRetry) {
+					const model = `${msg.provider}/${msg.model}`;
+					if (this._poolFailoverRetry?.model !== model) {
+						this._poolFailoverRetry = { model, left: msg.credentialPoolRemainingSlots ?? 0 };
+					}
+					this._poolFailoverRetry.left -= 1;
 					await this._retireFailedRetryAssistant(msg);
 					retryOutcome = await this._handleRetryableError(msg, { sameModelImmediate: true });
 				} else if (cursorZeroTokenRe) {
@@ -16113,11 +16098,6 @@ export class AgentSession {
 		if (remaining === undefined || remaining <= 0) return false;
 		const counted = this._poolFailoverRetry;
 		return counted?.model !== `${message.provider}/${message.model}` || counted.left > 0;
-	}
-
-	/** Whether a peer's delivery lost its turn to `message` before any server answered, for the first time (senpi#10150). */
-	private _mayRepeatDeliveryTurn(message: AssistantMessage): boolean {
-		return this._unansweredDelivery.mayRepeat(message, this.agent.state.messages, this.model?.contextWindow ?? 0);
 	}
 
 	private _isRetryableError(message: AssistantMessage): boolean {
