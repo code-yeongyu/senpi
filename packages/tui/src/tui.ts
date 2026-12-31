@@ -2280,6 +2280,14 @@ export abstract class TuiBase extends Container {
 	}
 
 	/**
+	 * Holds requested frames until the returned function is called, for content that is ready within moments: a
+	 * main-screen row painted without it may scroll into the terminal's scrollback, where it is not drawn again.
+	 */
+	holdFrames(): () => void {
+		return this.#frames.hold();
+	}
+
+	/**
 	 * Cap the render scheduler at `fps` frames per second. Values are clamped
 	 * to 30-120fps (120fps yields an 8ms minimum interval). Never calling this
 	 * preserves the historic 16ms (~60fps) throttle.

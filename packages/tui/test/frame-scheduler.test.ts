@@ -1,6 +1,6 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
-import { FrameScheduler } from "../src/frame-scheduler.ts";
+import { FrameScheduler, HOLD_LIMIT_MS } from "../src/frame-scheduler.ts";
 
 function flushNextTick(): Promise<void> {
 	return new Promise((resolve) => process.nextTick(resolve));
@@ -39,5 +39,50 @@ describe("FrameScheduler", () => {
 		const late = paintedAt.at(-1) ?? 0;
 		await frame(0);
 		assert.ok((paintedAt.at(-1) ?? 0) - late >= intervalMs / 2 - 0.5);
+	});
+
+	it("paints nothing while a hold is out, then one frame for everything requested meanwhile", async (t) => {
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		let paints = 0;
+		const frames = new FrameScheduler(
+			{ paint: () => paints++, isBackpressured: () => false, onDrain: () => undefined },
+			8,
+		);
+		const first = frames.hold();
+		const second = frames.hold();
+
+		frames.request();
+		frames.requestImmediate();
+		await flushNextTick();
+		first();
+		first();
+		t.mock.timers.tick(HOLD_LIMIT_MS - 1);
+		assert.strictEqual(paints, 0);
+
+		second();
+		t.mock.timers.tick(8);
+		assert.strictEqual(paints, 1);
+	});
+
+	it("holds frames for the limit at most, whatever is released or held meanwhile", async (t) => {
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		let paints = 0;
+		const frames = new FrameScheduler(
+			{ paint: () => paints++, isBackpressured: () => false, onDrain: () => undefined },
+			8,
+		);
+		const released = frames.hold();
+		frames.hold();
+		frames.request();
+		await flushNextTick();
+
+		t.mock.timers.tick(HOLD_LIMIT_MS - 1);
+		released();
+		frames.hold();
+		assert.strictEqual(paints, 0);
+
+		t.mock.timers.tick(1);
+		frames.hold();
+		assert.strictEqual(paints, 1);
 	});
 });
