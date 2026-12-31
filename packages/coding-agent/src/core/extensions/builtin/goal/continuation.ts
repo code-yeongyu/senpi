@@ -48,6 +48,8 @@ export type GoalContinuationInput = {
 	readonly consecutiveContinuations: number;
 	readonly lastContinuationSignature: string | undefined;
 	readonly currentSignature: string | undefined;
+	/** The last turn's tools did something they had not done lately (`toolEffectFingerprint`). */
+	readonly newToolEffect?: boolean;
 	readonly consecutiveLengthRecoveries: number;
 	readonly recentNormalizedOutputHashes: readonly string[];
 	readonly toollessContinuationStreak: number;
@@ -156,6 +158,9 @@ export function evaluateGoalContinuation(input: GoalContinuationInput): GoalCont
 	}
 	if (
 		(input.path === "immediate" || input.path === "userGrace") &&
+		// The signature holds the todo counts and the closing text only. A first tool turn can repeat both (#10156); later
+		// ones clear the signature as progress before it is compared.
+		input.newToolEffect !== true &&
 		input.lastContinuationSignature !== undefined &&
 		input.lastContinuationSignature === input.currentSignature
 	) {
