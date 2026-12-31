@@ -3628,6 +3628,10 @@
       "class": "per-copy-safe",
       "reason": "derived-value cache; a split only recomputes or misses"
     },
+    "packages/coding-agent/src/core/echoed-context-tags.ts#FILLER_LINES": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
     "packages/coding-agent/src/core/edited-assistant-message.ts#EDIT_CODES": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
@@ -6399,6 +6403,14 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
+    "packages/coding-agent/src/core/extensions/builtin/ttsr/detectors/collapse-lines.ts#LONG_LINE_CYCLES": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/ttsr/detectors/collapse-lines.ts#TIGHT_LINE_CYCLES": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
     "packages/coding-agent/src/core/extensions/builtin/ttsr/detectors/collapse-near-duplicates.ts#CODE_LINE_ENDINGS": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
@@ -6462,6 +6474,10 @@
     "packages/coding-agent/src/core/extensions/builtin/ttsr/detectors/token-grammar.ts#SGML_CONTROL_TOKEN_NAMES": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/ttsr/echoed-tags-lane.ts#ECHO_WITHOUT_ANSWER": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
     },
     "packages/coding-agent/src/core/extensions/builtin/ttsr/follow-up-limit.ts#correctedRules": {
       "class": "constant",
