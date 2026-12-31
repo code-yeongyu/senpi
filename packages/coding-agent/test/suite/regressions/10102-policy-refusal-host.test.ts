@@ -56,3 +56,43 @@ it("continues after a refused tool result and reports a second refusal through t
 		await host.dispose();
 	}
 });
+
+// senpi#10102. Keep the tool exchange across an extension compaction, as in a long-running session.
+it("replaces a refused summary and finishes the interrupted tool loop through the RPC host", async () => {
+	const script = `import { fauxAssistantMessage, fauxProvider, fauxToolCall } from ${JSON.stringify(faux)};
+export default function register(api) {
+  const f = fauxProvider({ api: "summary-test", provider: "summary-test" });
+  const classify = ctx => JSON.stringify(ctx.messages).includes("summary-marker")
+    ? fauxAssistantMessage("", { stopReason: "error", stopDetails: { type: "refusal" }, errorMessage: "Provider policy" })
+    : fauxAssistantMessage(ctx.messages.some(m => m.role === "toolResult" && m.content[0]?.text.startsWith("The tool ran."))
+      ? "finished with receipt" : "missing receipt");
+  f.setResponses([fauxAssistantMessage(fauxToolCall("inspect_fixture", {}), { stopReason: "toolUse" }), classify, classify, classify]);
+  api.registerProvider(f.provider);
+  api.registerTool({
+    name: "inspect_fixture", label: "Inspect", description: "Read fixture", parameters: { type: "object", properties: {} },
+    execute: async () => ({ content: [{ type: "text", text: "fixture output" }], details: {} }),
+  });
+  api.on("turn_end", event => {
+    if (event.toolResults.length) return {
+      entries: [{ type: "compaction", summary: "summary-marker", firstKeptEntryId: event.messageEntryId }]
+    };
+  });
+}`;
+	const host = await startWorkerHost(script, { node: true, sessionRuntime: "in-process", waitForReady: true });
+	try {
+		const opened = await host.request({ type: "open_session", provider: "summary-test", modelId: "faux-1" });
+		const sessionId = opened.data?.sessionId;
+		if (!sessionId) throw new Error("Session did not open");
+		await Promise.all([
+			host.wait((event) => event.type === "agent_settled" && event.sessionId === sessionId),
+			host.request({ type: "prompt", sessionId, message: "check fixture" }),
+		]);
+		const state = await host.request({ type: "get_state", sessionId });
+		expect(state.data?.blockedByHistory).toBeUndefined();
+		const messages = host.records.filter((record) => record.type === "message_end").map((record) => record.message);
+		expect(JSON.stringify(messages)).toContain("without a model");
+		expect(JSON.stringify(messages)).toContain("finished with receipt");
+	} finally {
+		await host.dispose();
+	}
+});
