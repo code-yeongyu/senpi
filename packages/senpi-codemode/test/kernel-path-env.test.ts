@@ -89,7 +89,7 @@ describe("kernelShellEnv (omo#10894)", () => {
 		expect(entry).toEqual(NO_BASH);
 	});
 
-	it("names Git Bash before the bundled shell (senpi#10133)", async () => {
+	it("names Git Bash before the bundled shell when shellPath is system (senpi#10005)", async () => {
 		const named = async (shellPath: string | undefined) =>
 			(
 				await kernelShellEnv({
