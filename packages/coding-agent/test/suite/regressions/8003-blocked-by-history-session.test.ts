@@ -56,7 +56,10 @@ describe("senpi#8003 blocked by history", () => {
 	});
 
 	async function refusedTwice(): Promise<Harness> {
-		const harness = await createHarness({ persistSession: true });
+		const harness = await createBoundLifecycleHarness({
+			persistSession: true,
+			models: [{ id: "first-model" }, { id: "second-model" }],
+		});
 		harnesses.push(harness);
 		harness.setResponses([REFUSAL, REFUSAL, fauxAssistantMessage("answered")]);
 		await harness.session.prompt("first");
@@ -124,18 +127,22 @@ describe("senpi#8003 blocked by history", () => {
 		});
 	});
 
+	it("a switch lifts the refusal hold when a Stop keeps what waits", async () => {
+		const harness = await refusedTwice();
+		await holdPeers(harness, 1);
+		await harness.session.stop();
+		const next = harness.getModel("second-model");
+		if (next === undefined) throw new Error("second-model missing");
+		await harness.session.setModel(next);
+		expect(harness.session.holds.map((hold) => hold.kind)).toEqual(["session_hold"]);
+		expect(harness.session.pausedNoticeCount).toBe(1);
+	});
+
 	// senpi#10102: the switch deleted the hold, and nothing looked at the 64 waiting messages any more.
 	it.each(["the person's next message", "Resume"])(
 		"what waits when the model is switched goes with %s",
 		async (way) => {
-			const harness = await createBoundLifecycleHarness({
-				persistSession: true,
-				models: [{ id: "first-model" }, { id: "second-model" }],
-			});
-			harnesses.push(harness);
-			harness.setResponses([REFUSAL, REFUSAL, fauxAssistantMessage("read them")]);
-			await harness.session.prompt("first");
-			await harness.session.prompt("second");
+			const harness = await refusedTwice();
 			const deliveries = await holdPeers(harness, 64);
 			const later = peer(65);
 			expect(harness.session.externalAdmission.admit(later).kind).toBe("held_deliveries_full");
