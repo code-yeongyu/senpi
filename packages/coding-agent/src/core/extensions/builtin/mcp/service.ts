@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { ConfigReferenceError } from "@earendil-works/pi-ai/utils/config-reference";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { getAgentDir } from "../../../../config.ts";
@@ -126,6 +127,8 @@ interface McpSessionBinding extends scopes.McpScopedBinding {
 	readonly options: McpSessionOptions;
 	readonly registeredIdentities: Map<string, string>;
 	registration: McpSessionRegistration | undefined;
+	/** Where servers of its project's own configuration run apart from another folder's (senpi#9615). */
+	readonly projectFolder: string | undefined;
 	/** The session's folder and id, read at attach while the context is live: a released session's may be stale. */
 	readonly cwd: string;
 	readonly sessionId: string | undefined;
@@ -134,7 +137,9 @@ interface McpSessionBinding extends scopes.McpScopedBinding {
 /** A session's resolved config with the context and options that declared it: its binding, or an attach that bound none. */
 type McpConfigOwner = McpSessionBinding | McpUnboundOwner;
 /** An attach with no `pi` binds no session, so nothing ever releases it: what holds it holds no released session. */
-type McpUnboundOwner = Pick<McpSessionBinding, "config" | "options" | "context" | "cwd"> & { readonly pi?: undefined };
+type McpUnboundOwner = Pick<McpSessionBinding, "config" | "options" | "context" | "cwd" | "projectFolder"> & {
+	readonly pi?: undefined;
+};
 
 /** What a peer must match to act for a connection in place of the session that declared it (`actsForDeclared`). */
 interface McpDeclaredServer {
@@ -308,7 +313,14 @@ export class McpService {
 					if (server.source === "skill") config.servers[name] ??= server;
 				}
 			}
-			const owner: McpUnboundOwner = { config, options: sessionOptions, context: ctx, cwd: ctx.cwd };
+			const owner: McpUnboundOwner = {
+				config,
+				options: sessionOptions,
+				context: ctx,
+				cwd: ctx.cwd,
+				// A service of one session has one folder, and its connection keys stay as they were.
+				projectFolder: this.#servesManySessions ? resolve(ctx.cwd) : undefined,
+			};
 			const binding = _pi === undefined ? undefined : this.#bind(_pi, owner);
 			const current = this.#effectiveConfig(config);
 			this.#config = current;
@@ -1029,12 +1041,9 @@ export class McpService {
 		const wanted = new Map<string, McpWantedServer>();
 		const want = (name: string, server: ResolvedMcpServer, declared: McpConfigOwner | undefined): void => {
 			const declarer = declared ?? owner;
-			// A project's server runs in its project and on that project's trust, also when two folders declare it alike.
-			const ofProject = server.source === "project" || server.source === "claude";
 			// With no session to ask, as while its session reloads, it stays where it runs.
 			const running = declared === undefined ? this.#entryRunning(name, server) : undefined;
-			const folder = running?.projectFolder ?? declarer.cwd;
-			const projectFolder = this.#servesManySessions && ofProject ? folder : undefined;
+			const projectFolder = running === undefined ? wantedFolder(server, declarer) : running.projectFolder;
 			const id = [...wantedIdentity(name, server, declarer), projectFolder ?? ""].join("\0");
 			if (!wanted.has(id)) wanted.set(id, { name, server, declarer, projectFolder, scope: declarer.options });
 		};
@@ -1533,7 +1542,10 @@ export class McpService {
 		const named = [...this.#connections.values()].filter((entry) => entry.name === name);
 		if (owner !== undefined) return named.find((entry) => resolvesSameCredentials(owner, entry));
 		const { configHash } = this.#config?.servers[name] ?? {};
-		return named.findLast((entry) => entry.configHash === configHash) ?? named.at(-1);
+		const alike = named.filter((entry) => entry.configHash === configHash);
+		const latest = this.#liveBindings().at(-1);
+		const latestOwn = latest && alike.find((entry) => resolvesSameCredentials(latest, entry));
+		return latestOwn ?? alike.at(-1) ?? named.at(-1);
 	}
 
 	#entryRunning(name: string, server: ResolvedMcpServer): McpConnectionEntry | undefined {
@@ -1770,7 +1782,7 @@ export class McpService {
 function offersConnection(binding: McpSessionBinding, entry: McpConnectionEntry): boolean {
 	const server = binding.config.servers[entry.name];
 	if (server?.config === undefined || server.configHash !== entry.configHash) return false;
-	if (!servesFolder(entry, binding)) return false;
+	if (wantedFolder(server, binding) !== entry.projectFolder) return false;
 	const { agentDir, env } = binding.options;
 	return mcpCredentialIdentity(server.config, entry.name, agentDir, env) === entry.credentialIdentity;
 }
@@ -1784,7 +1796,7 @@ function offersConnection(binding: McpSessionBinding, entry: McpConnectionEntry)
 function resolvesSameCredentials(owner: McpConfigOwner, entry: McpConnectionEntry): boolean {
 	const server = owner.config.servers[entry.name];
 	if (server?.config === undefined || server.configHash !== entry.configHash) return false;
-	if (!servesFolder(entry, owner)) return false;
+	if (wantedFolder(server, owner) !== entry.projectFolder) return false;
 	const { agentDir, env } = owner.options;
 	return (
 		mcpCredentialIdentity(server.config, entry.name, agentDir, env) ===
@@ -1802,9 +1814,9 @@ function wantedIdentity(name: string, server: ResolvedMcpServer, declarer: McpCo
 	return [name, String(server.configHash), credentialIdentityOf({ name, server, declarer }) ?? "unknown"];
 }
 
-/** A connection that runs for a project serves only the sessions in it. */
-function servesFolder(entry: McpConnectionEntry, owner: McpConfigOwner): boolean {
-	return entry.projectFolder === undefined || entry.projectFolder === owner.cwd;
+/** A project's server runs in its project and on that project's trust, also when two folders declare it alike. */
+function wantedFolder(server: ResolvedMcpServer, owner: McpConfigOwner): string | undefined {
+	return server.source === "project" || server.source === "claude" ? owner.projectFolder : undefined;
 }
 
 /** Whether `config` declares `name` as the same server, by config hash. */

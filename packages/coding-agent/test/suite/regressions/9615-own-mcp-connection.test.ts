@@ -1,4 +1,5 @@
 /** Two sessions of one program that declare one server name with different settings have a connection each (senpi#9615). */
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { McpService } from "../../../src/core/extensions/builtin/mcp/service.ts";
@@ -108,6 +109,22 @@ it("keeps a project's server of one folder going when the same project's session
 	expect(textOf(await tool.execute("call", { value: "mine" }, undefined, undefined, {} as never))).toContain(
 		"value=mine",
 	);
+});
+
+it("offers a server once to a session whose project declares what a peer has globally", async () => {
+	service = new McpService({ servesManySessions: true });
+	const global = await session("global", 1);
+	// One person's agent folder: the peer's settings and the project's are the same to the letter.
+	const { agentDir } = global.root;
+	const { cwd } = makeRoot("project", cleanupTasks);
+	writeProjectConfig(cwd, JSON.parse(readFileSync(join(agentDir, "mcp.json"), "utf8")).mcpServers);
+	const pi = capturingPi();
+
+	await attach(service, { cwd, agentDir }, "startup", true, pi);
+	await service.whenAttachSettled(8_000);
+
+	expect([...pi.toolDefinitions.keys()].filter((name) => name.startsWith("mcp_fx"))).toEqual(["mcp_fx_tool_1"]);
+	expect(service.getConnection("fx", pi)?.getRootPid()).not.toBe(global.pid());
 });
 
 it("still shares one server process between equal settings", async () => {
