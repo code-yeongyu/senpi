@@ -119,7 +119,7 @@ it("forced bundled wins over Git Bash and PATH", async () => {
 				manifest: { target: "win32-x64", files: {} as never },
 			}),
 		),
-	).toEqual({ shell: bundled, args: ["-c"], kind: "bash" });
+	).toMatchObject({ shell: bundled, commandTransport: { env: "SENPI_SHELL_COMMAND" }, kind: "bash" });
 });
 
 it("forced bundled reports searched paths when absent", async () => {

@@ -54,7 +54,8 @@ import {
 // senpi#8949 adds cancel_for_run (drive).
 // senpi#3529 adds list_session_spawns (device_admin).
 // senpi#8870 adds list_remembered_permissions and remove_remembered_permission (device_admin).
-const DIGEST_ON_BASE = "8095cf62e4d748721bf668f83b7fa3198ab95beb756eb17586bb840eee71f888";
+// senpi#10019 adds desktop_startup (connection_local).
+const DIGEST_ON_BASE = "aae431b0ba0859c207be5c5d5f2473b01b5bb274074eba37a8ac50204a950f35";
 const FORWARDABLE = [
 	"observe",
 	"drive",
@@ -65,6 +66,7 @@ const FORWARDABLE = [
 /** The `connection_local` methods that reach beyond the asking connection: they need `device_admin`. */
 /** DS2b section 2c: the `connection_local` records that need a grant on a delegated connection; the rest act on it alone. */
 const CONNECTION_LOCAL_NEEDS: Partial<Record<RpcMethodType, RpcMethodClass>> = {
+	desktop_startup: "device_admin",
 	drain_if_idle: "device_admin",
 	subscribe_sessions: "observe",
 	record_user_activity: "drive",

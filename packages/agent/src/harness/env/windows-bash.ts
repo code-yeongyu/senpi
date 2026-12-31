@@ -114,9 +114,9 @@ export function getBashShellConfig(shell: string): BashShellConfig {
 	return { shell, args: ["-c"] };
 }
 
-/** The bundled shell reads its command line as any Windows program does. */
+/** A command line is at most 32,767 characters on Windows; the environment has no such limit (senpi#10142). */
 export function getBundledShellConfig(shell: string): BashShellConfig {
-	return { shell, args: ["-c"] };
+	return { shell, args: ["-c", RUN_COMMAND_FROM_ENV], commandTransport: { env: COMMAND_ENV } };
 }
 
 /** What to start `config`'s shell with so that it runs `command`: the arguments, and what else carries the command. */

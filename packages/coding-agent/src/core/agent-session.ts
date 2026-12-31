@@ -493,6 +493,7 @@ import {
 	type RunHoldOwner,
 	RunHolds,
 } from "./run-holds.ts";
+import { raceWithAbortSignal } from "../utils/abort.ts";
 import { CONTINUATION_TYPES, HOST_DRAIN_HOLD_KEY, restartHoldData, restartRelease } from "./host-restart-continuation.ts";
 import { REDUCTION_RESUME_TYPE } from "./extensions/builtin/compaction/context-reduction-handoff.ts";
 import { startRunResumeTurn } from "./run-resume-turn.ts";
@@ -1802,6 +1803,8 @@ export class AgentSession {
 	private _engineResumeWindow: boolean;
 	/** The one continuation a host restart owes this session has been made (senpi#7020). */
 	private _restartContinued = false;
+	private _desktopStartup?: PromiseWithResolvers<void>;
+	private _desktopReady?: (released: boolean) => void;
 	/**
 	 * senpi#8533: the hand-over of input a draining generation held. `reopenedDrained` is set when extension binding
 	 * finished (session_start handlers, default tools, the restart continuation) on a session that came back under the
@@ -3168,6 +3171,11 @@ export class AgentSession {
 			const failed = this._failedResponse;
 			this._failedResponse = undefined;
 			const previous = (await previousPrepareRequest?.(request, signal)) ?? undefined;
+			// A re-arm during a running turn also gates its next request (including a retry). Stop must still abort it.
+			while (this._desktopStartup) {
+				if (this._disposed) throw new Error("Session disposed during Desktop startup");
+				await raceWithAbortSignal(this._desktopStartup.promise, signal);
+			}
 			const model = previous?.model ?? this.agent.state.model;
 			const thinkingLevel = previous?.thinkingLevel ?? this.agent.state.thinkingLevel;
 			this._noteModelRequestStarted(model, thinkingLevel);
@@ -6189,6 +6197,7 @@ export class AgentSession {
 	 */
 	dispose(): void {
 		this._disposed = true;
+		this._desktopStartup?.resolve();
 		this._idleHolds.stop();
 		this._contextUsageCache = undefined;
 		this._unregisterProjectTrust();
@@ -7658,6 +7667,7 @@ export class AgentSession {
 	 * the two arrive, and only once.
 	 */
 	private _runHandedOverInput(): void {
+		if (this._desktopStartup) return;
 		const handOver = this._handOver;
 		if (!handOver.inputRestored || !handOver.reopenedDrained || handOver.ran || this._drainingHere) return;
 		handOver.ran = true;
@@ -10050,37 +10060,63 @@ export class AgentSession {
 		this._engineTurnHold.addHold("unattended", { key: HOST_DRAIN_HOLD_KEY });
 	}
 
+	/** Re-arm on an existing Desktop endpoint. Never resume a hold the endpoint does not own. */
+	setDesktopStartupHeld(held: boolean): void {
+		if (held) {
+			if (this._desktopStartup) return;
+			this._desktopStartup = Promise.withResolvers<void>();
+			void this._desktopStartup.promise.then(() => {
+				// A new hold or disposal may have overtaken the release.
+				if (!this._disposed && !this._desktopStartup) this._desktopReady?.(true);
+			}).catch((error: unknown) => this._sessionLogger.warn("desktop_startup_release_failed", { error: String(error) }));
+			this._engineTurnHold.addHold("unattended", { key: "desktop-startup" });
+			return;
+		}
+		const waiting = this._desktopStartup;
+		this._desktopStartup = undefined;
+		waiting?.resolve();
+	}
+
 	/**
 	 * A session reopened because it was live when its previous host ended continues as that host left it (senpi#7020):
 	 * it releases the holds the restart caused, through the ordinary Resume when they are the only ones, so the wakes
 	 * held during a drain are delivered, a goal resumes and an engine-started run the restart cut continues once.
 	 */
-	private _continueAfterHostRestart(): void {
-		if (this._sessionStartEvent.continued !== true || this._restartContinued) return;
-		// The run stood still on a question that gates an action: it goes on only once that question is settled again.
-		const answer = restoredAnswer(this.sessionManager.getSessionId());
-		if (answer !== undefined) {
-			void answer.then((ended) => {
-				if (ended && !this._disposed) this._continueAfterHostRestart();
-			});
-			return;
+	private _continueAfterHostRestart(desktopReleased = false): void {
+		if (this._desktopStartup) return;
+		// A live re-arm and a Desktop hold left by a dead predecessor have the same owner.
+		// Only a sole hold with notices needs ordinary Resume. Never resume somebody else's hold.
+		const key = "desktop-startup";
+		const desktop = (desktopReleased || this._sessionStartEvent.continued) && this._engineTurnHold.getHold(key);
+		const resumeDesktop = desktop && this._engineTurnHold.holds.length === 1 && this._engineTurnHold.noticeCount > 0;
+		if (!resumeDesktop) {
+			if (desktop) this._engineTurnHold.release([key], "resume_session");
+			if (this._sessionStartEvent.continued !== true || this._restartContinued) return;
+			// The run stood still on a question that gates an action: it goes on only once that question is settled again.
+			const answer = restoredAnswer(this.sessionManager.getSessionId());
+			if (answer !== undefined) {
+				void answer.then((ended) => {
+					if (ended && !this._disposed) this._continueAfterHostRestart();
+				});
+				return;
+			}
+			this._restartContinued = true;
+			const release = restartRelease(
+				this._engineTurnHold.holds,
+				() => this.sessionManager.getBranchStructure(),
+				this._lifecycleBinding.restoredOverflow,
+			);
+			if (release === undefined) return;
+			if ("release" in release) {
+				this._engineTurnHold.release([...release.release], "resume_session");
+				return;
+			}
+			if (release.interruptedRun) this._lifecycleBinding.controller.continueAfterRestart();
 		}
-		this._restartContinued = true;
-		const release = restartRelease(
-			this._engineTurnHold.holds,
-			() => this.sessionManager.getBranchStructure(),
-			this._lifecycleBinding.restoredOverflow,
-		);
-		if (release === undefined) return;
-		if ("release" in release) {
-			this._engineTurnHold.release([...release.release], "resume_session");
-			return;
-		}
-		if (release.interruptedRun) this._lifecycleBinding.controller.continueAfterRestart();
 		void this._resumeOnce({})
 			.then(({ settled }) => settled)
 			.catch((error: unknown) =>
-				this._sessionLogger.warn("host_restart_resume_failed", { error: String(error) }),
+				this._sessionLogger.warn(resumeDesktop ? "desktop_startup_release_failed" : "host_restart_resume_failed", { error: String(error) }),
 			);
 	}
 
@@ -15019,12 +15055,15 @@ export class AgentSession {
 		await Promise.all(bindingPromptReadiness);
 		if (this._lifecycleBinding.isRestored) await this._lifecycleBinding.refreshFacts();
 		if (this._lifecycleBinding.needsRestore) await this._lifecycleBinding.restore();
-		const reopenedDrained = this._engineTurnHold.getHold(HOST_DRAIN_HOLD_KEY) !== undefined;
-		this._continueAfterHostRestart();
-		if (reopenedDrained) {
-			this._handOver.reopenedDrained = true;
-			this._runHandedOverInput();
-		}
+		if (this._engineTurnHold.getHold(HOST_DRAIN_HOLD_KEY)) this._handOver.reopenedDrained = true;
+		// Binding owns continuation even on a later re-arm. Replace the callback on reload
+		// rather than adding a waiter per bind. Never block binding (or Stop) on readiness.
+		this._desktopReady = (released) => {
+			this._continueAfterHostRestart(released);
+			if (this._handOver.reopenedDrained && (!released || !this.automaticInputHoldLive()))
+				this._runHandedOverInput();
+		};
+		if (!this._desktopStartup) this._desktopReady(false);
 	}
 
 	private _beginSessionStartSettlement(): () => void {
