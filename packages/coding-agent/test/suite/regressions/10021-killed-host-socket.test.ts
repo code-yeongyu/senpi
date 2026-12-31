@@ -98,13 +98,14 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
 	});
 
 	it("refuses a foreign process at the recorded pid even with force", async () => {
-		await withProcess(async (pid, start) => {
+		await withProcess(async (pid) => {
 			const { sandbox, death, before } = await killedHost();
 			const { pidFile } = generationPaths(createHostDaemonPaths(sandbox), death.instanceId);
 			const original = await readFile(pidFile, "utf8");
 			const record = JSON.parse(original);
-			expect(record.processStartTime).not.toBe(start);
-			await writeFile(pidFile, JSON.stringify({ ...record, pid }));
+			// Start times have whole seconds, so the host and this process can share theirs.
+			const processStartTime = "Thu Jan  1 00:00:00 1970 UTC";
+			await writeFile(pidFile, JSON.stringify({ ...record, pid, processStartTime }));
 			try {
 				const result = await runHostCli(sandbox, ["stop", "--all", "--force", "--json"]);
 				expect(result.exitCode).toBe(3);
