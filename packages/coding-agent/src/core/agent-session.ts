@@ -96,7 +96,7 @@ import {
 } from "@earendil-works/pi-ai/compat";
 import { getCursorContextLimit } from "@earendil-works/pi-ai/utils/cursor-context-limit";
 import { isOAuthRefreshUnavailableError } from "@earendil-works/pi-ai/utils/oauth-refresh-error";
-import { isNonRecoverableFixedOverheadOverflow } from "@earendil-works/pi-ai/utils/overflow";
+import { isNonRecoverableFixedOverheadOverflow, statedInputLimit } from "@earendil-works/pi-ai/utils/overflow";
 import { isProviderReplaySuppressed, retryTransientCall } from "@earendil-works/pi-ai/utils/retry";
 import { extract429RetryAfterMs, parseRetryAfterMsMarker } from "@earendil-works/pi-ai/utils/retry-hint";
 import { retryBackoffDelayMs } from "@earendil-works/pi-ai/utils/retry-profile/backoff";
@@ -3274,6 +3274,19 @@ export class AgentSession {
 		this._sessionLogger.info("cursor_context_window_observed", { modelId: model.id, previous, observed });
 	}
 
+	/** A refusal that names the route's limit sizes every later turn, so the route is not asked past it again. */
+	private _learnRouteInputLimit(model: Model<Api>, errorMessage: string): void {
+		const limit = statedInputLimit(errorMessage);
+		const previous = model.contextWindow;
+		if (limit === undefined || !this._modelRuntime.routeInputLimits.learn(model, limit)) return;
+		this._sessionLogger.info("route_input_limit_learned", {
+			provider: model.provider,
+			modelId: model.id,
+			previous,
+			limit,
+		});
+	}
+
 	/** The messages a provider request carries, with `transform` as the extensions' `context` pass. */
 	private async _requestMessages(
 		messages: AgentMessage[],
@@ -3309,6 +3322,7 @@ export class AgentSession {
 				previousTransformContext ? await previousTransformContext(readable, signal) : readable,
 			);
 			const model = this.model;
+			if (model) this._modelRuntime.routeInputLimits.apply(model);
 			if (model?.provider !== "cursor" && model?.provider !== "cursor-cli-oauth") return transformed;
 			this._applyObservedCursorContextWindow(model);
 			const budgetBytes = cursorAdmissionBudgetBytes(model.contextWindow);
@@ -14019,6 +14033,7 @@ export class AgentSession {
 				limitsModel,
 				this._modelRuntime.getCompatibilityRequestConfig(limitsModel).upstreamModelId,
 			);
+		if (limitsModel) this._modelRuntime.routeInputLimits.apply(limitsModel);
 		const contextWindow = (limitsModel ?? this.model)?.contextWindow ?? 0;
 
 		// Skip compaction checks if this assistant message is older than the latest
@@ -14074,6 +14089,9 @@ export class AgentSession {
 				(sameModel || currentContextNeedsCompaction)) ||
 				recoverableLength ||
 				this._isCursorPayloadOverflow(assistantMessage));
+		if (isOverflow && sameModel && limitsModel && assistantMessage.stopReason === "error") {
+			this._learnRouteInputLimit(limitsModel, assistantMessage.errorMessage ?? "");
+		}
 		if (isOverflow && !settings.enabled && !isTurnStuckOnContextOverflow(assistantMessage, contextWindow)) {
 			return false;
 		}

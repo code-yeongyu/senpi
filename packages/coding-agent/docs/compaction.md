@@ -489,6 +489,8 @@ Configure compaction in `~/.senpi/agent/settings.json` or `<project-dir>/.senpi/
 
 Disable proactive auto-compaction with `"enabled": false`. You can still compact manually with `/compact`. A prompt that reaches the reserve limit is still compacted before it starts, and a context the provider rejects as too large is still compacted once and retried automatically.
 
+When the rejection states a limit below the model's context window, as a router with a lower cap does, senpi uses that limit as the window for this provider, base URL and model. The footer shows it, and compaction runs before the limit is reached again. The limit is kept in `route-input-limits.json` next to `models.json` and lapses after 24 hours; delete the file to forget it sooner.
+
 ### Per-model overrides
 
 Use `compaction.modelOverrides` to tune token budgets for different models:

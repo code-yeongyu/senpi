@@ -107,6 +107,7 @@ import { createProviderSemaphores } from "./provider-concurrency.ts";
 import { configuredAuthIsHeaderOnly } from "./provider-request-auth.ts";
 import { type ProviderOrigin, providerOriginOf } from "./provider-origin.ts";
 import { remoteCatalogServesProvider, withRemoteCatalog } from "./remote-catalog-provider.ts";
+import { RouteInputLimits } from "./route-input-limits.ts";
 import { RuntimeCredentials } from "./runtime-credentials.ts";
 import { ServedCredentials } from "./served-credentials.ts";
 import type { SettingsManager } from "./settings-manager.ts";
@@ -314,6 +315,8 @@ export class ModelRuntime implements Models {
 	/** Virtual models by provider id, then model id. */
 	private readonly virtualModels = new Map<string, Map<string, RegisteredVirtualModel>>();
 	private readonly compositionErrors = new Map<string, string>();
+	/** What routes stated they take when they refused a request. */
+	readonly routeInputLimits: RouteInputLimits;
 	private readonly modelsPath: string | undefined;
 	private readonly modelNetworkEnabled: boolean;
 	private readonly modelRefreshTimeoutMs: number;
@@ -374,6 +377,9 @@ export class ModelRuntime implements Models {
 		this.poolStatePath = poolStatePath;
 		this.config = config;
 		this.modelsPath = modelsPath;
+		this.routeInputLimits = new RouteInputLimits(
+			modelsPath === undefined ? undefined : join(dirname(modelsPath), "route-input-limits.json"),
+		);
 		this.modelNetworkEnabled = modelNetworkEnabled;
 		this.modelRefreshTimeoutMs = modelRefreshTimeoutMs;
 		this.defaultBuiltins = new Map(providers.map((provider) => [provider.id, provider]));
@@ -542,8 +548,15 @@ export class ModelRuntime implements Models {
 		this.updateModelSnapshot();
 	}
 
+	/** Every composed model, each with the window its route takes. */
+	private currentModels(): Model<Api>[] {
+		const models = [...this.models.getModels()];
+		for (const model of models) this.routeInputLimits.apply(model);
+		return models;
+	}
+
 	private updateModelSnapshot(): void {
-		const all = [...this.models.getModels()];
+		const all = this.currentModels();
 		this.snapshot = {
 			...this.snapshot,
 			all,
@@ -578,7 +591,7 @@ export class ModelRuntime implements Models {
 				.map(([providerId]) => providerId),
 		);
 		this.snapshot = {
-			all: [...this.models.getModels()],
+			all: this.currentModels(),
 			available: [...available],
 			configuredProviders,
 			storedProviders: new Set(credentials.map((entry) => entry.providerId)),
@@ -634,7 +647,7 @@ export class ModelRuntime implements Models {
 			}
 			if (credential && !isSignedOutRegistration(credential)) storedProviders.add(providerId);
 			else storedProviders.delete(providerId);
-			const all = [...this.models.getModels()];
+			const all = this.currentModels();
 			const availableById = new Map(
 				[...this.snapshot.available.filter((model) => model.provider !== providerId), ...available].map((model) => [
 					`${model.provider}\0${model.id}`,
