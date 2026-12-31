@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import type { Readable } from "node:stream";
 
 const EXIT_STDIO_GRACE_MS = 250;
 const ABORT_EXIT_GRACE_MS = 5000;
@@ -11,6 +12,8 @@ export interface WaitForChildProcessOptions {
 	 * the process exits, or after `abortExitGraceMs` if it never does.
 	 */
 	signal?: AbortSignal;
+	/** Where the child writes its status, a line, when it answers before it exits. */
+	answer?: Readable;
 	/** Post-abort deadline for `exit` before resolving anyway. Default 5s. */
 	abortExitGraceMs?: number;
 }
@@ -39,6 +42,7 @@ export function waitForChildProcess(child: ChildProcess, options?: WaitForChildP
 		let postExitTimer: NodeJS.Timeout | undefined;
 		let abortGraceTimer: NodeJS.Timeout | undefined;
 		let detachAbortListener: (() => void) | undefined;
+		let answered = "";
 		let stdoutEnded = child.stdout === null;
 		let stderrEnded = child.stderr === null;
 
@@ -55,6 +59,7 @@ export function waitForChildProcess(child: ChildProcess, options?: WaitForChildP
 				detachAbortListener();
 				detachAbortListener = undefined;
 			}
+			options?.answer?.removeListener("data", onAnswer);
 			child.removeListener("error", onError);
 			child.removeListener("exit", onExit);
 			child.removeListener("close", onClose);
@@ -70,6 +75,7 @@ export function waitForChildProcess(child: ChildProcess, options?: WaitForChildP
 			cleanup();
 			child.stdout?.destroy();
 			child.stderr?.destroy();
+			options?.answer?.destroy();
 			resolve(code);
 		};
 
@@ -117,6 +123,11 @@ export function waitForChildProcess(child: ChildProcess, options?: WaitForChildP
 			}
 		};
 
+		const onAnswer = (chunk: Buffer) => {
+			answered += chunk.toString();
+			if (!exited && /^\d+\n/.test(answered)) onExit(Number.parseInt(answered, 10));
+		};
+
 		const onClose = (code: number | null) => {
 			finalize(code);
 		};
@@ -140,6 +151,7 @@ export function waitForChildProcess(child: ChildProcess, options?: WaitForChildP
 		child.stderr?.once("end", onStderrEnd);
 		child.stdout?.on("data", onData);
 		child.stderr?.on("data", onData);
+		options?.answer?.on("data", onAnswer);
 		child.once("error", onError);
 		child.once("exit", onExit);
 		child.once("close", onClose);
