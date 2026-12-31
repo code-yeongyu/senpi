@@ -1796,7 +1796,9 @@ export class AgentSession {
 	/** Active triggerTurn wake claim across startup preflight and streaming (senpi#9274). */
 	private _activeWakeTurnClaim: { phase: "starting" | "running"; started?: boolean; joined?: boolean } | undefined;
 	/** The next scheduled continuation runs queued input, not the transcript tail (a failed start's joiners). */
-	private _continueWithQueuedInput = false;
+	private _continueWithQueuedInput: boolean | "person" = false;
+	/** The first queue claim starts this person's prompt. Further claims wait for its outcome. */
+	private _refusalPrompt: AgentMessage | "claimed" | undefined;
 	/** True while a reload's `session_start` handlers run; a nested reload would retire the runner they run on. */
 	private _sessionStartDispatching = false;
 	/** Waiters for the moment no prompt start is pending and no session start is dispatching (applyProjectTrustChange). */
@@ -1931,7 +1933,7 @@ export class AgentSession {
 	/** Deliveries from other sessions: admitted once into the queues below, tracked until their entry is written. */
 	readonly externalAdmission = new ExternalAdmission({
 		// Input that joined an ended start is on its way to the next turn (senpi#9479).
-		isBusy: () => this._isAgentRunActive || this._promptStartPending || this._continueWithQueuedInput,
+		isBusy: () => this._isAgentRunActive || this._promptStartPending || this._continueWithQueuedInput !== false,
 		endStalledStarts: () => void this._endHeldStarts("peer_delivery", true),
 		heldBy: () => this._peerDeliveryHolds(),
 		owns: (ticket) =>
@@ -2358,6 +2360,15 @@ export class AgentSession {
 		const queuedInputPort = this._pendingInputs.queuedInputPort();
 		this.agent.queuedInputPort = {
 			...queuedInputPort,
+			claim: (queue, drain) => {
+				const prompt = this._refusalPrompt;
+				if (prompt === undefined) return queuedInputPort.claim(queue, drain);
+				if (prompt === "claimed") return Promise.resolve([]);
+				// Claim under the normal pending-input gate. A clear or removal before admission wins.
+				this.agent.suppressQueuedMessageDrain();
+				this._refusalPrompt = "claimed";
+				return queuedInputPort.claim(queue, () => (this.agent.removeQueuedMessage(prompt) ? [prompt] : []));
+			},
 			// A follow-up the core drains starts a new turn, inside the same run: the armed turn's barrier ends here.
 			commitConsumption: (queue, messages) => {
 				if (queue === "followUp") {
@@ -5326,8 +5337,7 @@ export class AgentSession {
 		// Check auto-retry and auto-compaction after agent completes.
 		let launchedContinuation = false;
 		let retryContinuationBlocked = false;
-		let policyRecovery = false;
-		let resumeTools = false;
+		let policyRecovery: "continue" | "tools" | "person-only" | undefined;
 		let retryCancelled = false;
 		let retryExhaustionAllowsQueuedContinuation = false;
 		let retryableFailureAwaitingDrain: AssistantMessage | undefined;
@@ -5565,10 +5575,9 @@ export class AgentSession {
 			}
 			if (retryOutcome === "not-handled" && !userAbortSuppressedQueuedContinuation && policyRefusal) {
 				const outcome = await this._handlePolicyRefusal(msg, event.messages);
-				resumeTools = outcome === "tools";
-				policyRecovery = resumeTools || outcome === "continue";
+				if (outcome !== "legacy" && outcome !== "blocked") policyRecovery = outcome;
 				// Scheduled continuations recheck compaction admission against the edited transcript.
-				allowsQueuedContinuation ||= policyRecovery;
+				allowsQueuedContinuation ||= policyRecovery !== undefined;
 				retryContinuationBlocked ||= outcome === "blocked";
 			}
 			if (retryOutcome === "not-handled" && this._retryAttempt > 0 && msg.errorMessage) {
@@ -5646,13 +5655,22 @@ export class AgentSession {
 			const userAborted = () =>
 				userAbortSuppressedQueuedContinuation || abortGeneration !== this._userAbortGeneration;
 			const canContinue = () =>
-				!this._disposed &&
 				!retryContinuationBlocked &&
 				!userAborted() &&
 				!this._lifecycleBinding.controller.ledger.cutByThisHost &&
-				(!policyRecovery || (this._policyContinuations === 0 && !this._engineTurnHold.held));
+				(!policyRecovery || !this._disposed);
+			const allowsAutomaticWork = () =>
+				policyRecovery !== "person-only" &&
+				!this._disposed &&
+				this._policyContinuations === 0 &&
+				!this._engineTurnHold.held;
+			const personWaiting = () =>
+				policyRecovery &&
+				this.holds.every((hold) => hold.kind === "blocked_by_history" || hold.kind === "run_fence") &&
+				this.agent.peekQueuedMessages({ all: true }).some(inputPersonStarted);
 			const queueMayContinue = (): boolean =>
 				canContinue() &&
+				(!policyRecovery || personWaiting() || allowsAutomaticWork()) &&
 				(allowsQueuedContinuation ||
 					allowsPostCompactionUsageExemptContinuation ||
 					releasedExemptionAllowsQueuedContinuation ||
@@ -5685,16 +5703,23 @@ export class AgentSession {
 			if (!launchedContinuation) {
 				let continuesWithQueue = queueMayContinue();
 				const resumesTask =
-					policyRecovery && !continuesWithQueue && canContinue() && this._hasUnansweredInput(resumeTools);
+					policyRecovery !== undefined &&
+					!continuesWithQueue &&
+					canContinue() &&
+					allowsAutomaticWork() &&
+					this._hasUnansweredInput(policyRecovery === "tools");
 				// agent_before_settle (D-15): handlers may append entries or ask for one more request before
 				// the run settles. A user abort or a blocked retry settles without it.
 				const boundary =
 					!resumesTask &&
 					!continuesWithQueue &&
-					canContinue() &&
+					!retryContinuationBlocked &&
+					!userAborted() &&
+					(!policyRecovery || allowsAutomaticWork()) &&
 					this._extensionRunner.hasHandlers("agent_before_settle") &&
 					(await this._runBeforeSettleBoundary(this.agent.hasQueuedMessages()));
-				const continuesAtBoundary = resumesTask || (boundary === true && canContinue());
+				const continuesAtBoundary =
+					resumesTask || (boundary === true && (!policyRecovery || (canContinue() && allowsAutomaticWork())));
 				// After a provider error only the usage check above may release the queue (senpi#3131); later input waits.
 				const queueStays = endedInProviderError || boundary === "refused";
 				if (!continuesWithQueue && !continuesAtBoundary)
@@ -5707,9 +5732,10 @@ export class AgentSession {
 					// A cancelled retry may have removed the failed assistant. Start with the queue,
 					// since continuing from that transcript would send the original request again.
 					// Removing a refused input may have left no transcript to continue from.
-					if (policyRecovery) this._policyContinuations++;
+					const person = continuesWithQueue && personWaiting();
+					if (policyRecovery && !person) this._policyContinuations++;
 					if (continuesWithQueue && (deadlineStopReleasesQueue || retryCancelled || policyRecovery))
-						this._continueWithQueuedInput = true;
+						this._continueWithQueuedInput = person ? "person" : true;
 					this._scheduleContinuationAfterCurrentEvent();
 				}
 			}
@@ -10597,7 +10623,7 @@ export class AgentSession {
 	private async _handlePolicyRefusal(
 		message: AssistantMessage,
 		run: readonly AgentMessage[],
-	): Promise<"continue" | "tools" | "blocked" | "legacy"> {
+	): Promise<"continue" | "tools" | "person-only" | "blocked" | "legacy"> {
 		const recover = this.settingsManager.getPolicyRefusalRecovery();
 		const model = `${message.provider}/${message.model}`;
 		const { edits, input, removed } = policyRefusalRemoval(
@@ -10649,9 +10675,10 @@ export class AgentSession {
 		this._emit({ type: "message_start", message: notice });
 		this._emit({ type: "message_end", message: notice });
 
-		if (blocked || !edited || this._engineTurnHold.held) return "blocked";
+		if (!edited) return "blocked";
 		const remaining = this.agent.state.messages;
-		if (remaining.at(-1)?.role === "user" && newestTurnInput(remaining) === input) return "blocked";
+		if (blocked || (remaining.at(-1)?.role === "user" && newestTurnInput(remaining) === input))
+			return "person-only";
 		return tools ? "tools" : "continue";
 	}
 
@@ -14919,9 +14946,18 @@ export class AgentSession {
 				}
 				if (this._continueWithQueuedInput) {
 					// Joined input of a start that never ran: the transcript tail may be anything, even empty.
+					const person = this._continueWithQueuedInput === "person";
 					this._continueWithQueuedInput = false;
 					this._flushModelSwitchMarkers();
-					await this.agent.continueWithQueuedMessages(options);
+					if (person) {
+						this._refusalPrompt = this.agent.peekQueuedMessages({ all: true }).find(inputPersonStarted);
+						if (!this._refusalPrompt) return;
+					}
+					try {
+						await this.agent.continueWithQueuedMessages(options);
+					} finally {
+						this._refusalPrompt = undefined;
+					}
 				} else if (this._scheduledContinuationRecompacted) {
 					const tail = this.agent.state.messages.at(-1);
 					if (tail?.role === "assistant" && (tail.stopReason === "error" || tail.stopReason === "aborted")) {
