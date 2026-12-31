@@ -475,6 +475,62 @@ it.each(["Stop", "terminate"])("does not restart work ended by %s when the next 
 	expect(notices(h)).not.toMatch(/tool result/i);
 });
 
+// senpi#10102. A kept steer and a monitor wake can both start a run without a fresh prompt.
+it.each(["kept steering", "steering kept through Stop", "monitor notice"])(
+	"leaves an interrupted tool alone when the provider refuses %s",
+	async (next) => {
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const h = await setup({
+			tools: [
+				{
+					name: "record",
+					label: "Record",
+					description: "Record an operation",
+					parameters: Type.Object({}),
+					execute: async () => {
+						started.resolve();
+						await release.promise;
+						return { content: [{ type: "text", text: "recorded" }], details: {} };
+					},
+				},
+			],
+		});
+		h.setResponses([fauxAssistantMessage(fauxToolCall("record", {}), { stopReason: "toolUse" }), classify, answered]);
+		const first = h.session.prompt("first task");
+		await started.promise;
+		const monitor = next === "monitor notice";
+		if (!monitor) await h.session.steer(marker);
+		const kept = next === "steering kept through Stop" ? h.session.keepPersonQueuedThroughStop() : undefined;
+		const abort = kept
+			? h.session.stop().finally(() => kept.release())
+			: h.session.abort({ goesOn: true, keepQueued: !monitor });
+		release.resolve();
+		await Promise.all([first, abort]);
+		await h.session.waitForIdle();
+		if (monitor) {
+			await h.session.sendCustomMessage(
+				{ customType: "senpi-monitor:job", content: marker, display: false },
+				{ triggerTurn: true },
+			);
+			await h.session.waitForIdle();
+		}
+
+		const result = h.eventsOfType("message_end").find(({ message }) => message.role === "toolResult")?.message;
+		expect(result).toMatchObject({ role: "toolResult", isError: true });
+		const original = getMessageText(result);
+		expect(original).toMatch(
+			kept ? /Interrupted by the user's Stop.*side effects may be partial/ : /Tool execution aborted/,
+		);
+		const requests = calls(h);
+		expect(requests).toHaveLength(2);
+		expect(requests[1].text).toContain(marker);
+		const results = h.session.messages.filter((message) => message.role === "toolResult");
+		expect(results.map(getMessageText)).toEqual([original]);
+		expect(h.session.messages.map(getMessageText)).not.toContain(marker);
+	},
+);
+
 it("treats a queued prompt after a terminating result as a new turn in the same run", async () => {
 	const h: Harness = await setup({
 		tools: [

@@ -1827,6 +1827,7 @@ export class AgentSession {
 	/** One automatic continuation until an answer, regardless of the next input's identity. */
 	private _policyContinuations = 0;
 	private readonly _refusalTools: RefusalToolBatch = {
+		closed: false,
 		executed: new Set(),
 		skipped: new Set(),
 		terminated: new Set(),
@@ -4624,8 +4625,10 @@ export class AgentSession {
 		if (
 			event.type === "message_end" &&
 			event.message.role === "assistant" &&
+			event.message.stopReason === "toolUse" &&
 			event.message.content.some((part) => part.type === "toolCall")
 		) {
+			this._refusalTools.closed = false;
 			this._refusalTools.steering.clear();
 			this._refusalTools.executed.clear();
 			this._refusalTools.skipped.clear();
@@ -13295,6 +13298,8 @@ export class AgentSession {
 	}
 
 	private _recordUserAbort(): void {
+		// A kept steer or a monitor wake starts new work even if the transcript ends on interrupted tools.
+		this._refusalTools.closed = true;
 		this._suppressQueuedContinuationAfterUserAbort = true;
 		this._userAbortGeneration += 1;
 		this._userAbortedTurnEpoch = this.externalAdmission.turnEpoch;

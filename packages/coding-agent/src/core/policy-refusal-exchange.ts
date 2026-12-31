@@ -111,6 +111,7 @@ export const UNCERTAIN_TOOL_RESULT =
 	"This tool result was removed because the provider refused the request that carried it. It may or may not have run; check before repeating it.";
 
 export interface RefusalToolBatch {
+	closed: boolean;
 	readonly executed: Set<string>;
 	readonly skipped: Set<string>;
 	readonly terminated: Set<string>;
@@ -193,7 +194,7 @@ export function policyRefusalRemoval(
 			const newTurn = after.some(
 				(message) => humanMessage(message) && !batch.steering.has(entryIdOf(message) ?? ""),
 			);
-			if (!newTurn && !results.every((result) => batch.terminated.has(result.toolCallId))) {
+			if (!batch.closed && !newTurn && !results.every((result) => batch.terminated.has(result.toolCallId))) {
 				return toolRequestEdits(request.slice(request.indexOf(results[0])), entryIdOf, batch);
 			}
 			messages = after;
