@@ -1,16 +1,25 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.31-5] - 2026-12-31
 
 ### Breaking Changes
 
 ### Added
 
+- Extensions can call `ctx.endResponse()` from `message_update` to end one response without aborting the run ([#10151](https://github.com/code-yeongyu/senpi/pull/10151))
+
 ### Changed
 
 ### Fixed
 
+- An interrupt ends a prompt that an extension's `input` or `before_agent_start` handler still holds, and messages queued behind it run. Another session's message no longer waits behind such a prompt once its handler was reported as stalled. The ended prompt is refused to its sender and never runs without its handler; after Esc it is kept and goes with the next `/resume` ([#9479](https://github.com/code-yeongyu/senpi/issues/9479))
+- A reply that finishes and then echoes the engine's context tags ends there: the answer is kept, the tail is dropped, and queued input goes on ([#10151](https://github.com/code-yeongyu/senpi/pull/10151))
+- Stream rules catch repetition loops of up to 64 lines, blank lines included ([#10151](https://github.com/code-yeongyu/senpi/pull/10151))
+- A goal no longer stops as stale after its first turn that used tools, when that turn closed with the same text as the idle one before ([#10157](https://github.com/code-yeongyu/senpi/pull/10157))
+
 ### Removed
+
+- The rule of #10151, before it was in any release: it ended a reply that echoes engine context tags, but also cut right answers ([#10161](https://github.com/code-yeongyu/senpi/pull/10161))
 
 ## [2026.12.31-4] - 2026-12-31
 

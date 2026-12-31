@@ -1,5 +1,25 @@
 # changes — senpi-monorepo root
 
+## 2026-12-31 - What a command leaves with & runs on in the bundled shell (senpi#10133)
+
+### What changed
+
+- `native/shell/overlay/background-work.patch`: programs outlive the shell; for loops, subshells and pipes it says the command's status and stays.
+- `packages/pty/runtime/windows-job-supervisor.mjs` and its embedded copy, `packages/machine-ops/src/process/{exec-child,wait-child,exec}.ts`: take that answer.
+- `native/shell/pin.json`: candidate 1.1.1, the same engine commit with the patch.
+
+### Why
+
+- omp's standalone shell ends everything it started when it exits, and loops and pipes run inside its own process.
+
+### Why an extension could not handle it
+
+- The shell and the code that starts it have to agree on how the shell answers before it exits.
+
+### Expected merge conflict zones
+
+- LOW: these files exist only in this fork.
+
 ## 2026-12-31 - ws 8.23.4 in every lock
 
 ### What changed

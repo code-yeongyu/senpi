@@ -1,3 +1,22 @@
+## 2026-12-31 - The goal's stale check sees new tool effects (senpi#10156)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/continuation.ts`: `newToolEffect` on the verdict input; a turn with one is not stale.
+- `packages/coding-agent/src/core/extensions/builtin/goal/monitor-continuation.ts`: passes what the last turn's `#recordToolEffect` found.
+
+### Why
+
+- The first tool turn only seeds the progress guard, so its signature was compared with the idle turn's and matched.
+
+### Why an extension could not handle it
+
+- This is the built-in goal extension.
+
+### Expected merge conflict zones
+
+- LOW: `evaluateGoalContinuation` and `#buildVerdictInput`.
+
 ## 2026-12-25 - A goal continuation declares the instructions it repeats (senpi#9750)
 
 ### What changed

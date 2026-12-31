@@ -1,5 +1,23 @@
 # changes
 
+## 2026-12-31 - What a command leaves with & runs on in the bundled shell (senpi#10133)
+
+### What changed
+
+- `packages/coding-agent/src/utils/shell.ts`: a shell configuration can name what the shell needs in its environment.
+
+### Why
+
+- omp's standalone shell ends everything it started when it exits, and loops and pipes run inside its own process.
+
+### Why an extension could not handle it
+
+- The shell and the code that starts it have to agree on how the shell answers before it exits.
+
+### Expected merge conflict zones
+
+- LOW: the object that `createLocalShellOperations` returns.
+
 ## 2026-12-31 - Move streaming PNG scaling to preview workers (senpi#10147)
 
 ### What changed
