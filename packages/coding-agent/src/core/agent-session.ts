@@ -15980,6 +15980,13 @@ export class AgentSession {
 		if (this._sessionStartDispatching) return "A session is starting.";
 		// The run is idle, but replacing its runner here would retire the remaining observers (#8681).
 		if (this._agentSettledDelivery.active) return "A turn is settling.";
+		// A run that stopped for a compaction looks idle until its continuation starts, and the extension that sends it
+		// forgets it on a reload (senpi#9998). Under a hold it has become a notice, which a reload keeps.
+		if (
+			this._lifecycleBinding.controller.ledger.compacting === "paused" &&
+			(this._pendingCompactionAdmission !== undefined || !this._engineTurnHold.isHeld())
+		)
+			return "A compacted turn is about to continue.";
 		return undefined;
 	}
 
