@@ -83,12 +83,12 @@ export function discardSessionFork(options: Omit<ExportSessionForkOptions, "sess
 }
 
 /**
- * Removes the forks nobody finished within a week, and what a host that died while writing one left. A damaged record
- * keeps nothing else from going, and goes itself once its file is a week old; the bundle beside it then stays, since
- * nothing says any more that it is a fork's.
+ * Removes the forks nobody finished within a week, and what a host that died while writing one left. A damaged record,
+ * or the temporary file of one, keeps nothing else from going, and goes itself once it is a week old. A bundle beside a
+ * damaged record then stays: nothing says any more that it is a fork's.
  */
 export async function discardOldForks(outgoing: string, recordsDir: string, now = Date.now()): Promise<void> {
-	for (const name of (await namesIn(recordsDir)).filter((name) => !name.startsWith("."))) {
+	for (const name of await namesIn(recordsDir)) {
 		const bundleDir = join(outgoing, basename(name, ".json"));
 		await serializeByKey(forkKey(bundleDir), async () => {
 			const file = join(recordsDir, name);

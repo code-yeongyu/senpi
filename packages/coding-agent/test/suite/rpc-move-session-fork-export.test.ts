@@ -301,12 +301,13 @@ describe("a session forked onto another device (senpi#7457)", () => {
 		writeFileSync(join(records, "move-damaged.json"), damaged);
 		writeFileSync(join(records, "move-damaged-long-ago.json"), damaged);
 		utimesSync(join(records, "move-damaged-long-ago.json"), weekAgo, weekAgo);
-		// What a write in progress leaves beside the records.
-		writeFileSync(join(records, ".fork-x.tmp"), "");
+		// A write in progress, and one whose host died long ago.
+		for (const name of [".fork-now.tmp", ".fork-long-ago.tmp"]) writeFileSync(join(records, name), "");
+		utimesSync(join(records, ".fork-long-ago.tmp"), weekAgo, weekAgo);
 
 		expect(await rig.exportFork()).toMatchObject({ success: true });
 		expect(readdirSync(outgoing)).toEqual([MOVE_ID]);
-		expect(readdirSync(records).sort()).toEqual([".fork-x.tmp", `${MOVE_ID}.json`, "move-damaged.json"]);
+		expect(readdirSync(records).sort()).toEqual([".fork-now.tmp", `${MOVE_ID}.json`, "move-damaged.json"]);
 
 		// The same fork is asked for again after its own record was damaged.
 		writeFileSync(join(records, `${MOVE_ID}.json`), damaged);
