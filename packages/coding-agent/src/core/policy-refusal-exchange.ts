@@ -2,6 +2,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { type AssistantMessage, isClassifierRefusal } from "@earendil-works/pi-ai";
 import type { ContextEditEntryDraft } from "./extensions/types.ts";
 import { HELD_INPUT_ENTRY } from "./held-inputs.ts";
+import { MODEL_SWITCH_MARKER_TYPE } from "./model-switch-marker.ts";
 
 function isExchangeMessage(message: AgentMessage): boolean {
 	return message.role === "user" || message.role === "assistant" || message.role === "toolResult";
@@ -113,6 +114,7 @@ export interface RefusalToolBatch {
 	readonly executed: Set<string>;
 	readonly skipped: Set<string>;
 	readonly terminated: Set<string>;
+	readonly steering: Set<string>;
 }
 
 function humanMessage(message: AgentMessage | undefined): boolean {
@@ -129,7 +131,18 @@ function toolRequestEdits(
 	const edits: ContextEditEntryDraft[] = [];
 	const removed: string[] = [];
 	for (const message of messages) {
-		if (message.role === "toolResult" && batch.skipped.has(message.toolCallId)) continue;
+		if (message.role === "custom" && message.customType === MODEL_SWITCH_MARKER_TYPE) continue;
+		if (message.role === "toolResult") {
+			if (batch.skipped.has(message.toolCallId)) continue;
+			// A refusal of the continuation has no new output to remove.
+			const [part] = message.content;
+			if (
+				message.content.length === 1 &&
+				part?.type === "text" &&
+				(part.text === REFUSED_TOOL_RESULT || part.text === UNCERTAIN_TOOL_RESULT)
+			)
+				continue;
+		}
 		if (message.role !== "toolResult" && message.role !== "user" && message.role !== "custom" && message !== refusal)
 			continue;
 		const targetId = entryIdOf(message);
@@ -159,7 +172,7 @@ function toolRequestEdits(
 export function policyRefusalRemoval(
 	history: readonly AgentMessage[],
 	entryIdOf: (message: AgentMessage) => string | undefined,
-	batch: (RefusalToolBatch & { readonly run: readonly AgentMessage[] }) | undefined,
+	batch: RefusalToolBatch | undefined,
 ) {
 	let messages = history;
 	if (batch) {
@@ -168,21 +181,22 @@ export function policyRefusalRemoval(
 		const refusal = history[end];
 		if (refusal?.role !== "assistant" || !isClassifierRefusal(refusal)) return { edits: [], input: "", removed: "" };
 		messages = history.slice(0, end + 1);
-		const previous = messages.findLastIndex((message, index) => index < end && message.role === "assistant");
+		// A retry may have a new run and an earlier failed attempt in the transcript.
+		const previous = messages.findLastIndex(
+			(message, index) => index < end && message.role === "assistant" && message.stopReason !== "error",
+		);
 		const request = messages.slice(previous + 1);
 		const results = request.filter((message) => message.role === "toolResult");
 		if (results.length > 0) {
-			// Stop ends the run. A terminating batch can also start a queued prompt within the same run.
-			const latest = results[results.length - 1];
-			const current = batch.run.findLast((message) => message.role === "toolResult");
-			if (
-				current &&
-				entryIdOf(current) === entryIdOf(latest) &&
-				!results.every((result) => batch.terminated.has(result.toolCallId))
-			) {
-				return toolRequestEdits(request, entryIdOf, batch);
+			const after = request.slice(request.lastIndexOf(results[results.length - 1]) + 1);
+			// A prompt after Stop opens a new turn. Steering travels with the results.
+			const newTurn = after.some(
+				(message) => humanMessage(message) && !batch.steering.has(entryIdOf(message) ?? ""),
+			);
+			if (!newTurn && !results.every((result) => batch.terminated.has(result.toolCallId))) {
+				return toolRequestEdits(request.slice(request.indexOf(results[0])), entryIdOf, batch);
 			}
-			messages = request.slice(request.lastIndexOf(latest) + 1);
+			messages = after;
 		}
 		// A session can start with shell output before its first wake. That output did not open the request.
 		const shell = messages.findLastIndex((message) => message.role === "bashExecution");

@@ -280,6 +280,59 @@ it("does not start a continuation after a listener disposes the session during t
 	expect(calls(h)).toHaveLength(1);
 });
 
+it.each(["retry", "fallback"])("removes refused tool output after an overload and %s", async (route) => {
+	const fallback = route === "fallback";
+	let executions = 0;
+	const h = await setup({
+		models: [{ id: "faux-1" }, { id: "faux-2" }],
+		settings: {
+			retry: {
+				enabled: true,
+				maxRetries: fallback ? 0 : 1,
+				baseDelayMs: 0,
+				...(fallback ? { fallbackChains: { "faux/faux-1": ["other/faux-2"] } } : {}),
+			},
+		},
+		tools: [
+			{
+				name: "inspect",
+				label: "Inspect",
+				description: "Read the fixture",
+				parameters: Type.Object({}),
+				execute: async () => {
+					executions++;
+					return { content: [{ type: "text", text: marker }], details: {} };
+				},
+			},
+		],
+	});
+	if (fallback) registerFallbackModels(h, "other", ["faux-2"]);
+	h.setResponses([
+		fauxAssistantMessage(fauxToolCall("inspect", {}), { stopReason: "toolUse" }),
+		fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" }),
+		classify,
+		classify,
+		classify,
+	]);
+	await h.session.prompt("review the file");
+	await h.session.waitForIdle();
+	await h.session.prompt("next question");
+	await h.session.waitForIdle();
+
+	const requests = calls(h);
+	expect(requests[1].text).toContain(marker);
+	expect(requests[2].model).toBe(fallback ? "faux-2" : "faux-1");
+	expect(requests[2].text).toContain(marker);
+	expect(requests).toHaveLength(5);
+	for (const request of requests.slice(3)) {
+		expect(request.text).not.toContain(marker);
+		expect(request.text).toContain(replacement);
+	}
+	expect(requests[4].text).toContain("next question");
+	expect(requests[4].model).toBe("faux-1");
+	expect(executions).toBe(1);
+});
+
 it("removes steering and a monitor notice that joined the refused results", async () => {
 	const h: Harness = await setup({
 		tools: [

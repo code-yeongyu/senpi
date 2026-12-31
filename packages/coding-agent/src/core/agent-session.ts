@@ -345,6 +345,7 @@ import {
 	copyInputTurnMark,
 	endTurnContinuation,
 	hasInputTurnMark,
+	inputJoinsTurn,
 	inputPersonStarted,
 	inputTurnMark,
 	markInputTurnOrigin,
@@ -1831,6 +1832,7 @@ export class AgentSession {
 		executed: new Set(),
 		skipped: new Set(),
 		terminated: new Set(),
+		steering: new Set(),
 	};
 	private _lifecycleBinding: LifecycleSessionBinding;
 	/** Itemized batches waiting for the entry their one message is written to (senpi#3811). */
@@ -4629,11 +4631,13 @@ export class AgentSession {
 	/** Internal handler for agent events - shared by subscribe and reconnect */
 	private _handleAgentEvent = (event: AgentEvent, signal: AbortSignal): void => {
 		redactAssistantErrorText(event);
-		// Execution events arrive before the next request. Keep the facts for just this batch.
+		// Retry and compaction can start a new run with the same results. Only new calls replace the batch.
 		if (
-			event.type === "agent_start" ||
-			(event.type === "message_end" && event.message.role === "assistant" && event.message.stopReason === "toolUse")
+			event.type === "message_end" &&
+			event.message.role === "assistant" &&
+			event.message.content.some((part) => part.type === "toolCall")
 		) {
+			this._refusalTools.steering.clear();
 			this._refusalTools.executed.clear();
 			this._refusalTools.skipped.clear();
 			this._refusalTools.terminated.clear();
@@ -5574,7 +5578,7 @@ export class AgentSession {
 				}
 			}
 			if (retryOutcome === "not-handled" && !userAbortSuppressedQueuedContinuation && policyRefusal) {
-				const outcome = await this._handlePolicyRefusal(msg, event.messages);
+				const outcome = await this._handlePolicyRefusal(msg);
 				if (outcome !== "legacy" && outcome !== "blocked") policyRecovery = outcome;
 				// Scheduled continuations recheck compaction admission against the edited transcript.
 				allowsQueuedContinuation ||= policyRecovery !== undefined;
@@ -5801,7 +5805,11 @@ export class AgentSession {
 			this._emit(carryRecovery(event, { type: "transcript_write_failed", role: event.message.role, errorMessage }));
 			if (!this._promptOwnsRun) this._reportContinuationTranscriptFailure();
 		}
-		if (entryId) this._entryIdsByMessage.set(event.message, entryId);
+		if (entryId) {
+			this._entryIdsByMessage.set(event.message, entryId);
+			// A projection after compaction keeps entry IDs but can replace the marked message objects.
+			if (event.message.role === "user" && inputJoinsTurn(event.message)) this._refusalTools.steering.add(entryId);
+		}
 		// Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere
 	}
 
@@ -10622,14 +10630,13 @@ export class AgentSession {
 	/** Remove the refused input before the session decides whether any other work can run (senpi#10102). */
 	private async _handlePolicyRefusal(
 		message: AssistantMessage,
-		run: readonly AgentMessage[],
 	): Promise<"continue" | "tools" | "person-only" | "blocked" | "legacy"> {
 		const recover = this.settingsManager.getPolicyRefusalRecovery();
 		const model = `${message.provider}/${message.model}`;
 		const { edits, input, removed } = policyRefusalRemoval(
 			this.agent.state.messages,
 			(item) => this._entryIdsByMessage.get(item) ?? (recover ? getSessionContextEntryId(item) : undefined),
-			recover ? { ...this._refusalTools, run } : undefined,
+			recover ? this._refusalTools : undefined,
 		);
 		this._policyRefusals.refused(
 			{ model, input, at: new Date().toISOString() },

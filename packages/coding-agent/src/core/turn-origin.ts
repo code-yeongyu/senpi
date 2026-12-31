@@ -78,6 +78,11 @@ export function inputPersonStarted(message: object): boolean {
 	return inputMarks.get(message)?.personStarted === true;
 }
 
+/** Steering joins the current request instead of opening a new turn. */
+export function inputJoinsTurn(message: object): boolean {
+	return inputMarks.get(message)?.origin === "join";
+}
+
 /** Carries `from`'s origin mark onto `to`, a copy of the same input: a copy without it would open or join a turn unmarked. */
 export function copyInputTurnMark(from: object, to: object): void {
 	const mark = inputMarks.get(from);
