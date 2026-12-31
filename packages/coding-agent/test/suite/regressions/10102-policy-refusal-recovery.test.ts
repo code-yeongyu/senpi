@@ -187,11 +187,11 @@ it("holds on a second distinct input refused with the same summary and releases 
 	expect(h.session.pausedNoticeCount).toBe(0);
 });
 
-it("blocks the second refusal even when a queued input has the same text, then resets on an answer", async () => {
+it("blocks the second refusal even when an automatic input has the same text, then resets on an answer", async () => {
 	const h = await setup({ models: [{ id: "faux-1" }, { id: "faux-2" }] });
 	h.setResponses([
 		async () => {
-			await h.session.followUp("same");
+			await h.session.followUp("same", undefined, { source: "extension" });
 			return refused;
 		},
 		refused,
@@ -259,6 +259,7 @@ it("does not start a continuation after a listener disposes the session during t
 	h.sessionManager.appendMessage({ role: "user", content: "earlier work", timestamp: 1 });
 	await h.session.refreshContext();
 	h.setResponses([classify, answered]);
+	let disposedFromNotice = false;
 	const restarted = new Promise<string>((resolve) => {
 		h.session.subscribe((event) => {
 			if (
@@ -267,6 +268,7 @@ it("does not start a continuation after a listener disposes the session during t
 				event.message.customType !== "policy-refusal"
 			)
 				return;
+			disposedFromNotice = true;
 			h.session.dispose();
 			h.agent.subscribe((next) => {
 				if (next.type === "agent_start") resolve("restarted");
@@ -274,6 +276,7 @@ it("does not start a continuation after a listener disposes the session during t
 		});
 	});
 	expect(await Promise.race([restarted, h.session.prompt(marker).then(() => "settled")])).toBe("settled");
+	expect(disposedFromNotice).toBe(true);
 	expect(calls(h)).toHaveLength(1);
 });
 
@@ -349,7 +352,7 @@ it("keeps the blocked hold when the queue makes an outage fallback revert", asyn
 		fauxAssistantMessage(fauxToolCall("inspect", {}), { stopReason: "toolUse" }),
 		refused,
 		async () => {
-			await h.session.followUp("queued");
+			await h.session.followUp("queued", undefined, { source: "extension" });
 			return refused;
 		},
 		answered,
@@ -360,4 +363,126 @@ it("keeps the blocked hold when the queue makes an outage fallback revert", asyn
 	expect(h.session.model?.id).toBe("faux-1");
 	expect(h.session.holds.map((hold) => hold.kind)).toContain("blocked_by_history");
 	expect(h.session.blockedByHistory?.refusals).toBe(2);
+});
+
+// senpi#10102. Both exits leave a tool result at the end of the previous run.
+it.each(["Stop", "terminate"])("does not restart work ended by %s when the next prompt is refused", async (exit) => {
+	const started = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const h = await setup({
+		tools: [
+			{
+				name: "record",
+				label: "Record",
+				description: "Record an operation",
+				parameters: Type.Object({}),
+				execute: async () => {
+					started.resolve();
+					if (exit === "Stop") await release.promise;
+					return { content: [{ type: "text", text: "recorded" }], details: {}, terminate: true };
+				},
+			},
+		],
+	});
+	h.setResponses([fauxAssistantMessage(fauxToolCall("record", {}), { stopReason: "toolUse" }), classify, answered]);
+	const first = h.session.prompt("first task");
+	await started.promise;
+	if (exit === "Stop") {
+		const stopped = h.session.stop();
+		release.resolve();
+		await stopped;
+	}
+	await first;
+	await h.session.waitForIdle();
+	const tail = h.session.messages.at(-1);
+	expect(tail?.role).toBe("toolResult");
+	expect(getMessageText(tail)).toMatch(exit === "Stop" ? /aborted/i : /recorded/);
+	await h.session.prompt(marker);
+	await h.session.waitForIdle();
+	expect(calls(h)).toHaveLength(2);
+	expect(calls(h)[1].text).toContain(marker);
+	expect(h.session.messages.at(-1)).toEqual(tail);
+	expect(notices(h)).toMatch(/user message/i);
+	expect(notices(h)).not.toMatch(/tool result/i);
+});
+
+it("keeps a permission denial alongside a replaced result from a tool that ran", async () => {
+	const executed: string[] = [];
+	const h = await setup({
+		tools: ["denied", "allowed"].map((name): AgentTool => ({
+			name,
+			label: name,
+			description: name,
+			parameters: Type.Object({}),
+			execute: async () => {
+				executed.push(name);
+				return { content: [{ type: "text", text: marker }], details: {} };
+			},
+		})),
+		extensionFactories: [
+			(pi) => {
+				pi.on("tool_call", async (event) =>
+					event.toolName === "denied" ? { block: true, reason: "Permission denied" } : undefined,
+				);
+			},
+		],
+	});
+	h.setResponses([
+		fauxAssistantMessage([fauxToolCall("denied", {}), fauxToolCall("allowed", {})], { stopReason: "toolUse" }),
+		classify,
+		answered,
+	]);
+	await h.session.prompt("check both");
+	await h.session.waitForIdle();
+	expect(executed).toEqual(["allowed"]);
+	const results = h.faux.getCallLog()[2].context.messages.filter((m) => m.role === "toolResult");
+	expect(results.map(getMessageText)).toEqual(["Permission denied", replacement]);
+	expect(notices(h)).not.toContain("denied");
+});
+
+it("runs each queued human prompt once through a history hold and keeps automation waiting", async () => {
+	const h = await setup();
+	h.session.setFollowUpMode("one-at-a-time");
+	h.setResponses([
+		async () => {
+			await h.session.followUp("automatic", undefined, { source: "extension" });
+			return refused;
+		},
+		async () => {
+			await h.session.followUp("wait for release", undefined, { source: "extension" });
+			await h.session.followUp("person one");
+			await h.session.followUp("person two");
+			return refused;
+		},
+		refused,
+		refused,
+		answered,
+	]);
+	await h.session.prompt("start");
+	await h.session.waitForIdle();
+	expect(calls(h).map((c) => c.text)).toEqual(["start", "automatic", "person one", "person two"]);
+	expect(h.session.blockedByHistory).toBeDefined();
+	expect(h.session.getQueuedInputs().map((input) => input.text)).toEqual(["wait for release"]);
+});
+
+it("identifies a refused held prompt as a person's message", async () => {
+	const h = await setup();
+	h.session["_engineTurnHold"].addHold("session_hold", { key: "session_hold:1", data: { localSeq: 1 } });
+	h.session.holdInput({ inputId: "held", revision: 1, text: "held prompt" });
+	h.setResponses([refused, refused]);
+	await h.session.prompt("release");
+	await h.session.waitForIdle();
+	expect(calls(h)[1].text).toContain("held prompt");
+	expect(notices(h)).not.toContain("automatic message");
+	expect(notices(h)).toMatch(/user message.*Blocked by history/i);
+});
+
+it("leaves unrelated context edits out of the branch summary decision when recovery is off", async () => {
+	const h = await setup({ settings: { retry: { policyRefusalRecovery: false } } });
+	const id = h.sessionManager.appendMessage({ role: "user", content: "branch only", timestamp: 1 });
+	h.sessionManager.appendContextEdit(id, null);
+	h.setResponses([refused]);
+	await h.session.prompt(marker);
+	const branch = prepareBranchEntries(await h.sessionManager.getBranch());
+	expect(branch.messages.map(getMessageText)).toEqual(["branch only"]);
 });
