@@ -77,10 +77,10 @@ describe("a reply that echoes engine context tags after its answer", () => {
 		expectTtsrActivation(await harness.sessionManager.getEntries(), { ...ACTIVATION, remediation: "trim" });
 	});
 
-	it("takes the loop off a reply that calls a tool, and runs the call", async () => {
+	it("never ends a reply that holds a tool call: the call runs and only the loop is dropped", async () => {
 		const harness = await start();
 		harness.setResponses([
-			fauxAssistantMessage([fauxText(`${ANSWER}\n${ECHO.repeat(40)}`), fauxToolCall("missing", {})], {
+			fauxAssistantMessage([fauxToolCall("missing", {}), fauxText(`${ANSWER}\n${ECHO.repeat(40)}`)], {
 				stopReason: "toolUse",
 			}),
 			fauxAssistantMessage([fauxText("finished")]),
