@@ -71,8 +71,10 @@ describe("a command for Git Bash on Windows", () => {
 		expect(args.includes("echo hi")).toBe(expected === "argv");
 	});
 
-	it("goes to the bundled shell as an argument: it is no Cygwin program", () => {
-		expect(shellInvocation(getBundledShellConfig("C:\\s\\bash.exe"), "echo hi")).toEqual({ args: ["-c", "echo hi"] });
+	it("goes to the bundled shell through the environment: a Windows command line is limited (senpi#10142)", () => {
+		const { args, env, stdin } = shellInvocation(getBundledShellConfig("C:\\s\\bash.exe"), "echo hi");
+		expect(Object.values(env ?? {})).toEqual(["echo hi"]);
+		expect([args.join(" ").includes("echo hi"), stdin]).toEqual([false, undefined]);
 	});
 });
 
