@@ -109,6 +109,24 @@ async function survivors(retired: readonly WeakRef<object>[]): Promise<number[]>
 	return retired.flatMap((generation, index) => (generation.deref() === undefined ? [] : [index]));
 }
 
+const LATER_LOOKS = 20;
+
+/** The first look decides. Only a red one looks again, to say whether something held a generation late or for good (#9807). */
+async function expectReleased(retired: readonly WeakRef<object>[]): Promise<void> {
+	const kept = await survivors(retired);
+	let left = kept;
+	let looks = 0;
+	while (left.length > 0 && looks < LATER_LOOKS) {
+		left = await survivors(retired);
+		looks++;
+	}
+	const later =
+		left.length === 0
+			? `released ${looks} event-loop turns later: a teardown was still at work`
+			: `${JSON.stringify(left)} still held after ${looks} more event-loop turns: something keeps them`;
+	expect(kept, later).toEqual([]);
+}
+
 describe.skipIf(process.platform === "win32")("a terminal's retired control endpoint", () => {
 	it("releases every generation /new and repeated reloads retired while each served an attached client", async () => {
 		const { runtime, endpoint } = await terminal(() => true);
@@ -121,7 +139,7 @@ describe.skipIf(process.platform === "win32")("a terminal's retired control endp
 		}
 
 		await registeredSocket(endpoint);
-		expect(await survivors(retired)).toEqual([]);
+		await expectReleased(retired);
 	});
 
 	it("releases the retired generation when the reloaded one registers no endpoint", async () => {
@@ -132,7 +150,7 @@ describe.skipIf(process.platform === "win32")("a terminal's retired control endp
 		retired.push(await retire(runtime, (context) => context.reload()));
 
 		expect(await endpoint.latestRegistration()).toBeUndefined();
-		expect(await survivors(retired)).toEqual([]);
+		await expectReleased(retired);
 	});
 
 	it("releases the retired generation when its endpoint's teardown failed", async () => {
@@ -151,6 +169,6 @@ describe.skipIf(process.platform === "win32")("a terminal's retired control endp
 		retired.push(await retire(runtime, (context) => context.reload()));
 
 		expect(failed).toBe(true);
-		expect(await survivors(retired)).toEqual([]);
+		await expectReleased(retired);
 	});
 });
