@@ -33,6 +33,7 @@ export type ProgressiveTranscriptOptions = {
 	readonly tailBudget: number;
 	readonly warmChunkSize: number;
 	readonly requestRender: () => void;
+	readonly exiting?: () => boolean;
 	/** Line shown above the kept history on the main screen; `hidden` counts the earlier messages left out. */
 	readonly historyMarker?: (hidden: number) => string;
 	/**
@@ -332,8 +333,13 @@ export class ProgressiveTranscriptContainer extends Container {
 	/** What the last fullscreen frame kept real, for the warm chunks that measure the head after it. */
 	private lastRetained: RetainedRanges | undefined;
 
+	private readonly exiting: (() => boolean) | undefined;
+	private readonly publishedPictures = new WeakSet<Component>();
+	private pictureTimer: ReturnType<typeof setTimeout> | undefined;
+
 	constructor(options: ProgressiveTranscriptOptions) {
 		super();
+		this.exiting = options.exiting;
 		this.tailBudget = options.tailBudget;
 		this.warmChunkSize = options.warmChunkSize;
 		this.requestRender = options.requestRender;
@@ -371,7 +377,34 @@ export class ProgressiveTranscriptContainer extends Container {
 		this.hydrationFloor = floor;
 		// Fullscreen renders the transcript inside a scroll view that publishes its content rows (claimFrameRow).
 		const view = regular || frameRow === undefined ? undefined : this.viewport?.();
-		const lines = this.paintFrame(width, frameRow, total, floor, key, view);
+		// Native scrollback cannot replace a loading label. Publish a contiguous prefix, never the rows after
+		// a missing picture. The editor and status are siblings of this transcript and still paint every frame.
+		let end = total;
+		if (regular && !this.exiting?.()) {
+			for (let i = floor; i < total; i++) {
+				const child = this.children[i] as Component & { pictureState?(): "pending" | "ready" | undefined };
+				const state = child.pictureState?.();
+				if (!state) continue;
+				if (state === "pending") {
+					end = i;
+					break;
+				}
+				if (!process.env.HC_TERMINAL_ID || this.publishedPictures.has(child)) continue;
+				// hc can coalesce updates and drop placements for cards that scroll away between two pane paints.
+				// Pace new cards at 30 Hz, not the editor or the rest of the UI.
+				if (this.pictureTimer !== undefined) {
+					end = i;
+					break;
+				}
+				this.publishedPictures.add(child);
+				this.pictureTimer = setTimeout(() => {
+					this.pictureTimer = undefined;
+					this.requestRender();
+				}, 1000 / 30);
+			}
+		}
+		if (this.visibleFrom > end) this.visibleFrom = end;
+		const lines = this.paintFrame(width, frameRow, end, floor, key, view);
 		if (regular) this.releaseAboveWindow(floor);
 		else if (view !== undefined) this.releaseFarOutput(key);
 		// Any other render builds the far children again.
@@ -1189,6 +1222,8 @@ export class ProgressiveTranscriptContainer extends Container {
 	}
 
 	private cancelHydration(): void {
+		clearTimeout(this.pictureTimer);
+		this.pictureTimer = undefined;
 		// Bumping the generation makes any already-queued macrotask a no-op, so a
 		// clear + rebuild cannot warm components that no longer belong to the tree.
 		this.hydrationGeneration += 1;

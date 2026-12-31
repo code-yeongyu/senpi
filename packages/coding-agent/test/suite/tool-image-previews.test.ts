@@ -15,6 +15,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { getKittyImageMetadata } from "../../../tui/src/terminal-image.ts";
 import { withBuiltInRenderers } from "../../src/core/tools/renderers/index.ts";
 import { imagePreviewBox } from "../../src/modes/interactive/components/image-preview-store.ts";
+import { ProgressiveTranscriptContainer } from "../../src/modes/interactive/components/progressive-transcript-container.ts";
 import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
 import { ToolExecutionImages } from "../../src/modes/interactive/components/tool-execution-images.ts";
 import type { ToolRenderers } from "../../src/modes/interactive/components/tool-execution-types.ts";
@@ -134,6 +135,56 @@ describe("the images of a tool card", () => {
 		expect(shown).toHaveLength(held.length);
 		expect(pixels(transmittedPng(shown))).toEqual({ width: 960, height: 600 });
 		images.dispose();
+	});
+
+	it("paints edits while a main-screen card and subsequent rows wait for its preview", async () => {
+		let sent = "";
+		let finish: () => void;
+		const shown = new Promise<void>((resolve) => {
+			finish = resolve;
+		});
+		const tui = new TUI({
+			start() {},
+			stop() {},
+			hideCursor() {},
+			showCursor() {},
+			setTitle() {},
+			columns: 100,
+			rows: 30,
+			write(text: string) {
+				sent += text;
+				if (sent.includes("after picture")) finish();
+			},
+		} as unknown as ProcessTerminal);
+		const transcript = new ProgressiveTranscriptContainer({
+			tailBudget: 60,
+			warmChunkSize: 10,
+			requestRender: () => tui.requestRender(),
+		});
+		const card = new ToolExecutionComponent("custom_tool", "pending", {}, {}, undefined, tui, "/");
+		const editor = new Text("", 0, 0);
+		transcript.addChild(new Text("before picture", 0, 0));
+		transcript.addChild(card);
+		transcript.addChild(new Text("after picture", 0, 0));
+		tui.addChild(transcript);
+		tui.addChild(editor);
+		tui.start();
+		try {
+			// The queue yields before decoding, so this frame necessarily precedes the preview.
+			card.updateResult(imageResult(png(2400, 1500, 33)));
+			editor.setText("typed during decode");
+			tui.renderNow();
+			expect(sent).toContain("before picture");
+			expect(sent).toContain("typed during decode");
+			expect(sent).not.toContain("after picture");
+			await shown;
+			expect(sent).not.toContain("[Image Loading...]");
+			expect(pixels(transmittedPng([sent]))).toEqual({ width: 960, height: 600 });
+			expect(sent.match(/after picture/g)).toHaveLength(1);
+		} finally {
+			card.dispose();
+			tui.stop();
+		}
 	});
 
 	it.each(["png", "jpeg"] as const)(
@@ -303,6 +354,33 @@ describe("the images of a tool card", () => {
 		expect(kept).toEqual({ components: 0, cachedLines: 0 });
 		expect(repainted).toStrictEqual(painted);
 		images.dispose();
+	});
+
+	it("replaces same-length PNGs even when all five sampled regions match", () => {
+		const make = (shade: number) => {
+			const source = Buffer.from(png(32, 32, shade), "base64");
+			const pad = (n: number) => pngChunk("tEXt", Buffer.from(`note\0${"a".repeat(n)}`));
+			return Buffer.concat([
+				source.subarray(0, 33),
+				pad(400),
+				source.subarray(33, -12),
+				pad(3200),
+				source.subarray(-12),
+			]).toString("base64");
+		};
+		const first = make(10);
+		const last = make(11);
+		expect(first).not.toBe(last);
+		expect(first.length).toBe(last.length);
+		const images = new ToolExecutionImages(() => {});
+		try {
+			images.updateResult(imageResult(first));
+			expect(transmittedPng(images.render(100))?.toString("base64")).toBe(first);
+			images.updateResult(imageResult(last));
+			expect(transmittedPng(images.render(100))?.toString("base64")).toBe(last);
+		} finally {
+			images.dispose();
+		}
 	});
 
 	it("keep the preview of the image a result ends with when an earlier one is still being scaled", async () => {
@@ -481,6 +559,42 @@ describe("the images of a tool card", () => {
 		expect(shown).toHaveLength(held.length);
 		expect({ columns: metadata?.columns, rows: metadata?.rows }).toEqual({ columns: 45, rows: 30 });
 		images.dispose();
+	});
+
+	it("uses at most four decoders and reuses a free decoder after an error", async () => {
+		const release = Promise.withResolvers<void>();
+		const firstBatch = Promise.withResolvers<void>();
+		const busy = new Set<ImagePreviewRenderer>();
+		let peak = 0;
+		const render = vi.spyOn(ImagePreviewRenderer.prototype, "render").mockImplementation(async function (
+			this: ImagePreviewRenderer,
+		) {
+			if (busy.has(this)) throw new Error("concurrent requests on the same decoder");
+			busy.add(this);
+			peak = Math.max(busy.size, peak);
+			if (busy.size === 4) firstBatch.resolve();
+			await release.promise;
+			busy.delete(this);
+			return null;
+		});
+		const cards = Array.from({ length: 8 }, (_, index) => {
+			const card = watchedImages();
+			const settled = card.changed();
+			card.images.updateResult(imageResult(png(1024, 8, index)));
+			return { ...card, settled };
+		});
+		try {
+			await firstBatch.promise;
+			release.resolve();
+			await Promise.all(cards.map((card) => card.settled));
+			expect(peak).toBe(4);
+			expect(render).toHaveBeenCalledTimes(8);
+			expect(new Set(render.mock.contexts).size).toBe(4);
+		} finally {
+			release.resolve();
+			for (const card of cards) card.images.dispose();
+			render.mockRestore();
+		}
 	});
 
 	it("go on with the pictures queued behind one that could not be handled", async () => {
