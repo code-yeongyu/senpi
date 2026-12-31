@@ -20,8 +20,9 @@ on:
       - scripts/generate-senpi-shell-platform-lock.mjs
       - .github/workflows/shell-e2e.yml
 
+# A waiting run is replaced by the next one of its group, so a named commit waits in a group of its own.
 concurrency:
-  group: shell-e2e-${{ github.ref }}
+  group: shell-e2e-${{ github.ref }}-${{ inputs.ref }}
   cancel-in-progress: false
 
 permissions: {}
