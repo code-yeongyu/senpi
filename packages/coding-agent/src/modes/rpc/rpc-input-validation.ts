@@ -206,6 +206,9 @@ export function rpcCommandPayloadError(command: unknown): string | undefined {
 	) {
 		return "client_id must be a string of 1 to 256 characters.";
 	}
+	if (value.type === "park_session" && value.ownerEvents !== undefined && typeof value.ownerEvents !== "boolean") {
+		return "ownerEvents must be a boolean.";
+	}
 	if (value.type === "unload_session") {
 		if (value.children !== undefined && value.children !== "refuse" && value.children !== "detach")
 			return 'children must be "refuse" or "detach".';

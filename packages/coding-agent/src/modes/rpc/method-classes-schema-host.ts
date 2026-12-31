@@ -92,7 +92,12 @@ export const HOST_RECORD_SCHEMAS = {
 		reopenRetired: Opt(Type.Literal(true)),
 	}),
 	claim_session: command("claim_session", { ...openProperties, cwd: PathStr }),
-	park_session: command("park_session", { cwd: PathStr, kind: Opt(SessionKind), context: Opt(SessionContext) }),
+	park_session: command("park_session", {
+		cwd: PathStr,
+		kind: Opt(SessionKind),
+		context: Opt(SessionContext),
+		ownerEvents: OptBool,
+	}),
 	close_session: command("close_session", { sessionId: Id, retire: OptBool }),
 	move_session: Type.Union([
 		move({
