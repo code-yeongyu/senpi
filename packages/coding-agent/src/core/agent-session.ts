@@ -9493,15 +9493,20 @@ export class AgentSession {
 								? {}
 								: { onEnded: () => this.externalAdmission.startEnded(deliveryId, ticket) }),
 						});
-						const result = await deliveryGate(delivery, "before_agent_start", () =>
-							this._extensionRunner.emitBeforeAgentStart(
-								contentText(appMessage.content, ""),
-								undefined,
-								this._baseSystemPrompt,
-								this._baseSystemPromptOptions,
-								{ trigger: delivery ? "delivery" : "extension", signal: cancel.signal },
-							),
-						).finally(handled);
+						let result: Awaited<ReturnType<ExtensionRunner["emitBeforeAgentStart"]>>;
+						try {
+							result = await deliveryGate(delivery, "before_agent_start", () =>
+								this._extensionRunner.emitBeforeAgentStart(
+									contentText(appMessage.content, ""),
+									undefined,
+									this._baseSystemPrompt,
+									this._baseSystemPromptOptions,
+									{ trigger: delivery ? "delivery" : "extension", signal: cancel.signal },
+								),
+							);
+						} finally {
+							handled();
+						}
 						// An ended start keeps its message for the next turn: nobody else would send it again.
 						if (userAbortGeneration !== this._userAbortGeneration || cancel.signal.aborted) {
 							queueTriggerForLater();
