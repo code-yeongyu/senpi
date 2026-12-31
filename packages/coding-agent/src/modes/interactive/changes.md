@@ -1,3 +1,40 @@
+## 2026-12-31 - A learned route limit is shown once (senpi#10143)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: a warning for `route_input_limit_learned` names the limit and how to drop it.
+
+### Why
+
+- A window that shrinks without a word looks like a fault, above all after the route's limit was raised.
+
+### Why an extension could not handle it
+
+- The built-in session events are rendered here.
+
+### Expected merge conflict zones
+
+- LOW: one case above `model_change_skipped`.
+
+## 2026-12-31 - A main-screen card is painted with its pictures (senpi#10140)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/tool-execution-images.ts`: every preview asked for takes a hold on the screen's frames and releases it when the preview is there, failed or was cancelled. No hold is taken where no image is drawn.
+- `packages/coding-agent/src/modes/interactive/components/tool-execution.ts`: passes `TUI.holdFrames` on the main screen; fullscreen takes no hold.
+
+### Why
+
+- The card held its image's rows under `[Image Loading...]` and filled them later. On the main screen those rows were often in the scrollback by then: a session with 25 screenshots drew 3.
+
+### Why an extension could not handle it
+
+- The tool card and its image rows are built by the interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the constructor of `ToolExecutionImages` and its one call.
+
 ## 2026-12-29 - No image preview is made where images stay off for the run (senpi#10000)
 
 ### What changed

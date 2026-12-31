@@ -51,6 +51,8 @@ export interface ReopenHolder {
 	readonly hostInstance: string;
 	readonly hostSocket?: string;
 	readonly shouldReopen?: () => boolean;
+	/** A Desktop launch can be held again while this pass reads a file. */
+	readonly canOpen?: (() => boolean) | undefined;
 	/**
 	 * senpi#7020: what this host is still taking over after each pass (the parks not yet reopened, a predecessor still
 	 * draining), and `undefined` once nothing is, so `list_sessions` can say its answer is not the whole set yet.
@@ -293,6 +295,8 @@ async function reopenOne(
 		return;
 	}
 	if (verdict.kind === "unclassified") tally.firstError ??= verdict.error;
+	// An old pass must not reopen a park that a newer startup already closed.
+	if (holder?.canOpen?.() === false) return;
 	try {
 		await open(entry);
 		if (verdict.kind === "work") tally.forWork++;

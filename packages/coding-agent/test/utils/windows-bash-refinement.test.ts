@@ -196,9 +196,13 @@ it.each<ModelCaller>(["tool", "config"])(
 			const asked = mayHaveDistribution.mock.calls.length;
 			const chosen = shell?.commandTransport;
 			const transport = typeof chosen === "object" ? "env" : chosen;
-			// WSL reads its command from stdin, Git Bash and MSYS2 from the environment (senpi#9822).
+			// WSL reads its command from stdin, Git Bash, MSYS2 (senpi#9822) and the bundled shell (senpi#10142) from the environment.
 			const expectedTransport =
-				answer === "wsl-bash" ? "stdin" : answer === "git-bash" || answer === "path-bash" ? "env" : undefined;
+				answer === "wsl-bash"
+					? "stdin"
+					: answer === "git-bash" || answer === "path-bash" || answer === "bundled"
+						? "env"
+						: undefined;
 			if (
 				answer !== expected ||
 				first !== firstOption ||

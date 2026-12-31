@@ -15,6 +15,7 @@ import type { RpcMethodType } from "./method-classes.ts";
 export type RpcMethodEffect = "read" | "new_work" | "other";
 
 export const RPC_METHOD_EFFECT = {
+	desktop_startup: "other",
 	get_protocol_info: "read",
 	get_subscription_limits: "read",
 	list_sessions: "read",

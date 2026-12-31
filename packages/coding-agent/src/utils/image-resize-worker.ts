@@ -7,6 +7,7 @@ import {
 	renderImagePreviewInProcess,
 	resizeImageInProcess,
 } from "./image-resize-core.ts";
+import { downscalePng } from "./png-downscale.ts";
 
 interface ResizeImageWorkerRequest {
 	inputBytes: Uint8Array;
@@ -41,7 +42,11 @@ port.on("message", (message: unknown) => {
 				throw new Error("Invalid image resize worker request");
 			}
 			const response: ResizeImageWorkerResponse = message.previewBox
-				? { preview: await renderImagePreviewInProcess(message.inputBytes, message.previewBox) }
+				? {
+						preview:
+							(await downscalePng(message.inputBytes, message.previewBox)) ??
+							(await renderImagePreviewInProcess(message.inputBytes, message.previewBox)),
+					}
 				: { result: await resizeImageInProcess(message.inputBytes, message.mimeType, message.options) };
 			port.postMessage(response);
 		} catch (error) {

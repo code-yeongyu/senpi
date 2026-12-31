@@ -8,6 +8,11 @@ import { isMainThread, parentPort, Worker, workerData } from "node:worker_thread
 
 // #9118: Change one transition at a time. Require both the invariant and the action that exposes the fault.
 const faults = {
+	"desktop-startup": [
+		["!pending || held || stopped", "!pending || stopped", "controlsFirst", "reopen"],
+		["closing || observed !== epoch", "closing", "noStaleRelease", "release"],
+		["!held || closing || observed", "!held || observed", "stopWins", "endClose"],
+	],
 	"prepare-child-lifetime": [
 		[
 			"if (parent !== \"joiningChild\" || child !== \"exited\") return",
@@ -385,6 +390,15 @@ faults["windows-plain-command"] = [
 	['  if (program === "running") program = "ended"\n', "", "stoppedLeavesNoProgram", "report"],
 	["  if (killSent) return\n", "", "nothingStartsAfterAStop", "decide"],
 	['  if (command !== "running") return\n  command = "ended"', '  if (command !== "running") return\n  command = "ended"\n  program = "ended"', "backgroundStays", "commandExits"],
+];
+
+faults["shell-background-work"] = [
+	['  if (work === "inside") return\n  shell = "gone"', '  shell = "gone"', "insideWorkHasItsShell", "shellLeaves"],
+	['  if (work === "starting") return\n', "", "programIsStartedBeforeTheShellLeaves", "shellDecides"],
+	["    told = true\n", "", "stayingShellHasAnswered", "shellDecides"],
+	['  if (shell !== "running" || script !== "done") return', '  if (shell !== "running") return', "answerNeedsTheScriptsEnd", "exitSeen"],
+	['  endAll()\n  result = "stopped"', '  result = "stopped"', "stopLeavesNothing", "stop"],
+	['  senpi = "gone"\n  endAll()', '  senpi = "gone"', "senpiLeavesNothing", "senpiEnds"],
 ];
 
 faults["shell-timeout"] = [

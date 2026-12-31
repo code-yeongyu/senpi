@@ -1,3 +1,21 @@
+## 2026-12-31 - An overflow error's stated limit can be read (senpi#10143)
+
+### What changed
+
+- `packages/ai/src/utils/overflow.ts`: `statedInputLimit()` returns the number in the refusals that name one.
+
+### Why
+
+- The coding agent sizes a route by it.
+
+### Why an extension could not handle it
+
+- The overflow texts of all providers are kept in this file.
+
+### Expected merge conflict zones
+
+- LOW: one function above `getOverflowPatterns`.
+
 ## 2026-12-25 - Provider User-Agent follows configured wire identity (senpi#3720)
 
 ### What changed

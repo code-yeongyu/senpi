@@ -110,7 +110,14 @@ export async function connectAuthenticatedRpcSocket(
  */
 async function transportAddress(path: string): Promise<string> {
 	if (process.platform !== "win32") return path;
-	return resolveSocketTransportAddress(path, "win32", await readSocketSecret(socketSecretPath(path)));
+	const secret = await readSocketSecret(socketSecretPath(path)).catch((error: unknown) => {
+		// Only this ENOENT means the pipe address is unavailable. A later
+		// connect ENOENT means we checked that address and found no pipe.
+		if (error instanceof Error && "code" in error && error.code === "ENOENT")
+			Object.assign(error, { rpcPipeSecretMissing: true });
+		throw error;
+	});
+	return resolveSocketTransportAddress(path, "win32", secret);
 }
 
 async function authenticate(
@@ -132,6 +139,7 @@ async function authenticate(
 	// The socket's own error (ENOENT, ECONNREFUSED) is what callers classify an unreachable endpoint by; a close
 	// that a runtime reports before it is answered a turn later, so the error wins when there is one.
 	let socketError: Error | undefined;
+	let unusable = false;
 	const onClose = () => setImmediate(() => reject(socketError ?? new RpcAuthenticationClosedError(path)));
 	const onError = (error: Error) => {
 		socketError ??= error;
@@ -146,6 +154,7 @@ async function authenticate(
 			try {
 				response = authRecord(JSON.parse(line));
 			} catch {
+				unusable = true;
 				return;
 			}
 			// Matched by id alone, as the plain probe always did: a host's broadcast records never carry a request id.
@@ -153,6 +162,7 @@ async function authenticate(
 			if (response.success === true) pending?.resolve(response);
 			else {
 				const code = response.errorCode;
+				unusable = code !== RPC_HOST_OVERLOADED;
 				reject(
 					code === "auth_failed" || code === "auth_required"
 						? new RpcEndpointAuthError(code, `${path}; set SENPI_RPC_KEY_ROOT to the host's agent dir (${root})`)
@@ -162,7 +172,13 @@ async function authenticate(
 				);
 			}
 		},
-		{ maxLineLength: 1024 * 1024, onOversizedLine: () => socket.destroy() },
+		{
+			maxLineLength: 1024 * 1024,
+			onOversizedLine: () => {
+				unusable = true;
+				socket.destroy();
+			},
+		},
 	);
 	const exchange = (request: Readonly<Record<string, unknown>>) =>
 		new Promise<Readonly<Record<string, unknown>>>((resolve, reject) => {
@@ -218,6 +234,9 @@ async function authenticate(
 			client_proof: rpcAuthProof(key, "client", auth.launch_id, auth.server_nonce, nonce),
 		});
 		return response;
+	} catch (error) {
+		if (unusable && error instanceof Error) Object.assign(error, { rpcUnusableReply: true });
+		throw error;
 	} finally {
 		clearTimeout(timer);
 		detach();

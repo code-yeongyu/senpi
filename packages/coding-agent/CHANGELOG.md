@@ -12,6 +12,23 @@
 
 ### Removed
 
+## [2026.12.31-3] - 2026-12-31
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- GPT-6 Astra models use senpi's 600K input budget on custom providers too, whatever the provider's model list says. A `contextWindow` you set still wins ([#10144](https://github.com/code-yeongyu/senpi/pull/10144))
+
+### Fixed
+
+- Images a tool returns no longer stay at `[Image Loading...]` for good on the main screen: a card appears with its picture ([#10140](https://github.com/code-yeongyu/senpi/pull/10140))
+- When a provider refuses a request and names a lower input limit than the model has, senpi uses that limit from then on and compacts before it is reached, instead of being refused again on every turn. It tells you so; the limit lapses after 24 hours, or when you pick the model again ([#10144](https://github.com/code-yeongyu/senpi/pull/10144))
+
+### Removed
+
 ## [2026.12.31-2] - 2026-12-31
 
 ### Breaking Changes

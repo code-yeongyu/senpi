@@ -102,6 +102,7 @@ export async function runExec(req: ExecRequest, ctx: OpContext, deps: ExecDepend
 		delete env[RUNTIME_ENV];
 	}
 	const { commandTransport = "argv" } = shell;
+	Object.assign(env, shell.env);
 	if (typeof commandTransport === "object") env[commandTransport.env] = req.command;
 	const startedAtMs = Date.now();
 	const started = performance.now();

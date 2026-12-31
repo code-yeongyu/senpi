@@ -46,7 +46,14 @@ import {
 	type HostGenerationPaths,
 	sameEndpoint,
 } from "./host-daemon-paths.ts";
-import { isRecord, parseJson, readFileOrUndefined, writeStateFile } from "./host-daemon-state.ts";
+import {
+	isRecord,
+	parseJson,
+	readFileOrUndefined,
+	registrationText,
+	type ReportRegistration,
+	writeStateFile,
+} from "./host-daemon-state.ts";
 import { endClaimsOfEndedGenerations, pruneDeadGenerations } from "./host-generations.ts";
 import { hostChildAlive } from "./host-stalled-evidence.ts";
 import { logUnknownHostIdentity } from "./host-supervisor-log.ts";
@@ -85,10 +92,17 @@ export interface RegisteredHost {
  * The generation the pointer names, or nothing. A pointer without a readable generation record
  * describes no process, so it authorizes nothing - the next ensure overwrites it.
  */
-export async function readHostRegistration(paths: HostDaemonDirectory): Promise<RegisteredHost | undefined> {
-	const pointer = parseJson(await readFileOrUndefined(paths.pointerFile));
-	if (!pointer || typeof pointer.instance_id !== "string") return undefined;
-	return readGenerationRegistration(paths, pointer.instance_id);
+export async function readHostRegistration(
+	paths: HostDaemonDirectory,
+	report?: ReportRegistration,
+): Promise<RegisteredHost | undefined> {
+	const text = await registrationText(paths.pointerFile, report);
+	const pointer = parseJson(text);
+	if (typeof pointer?.instance_id !== "string") {
+		report?.(text === undefined ? "missing" : "unreadable");
+		return undefined;
+	}
+	return readGenerationRegistration(paths, pointer.instance_id, report);
 }
 
 /**
@@ -99,11 +113,21 @@ export async function readHostRegistration(paths: HostDaemonDirectory): Promise<
 export async function readGenerationRegistration(
 	paths: HostDaemonDirectory,
 	instanceId: string,
+	report?: ReportRegistration,
 ): Promise<RegisteredHost | undefined> {
-	const text = await readFileOrUndefined(generationPaths(paths, instanceId).pidFile);
+	const text = await registrationText(generationPaths(paths, instanceId).pidFile, report);
 	const record = text === undefined ? undefined : parseDaemonPidFile(text);
-	if (record === undefined) return undefined;
 	const parsed = parseJson(text) ?? {};
+	if (record === undefined) {
+		report?.(
+			text === undefined
+				? "missing"
+				: typeof parsed.pid === "number" && parsed.processStartTime === undefined
+					? "start_missing"
+					: "unreadable",
+		);
+		return undefined;
+	}
 	const writer = parseWriter(parsed);
 	return {
 		record,
@@ -246,31 +270,44 @@ export async function releaseRegistrationPointer(paths: HostDaemonPaths, instanc
 export async function provenOwner(
 	registered: RegisteredHost | undefined,
 	socket: string,
+	report?: ReportRegistration,
 ): Promise<(DaemonPidFile & { processStartTime: string; instanceId: string }) | undefined> {
-	const record = registered?.record;
-	if (!record) return undefined;
-	if (registered?.socket !== undefined && !sameEndpoint(registered.socket, socket)) return undefined;
+	if (!registered) return undefined;
+	const { record } = registered;
+	if (registered.socket !== undefined && !sameEndpoint(registered.socket, socket)) {
+		report?.("mismatch");
+		return undefined;
+	}
 	if (record.processStartTime === null) {
-		if (processIsLive(record.pid)) logUnknownHostIdentity("host.pid", record.pid);
+		if (report) report("start_missing");
+		else if (processIsLive(record.pid)) logUnknownHostIdentity("host.pid", record.pid);
 		return undefined;
 	}
 	const identity = { pid: record.pid, processStartTime: record.processStartTime };
-	// The kernel's stamp decides where there is one: a clock that was set does not move it (senpi#9845).
+	// The kernel stamp, where present, decides even after a clock change (#9845).
 	const exact = matchesExactStart(record);
-	const proven =
-		exact === undefined
-			? await processMatchesPidFile(identity, readProcessStartTime).catch((error: unknown) => {
-					if (error instanceof ProcessIdentityUnreadableError) logUnknownHostIdentity("host.pid", identity.pid);
-					return false;
-				})
-			: exact && processIsRunning(record.pid);
-	return proven
-		? {
-				...identity,
-				...(record.exactStart !== undefined && { exactStart: record.exactStart }),
-				instanceId: registered.instanceId,
-			}
-		: undefined;
+	try {
+		const proven =
+			exact === undefined
+				? await processMatchesPidFile(identity, readProcessStartTime)
+				: exact && processIsRunning(record.pid);
+		if (!proven) {
+			report?.(processIsRunning(record.pid) ? "identity_changed" : "process_gone");
+			return undefined;
+		}
+	} catch (error) {
+		if (error instanceof ProcessIdentityUnreadableError) {
+			if (report) report("start_unreadable");
+			else logUnknownHostIdentity("host.pid", identity.pid);
+		} else if (error instanceof Error) report?.("unknown");
+		else throw error;
+		return undefined;
+	}
+	return {
+		...identity,
+		...(record.exactStart !== undefined && { exactStart: record.exactStart }),
+		instanceId: registered.instanceId,
+	};
 }
 
 /**
