@@ -10634,9 +10634,23 @@ export class AgentSession {
 		if (blocked)
 			this._engineTurnHold.addHold("blocked_by_history", { key: BLOCKED_BY_HISTORY_HOLD_KEY, data: blocked });
 
-		// The projection also filters refusals from sessions where the edits could not be recorded.
+		const lastResult = edits.findLast((edit) => edit.replacement !== null);
 		let edited = false;
 		try {
+			if (lastResult) {
+				// Retry hides failed attempts only in memory. Rebuilding context from the file would
+				// put them after the receipt and leave no tool result to continue from.
+				const branch = this.sessionManager.getBranchStructure();
+				const refusalId = edits.at(-1)?.targetId; // Tool edits end with the refusal itself.
+				const end = branch.findLastIndex((entry) => entry.id === refusalId);
+				for (let i = end - 1; i >= 0 && branch[i].id !== lastResult.targetId; i--) {
+					const entry = branch[i];
+					if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+					if (entry.message.stopReason === "error") {
+						edits.push({ type: "context_edit", targetId: entry.id, replacement: null });
+					}
+				}
+			}
 			await this._commitBoundaryDrafts(edits);
 			edited = edits.length > 0;
 		} catch (error) {
@@ -10645,13 +10659,12 @@ export class AgentSession {
 		if (!recover) return "legacy";
 
 		const selected = this.model ? `${this.model.provider}/${this.model.id}` : model;
-		const tools = edits.some((edit) => edit.replacement !== null);
 		const removal = !edited
 			? "Could not record the removal. Work paused."
 			: removed ? `Removed ${removed} from context.` : "Removed the refusal. No new input was removed.";
 		const content =
 			`Policy refusal. ${removal}` +
-			(edited && tools ? " The tool calls remain in context." : "") +
+			(edited && lastResult ? " The tool calls remain in context." : "") +
 			` The selected model is ${selected}.` +
 			(blocked ? ` Blocked by history. ${blocked.action}` : "");
 		// A display event and a metadata entry keep the notice out of requests, summaries and future turns.
@@ -10680,7 +10693,7 @@ export class AgentSession {
 		const remaining = this.agent.state.messages;
 		if (blocked || (remaining.at(-1)?.role === "user" && newestTurnInput(remaining) === input))
 			return "person-only";
-		return tools ? "tools" : "continue";
+		return lastResult ? "tools" : "continue";
 	}
 
 	/** An answered turn or a model switch ends the streak and lifts its hold. */

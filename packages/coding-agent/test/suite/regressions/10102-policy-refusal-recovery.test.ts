@@ -280,7 +280,7 @@ it("does not start a continuation after a listener disposes the session during t
 	expect(calls(h)).toHaveLength(1);
 });
 
-it.each(["retry", "fallback"])("removes refused tool output after an overload and %s", async (route) => {
+it.each(["retry", "fallback", "compaction"])("replaces refused tool output across %s", async (route) => {
 	const fallback = route === "fallback";
 	let executions = 0;
 	const h = await setup({
@@ -293,6 +293,19 @@ it.each(["retry", "fallback"])("removes refused tool output after an overload an
 				...(fallback ? { fallbackChains: { "faux/faux-1": ["other/faux-2"] } } : {}),
 			},
 		},
+		extensionFactories: [
+			(pi) => {
+				if (route !== "compaction") return;
+				pi.on("turn_end", (event) => {
+					if (!event.toolResults.length) return;
+					return {
+						entries: [
+							{ type: "compaction", summary: "review in progress", firstKeptEntryId: event.messageEntryId },
+						],
+					};
+				});
+			},
+		],
 		tools: [
 			{
 				name: "inspect",
@@ -323,7 +336,10 @@ it.each(["retry", "fallback"])("removes refused tool output after an overload an
 	expect(requests[1].text).toContain(marker);
 	expect(requests[2].model).toBe(fallback ? "faux-2" : "faux-1");
 	expect(requests[2].text).toContain(marker);
+	if (route === "compaction") expect(requests[2].text).toContain("review in progress");
 	expect(requests).toHaveLength(5);
+	expect(requests[3].text).not.toContain("next question");
+	expect(h.session.messages.filter((m) => m.role === "assistant" && m.stopReason === "error")).toEqual([]);
 	for (const request of requests.slice(3)) {
 		expect(request.text).not.toContain(marker);
 		expect(request.text).toContain(replacement);
