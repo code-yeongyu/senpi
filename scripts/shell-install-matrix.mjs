@@ -89,8 +89,8 @@ function askLocator({ dir, programFiles }) {
 		script,
 		`import { getShellConfig, locateHostBundledShell } from "${SENPI}";
 process.env.ProgramFiles = ${JSON.stringify(programFiles)};
-const { kind, bash } = locateHostBundledShell();
-console.log(JSON.stringify({ arch: process.arch, kind, bash, shell: getShellConfig().shell }));
+const { kind, bash } = await locateHostBundledShell();
+console.log(JSON.stringify({ arch: process.arch, kind, bash, shell: (await getShellConfig()).shell }));
 `,
 	);
 	const env = { ...process.env };
