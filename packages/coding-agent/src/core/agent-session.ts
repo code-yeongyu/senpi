@@ -9812,7 +9812,7 @@ export class AgentSession {
 		if (request.mode === "interrupted" && (request.unlessStopped !== true || request.expectedSeq === undefined))
 			return answered({ resumed: false, reason: "stale", ...idle });
 		// Nothing held: the engine-turn cap may still pause automatic turns, and Resume continues those too (senpi#7138).
-		const cap = holds.length === 0 && !this._engineTurnHold.awaitingInput ? this.engineTurnCap : undefined;
+		const cap = holds.length === 0 && !this._engineTurnHold.releasing ? this.engineTurnCap : undefined;
 		if (holds.length === 0 && !this._engineTurnHold.awaitingInput && cap === undefined)
 			return answered({ resumed: false, reason: "not_paused", ...idle });
 		const inherited = this._runHolds.inheritedOwner();

@@ -12,7 +12,7 @@ export class EngineTurnRelease {
 		releaseSources: (sources: Record<string, number>) => Promise<void>,
 	): Promise<void> {
 		if (this.running) return this.running;
-		if (!hold.held || hold.releasing) return Promise.resolve();
+		if (!hold.awaitingInput || hold.releasing) return Promise.resolve();
 		const sources = hold.releaseAll("resume_session");
 		const generation = hold.generation;
 		const run = async () => {
