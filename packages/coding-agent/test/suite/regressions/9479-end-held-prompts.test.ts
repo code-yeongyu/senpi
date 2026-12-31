@@ -1,6 +1,7 @@
 /**
  * A prompt that waits on an extension's handler holds the session's next turn (senpi#9479). An interrupt ends it at once,
- * a peer's delivery once the handler was reported as stalled. It never runs without its handler, also not later.
+ * a peer's delivery once the handler was reported as stalled. It never runs without its handler, also not later; only a
+ * person's Stop keeps it, for the resume.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -9,14 +10,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
 import type { AdmitExternalMessageInput } from "../../../src/core/extensions/session-control-types.ts";
 import type { ExtensionAPI } from "../../../src/core/extensions/types.ts";
+import type { PromptTemplate } from "../../../src/core/prompt-templates.ts";
 import { DEFAULT_EXTENSION_EVENT_HANDLER_WARN_MS } from "../../../src/core/settings-manager.ts";
+import { createSyntheticSourceInfo } from "../../../src/core/source-info.ts";
 import { abortAndSettle } from "../../../src/modes/rpc/session-release-interrupt.ts";
 import { createRuntimeFixture } from "../agent-session-runtime-support.ts";
 import { createIdentityHarness } from "../rpc-client-identity-harness.ts";
 import { createHarness, getMessageText, getUserTexts, type Harness } from "../harness.ts";
+import { createTestExtensionsResult, createTestResourceLoader } from "../../utilities.ts";
 
 type Stage = "input" | "before_agent_start";
 const STAGES: Stage[] = ["input", "before_agent_start"];
+/** `/greet` as a person types it. */
+const GREETING: PromptTemplate = {
+	name: "greet",
+	description: "",
+	content: "Good morning",
+	filePath: "greet.md",
+	sourceInfo: createSyntheticSourceInfo("greet.md", { source: "test" }),
+};
 const NO_OTHERS = { otherRequestsSettled: async () => {}, pendingPrompts: () => [] };
 
 let harness: Harness;
@@ -91,7 +103,13 @@ async function hold(stage: Stage, send: () => Promise<void> | void) {
 		// So that every prompt has an input event to report on.
 		pi.on("input", () => undefined);
 	};
-	harness = await createHarness({ persistSession: true, extensionFactories: [extension] });
+	harness = await createHarness({
+		persistSession: true,
+		resourceLoader: {
+			...createTestResourceLoader({ extensionsResult: await createTestExtensionsResult([extension]) }),
+			getPrompts: () => ({ prompts: [GREETING], diagnostics: [] }),
+		},
+	});
 	harness.setResponses(["one", "two", "three"].map((text) => fauxAssistantMessage(text)));
 	const sent = Promise.resolve(send()).then(
 		() => undefined,
@@ -140,14 +158,28 @@ describe.each(STAGES)("a prompt held in a %s handler", (stage) => {
 		expect(getUserTexts(harness)).toEqual(["typed", "next"]);
 	});
 
-	it("keeps what was typed behind it in the queue after a Stop", async () => {
-		await hold(stage, () => harness.session.prompt("held"));
+	it("is kept by a Stop, with what was typed behind it, and runs once after a resume", async () => {
+		const { sent } = await hold(stage, () => harness.session.prompt("/greet"));
 		await harness.session.prompt("typed", { streamingBehavior: "followUp" });
 		await harness.session.stop();
 		await harness.session.waitForSettledSessionWork();
 
+		expect(await sent).toBeUndefined();
 		expect(harness.eventsOfType("agent_start")).toHaveLength(0);
+		expect(harness.session.pausedHeldInputCount).toBe(1);
 		expect(harness.session.getQueuedInputs().map(({ text }) => text)).toEqual(["typed"]);
+
+		release();
+		await harness.session.resumeSession();
+		await harness.session.waitForSettledSessionWork();
+		// The resume's one message carries the kept input, as the model would have got it.
+		const texts = await transcript();
+		expect(texts.filter((text) => text.includes("Good morning"))).toEqual([
+			expect.stringMatching(/^The user wrote while the run was paused:\nGood morning/),
+		]);
+		expect(texts.filter((text) => text.includes("/greet"))).toEqual([]);
+		expect(texts.filter((text) => text === "typed")).toHaveLength(1);
+		expect(harness.session.pausedHeldInputCount).toBe(0);
 	});
 
 	it("isn't put into the queue when an extension sent it", async () => {

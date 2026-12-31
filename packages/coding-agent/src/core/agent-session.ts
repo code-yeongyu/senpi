@@ -492,7 +492,7 @@ import {
 	type RunHoldOwner,
 	RunHolds,
 } from "./run-holds.ts";
-import { HeldStartEndedError, HeldStarts, type HeldStart, type JoinableStart, type StartEnder } from "./held-starts.ts";
+import { endedByStop, HeldStartEndedError, HeldStarts, type HeldStart, type JoinableStart, type StartEnder } from "./held-starts.ts";
 import { CONTINUATION_TYPES, HOST_DRAIN_HOLD_KEY, restartHoldData, restartRelease } from "./host-restart-continuation.ts";
 import { REDUCTION_RESUME_TYPE } from "./extensions/builtin/compaction/context-reduction-handoff.ts";
 import { startRunResumeTurn } from "./run-resume-turn.ts";
@@ -7529,7 +7529,7 @@ export class AgentSession {
 		cancel.signal.addEventListener(
 			"abort",
 			() => {
-				outcome?.settle(false);
+				if (!endedByStop(cancel.signal)) outcome?.settle(false);
 				queueMicrotask(() => inputHold.end());
 			},
 			{ once: true },
@@ -7704,14 +7704,20 @@ export class AgentSession {
 		if (held.kind === "held") this._runHolds.releaseDirectStops();
 	}
 
-	/** Hold a person's prepared input (expanded text and images) under its client id, so a replay is held once. */
-	private _holdPreparedInput(text: string, images: ImageContent[] | undefined, options: PromptOptions): void {
+	/** Hold a person's input under its client id, so a replay is held once. `prepare`: its text is not expanded yet. */
+	private _holdPromptInput(
+		text: string,
+		images: ImageContent[] | undefined,
+		options: PromptOptions,
+		prepare = false,
+	): void {
 		this._heldInputs.hold({
 			inputId: options.clientMessageId ?? `prompt-${crypto.randomUUID()}`,
 			revision: 0,
 			text,
 			...(images === undefined || images.length === 0 ? {} : { images }),
 			...(options.content?.length ? {content: options.content} : {}),
+			...(prepare ? { prepare: true as const } : {}),
 			...(options.details === undefined ? {} : { details: options.details }),
 		});
 	}
@@ -7933,6 +7939,21 @@ export class AgentSession {
 				disposition,
 			});
 		};
+		/** A Stop landed after this input was accepted: keep it for the next release (senpi#3811 test 3). */
+		const keepForResume = async (
+			held: string,
+			images: ImageContent[] | undefined,
+			prepare = false,
+		): Promise<void> => {
+			this._holdPromptInput(held, images, options, prepare);
+			if (consumedNextTurnMessages !== undefined && consumedNextTurnMessages.length > 0)
+				this._pendingNextTurnMessages = [...consumedNextTurnMessages, ...this._pendingNextTurnMessages];
+			options.onHeldByNewerStop?.();
+			await emitInputDisposition("handled");
+			promptDisposition?.("handled");
+			preflightResult?.(true);
+			messages = undefined;
+		};
 
 		try {
 			// Bare "." on a session that already has messages is the manual-continue
@@ -8011,6 +8032,10 @@ export class AgentSession {
 					);
 				} finally {
 					handled();
+				}
+				if (endedByStop(start.cancel.signal)) {
+					await keepForResume(text, options.images, expandPromptTemplates);
+					return;
 				}
 				throwIfCancelled();
 				if (inputResult.action === "handled") {
@@ -8201,6 +8226,10 @@ export class AgentSession {
 			} finally {
 				handled();
 			}
+			if (endedByStop(start.cancel.signal)) {
+				await keepForResume(expandedText, currentImages);
+				return;
+			}
 			throwIfCancelled();
 			this._applyBeforeAgentStartResult(messages, result, userMessage);
 
@@ -8211,15 +8240,7 @@ export class AgentSession {
 			await this._enforceFinalProviderAdmission(messages);
 			throwIfCancelled();
 			if (options.observedPauseSeq !== undefined && this._stopAddedSince(options.observedPauseSeq)) {
-				// A Stop landed after this input was accepted: keep it for the next release (senpi#3811 test 3).
-				this._holdPreparedInput(expandedText, currentImages, options);
-				if (consumedNextTurnMessages !== undefined && consumedNextTurnMessages.length > 0)
-					this._pendingNextTurnMessages = [...consumedNextTurnMessages, ...this._pendingNextTurnMessages];
-				options.onHeldByNewerStop?.();
-				await emitInputDisposition("handled");
-				promptDisposition?.("handled");
-				preflightResult?.(true);
-				messages = undefined;
+				await keepForResume(expandedText, currentImages);
 				return;
 			}
 			await emitInputDisposition("started");
@@ -11394,7 +11415,10 @@ export class AgentSession {
 		// A Stop keeps the queue. Otherwise the ended start runs what joined it, so nothing here may take that out.
 		const runsJoined =
 			heldStarts !== undefined &&
-			this._endHeldStarts("interrupt", heldStarts.runJoined && !this.automaticInputHoldLive());
+			this._endHeldStarts(
+				this._stopInterrupt === undefined ? "interrupt" : "stop",
+				heldStarts.runJoined && !this.automaticInputHoldLive(),
+			);
 		const releaseStranded = () => {
 			if (runsJoined) return this._stopKeptPersonInput.runEnded();
 			if (resumesQueue && this._canRunKeptQueue()) this._runKeptQueue();

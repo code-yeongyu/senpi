@@ -1,7 +1,7 @@
 /**
  * Turn starts that wait on an extension's `input` or `before_agent_start` handler (senpi#9479). An interrupt ends them
  * at once, and a peer's delivery ends one whose handler was reported as stalled. An ended start never runs without its
- * handler: its sender gets an error, and nothing of it reaches the transcript.
+ * handler: its sender gets an error, and nothing of it reaches the transcript. After a Stop the input waits for resume.
  */
 
 /** A start other input can join; what joined runs once the start ended without a turn. */
@@ -10,7 +10,8 @@ export interface JoinableStart {
 	joined?: boolean;
 }
 
-export type StartEnder = "interrupt" | "peer_delivery";
+/** A person's Stop keeps the input for `/resume`; the others refuse it to its sender. */
+export type StartEnder = "interrupt" | "stop" | "peer_delivery";
 
 export interface HeldStart {
 	readonly stage: "input" | "before_agent_start";
@@ -22,15 +23,22 @@ export interface HeldStart {
 }
 
 export class HeldStartEndedError extends Error {
+	readonly by: StartEnder;
+
 	constructor(by: StartEnder) {
 		super(
-			by === "interrupt"
-				? "The message was not sent: it was interrupted while an extension was still handling it."
-				: "The message was not sent: an extension did not finish handling it, and another message was waiting.",
+			by === "peer_delivery"
+				? "The message was not sent: an extension did not finish handling it, and another message was waiting."
+				: "The message was not sent: it was interrupted while an extension was still handling it.",
 		);
 		this.name = "AbortError";
+		this.by = by;
 	}
 }
+
+/** Whether a Stop ended the start of `signal`: its input is kept, not refused (senpi#3811). */
+export const endedByStop = (signal: AbortSignal): boolean =>
+	signal.reason instanceof HeldStartEndedError && signal.reason.by === "stop";
 
 export interface EndedHeldStarts {
 	readonly ended: readonly { readonly start: HeldStart; readonly extensionPath: string | undefined }[];
