@@ -3293,10 +3293,10 @@ export class AgentSession {
 	}
 
 	/** A refusal that names the route's limit sizes every later turn, so the route is not asked past it again. */
-	private _learnRouteInputLimit(model: Model<Api>, errorMessage: string): void {
+	private async _learnRouteInputLimit(model: Model<Api>, errorMessage: string): Promise<void> {
 		const limit = statedInputLimit(errorMessage);
 		const previous = model.contextWindow;
-		if (limit === undefined || !this._modelRuntime.routeInputLimits.learn(model, limit)) return;
+		if (limit === undefined || !(await this._modelRuntime.routeInputLimits.learn(model, limit))) return;
 		this._sizeModelByRoute();
 		this._emit({ type: "route_input_limit_learned", model, limit, previous });
 		this._sessionLogger.info("route_input_limit_learned", {
@@ -12084,7 +12084,7 @@ export class AgentSession {
 	): Promise<SystemPromptChangeEvent | undefined> {
 		// A person who picks a model may have raised its route's limit: it is asked again (senpi#10143).
 		if (HAND_PICKED_MODEL_SOURCES.has(origin.source)) {
-			this._modelRuntime.routeInputLimits.forget(model);
+			await this._modelRuntime.routeInputLimits.forget(model);
 		}
 		model = this._modelRuntime.routeInputLimits.sized(model);
 		const charge = this._getSwitchFitCharge(model);
@@ -14114,7 +14114,7 @@ export class AgentSession {
 				recoverableLength ||
 				this._isCursorPayloadOverflow(assistantMessage));
 		if (isOverflow && sameModel && limitsModel && assistantMessage.stopReason === "error") {
-			this._learnRouteInputLimit(limitsModel, assistantMessage.errorMessage ?? "");
+			await this._learnRouteInputLimit(limitsModel, assistantMessage.errorMessage ?? "");
 		}
 		if (isOverflow && !settings.enabled && !isTurnStuckOnContextOverflow(assistantMessage, contextWindow)) {
 			return false;

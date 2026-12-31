@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 
@@ -26,47 +26,77 @@ type SizedModel = Model<Api> & { readonly [configuredWindow]?: number };
  */
 export class RouteInputLimits {
 	private readonly path: string | undefined;
-	private limits: Map<string, RouteInputLimit> | undefined;
+	private limits: ReadonlyMap<string, RouteInputLimit> = new Map();
+	/** The last read or change of the file: those of this process follow each other. */
+	private writing: Promise<void> = Promise.resolve();
 
 	/** Without a `path` the limits last as long as this process. */
 	constructor(path: string | undefined) {
 		this.path = path;
 	}
 
+	/** Reads what earlier processes learned. */
+	async load(): Promise<void> {
+		const path = this.path;
+		if (path === undefined) return;
+		this.writing = this.writing.then(async () => {
+			this.limits = await this.read(path);
+		});
+		await this.writing;
+	}
+
 	/** Remembers `limit` for the route of `model` when it is below the window in use. Returns whether it was. */
-	learn(model: Model<Api>, limit: number): boolean {
+	async learn(model: Model<Api>, limit: number): Promise<boolean> {
 		if (limit >= model.contextWindow) return false;
-		// Another process may have learned a limit since this one read the file.
-		this.limits = this.read();
-		this.limits.set(routeOf(model), { limit, learnedAt: Date.now() });
-		this.save();
+		await this.change(routeOf(model), { limit, learnedAt: Date.now() });
 		return true;
 	}
 
 	/** Drops what the route of `model` stated, for a person who picks the model again. */
-	forget(model: Model<Api>): void {
-		this.limits = this.read();
-		if (this.limits.delete(routeOf(model))) this.save();
+	async forget(model: Model<Api>): Promise<void> {
+		if (this.limits.has(routeOf(model))) await this.change(routeOf(model), undefined);
 	}
 
 	/** `model`, or a copy of it with the window its route takes, or with its own again once the limit is gone. */
 	sized(model: Model<Api>): Model<Api> {
-		this.limits ??= this.read();
 		const configured = (model as SizedModel)[configuredWindow] ?? model.contextWindow;
 		const learned = this.limits.size === 0 ? undefined : this.limits.get(routeOf(model));
-		const holds = learned !== undefined && Date.now() - learned.learnedAt < ROUTE_INPUT_LIMIT_TTL_MS;
-		const contextWindow = holds ? Math.min(learned.limit, configured) : configured;
+		const contextWindow = learned && holds(learned) ? Math.min(learned.limit, configured) : configured;
 		if (contextWindow === model.contextWindow) return model;
 		const copy: SizedModel = { ...model, contextWindow, [configuredWindow]: configured };
 		return copy;
 	}
 
-	private read(): Map<string, RouteInputLimit> {
-		const limits = new Map(this.limits);
-		if (this.path === undefined) return limits;
+	/** `sized` for models as they are configured. */
+	sizedAll(models: readonly Model<Api>[]): readonly Model<Api>[] {
+		return this.limits.size === 0 ? models : models.map((model) => this.sized(model));
+	}
+
+	/** Sets or drops one route, here at once and then in the file, whose other routes are left as other processes wrote them. */
+	private async change(route: string, entry: RouteInputLimit | undefined): Promise<void> {
+		this.limits = withRoute(this.limits, route, entry);
+		const path = this.path;
+		if (path === undefined) return;
+		this.writing = this.writing.then(async () => {
+			const limits = withRoute(await this.read(path), route, entry);
+			try {
+				await mkdir(dirname(path), { recursive: true });
+				const temporaryPath = `${path}.${process.pid}.tmp`;
+				await writeFile(temporaryPath, `${JSON.stringify(Object.fromEntries(limits), null, 2)}\n`, { mode: 0o600 });
+				await rename(temporaryPath, path);
+				this.limits = limits;
+			} catch {
+				// The file only spares the next process one refusal; a read-only agent directory must not fail the turn.
+			}
+		});
+		await this.writing;
+	}
+
+	private async read(path: string): Promise<Map<string, RouteInputLimit>> {
+		const limits = new Map<string, RouteInputLimit>();
 		let stored: unknown;
 		try {
-			stored = JSON.parse(readFileSync(this.path, "utf8"));
+			stored = JSON.parse(await readFile(path, "utf8"));
 		} catch {
 			// No file yet, or a damaged one: the route states its limit again.
 			return limits;
@@ -75,23 +105,22 @@ export class RouteInputLimits {
 		for (const [route, entry] of Object.entries(stored as Record<string, Partial<RouteInputLimit> | null>)) {
 			const { limit, learnedAt } = entry ?? {};
 			if (typeof limit !== "number" || typeof learnedAt !== "number") continue;
-			if (!Number.isSafeInteger(limit) || limit <= 0) continue;
-			if ((limits.get(route)?.learnedAt ?? 0) < learnedAt) limits.set(route, { limit, learnedAt });
+			if (Number.isSafeInteger(limit) && limit > 0 && holds({ limit, learnedAt }))
+				limits.set(route, { limit, learnedAt });
 		}
 		return limits;
 	}
+}
 
-	private save(): void {
-		if (this.path === undefined || this.limits === undefined) return;
-		const now = Date.now();
-		const kept = [...this.limits].filter(([, entry]) => now - entry.learnedAt < ROUTE_INPUT_LIMIT_TTL_MS);
-		try {
-			mkdirSync(dirname(this.path), { recursive: true });
-			const temporaryPath = `${this.path}.${process.pid}.tmp`;
-			writeFileSync(temporaryPath, `${JSON.stringify(Object.fromEntries(kept), null, 2)}\n`, { mode: 0o600 });
-			renameSync(temporaryPath, this.path);
-		} catch {
-			// The file only spares the next process one refusal; a read-only agent directory must not fail the turn.
-		}
-	}
+const holds = (entry: RouteInputLimit): boolean => Date.now() - entry.learnedAt < ROUTE_INPUT_LIMIT_TTL_MS;
+
+function withRoute(
+	limits: ReadonlyMap<string, RouteInputLimit>,
+	route: string,
+	entry: RouteInputLimit | undefined,
+): Map<string, RouteInputLimit> {
+	const changed = new Map(limits);
+	if (entry) changed.set(route, entry);
+	else changed.delete(route);
+	return changed;
 }

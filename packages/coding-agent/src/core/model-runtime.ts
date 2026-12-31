@@ -432,6 +432,7 @@ export class ModelRuntime implements Models {
 		);
 		runtime.rebuildProviders();
 		if (options.settingsManager) runtime.setSettingsManager(options.settingsManager);
+		await runtime.routeInputLimits.load();
 		const refreshFromNetwork = runtime.modelNetworkEnabled && options.allowModelNetwork === true;
 		const controller =
 			refreshFromNetwork && options.modelRefreshTimeoutMs !== undefined ? new AbortController() : undefined;
@@ -485,6 +486,7 @@ export class ModelRuntime implements Models {
 		);
 		runtime.rebuildProviders();
 		if (options.settingsManager) runtime.setSettingsManager(options.settingsManager);
+		void runtime.routeInputLimits.load();
 		return runtime;
 	}
 
@@ -709,7 +711,7 @@ export class ModelRuntime implements Models {
 		return this.models.getProvider(providerId);
 	}
 	getModels(providerId?: string): readonly Model<Api>[] {
-		return this.models.getModels(providerId).map((model) => this.routeInputLimits.sized(model));
+		return this.routeInputLimits.sizedAll(this.models.getModels(providerId));
 	}
 	getModel(providerId: string, modelId: string): Model<Api> | undefined {
 		const model = this.models.getModel(providerId, modelId);
@@ -754,7 +756,7 @@ export class ModelRuntime implements Models {
 			try {
 				const available = await this.models.getAvailable(providerId, options);
 				if (errorSeq === this.availabilityErrorSeq) this.availabilityError = undefined;
-				return available.map((model) => this.routeInputLimits.sized(model));
+				return this.routeInputLimits.sizedAll(available);
 			} catch (error) {
 				if (errorSeq === this.availabilityErrorSeq && !options?.signal?.aborted) {
 					this.availabilityError = error instanceof Error ? error.message : String(error);
@@ -767,7 +769,7 @@ export class ModelRuntime implements Models {
 	}
 
 	getAvailableSnapshot(): readonly Model<Api>[] {
-		return this.snapshot.available.map((model) => this.routeInputLimits.sized(model));
+		return this.routeInputLimits.sizedAll(this.snapshot.available);
 	}
 
 	/** True only when the most recent availability refresh completed without error. */
