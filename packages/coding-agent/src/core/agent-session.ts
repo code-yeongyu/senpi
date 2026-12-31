@@ -11275,6 +11275,11 @@ export class AgentSession {
 		readonly cause?: AgentAbortCause;
 		readonly keepQueued?: boolean;
 		readonly closing?: true;
+		/**
+		 * The session goes on here afterwards, so the input behind a prompt this ends runs next (senpi#9479). Without it,
+		 * as when the session is replaced, released or quit, that input stays queued.
+		 */
+		readonly goesOn?: true;
 	}): Promise<void> {
 		const byExtension = this._extensionAborts;
 		const hostShutdown = options?.cause?.kind === "host_shutdown" ? options.cause : undefined;
@@ -11295,7 +11300,7 @@ export class AgentSession {
 			stoppedContinuation,
 			byExtension
 				? undefined
-				: { runJoined: hostShutdown === undefined && options?.closing !== true },
+				: { runJoined: options?.goesOn === true },
 		);
 	}
 

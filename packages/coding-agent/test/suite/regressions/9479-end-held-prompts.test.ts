@@ -4,12 +4,17 @@
  */
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
 import type { ExtensionAPI } from "../../../src/core/extensions/types.ts";
 import { DEFAULT_EXTENSION_EVENT_HANDLER_WARN_MS } from "../../../src/core/settings-manager.ts";
+import { abortAndSettle } from "../../../src/modes/rpc/session-release-interrupt.ts";
+import { createRuntimeFixture } from "../agent-session-runtime-support.ts";
+import { createIdentityHarness } from "../rpc-client-identity-harness.ts";
 import { createHarness, getMessageText, getUserTexts, type Harness } from "../harness.ts";
 
 type Stage = "input" | "before_agent_start";
 const STAGES: Stage[] = ["input", "before_agent_start"];
+const NO_OTHERS = { otherRequestsSettled: async () => {}, pendingPrompts: () => [] };
 
 let harness: Harness;
 let release: () => void;
@@ -26,7 +31,7 @@ beforeEach(() => {
 afterEach(() => {
 	release();
 	vi.useRealTimers();
-	harness.cleanup();
+	harness?.cleanup();
 });
 
 function nextIdle(): Promise<void> {
@@ -98,7 +103,7 @@ describe.each(STAGES)("a prompt held in a %s handler", (stage) => {
 	it.each(["at once", "after the stall was reported"])("ends with an interrupt %s, and never runs", async (when) => {
 		const { sent } = await hold(stage, () => harness.session.prompt("held"));
 		if (when !== "at once") vi.advanceTimersByTime(DEFAULT_EXTENSION_EVENT_HANDLER_WARN_MS);
-		await harness.session.abort();
+		await harness.session.abort({ goesOn: true });
 
 		expect(await sent).toMatchObject({ name: "AbortError", message: expect.stringContaining("interrupted") });
 		expect(harness.session.isSessionBusy).toBe(false);
@@ -115,7 +120,7 @@ describe.each(STAGES)("a prompt held in a %s handler", (stage) => {
 		await hold(stage, () => harness.session.prompt("held"));
 		await harness.session.prompt("typed", { streamingBehavior: "followUp" });
 		const idle = nextIdle();
-		await harness.session.abort();
+		await harness.session.abort({ goesOn: true });
 		await idle;
 
 		expect(getUserTexts(harness)).toEqual(["typed"]);
@@ -137,7 +142,7 @@ describe.each(STAGES)("a prompt held in a %s handler", (stage) => {
 
 	it("isn't put into the queue when an extension sent it", async () => {
 		const { sent } = await hold(stage, () => harness.session.sendUserMessage("from the extension"));
-		await harness.session.abort();
+		await harness.session.abort({ goesOn: true });
 		expect(await sent).toMatchObject({ name: "AbortError" });
 		expect(harness.session.getQueuedInputs()).toEqual([]);
 		await harness.session.prompt("next");
@@ -176,6 +181,88 @@ describe.each(STAGES)("a prompt held in a %s handler", (stage) => {
 	});
 });
 
+it("a client's abort ends a held prompt, and what was queued behind it runs", async () => {
+	vi.useRealTimers();
+	const entered = Promise.withResolvers<void>();
+	const held = Promise.withResolvers<void>();
+	release = held.resolve;
+	let calls = 0;
+	const extension = (pi: ExtensionAPI) => {
+		pi.on("before_agent_start", async () => {
+			if (++calls > 1) return;
+			entered.resolve();
+			await held.promise;
+		});
+	};
+	const fixture = await createIdentityHarness({ extensionFactories: [extension] });
+	harness = { ...fixture.harness, cleanup: () => {} };
+	harness.setResponses([fauxAssistantMessage("one")]);
+	const rpc = fixture.bind();
+	const refused = rpc.send({ type: "prompt", message: "held" });
+	await entered.promise;
+	expect(await rpc.send({ type: "prompt", message: "typed", streamingBehavior: "followUp" })).toMatchObject({
+		success: true,
+	});
+	const idle = nextIdle();
+	expect(await rpc.send({ type: "abort" })).toMatchObject({ success: true });
+	expect(await refused).toMatchObject({ success: false });
+	await idle;
+	expect(getUserTexts(harness)).toEqual(["typed"]);
+	held.resolve();
+	await fixture.cleanup();
+});
+
+/** Leaving a session ends its held prompt, too, but nothing may start a turn in the session that is left. */
+describe("a prompt held while its session is left", () => {
+	const cleanups: (() => Promise<void> | void)[] = [];
+	afterEach(async () => {
+		vi.useRealTimers();
+		for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+	});
+
+	it.each([
+		["a new session", (runtime: AgentSessionRuntime) => runtime.newSession()],
+		["another session", (runtime: AgentSessionRuntime, other: string) => runtime.switchSession(other)],
+		["a quit", (runtime: AgentSessionRuntime) => runtime.dispose({ endActiveRun: true })],
+		["a release", (runtime: AgentSessionRuntime) => abortAndSettle(NO_OTHERS, "handle", runtime.session)],
+	])("%s runs nothing that was queued behind it", async (_what, leave) => {
+		vi.useRealTimers();
+		const entered = Promise.withResolvers<void>();
+		const held = Promise.withResolvers<void>();
+		let armed = false;
+		const { runtime, faux } = await createRuntimeFixture(cleanups)((pi) => {
+			pi.on("before_agent_start", async () => {
+				if (!armed) return;
+				armed = false;
+				entered.resolve();
+				await held.promise;
+			});
+		});
+		cleanups.push(() => held.resolve());
+		await runtime.session.prompt("hello");
+		const other = runtime.session.sessionFile;
+		if (other === undefined) throw new Error("no session file");
+		await runtime.newSession();
+		await runtime.session.bindExtensions({});
+
+		const left = runtime.session;
+		const starts: string[] = [];
+		left.subscribe((event) => event.type === "agent_start" && starts.push(event.type));
+		const calls = faux.state.callCount;
+		armed = true;
+		const prompt = left.prompt("held").catch((error: unknown) => error);
+		await entered.promise;
+		await left.prompt("typed", { streamingBehavior: "followUp" });
+
+		await leave(runtime, other);
+		expect(await prompt).toMatchObject({ name: "AbortError" });
+		held.resolve();
+		expect(starts).toEqual([]);
+		expect(faux.state.callCount).toBe(calls);
+		expect(left.getQueuedInputs().map(({ text }) => text)).toEqual(["typed"]);
+	});
+});
+
 it.each(STAGES)("a prompt goes on when its own %s handler aborts the running turn", async (stage) => {
 	const extension = (pi: ExtensionAPI) => {
 		if (stage === "input") pi.on("input", (_event, ctx) => ctx.abort());
@@ -194,7 +281,7 @@ it("an extension's own turn ends the same way, and its message waits for the nex
 			{ triggerTurn: true },
 		),
 	);
-	await harness.session.abort();
+	await harness.session.abort({ goesOn: true });
 	await harness.session.waitForSettledSessionWork();
 	expect(harness.eventsOfType("agent_start")).toHaveLength(0);
 	expect(harness.session.isSessionBusy).toBe(false);
