@@ -4,7 +4,7 @@
  * fails. The receiver imports the bundle as it imports a moved session.
  */
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { CLIENT_ADMISSION_ENTRY } from "../client-message-identity.ts";
 import { PENDING_INPUT_TRANSITION } from "../pending-input-store.ts";
@@ -16,7 +16,7 @@ import {
 	type SessionHeader,
 } from "../session-manager.ts";
 import { recordedRepositoryIdentity } from "../session-rebind.ts";
-import { serializeByKey } from "../session-sidecar-store.ts";
+import { serializeByKey, writeAtomic } from "../session-sidecar-store.ts";
 import { pathExists } from "../tools/path-utils.ts";
 import {
 	MANIFEST_FILE,
@@ -82,18 +82,25 @@ export function discardSessionFork(options: Omit<ExportSessionForkOptions, "sess
 	});
 }
 
-/** Removes the forks nobody finished within a week, and what a host that died while writing one left. */
+/**
+ * Removes the forks nobody finished within a week, and what a host that died while writing one left. A damaged record
+ * keeps nothing else from going, and goes itself once its file is a week old; the bundle beside it then stays, since
+ * nothing says any more that it is a fork's.
+ */
 export async function discardOldForks(outgoing: string, recordsDir: string, now = Date.now()): Promise<void> {
-	for (const name of await namesIn(recordsDir)) {
+	for (const name of (await namesIn(recordsDir)).filter((name) => !name.startsWith("."))) {
 		const bundleDir = join(outgoing, basename(name, ".json"));
 		await serializeByKey(forkKey(bundleDir), async () => {
-			const record = await readRecord(join(recordsDir, name));
-			if (record === undefined || now - Date.parse(record.exportedAt) < FORK_KEPT_MS) return;
+			const file = join(recordsDir, name);
+			if (!(await pathExists(file))) return;
+			const record = await readRecord(file);
+			const since = record === undefined ? (await stat(file)).mtimeMs : Date.parse(record.exportedAt);
+			if (now - since < FORK_KEPT_MS) return;
 			for (const left of await namesIn(outgoing))
 				if (left.startsWith(`${basename(bundleDir)}${PARTIAL}`))
 					await rm(join(outgoing, left), { recursive: true });
 			const kept = (await pathExists(bundleDir)) ? await readManifest(bundleDir) : undefined;
-			if (kept?.sessionId === record.forkSessionId) await rm(bundleDir, { recursive: true });
+			if (kept !== undefined && kept.sessionId === record?.forkSessionId) await rm(bundleDir, { recursive: true });
 			await rm(join(recordsDir, name), { force: true });
 		});
 	}
@@ -107,8 +114,30 @@ async function namesIn(folder: string): Promise<string[]> {
 	return (await pathExists(folder)) ? readdir(folder) : [];
 }
 
+/** Nothing for a record that is missing or damaged: it only helps to tidy up, so it must never stop an export. */
 async function readRecord(file: string): Promise<ForkRecord | undefined> {
-	return (await pathExists(file)) ? JSON.parse(await readFile(file, "utf8")) : undefined;
+	if (!(await pathExists(file))) return undefined;
+	try {
+		const value: unknown = JSON.parse(await readFile(file, "utf8"));
+		return isForkRecord(value) ? value : undefined;
+	} catch (error) {
+		if (error instanceof SyntaxError) return undefined;
+		throw error;
+	}
+}
+
+function isForkRecord(value: unknown): value is ForkRecord {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		"sessionFile" in value &&
+		typeof value.sessionFile === "string" &&
+		"forkSessionId" in value &&
+		typeof value.forkSessionId === "string" &&
+		"exportedAt" in value &&
+		typeof value.exportedAt === "string" &&
+		Number.isFinite(Date.parse(value.exportedAt))
+	);
 }
 
 const forkKey = (bundleDir: string): string => `session-fork:${bundleDir}`;
@@ -138,7 +167,7 @@ async function writeForkBundle(options: ExportSessionForkOptions): Promise<MoveM
 	const { parentSession: _parentSession, ...kept } = header;
 	const record: ForkRecord = { sessionFile, forkSessionId, exportedAt: timestamp };
 	await mkdir(options.recordsDir, { recursive: true });
-	await writeFile(recordFile(options), JSON.stringify(record));
+	await writeAtomic(recordFile(options), JSON.stringify(record), "fork");
 	const staging = `${bundleDir}${PARTIAL}${process.pid}`;
 	await rm(staging, { recursive: true, force: true });
 	try {

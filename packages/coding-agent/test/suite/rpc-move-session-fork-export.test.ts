@@ -2,7 +2,16 @@
  * A fork onto another device (senpi#7457): the receiver gets a new session with the history so far, and the original
  * stays open and writable where it is. Two in-process hosts stand in for the two devices.
  */
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { getDefaultSessionDir, SessionManager } from "../../src/core/session-manager.ts";
@@ -274,6 +283,34 @@ describe("a session forked onto another device (senpi#7457)", () => {
 
 		expect(readdirSync(outgoing).sort()).toEqual([MOVE_ID, "move-real"]);
 		expect(readdirSync(records)).toEqual([`${MOVE_ID}.json`]);
+	});
+
+	it.each([
+		["empty", ""],
+		["cut off", '{"sessionFile":"/a'],
+		["of another shape", '{"exportedAt":"soon"}'],
+	])("a record that is %s stops neither the next fork nor the tidying up (#10114)", async (_what, damaged) => {
+		await using rig = await twoDevices();
+		const { agentA } = rig;
+		const outgoing = join(agentA, "session-moves", "outgoing");
+		const records = join(agentA, "session-moves", "forks");
+		await rig.exportFork({ moveId: "move-old", forkSessionId: "fork-old" });
+		const old = join(records, "move-old.json");
+		const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000 - 1);
+		writeFileSync(old, JSON.stringify({ ...JSON.parse(readFileSync(old, "utf8")), exportedAt: weekAgo }));
+		writeFileSync(join(records, "move-damaged.json"), damaged);
+		writeFileSync(join(records, "move-damaged-long-ago.json"), damaged);
+		utimesSync(join(records, "move-damaged-long-ago.json"), weekAgo, weekAgo);
+		// What a write in progress leaves beside the records.
+		writeFileSync(join(records, ".fork-x.tmp"), "");
+
+		expect(await rig.exportFork()).toMatchObject({ success: true });
+		expect(readdirSync(outgoing)).toEqual([MOVE_ID]);
+		expect(readdirSync(records).sort()).toEqual([".fork-x.tmp", `${MOVE_ID}.json`, "move-damaged.json"]);
+
+		// The same fork is asked for again after its own record was damaged.
+		writeFileSync(join(records, `${MOVE_ID}.json`), damaged);
+		expect(await rig.exportFork()).toMatchObject({ success: true, data: { session_id: FORK_ID } });
 	});
 
 	it("keeps the receiver's checks: a folder of another repository lands nothing, and the original stays as it was", async () => {
