@@ -61,6 +61,13 @@ export class ExplorationGroup extends Container {
 		return this.calls.some(({ component }) => component.presentationSnapshot.state.expanded);
 	}
 
+	/** The pictures of an open group come with it; a closed one shows none. */
+	pictureKey(): string | undefined {
+		if (!this.expanded) return undefined;
+		const keys = this.calls.flatMap(({ component }) => component.pictureKey() ?? []);
+		return keys.length === 0 ? undefined : keys.join();
+	}
+
 	override render(width: number): string[] {
 		const pending = this.calls.some(({ call }) => call.pending);
 		if (pending) this.animation.schedule();

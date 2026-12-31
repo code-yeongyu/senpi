@@ -14,7 +14,7 @@ import {
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getKittyImageMetadata } from "../../../tui/src/terminal-image.ts";
 import { withBuiltInRenderers } from "../../src/core/tools/renderers/index.ts";
-import { imagePreviewBox } from "../../src/modes/interactive/components/image-preview-store.ts";
+import { imagePreviewBox, keepImageAsPreview } from "../../src/modes/interactive/components/image-preview-store.ts";
 import { ProgressiveTranscriptContainer } from "../../src/modes/interactive/components/progressive-transcript-container.ts";
 import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
 import { ToolExecutionImages } from "../../src/modes/interactive/components/tool-execution-images.ts";
@@ -374,6 +374,48 @@ describe("the images of a tool card", () => {
 		images.dispose();
 	});
 
+	it("store an image shown as it is once, however often its card is built", () => {
+		const data = png(16, 16, 77);
+		const size = { widthPx: 16, heightPx: 16 };
+		expect(keepImageAsPreview(data, size)).toBe(keepImageAsPreview(data, size));
+	});
+
+	it("leave the shown tail alone in a DoriTerm pane while the history above it is filled in", async () => {
+		vi.stubEnv("HC_TERMINAL_ID", "t1");
+		const terminal = { start() {}, stop() {}, hideCursor() {}, showCursor() {}, setTitle() {}, write() {} };
+		const tui = new TUI({ ...terminal, columns: 100, rows: 30 } as unknown as ProcessTerminal);
+		const filled = Promise.withResolvers<void>();
+		const transcript = new ProgressiveTranscriptContainer({
+			tailBudget: 5,
+			warmChunkSize: 100,
+			requestRender: () => filled.resolve(),
+		});
+		for (const shade of [101, 102]) {
+			const card = new ToolExecutionComponent("custom_tool", `h${shade}`, {}, {}, undefined, tui, "/");
+			card.updateResult(imageResult(png(32, 32, shade)));
+			transcript.addChild(card);
+		}
+		for (let line = 0; line < 20; line++) transcript.addChild(new Text(`line-${line}.`, 0, 0));
+		// A frame outside the main screen, as fullscreen paints it: only the tail is there yet.
+		transcript.render(100);
+		const render = vi.spyOn(transcript, "render");
+		tui.addChild(transcript);
+		try {
+			tui.renderNow();
+			expect(render.mock.results.at(-1)?.value.join("\n")).toContain("line-19.");
+			await filled.promise;
+			tui.renderNow();
+			const text = render.mock.results.at(-1)?.value.join("\n");
+			expect(text.match(/custom_tool/g)).toHaveLength(2);
+			expect(text).toContain("line-0.");
+			expect(text).toContain("line-19.");
+		} finally {
+			transcript.clear();
+			tui.stop();
+			vi.unstubAllEnvs();
+		}
+	});
+
 	it("replaces same-length PNGs even when all five sampled regions match", () => {
 		const make = (shade: number) => {
 			const source = Buffer.from(png(32, 32, shade), "base64");
@@ -584,6 +626,7 @@ describe("the images of a tool card", () => {
 		const firstBatch = Promise.withResolvers<void>();
 		const busy = new Set<ImagePreviewRenderer>();
 		let peak = 0;
+		let failed = false;
 		const render = vi.spyOn(ImagePreviewRenderer.prototype, "render").mockImplementation(async function (
 			this: ImagePreviewRenderer,
 		) {
@@ -593,12 +636,18 @@ describe("the images of a tool card", () => {
 			if (busy.size === 4) firstBatch.resolve();
 			await release.promise;
 			busy.delete(this);
+			if (!failed) {
+				failed = true;
+				throw new RangeError("Out of memory");
+			}
 			return null;
 		});
 		const cards = Array.from({ length: 8 }, (_, index) => {
 			const card = watchedImages();
 			const settled = card.changed();
-			card.images.updateResult(imageResult(png(1024, 8, index)));
+			// Neither PNG nor JPEG: `Bun.Image`, where it is there, would take those.
+			const data = Buffer.from(`not a png, queued picture ${index}`).toString("base64");
+			card.images.updateResult({ content: [{ type: "image", data, mimeType: "image/webp" }], isError: false });
 			return { ...card, settled };
 		});
 		try {

@@ -149,22 +149,25 @@ class PreviewQueue {
 	private readonly available: ImagePreviewRenderer[] = [];
 	private idle: ReturnType<typeof setTimeout> | undefined;
 
-	request(data: string, box: ImagePreviewBox, done: PreviewJob["done"], newestFirst: boolean): () => void {
+	/** The newest request is served first: a resumed session asks for its whole transcript at once, and its end is what is on screen. */
+	request(data: string, box: ImagePreviewBox, done: PreviewJob["done"]): () => void {
 		const job: PreviewJob = { data, box, done, cancelled: false };
-		// Fullscreen shows the newest cards first. Native scrollback must publish in transcript order.
 		if (this.native && (data.startsWith("iVBORw0KGgo") || data.startsWith("/9j/"))) {
-			if (newestFirst) this.nativeJobs.unshift(job);
-			else this.nativeJobs.push(job);
+			this.nativeJobs.push(job);
 			if (this.nativeActive < this.nativeLimit) void this.drainNative(this.native);
-		} else this.enqueueWorker(job, newestFirst);
+		} else this.enqueueWorker(job);
 		return () => {
 			job.cancelled = true;
 		};
 	}
 
-	private enqueueWorker(job: PreviewJob, newestFirst: boolean): void {
-		if (newestFirst) this.jobs.unshift(job);
-		else this.jobs.push(job);
+	keep(data: string, size: ImageDimensions): StoredImagePreview {
+		const key = keyOf(data, "as-is");
+		return this.known.get(key) ?? this.remember(key, store(Buffer.from(data, "base64"), size));
+	}
+
+	private enqueueWorker(job: PreviewJob): void {
+		this.jobs.push(job);
 		if (this.active < MAX_WORKERS) void this.drain();
 	}
 
@@ -173,9 +176,10 @@ class PreviewQueue {
 		try {
 			while (this.nativeJobs.length) {
 				await new Promise<void>((resolve) => setImmediate(resolve));
-				const job = this.nativeJobs.shift();
+				const job = this.nativeJobs.pop();
 				if (!job || job.cancelled) continue;
-				let preview = this.known.get(keyOf(job));
+				const key = keyOf(job.data, boxVariant(job.box));
+				let preview = this.known.get(key);
 				if (preview) {
 					job.done(preview);
 					continue;
@@ -190,9 +194,9 @@ class PreviewQueue {
 						.png({ compressionLevel: 1 })
 						.bytes();
 					if (job.cancelled) continue;
-					preview = this.remember(job, store(png, { widthPx: image.width, heightPx: image.height }));
+					preview = this.remember(key, store(png, { widthPx: image.width, heightPx: image.height }));
 				} catch {
-					if (!job.cancelled) this.enqueueWorker(job, false);
+					if (!job.cancelled) this.enqueueWorker(job);
 					continue;
 				}
 				job.done(preview);
@@ -207,7 +211,7 @@ class PreviewQueue {
 		clearTimeout(this.idle);
 		const renderer = this.available.pop() ?? new ImagePreviewRenderer();
 		try {
-			for (let job = this.jobs.shift(); job !== undefined; job = this.jobs.shift()) {
+			for (let job = this.jobs.pop(); job !== undefined; job = this.jobs.pop()) {
 				// Input and frames go between two previews.
 				await new Promise<void>((resolve) => setImmediate(resolve));
 				if (job.cancelled) continue;
@@ -229,22 +233,25 @@ class PreviewQueue {
 	}
 
 	private async previewOf(job: PreviewJob, renderer: ImagePreviewRenderer): Promise<StoredImagePreview | undefined> {
-		const known = this.known.get(keyOf(job));
+		const key = keyOf(job.data, boxVariant(job.box));
+		const known = this.known.get(key);
 		if (known) return known;
 		const rendered = await renderer.render(Buffer.from(job.data, "base64"), job.box);
 		if (!rendered) return undefined;
-		return this.remember(job, store(rendered.png, { widthPx: rendered.width, heightPx: rendered.height }));
+		return this.remember(key, store(rendered.png, { widthPx: rendered.width, heightPx: rendered.height }));
 	}
 
 	/** Only a preview in the file is kept for later cards: one in memory would stay here after its card is gone. */
-	private remember(job: PreviewJob, stored: StoredImagePreview): StoredImagePreview {
-		if (!stored.inMemory) this.known.set(keyOf(job), stored);
+	private remember(key: string, stored: StoredImagePreview): StoredImagePreview {
+		if (!stored.inMemory) this.known.set(key, stored);
 		return stored;
 	}
 }
 
-function keyOf({ data, box }: PreviewJob): string {
-	return `${createHash("sha256").update(data, "latin1").digest("hex")}:${box.maxWidth}x${box.maxHeight}`;
+const boxVariant = (box: ImagePreviewBox): string => `${box.maxWidth}x${box.maxHeight}`;
+
+function keyOf(data: string, variant: string): string {
+	return `${createHash("sha256").update(data, "latin1").digest("hex")}:${variant}`;
 }
 
 function store(png: Uint8Array, size: ImageDimensions): StoredImagePreview {
@@ -271,11 +278,10 @@ export function requestImagePreview(
 	data: string,
 	box: ImagePreviewBox,
 	done: (preview: StoredImagePreview | undefined) => void,
-	newestFirst = true,
 ): () => void {
-	return queue.request(data, box, done, newestFirst);
+	return queue.request(data, box, done);
 }
 
 export function keepImageAsPreview(data: string, size: ImageDimensions): StoredImagePreview {
-	return store(Buffer.from(data, "base64"), size);
+	return queue.keep(data, size);
 }

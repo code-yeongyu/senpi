@@ -1202,13 +1202,19 @@ export class ProgressiveTranscriptContainer extends Container {
 	/**
 	 * Where this frame ends in a DoriTerm pane. The pane drops the pictures of cards that scroll away between two of its
 	 * paints, so cards with new pictures come one per interval. A card that was painted, or whose pictures were, is never
-	 * held back: rows that are on the screen stay there (senpi#10147).
+	 * held back, nor is one above the rows on the screen (the head of a history that is still being filled in): those rows
+	 * stay there (senpi#10147).
 	 */
 	private pacedEnd(floor: number, total: number): number {
 		if (!process.env.HC_TERMINAL_ID || this.exiting?.()) return total;
+		const shownFrom = this.visibleFrom === PENDING_FIRST_PAINT ? floor : this.visibleFrom;
 		for (let index = floor; index < total; index++) {
 			const child = this.children[index] as Component & { pictureKey?(): string | undefined };
 			if (child.pictureKey === undefined || this.paintedCards.has(child)) continue;
+			if (index < shownFrom) {
+				this.paintedCards.add(child);
+				continue;
+			}
 			const key = child.pictureKey();
 			if (key !== undefined && !this.paintedPictures.has(key)) {
 				if (this.pictureTimer !== undefined) return index;
