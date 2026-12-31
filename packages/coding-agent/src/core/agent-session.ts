@@ -419,7 +419,7 @@ import {
 	type SelectedModel,
 	selectedModelOf,
 } from "./provider-failure.ts";
-import { newestTurnInput, policyRefusalRemoval } from "./policy-refusal-exchange.ts";
+import { newestTurnInput, policyRefusalRemoval, type RefusalToolBatch } from "./policy-refusal-exchange.ts";
 import { type BlockedByHistory, BLOCKED_BY_HISTORY_HOLD_KEY, PolicyRefusalStreak } from "./policy-refusal-streak.ts";
 import { rejectedImageSources } from "./provider-rejected-images.ts";
 import { createProviderTimeoutRetryPlan, runBoundedRetryContinuation } from "./provider-timeout-retry.ts";
@@ -1825,6 +1825,11 @@ export class AgentSession {
 	private readonly _policyRefusals = new PolicyRefusalStreak();
 	/** One automatic continuation until an answer, regardless of the next input's identity. */
 	private _policyContinuations = 0;
+	private readonly _refusalTools: RefusalToolBatch = {
+		executed: new Set(),
+		skipped: new Set(),
+		terminated: new Set(),
+	};
 	private _lifecycleBinding: LifecycleSessionBinding;
 	/** Itemized batches waiting for the entry their one message is written to (senpi#3811). */
 	private readonly _persistWatchers = new WeakMap<object, PersistWatcher>();
@@ -2975,6 +2980,8 @@ export class AgentSession {
 		};
 
 		this.agent.afterToolCall = async ({ toolCall, args, result, isError }) => {
+			// Preflight failures also emit tool_execution_start, but only executed bodies reach this hook.
+			this._refusalTools.executed.add(toolCall.id);
 			try {
 				const override = await this._emitAfterToolCallHooks(toolCall, args, result, isError);
 				return markInterrupted(this._stopInterrupt, isError, result.details, override);
@@ -4611,6 +4618,20 @@ export class AgentSession {
 	/** Internal handler for agent events - shared by subscribe and reconnect */
 	private _handleAgentEvent = (event: AgentEvent, signal: AbortSignal): void => {
 		redactAssistantErrorText(event);
+		// Execution events arrive before the next request. Keep the facts for just this batch.
+		if (
+			event.type === "agent_start" ||
+			(event.type === "message_end" && event.message.role === "assistant" && event.message.stopReason === "toolUse")
+		) {
+			this._refusalTools.executed.clear();
+			this._refusalTools.skipped.clear();
+			this._refusalTools.terminated.clear();
+		} else if (event.type === "tool_execution_end") {
+			if (event.result?.terminate === true) this._refusalTools.terminated.add(event.toolCallId);
+			if (!event.isError) this._refusalTools.executed.add(event.toolCallId);
+			else if (!this.agent.toolHost && !this._refusalTools.executed.has(event.toolCallId))
+				this._refusalTools.skipped.add(event.toolCallId);
+		}
 		// Before any listener, the transcript or agent state reads it: the event's message is the state's own object.
 		if (this._secretScrub.inPlace(event)) {
 			for (const message of messagesOfEvent(event)) this.sessionManager.noteMessageEdited(message);
@@ -5306,6 +5327,7 @@ export class AgentSession {
 		let launchedContinuation = false;
 		let retryContinuationBlocked = false;
 		let policyRecovery = false;
+		let resumeTools = false;
 		let retryCancelled = false;
 		let retryExhaustionAllowsQueuedContinuation = false;
 		let retryableFailureAwaitingDrain: AssistantMessage | undefined;
@@ -5542,8 +5564,9 @@ export class AgentSession {
 				}
 			}
 			if (retryOutcome === "not-handled" && !userAbortSuppressedQueuedContinuation && policyRefusal) {
-				const outcome = await this._handlePolicyRefusal(msg);
-				policyRecovery = outcome === "continue";
+				const outcome = await this._handlePolicyRefusal(msg, event.messages);
+				resumeTools = outcome === "tools";
+				policyRecovery = resumeTools || outcome === "continue";
 				// Scheduled continuations recheck compaction admission against the edited transcript.
 				allowsQueuedContinuation ||= policyRecovery;
 				retryContinuationBlocked ||= outcome === "blocked";
@@ -5661,7 +5684,8 @@ export class AgentSession {
 			if (userAborted()) this._suppressQueuedContinuationAfterUserAbort = false;
 			if (!launchedContinuation) {
 				let continuesWithQueue = queueMayContinue();
-				const resumesTask = policyRecovery && !continuesWithQueue && canContinue() && this._hasUnansweredInput();
+				const resumesTask =
+					policyRecovery && !continuesWithQueue && canContinue() && this._hasUnansweredInput(resumeTools);
 				// agent_before_settle (D-15): handlers may append entries or ask for one more request before
 				// the run settles. A user abort or a blocked retry settles without it.
 				const boundary =
@@ -10554,7 +10578,7 @@ export class AgentSession {
 	 * Only actual work can start another request. A summary or a session directive alone cannot, but a directive that an
 	 * extension put behind the input (the first turn's reminder) does not answer it either.
 	 */
-	private _hasUnansweredInput(): boolean {
+	private _hasUnansweredInput(resumeTools: boolean): boolean {
 		const wakes = [
 			HELD_INPUT_ENTRY,
 			SESSION_CONTROL_DELIVERY_TYPE,
@@ -10566,17 +10590,20 @@ export class AgentSession {
 		const last = this.agent.state.messages.findLast(
 			(message) => message.role !== "custom" || wakes.includes(engineWakeSource(message.customType)),
 		);
-		return last?.role === "user" || last?.role === "toolResult" || last?.role === "custom";
+		return last?.role === "user" || (resumeTools && last?.role === "toolResult") || last?.role === "custom";
 	}
 
 	/** Remove the refused input before the session decides whether any other work can run (senpi#10102). */
-	private async _handlePolicyRefusal(message: AssistantMessage): Promise<"continue" | "blocked" | "legacy"> {
+	private async _handlePolicyRefusal(
+		message: AssistantMessage,
+		run: readonly AgentMessage[],
+	): Promise<"continue" | "tools" | "blocked" | "legacy"> {
 		const recover = this.settingsManager.getPolicyRefusalRecovery();
 		const model = `${message.provider}/${message.model}`;
 		const { edits, input, removed } = policyRefusalRemoval(
 			this.agent.state.messages,
 			(item) => this._entryIdsByMessage.get(item) ?? (recover ? getSessionContextEntryId(item) : undefined),
-			recover,
+			recover ? { ...this._refusalTools, run } : undefined,
 		);
 		this._policyRefusals.refused(
 			{ model, input, at: new Date().toISOString() },
@@ -10597,10 +10624,13 @@ export class AgentSession {
 		if (!recover) return "legacy";
 
 		const selected = this.model ? `${this.model.provider}/${this.model.id}` : model;
-		const removal = edited ? `Removed ${removed} from context.` : "Could not record the removal. Work paused.";
+		const tools = edits.some((edit) => edit.replacement !== null);
+		const removal = !edited
+			? "Could not record the removal. Work paused."
+			: removed ? `Removed ${removed} from context.` : "Removed the refusal. No new input was removed.";
 		const content =
 			`Policy refusal. ${removal}` +
-			(edited && edits.some((edit) => edit.replacement !== null) ? " The tool calls remain in context." : "") +
+			(edited && tools ? " The tool calls remain in context." : "") +
 			` The selected model is ${selected}.` +
 			(blocked ? ` Blocked by history. ${blocked.action}` : "");
 		// A display event and a metadata entry keep the notice out of requests, summaries and future turns.
@@ -10622,7 +10652,7 @@ export class AgentSession {
 		if (blocked || !edited || this._engineTurnHold.held) return "blocked";
 		const remaining = this.agent.state.messages;
 		if (remaining.at(-1)?.role === "user" && newestTurnInput(remaining) === input) return "blocked";
-		return "continue";
+		return tools ? "tools" : "continue";
 	}
 
 	/** An answered turn or a model switch ends the streak and lifts its hold. */

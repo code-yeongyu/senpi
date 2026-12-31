@@ -1,6 +1,7 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { type AssistantMessage, isClassifierRefusal } from "@earendil-works/pi-ai";
 import type { ContextEditEntryDraft } from "./extensions/types.ts";
+import { HELD_INPUT_ENTRY } from "./held-inputs.ts";
 
 function isExchangeMessage(message: AgentMessage): boolean {
 	return message.role === "user" || message.role === "assistant" || message.role === "toolResult";
@@ -105,27 +106,46 @@ function refusedExchangeEdits(
 export const REFUSED_TOOL_RESULT =
 	"The tool ran. Its result was removed because the provider refused it under its usage policy.";
 
-/** A tool call already ran. Keep its identity and replace only the results in this request. */
-function toolRequestEdits(messages: readonly AgentMessage[], entryIdOf: (message: AgentMessage) => string | undefined) {
-	const refusal = messages.at(-1);
-	const callIndex = messages.findLastIndex((message) => message !== refusal && message.role === "assistant");
-	const call = messages[callIndex];
-	if (call?.role !== "assistant" || !call.content.some((part) => part.type === "toolCall")) return undefined;
+export const UNCERTAIN_TOOL_RESULT =
+	"This tool result was removed because the provider refused the request that carried it. It may or may not have run; check before repeating it.";
 
+export interface RefusalToolBatch {
+	readonly executed: Set<string>;
+	readonly skipped: Set<string>;
+	readonly terminated: Set<string>;
+}
+
+function humanMessage(message: AgentMessage | undefined): boolean {
+	return message?.role === "user" || (message?.role === "custom" && message.customType === HELD_INPUT_ENTRY);
+}
+
+/** Only the current batch and the steering that joined it belong to this request. */
+function toolRequestEdits(
+	messages: readonly AgentMessage[],
+	entryIdOf: (message: AgentMessage) => string | undefined,
+	batch: RefusalToolBatch,
+) {
+	const refusal = messages.at(-1);
 	const edits: ContextEditEntryDraft[] = [];
 	const removed: string[] = [];
-	for (const message of messages.slice(callIndex + 1)) {
+	for (const message of messages) {
+		if (message.role === "toolResult" && batch.skipped.has(message.toolCallId)) continue;
 		if (message.role !== "toolResult" && message.role !== "user" && message.role !== "custom" && message !== refusal)
 			continue;
 		const targetId = entryIdOf(message);
 		// Without an entry for every input we cannot safely continue.
 		if (!targetId) return { edits: [], input: newestTurnInput(messages), removed: "" };
 		const result = message.role === "toolResult";
-		edits.push({ type: "context_edit", targetId, replacement: result ? { content: REFUSED_TOOL_RESULT } : null });
+		const replacement = result
+			? {
+					content: batch.executed.has(message.toolCallId) ? REFUSED_TOOL_RESULT : UNCERTAIN_TOOL_RESULT,
+				}
+			: null;
+		edits.push({ type: "context_edit", targetId, replacement });
 		if (message === refusal) continue;
 		const kind = result
 			? `tool result from ${message.toolName}`
-			: message.role === "user"
+			: humanMessage(message)
 				? "user message"
 				: message.role === "custom" && message.customType.startsWith("senpi-monitor:")
 					? "monitor notice"
@@ -139,17 +159,31 @@ function toolRequestEdits(messages: readonly AgentMessage[], entryIdOf: (message
 export function policyRefusalRemoval(
 	history: readonly AgentMessage[],
 	entryIdOf: (message: AgentMessage) => string | undefined,
-	recover: boolean,
+	batch: (RefusalToolBatch & { readonly run: readonly AgentMessage[] }) | undefined,
 ) {
 	let messages = history;
-	if (recover) {
+	if (batch) {
 		// A directive appended after the provider stopped was never part of its request.
 		const end = history.findLastIndex((message) => message.role === "assistant");
 		const refusal = history[end];
 		if (refusal?.role !== "assistant" || !isClassifierRefusal(refusal)) return { edits: [], input: "", removed: "" };
 		messages = history.slice(0, end + 1);
-		const toolRequest = toolRequestEdits(messages, entryIdOf);
-		if (toolRequest) return toolRequest;
+		const previous = messages.findLastIndex((message, index) => index < end && message.role === "assistant");
+		const request = messages.slice(previous + 1);
+		const results = request.filter((message) => message.role === "toolResult");
+		if (results.length > 0) {
+			// Stop ends the run. A terminating batch can also start a queued prompt within the same run.
+			const latest = results[results.length - 1];
+			const current = batch.run.findLast((message) => message.role === "toolResult");
+			if (
+				current &&
+				entryIdOf(current) === entryIdOf(latest) &&
+				!results.every((result) => batch.terminated.has(result.toolCallId))
+			) {
+				return toolRequestEdits(request, entryIdOf, batch);
+			}
+			messages = request.slice(request.lastIndexOf(latest) + 1);
+		}
 		// A session can start with shell output before its first wake. That output did not open the request.
 		const shell = messages.findLastIndex((message) => message.role === "bashExecution");
 		if (shell >= 0 && messages[shell + 1]?.role === "custom" && !messages.slice(0, shell).some(isExchangeMessage)) {
@@ -160,10 +194,10 @@ export function policyRefusalRemoval(
 	const input = messages[start];
 	const edits = refusedExchangeEdits(messages, entryIdOf);
 	const id = input && entryIdOf(input);
-	const kind = input?.role === "user" ? "the latest user message" : "the latest automatic message";
+	const kind = humanMessage(input) ? "the latest user message" : "the latest automatic message";
 	return {
 		edits,
 		input: newestTurnInput(messages),
-		removed: `${kind}${id ? ` (entry ${id})` : ""}`,
+		removed: input?.role === "assistant" ? "" : `${kind}${id ? ` (entry ${id})` : ""}`,
 	};
 }
