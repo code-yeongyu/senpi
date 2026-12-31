@@ -63,6 +63,28 @@ describe("issue #5303 bash output truncation past exit", () => {
 		expect(output).toContain("TICK6");
 	});
 
+	it("resolves within a second beside a descendant that never stops printing, and leaves its pipe open (senpi#10202)", async () => {
+		const child = createChild();
+		let output = "";
+		child.stdout.on("data", (chunk: Buffer) => {
+			output += chunk.toString();
+		});
+		const waiting = waitForChildProcess(child);
+		child.stdout.write("DONE\n");
+		child.emit("exit", 7, null);
+		const printer = setInterval(() => child.stdout.write("TICK\n"), 50);
+		await vi.advanceTimersByTimeAsync(1_000);
+
+		expect(await waiting).toBe(7);
+		expect(output.startsWith("DONE\nTICK\n")).toBe(true);
+		const answered = output;
+		await vi.advanceTimersByTimeAsync(500);
+		clearInterval(printer);
+		expect(child.stdout.destroyed).toBe(false);
+		expect(child.stdout.readableLength).toBe(0);
+		expect(output).toBe(answered);
+	});
+
 	it("resolves after the grace when a descendant holds stdout open but stays quiet", async () => {
 		const child = createChild();
 		let resolved = false;

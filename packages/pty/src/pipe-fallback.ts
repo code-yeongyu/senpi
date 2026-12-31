@@ -106,6 +106,8 @@ const PIPE_FALLBACK_NOTE =
  * native PTY settles when the shell exits (senpi#6201).
  */
 const EXIT_DRAIN_GRACE_MS = 250;
+/** With `drainWhileWriting`, output extends the drain this long at most: a program left with `&` can print forever (senpi#10202). */
+const EXIT_DRAIN_EXTENDED_MS = 750;
 /** After the supervisor process closed, how long to keep reading its control pipe before settling anyway. */
 const PIPE_END_GRACE_MS = 250;
 
@@ -152,6 +154,7 @@ export class PipeFallbackSession {
 	private timedOut = false;
 	private timeoutHandle: NodeJS.Timeout | undefined;
 	private drainHandle: NodeJS.Timeout | undefined;
+	private drainExtendsUntil = 0;
 	private readonly leftover = new LeftoverProcessGroup();
 	/** Windows only: the root's creation time, read at start while its handle is held (see recordWindowsRootIdentity). */
 	private windowsRootIdentity: Promise<bigint> | undefined;
@@ -265,7 +268,7 @@ export class PipeFallbackSession {
 				});
 			};
 			child.on("exit", (exitCode, signal) => {
-				this.drainHandle = setTimeout(() => settleChildExit(exitCode, signal), EXIT_DRAIN_GRACE_MS);
+				this.startDrain(() => settleChildExit(exitCode, signal));
 			});
 			child.on("close", settleChildExit);
 			if (this.options.timeoutMs !== undefined) {
@@ -458,7 +461,7 @@ export class PipeFallbackSession {
 				state.shellExitCode = event.code;
 				state.leftoverPending = true;
 				if (this.drainHandle) clearTimeout(this.drainHandle);
-				this.drainHandle = setTimeout(() => this.settleShellExit(event.code), EXIT_DRAIN_GRACE_MS);
+				this.startDrain(() => this.settleShellExit(event.code));
 				this.settleWindowsShellExit(state);
 			} else if (event.event === "emptied") {
 				this.markWindowsJobLeftoverGone(state);
@@ -765,8 +768,20 @@ export class PipeFallbackSession {
 		return this.leftover.waitGone(graceMs);
 	}
 
+	/** Resolves once nothing that the command started in its Windows job runs any more; at once without a job. */
+	whenProgramsGone(): Promise<void> {
+		return this.windowsJob?.leftoverPending === true ? this.windowsJob.leftoverGone : Promise.resolve();
+	}
+
+	/** `settle` runs a turn of the event loop after the drain, which reads what is in the pipes by then. */
+	private startDrain(settle: () => void): void {
+		this.drainExtendsUntil = performance.now() + EXIT_DRAIN_EXTENDED_MS;
+		this.drainHandle = setTimeout(() => setImmediate(settle), EXIT_DRAIN_GRACE_MS);
+	}
+
 	private emitData(chunk: Buffer, stream: OutputStream): void {
-		if (this.options.drainWhileWriting === true && this.exitResult === null) this.drainHandle?.refresh();
+		if (this.options.drainWhileWriting === true && this.exitResult === null && performance.now() < this.drainExtendsUntil)
+			this.drainHandle?.refresh();
 		for (const handler of this.dataHandlers) handler(chunk, stream);
 	}
 

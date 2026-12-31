@@ -401,6 +401,13 @@ faults["shell-background-work"] = [
 	['  senpi = "gone"\n  endAll()', '  senpi = "gone"', "senpiLeavesNothing", "senpiEnds"],
 ];
 
+faults["background-output"] = [
+	["  if (!answered && sinceExit < 3) quiet = 0", "  if (!answered) quiet = 0", "answerHasABound", "timePasses"],
+	['  own = "read"\n  answered = true', "  answered = true", "answerHoldsTheOwnOutput", "answer"],
+	["  answered = true\n", '  answered = true\n  pipe = "closed"\n', "programCanGoOnPrinting", "programPrints"],
+	["  answered = true\n", "  answered = true\n  tracked = false\n", "cleanUpFindsTheProgram", "cleanUp"],
+];
+
 faults["shell-timeout"] = [
 	['  if (step !== "assigned") return', '  if (step !== "spawned") return\n  shellInJob = false', "noDescendantOutlivesDeadline", "deadlinePasses"],
 	['    shell = "dead"\n    result = "internalFailure"', '    result = "internalFailure"', "failedStartRanNothing", "assign"],

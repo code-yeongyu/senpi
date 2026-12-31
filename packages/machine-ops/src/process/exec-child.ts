@@ -31,7 +31,7 @@ export interface ExecChildExit {
 
 export type JobSession = Pick<
 	PipeFallbackSession,
-	"pid" | "windowsJobOwnership" | "onData" | "onExit" | "kill" | "write" | "closeInput" | "whenStarted" | "waitExit"
+	"pid" | "windowsJobOwnership" | "onData" | "onExit" | "kill" | "write" | "closeInput" | "whenStarted" | "waitExit" | "whenProgramsGone"
 >;
 type OpenSession = (options: Parameters<typeof createPipeFallbackSession>[0]) => Promise<JobSession>;
 
@@ -79,9 +79,13 @@ async function runInProcessGroup(request: ExecChildRequest): Promise<ExecChildEx
 		child.once("exit", () => request.onExit(pid));
 		whenKilled(request.killed, () => request.killTree(pid));
 	}
-	for (const stream of ["stdout", "stderr"] as const) {
+	const open = new Set<"stdout" | "stderr">(["stdout", "stderr"]);
+	const end = (stream: "stdout" | "stderr") => {
+		if (open.delete(stream)) request.onEnd(stream);
+	};
+	for (const stream of open) {
 		child[stream]?.on("data", (chunk: Buffer) => request.onData(chunk, stream));
-		child[stream]?.once("end", () => request.onEnd(stream));
+		child[stream]?.once("end", () => end(stream));
 	}
 	try {
 		return {
@@ -92,6 +96,8 @@ async function runInProcessGroup(request: ExecChildRequest): Promise<ExecChildEx
 			signal: child.signalCode,
 		};
 	} finally {
+		// A program left running holds its pipe, which then never ends by itself.
+		for (const stream of open) end(stream);
 		// The kill grace released the wait while the child is still alive: it must not pin the event loop.
 		if (child.exitCode === null && child.signalCode === null) child.unref();
 	}
@@ -133,7 +139,8 @@ async function runInWindowsJob(request: ExecChildRequest, openSession: OpenSessi
 		const pid = session.pid;
 		if (pid !== undefined) {
 			request.onSpawn(pid, inJob() ? endJob : undefined);
-			session.onExit(() => request.onExit(pid));
+			// The job stays until its last program ends, and whoever ends the tree has to reach these programs until then.
+			session.onExit(() => void session.whenProgramsGone().then(() => request.onExit(pid)));
 		}
 		const exit = await Promise.race([session.waitExit(), givenUp]);
 		if (exit?.error !== undefined) throw Object.assign(new Error(exit.error.message), { code: exit.error.errno });
