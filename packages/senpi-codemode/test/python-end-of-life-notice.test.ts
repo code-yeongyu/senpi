@@ -23,9 +23,10 @@ async function startSession(options: {
 	readonly codemode: Record<string, unknown>;
 	readonly python3Version: string;
 	readonly sharedCache?: InterpreterProbeCache;
+	readonly dir?: string;
 }) {
-	const dir = mkdtempSync(join(tmpdir(), "senpi-9929-notice-"));
-	tempDirs.push(dir);
+	const dir = options.dir ?? mkdtempSync(join(tmpdir(), "senpi-9929-notice-"));
+	if (options.dir === undefined) tempDirs.push(dir);
 	const python3 = join(dir, "python3");
 	writeFileSync(python3, "", "utf8");
 	mkdirSync(join(dir, ".senpi"), { recursive: true });
@@ -79,7 +80,7 @@ async function startSession(options: {
 		const detected = await detector.detect("py");
 		if (detected.ok) onResolved?.("py", detected);
 	};
-	return { notices, python3, resolveLazily };
+	return { notices, dir, resolveLazily };
 }
 
 const endOfLife = /^\[senpi-codemode\] .* is Python 3\.10\.12, which no longer gets upstream updates; /;
@@ -112,14 +113,19 @@ describe("the Python 3.10 notice reaches the user once per session (senpi#9929)"
 
 	it("shows it at session start when a warm cache already knows python3 is 3.10", async () => {
 		const sharedCache = createInterpreterProbeCache();
-		await (
-			await startSession({ codemode: { languages: { py: true } }, python3Version: "3.10.12", sharedCache })
-		).resolveLazily();
+		const first = await startSession({
+			codemode: { languages: { py: true } },
+			python3Version: "3.10.12",
+			sharedCache,
+		});
+		await first.resolveLazily();
 
+		// Same python3 (path and mtime), so the second session's peek hits the probe cache.
 		const { notices } = await startSession({
 			codemode: { languages: { py: true } },
 			python3Version: "3.10.12",
 			sharedCache,
+			dir: first.dir,
 		});
 
 		expect(notices.filter((notice) => endOfLife.test(notice))).toHaveLength(1);
