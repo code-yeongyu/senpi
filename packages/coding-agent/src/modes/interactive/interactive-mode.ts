@@ -1545,7 +1545,6 @@ export class InteractiveMode {
 		// the earlier history in background chunks, so /resume is not blocked on
 		// Markdown-rendering every persisted message before the first frame.
 		const transcript = new ExplorationTranscriptContainer({
-			exiting: () => this.isShuttingDown,
 			tailBudget: DEFAULT_TAIL_BUDGET,
 			warmChunkSize: DEFAULT_WARM_CHUNK_SIZE,
 			requestRender: () => this.ui.requestRender(false, TRANSCRIPT_RENDER),

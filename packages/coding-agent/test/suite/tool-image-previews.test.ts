@@ -15,7 +15,6 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { getKittyImageMetadata } from "../../../tui/src/terminal-image.ts";
 import { withBuiltInRenderers } from "../../src/core/tools/renderers/index.ts";
 import { imagePreviewBox } from "../../src/modes/interactive/components/image-preview-store.ts";
-import { ProgressiveTranscriptContainer } from "../../src/modes/interactive/components/progressive-transcript-container.ts";
 import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
 import { ToolExecutionImages } from "../../src/modes/interactive/components/tool-execution-images.ts";
 import type { ToolRenderers } from "../../src/modes/interactive/components/tool-execution-types.ts";
@@ -135,56 +134,6 @@ describe("the images of a tool card", () => {
 		expect(shown).toHaveLength(held.length);
 		expect(pixels(transmittedPng(shown))).toEqual({ width: 960, height: 600 });
 		images.dispose();
-	});
-
-	it("paints edits while a main-screen card and subsequent rows wait for its preview", async () => {
-		let sent = "";
-		let finish: () => void;
-		const shown = new Promise<void>((resolve) => {
-			finish = resolve;
-		});
-		const tui = new TUI({
-			start() {},
-			stop() {},
-			hideCursor() {},
-			showCursor() {},
-			setTitle() {},
-			columns: 100,
-			rows: 30,
-			write(text: string) {
-				sent += text;
-				if (sent.includes("after picture")) finish();
-			},
-		} as unknown as ProcessTerminal);
-		const transcript = new ProgressiveTranscriptContainer({
-			tailBudget: 60,
-			warmChunkSize: 10,
-			requestRender: () => tui.requestRender(),
-		});
-		const card = new ToolExecutionComponent("custom_tool", "pending", {}, {}, undefined, tui, "/");
-		const editor = new Text("", 0, 0);
-		transcript.addChild(new Text("before picture", 0, 0));
-		transcript.addChild(card);
-		transcript.addChild(new Text("after picture", 0, 0));
-		tui.addChild(transcript);
-		tui.addChild(editor);
-		tui.start();
-		try {
-			// The queue yields before decoding, so this frame necessarily precedes the preview.
-			card.updateResult(imageResult(png(2400, 1500, 33)));
-			editor.setText("typed during decode");
-			tui.renderNow();
-			expect(sent).toContain("before picture");
-			expect(sent).toContain("typed during decode");
-			expect(sent).not.toContain("after picture");
-			await shown;
-			expect(sent).not.toContain("[Image Loading...]");
-			expect(pixels(transmittedPng([sent]))).toEqual({ width: 960, height: 600 });
-			expect(sent.match(/after picture/g)).toHaveLength(1);
-		} finally {
-			card.dispose();
-			tui.stop();
-		}
 	});
 
 	it.each(["png", "jpeg"] as const)(

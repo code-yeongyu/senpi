@@ -1,4 +1,4 @@
-import { Container, frameMode, Spacer, type TUI } from "@earendil-works/pi-tui";
+import { Container, Spacer, type TUI } from "@earendil-works/pi-tui";
 import { isModelOnlyText } from "../../../core/tools/model-only-text.ts";
 import { isBuiltInResultRenderer } from "../../../core/tools/renderers/index.ts";
 import { GrokToolRow } from "../grok/tool-row.ts";
@@ -106,7 +106,8 @@ export class ToolExecutionComponent extends Container {
 					this.invalidateRenderCache();
 					this.ui.requestRender();
 				},
-				() => this.ui.mode === "fullscreen",
+				// Fullscreen redraws any row it shows; a main-screen row that scrolled away stays as it was painted.
+				() => (this.ui.mode === "regular" ? this.ui.holdFrames() : () => {}),
 			);
 			this.addChild(new Spacer(1));
 			this.addChild(this.renderer);
@@ -244,14 +245,8 @@ export class ToolExecutionComponent extends Container {
 		return this.renderCache.revision;
 	}
 
-	pictureState(): "pending" | "ready" | undefined {
-		return this.showImages ? this.images?.pictureState() : undefined;
-	}
-
 	override render(width: number): string[] {
 		if (this.presentation === "grok") return super.render(width);
-		// A card mounted directly on the TUI has no transcript to defer its first paint.
-		if (frameMode() === "regular" && this.pictureState() === "pending" && this.ui.children.includes(this)) return [];
 
 		if (this.displayReleased) {
 			this.displayReleased = false;

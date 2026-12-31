@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
 	allocateImageId,
 	type Component,
@@ -35,6 +36,7 @@ export type ToolExecutionImageOptions = {
 
 /** One image of the result, on its way from what the tool returned to the preview the card shows. */
 type ImageSlot = {
+	readonly fingerprint: string;
 	readonly mimeType: string;
 	/** What the tool returned, held until the preview is stored; held for good when no preview can be made. */
 	source: string | undefined;
@@ -88,6 +90,7 @@ export function withoutImageData(result: ToolExecutionResult): ToolExecutionResu
  */
 export class ToolExecutionImages extends Container {
 	private readonly onAsyncChange: () => void;
+	private readonly holdFrames: () => () => void;
 	private slots: ImageSlot[] = [];
 	private options: ToolExecutionImageOptions = {
 		showImages: true,
@@ -95,17 +98,11 @@ export class ToolExecutionImages extends Container {
 		showRendererFallback: false,
 	};
 
-	private readonly newestFirst: () => boolean;
-
-	constructor(onAsyncChange: () => void, newestFirst: () => boolean = () => false) {
+	/** `holdFrames` keeps the screen from painting the card until a preview is there (`TUI.holdFrames`). */
+	constructor(onAsyncChange: () => void, holdFrames: () => () => void = () => () => {}) {
 		super();
 		this.onAsyncChange = onAsyncChange;
-		this.newestFirst = newestFirst;
-	}
-
-	pictureState(): "pending" | "ready" | undefined {
-		if (!this.slots.length || !getCapabilities().images) return undefined;
-		return this.slots.some((slot) => slot.cancel !== undefined) ? "pending" : "ready";
+		this.holdFrames = holdFrames;
 	}
 
 	updateOptions(options: ToolExecutionImageOptions): void {
@@ -127,11 +124,13 @@ export class ToolExecutionImages extends Container {
 		const images = result.content.filter((part) => part.type === "image" && part.data && part.mimeType);
 		const slots = images.flatMap((image, index) => {
 			if (image.type !== "image") return [];
+			// The whole payload: a sampled one can miss an edit between its samples.
+			const fingerprint = `${image.mimeType}:${createHash("sha256").update(image.data, "latin1").digest("hex")}`;
 			const current = this.slots[index];
-			// Only coalesce an identical request still in flight. Sampled fingerprints can miss edits between samples.
-			if (current?.cancel && current.mimeType === image.mimeType && current.source === image.data) return [current];
+			// A slot that only names its image is not kept once images are on: the image has arrived again, with its data.
+			if (current?.fingerprint === fingerprint && (current.name === undefined || imagesStayOff())) return [current];
 			current?.cancel?.();
-			return [this.slotFor(image.data, image.mimeType)];
+			return [this.slotFor(image.data, image.mimeType, fingerprint)];
 		});
 		for (const dropped of this.slots.slice(slots.length)) dropped.cancel?.();
 		this.slots = slots;
@@ -152,11 +151,12 @@ export class ToolExecutionImages extends Container {
 		super.dispose();
 	}
 
-	private slotFor(data: string, mimeType: string): ImageSlot {
+	private slotFor(data: string, mimeType: string, fingerprint: string): ImageSlot {
 		// A terminal whose images stay off shows none of this: scaling each picture for it is work nobody sees. One whose
 		// images are off only for now (fullscreen in iTerm2, a tmux pane out of sight) draws the picture later.
 		if (imagesStayOff()) {
 			return {
+				fingerprint,
 				mimeType,
 				source: undefined,
 				size: undefined,
@@ -168,6 +168,7 @@ export class ToolExecutionImages extends Container {
 			};
 		}
 		const slot: ImageSlot = {
+			fingerprint,
 			mimeType,
 			source: data,
 			size: shownSize(data, mimeType),
@@ -187,20 +188,21 @@ export class ToolExecutionImages extends Container {
 	}
 
 	private request(slot: ImageSlot, data: string, box: ImagePreviewBox): void {
-		slot.cancel = requestImagePreview(
-			data,
-			box,
-			(preview) => {
-				slot.cancel = undefined;
-				if (preview) {
-					slot.preview = preview;
-					slot.size ??= { widthPx: preview.widthPx, heightPx: preview.heightPx };
-					slot.source = undefined;
-				} else slot.failed = true;
-				this.onAsyncChange();
-			},
-			this.newestFirst(),
-		);
+		const release = this.options.showImages && getCapabilities().images ? this.holdFrames() : () => {};
+		const cancel = requestImagePreview(data, box, (preview) => {
+			slot.cancel = undefined;
+			if (preview) {
+				slot.preview = preview;
+				slot.size ??= { widthPx: preview.widthPx, heightPx: preview.heightPx };
+				slot.source = undefined;
+			} else slot.failed = true;
+			this.onAsyncChange();
+			release();
+		});
+		slot.cancel = () => {
+			cancel();
+			release();
+		};
 	}
 
 	/** Stores `png` as the slot's preview: at once when it already fits the cells, else when the queue has scaled it. */

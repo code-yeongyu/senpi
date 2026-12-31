@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { closeSync, openSync, readSync, unlinkSync, writeSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -141,6 +142,8 @@ class PreviewQueue {
 	private readonly native = (globalThis as { Bun?: { Image?: NativeDecoder } }).Bun?.Image;
 	private readonly nativeLimit = Math.max(1, Math.min(12, availableParallelism() - 1));
 	private readonly nativeJobs: PreviewJob[] = [];
+	/** Previews by the image they were made from and the box they fit, so a rebuilt transcript makes none again. */
+	private readonly known = new Map<string, StoredImagePreview>();
 	private nativeActive = 0;
 	private active = 0;
 	private readonly available: ImagePreviewRenderer[] = [];
@@ -172,7 +175,11 @@ class PreviewQueue {
 				await new Promise<void>((resolve) => setImmediate(resolve));
 				const job = this.nativeJobs.shift();
 				if (!job || job.cancelled) continue;
-				let preview: StoredImagePreview;
+				let preview = this.known.get(keyOf(job));
+				if (preview) {
+					job.done(preview);
+					continue;
+				}
 				try {
 					const image = new Decoder(Buffer.from(job.data, "base64"), {
 						maxPixels: 4_000_000,
@@ -183,7 +190,7 @@ class PreviewQueue {
 						.png({ compressionLevel: 1 })
 						.bytes();
 					if (job.cancelled) continue;
-					preview = store(png, { widthPx: image.width, heightPx: image.height });
+					preview = this.remember(job, store(png, { widthPx: image.width, heightPx: image.height }));
 				} catch {
 					if (!job.cancelled) this.enqueueWorker(job, false);
 					continue;
@@ -222,10 +229,22 @@ class PreviewQueue {
 	}
 
 	private async previewOf(job: PreviewJob, renderer: ImagePreviewRenderer): Promise<StoredImagePreview | undefined> {
+		const known = this.known.get(keyOf(job));
+		if (known) return known;
 		const rendered = await renderer.render(Buffer.from(job.data, "base64"), job.box);
 		if (!rendered) return undefined;
-		return store(rendered.png, { widthPx: rendered.width, heightPx: rendered.height });
+		return this.remember(job, store(rendered.png, { widthPx: rendered.width, heightPx: rendered.height }));
 	}
+
+	/** Only a preview in the file is kept for later cards: one in memory would stay here after its card is gone. */
+	private remember(job: PreviewJob, stored: StoredImagePreview): StoredImagePreview {
+		if (!stored.inMemory) this.known.set(keyOf(job), stored);
+		return stored;
+	}
+}
+
+function keyOf({ data, box }: PreviewJob): string {
+	return `${createHash("sha256").update(data, "latin1").digest("hex")}:${box.maxWidth}x${box.maxHeight}`;
 }
 
 function store(png: Uint8Array, size: ImageDimensions): StoredImagePreview {
@@ -252,7 +271,7 @@ export function requestImagePreview(
 	data: string,
 	box: ImagePreviewBox,
 	done: (preview: StoredImagePreview | undefined) => void,
-	newestFirst = false,
+	newestFirst = true,
 ): () => void {
 	return queue.request(data, box, done, newestFirst);
 }
