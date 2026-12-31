@@ -1669,10 +1669,24 @@ export class ExtensionRunner {
 		}
 	}
 
-	private walkHandlers<R>(sequence: BudgetedSequence<R>, waits = this.heldHandlerWaits): Promise<R> {
+	/** Ends the wait on the preflight handler that prepares `owner`'s start; its walk then stops at `owner`'s abort. */
+	releasePreflightOf(owner: AbortSignal): number {
+		return this.preflightHandlerWaits.releaseOwned(owner);
+	}
+
+	/** The extension whose preflight handler holds `owner`'s start. */
+	preflightHolderOf(owner: AbortSignal): ReturnType<HeldHandlerWaits["holderOf"]> {
+		return this.preflightHandlerWaits.holderOf(owner);
+	}
+
+	private walkHandlers<R>(
+		sequence: BudgetedSequence<R>,
+		waits = this.heldHandlerWaits,
+		owner?: AbortSignal,
+	): Promise<R> {
 		return runBudgetedSequence(sequence, {
 			budget: this.resolveEventHandlerBudget(),
-			held: { waits, scope: this.handlerTurnScope },
+			held: { waits, scope: this.handlerTurnScope, ...(owner === undefined ? {} : { owner }) },
 			onStall: (stall) => this.handlerStallListener?.(stall),
 		});
 	}
@@ -3352,6 +3366,7 @@ export class ExtensionRunner {
 						: undefined,
 			},
 			this.preflightHandlerWaits,
+			options.signal,
 		);
 	}
 
@@ -3447,6 +3462,8 @@ export class ExtensionRunner {
 		only?: (extensionPath: string) => boolean,
 		/** The hop count of a thread call this input arrived as (K8); absent for any other input. */
 		chainCount?: number,
+		/** Ends the walk before its next handler: the input was ended by its sender, an interrupt or a peer (senpi#9479). */
+		signal?: AbortSignal,
 	): Promise<InputEventResult> {
 		let currentText = text;
 		let currentImages = images;
@@ -3486,7 +3503,7 @@ export class ExtensionRunner {
 				},
 				skip: (index, verdict, budget) =>
 					this.reportStoppedHandler(entryAt(entries, index).path, "input", verdict, budget),
-				halted: () => handled !== undefined,
+				halted: () => handled !== undefined || signal?.aborted === true,
 				finish: () =>
 					handled ??
 					(currentText !== text || currentImages !== images
@@ -3494,6 +3511,7 @@ export class ExtensionRunner {
 						: { action: "continue" }),
 			},
 			this.preflightHandlerWaits,
+			signal,
 		);
 	}
 }
