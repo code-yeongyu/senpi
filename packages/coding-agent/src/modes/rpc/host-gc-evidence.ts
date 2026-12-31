@@ -115,7 +115,7 @@ async function recordIsLive(record: DaemonPidFile): Promise<boolean> {
  * ECONNREFUSED counts only when the entry IS a socket: Linux refuses a connect to a regular file the
  * same way it refuses a dead socket, and a file named where the socket should be is not ours to unlink.
  */
-async function socketSilence(socket: string): Promise<SocketSilence | "credential_unavailable" | undefined> {
+export async function socketSilence(socket: string): Promise<SocketSilence | "credential_unavailable" | undefined> {
 	let secret: Buffer | undefined;
 	if (process.platform === "win32") {
 		// The pipe name includes the secret, so without a readable one nothing proves the pipe silent: a

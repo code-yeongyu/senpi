@@ -349,6 +349,8 @@ export const RPC_METHOD_CLASS = {
 	export_jsonl: "device_admin",
 	// connection_local
 	drain_if_idle: "connection_local",
+	// Only the direct Desktop endpoint may declare its own controls ready.
+	desktop_startup: "connection_local",
 	set_client_info: "connection_local",
 	// a forwarder serves session streams itself; per-connection subscription state cannot be forwarded
 	subscribe_sessions: "connection_local",

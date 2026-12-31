@@ -53,6 +53,7 @@ export class IdleParkingKernel implements EvalKernel {
 	readonly #idleMs: number;
 	readonly #restart: RestartParkedKernel;
 	readonly #onParked: () => void;
+	readonly #allowGlobals: boolean;
 	#kernel: EvalKernel | null;
 	#inFlight = 0;
 	#timer: ReturnType<typeof setTimeout> | undefined;
@@ -78,11 +79,14 @@ export class IdleParkingKernel implements EvalKernel {
 		first: EvalKernel,
 		restart: RestartParkedKernel,
 		onParked: () => void = () => {},
+		/** Whether the globals of an idle Python kernel may go: true for a window a person set. */
+		allowGlobals = true,
 	) {
 		this.#language = language;
 		this.#idleMs = idleMinutes * 60_000;
 		this.#restart = restart;
 		this.#onParked = onParked;
+		this.#allowGlobals = allowGlobals;
 		this.#kernel = first;
 		if (hasKernelTools(first)) {
 			const tools: KernelToolsMethods = {
@@ -318,7 +322,7 @@ export class IdleParkingKernel implements EvalKernel {
 			return;
 		}
 		// The kernel stays current until it is gone: a declined offer keeps it, and cells wait for the outcome.
-		const gone = kernel.retireIfIdle?.() ?? kernel.close().then(() => true);
+		const gone = kernel.retireIfIdle?.({ allowGlobals: this.#allowGlobals }) ?? kernel.close().then(() => true);
 		const outcome = gone.then(
 			(retired) => {
 				if (retired) this.#parked();
@@ -372,7 +376,8 @@ export class IdleParkingKernel implements EvalKernel {
 
 /**
  * `idleMinutes` is `memory.idleParkMinutes`: unset wraps only a kernel that can tell whether anything is alive in it,
- * with the default window; 0 wraps nothing; N wraps every kernel with window N.
+ * with the default window; 0 wraps nothing; N wraps every kernel with window N, and then globals alone don't keep a
+ * kernel (senpi#9864).
  */
 export function parkWhenIdle(
 	language: EvalLanguage,
@@ -388,7 +393,9 @@ export function parkWhenIdle(
 				? DEFAULT_PYTHON_RETIRE_IDLE_MINUTES
 				: DEFAULT_RETIRE_IDLE_MINUTES;
 	const minutes = idleMinutes ?? defaultMinutes;
-	return minutes > 0 ? new IdleParkingKernel(language, minutes, kernel, restart, onParked) : kernel;
+	return minutes > 0
+		? new IdleParkingKernel(language, minutes, kernel, restart, onParked, idleMinutes !== undefined)
+		: kernel;
 }
 
 function errorText(error: unknown): string {

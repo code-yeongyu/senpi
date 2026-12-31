@@ -113,6 +113,12 @@ describe("goal continuation verdict", () => {
 		expect(evaluateGoalContinuation(input)).toEqual({ kind: "deny", reason });
 	});
 
+	it.each(["immediate", "userGrace"] as const)("is not stale on %s after a new tool effect (#10156)", (path) => {
+		const input = makeInput({ path, lastContinuationSignature: "goal-1:1/2:abc123" });
+		expect(evaluateGoalContinuation({ ...input, newToolEffect: true })).toMatchObject({ kind: "continue" });
+		expect(evaluateGoalContinuation({ ...input, newToolEffect: false })).toEqual({ kind: "deny", reason: "stale" });
+	});
+
 	it("denies with no-progress at the limit on every counted path and admits below it", () => {
 		const atLimit = makeGoal({ noProgressContinuations: GOAL_NO_PROGRESS_CONTINUATION_LIMIT });
 		for (const path of ["immediate", "userGrace", "sessionStart", "systemRecovery", "providerRecovery"] as const) {

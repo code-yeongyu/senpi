@@ -89,6 +89,7 @@ export type {
 export type {
 	RpcLaunchProfile,
 	RpcLaunchProfileCore,
+	RpcDesktopStartup,
 	RpcProtocolIdentity,
 	RpcProtocolInfo,
 } from "./rpc-protocol-info-types.ts";

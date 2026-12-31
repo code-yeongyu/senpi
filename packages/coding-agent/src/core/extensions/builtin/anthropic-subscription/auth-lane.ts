@@ -209,7 +209,7 @@ async function prepareClaudeCliSlot(
 		dirId: slot.dirId,
 		sharedRoot: claudeCliSharedRoot(pool.environment),
 	});
-	const env = buildClaudeCliEnvironment(pool.environment, { configDir: accountDir });
+	const env = await buildClaudeCliEnvironment(pool.environment, { configDir: accountDir });
 	const owner = await linkedSignInOwner(join(agentDir, "auth.json"));
 	const { credentialDigest, accessToken, loginAfterRejection, loginRevision, signInEndsAt } = await prepareClaudeLogin(
 		owner,
@@ -377,8 +377,12 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 	let askedLegacyLongContext = false;
 	let preparedSlot: PreparedSlot | undefined;
 	let attemptedRevision: string | undefined;
+	let refusedLogin: string | undefined;
 	yield* runFailover({
-		loginAfterRejection: () => preparedSlot?.loginAfterRejection?.() ?? "unchanged",
+		loginAfterRejection: () => {
+			refusedLogin = preparedSlot?.credentialDigest;
+			return preparedSlot?.loginAfterRejection?.() ?? "unchanged";
+		},
 		loginRevision: () => preparedSlot?.loginRevision ?? attemptedRevision,
 		...(activeBoundary.sleep === undefined ? {} : { sleep: activeBoundary.sleep }),
 		accounts: pool.accounts,
@@ -416,6 +420,7 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 							query: input.query,
 							options,
 							signal: input.signal,
+							refusedLogin,
 							onRenewal: (revision) => {
 								attemptedRevision = revision;
 							},

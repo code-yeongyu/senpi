@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
 	allocateImageId,
 	type Component,
@@ -10,7 +11,6 @@ import {
 	imageFallback,
 	imageRows,
 	imagesStayOff,
-	payloadFingerprint,
 	Spacer,
 	sanitizeTerminalLabel,
 	Text,
@@ -90,6 +90,7 @@ export function withoutImageData(result: ToolExecutionResult): ToolExecutionResu
  */
 export class ToolExecutionImages extends Container {
 	private readonly onAsyncChange: () => void;
+	private readonly holdFrames: () => () => void;
 	private slots: ImageSlot[] = [];
 	private options: ToolExecutionImageOptions = {
 		showImages: true,
@@ -97,9 +98,17 @@ export class ToolExecutionImages extends Container {
 		showRendererFallback: false,
 	};
 
-	constructor(onAsyncChange: () => void) {
+	/** `holdFrames` keeps the screen from painting the card until a preview is there (`TUI.holdFrames`). */
+	constructor(onAsyncChange: () => void, holdFrames: () => () => void = () => () => {}) {
 		super();
 		this.onAsyncChange = onAsyncChange;
+		this.holdFrames = holdFrames;
+	}
+
+	/** Names the pictures this card draws, or undefined when it draws none. */
+	pictureKey(): string | undefined {
+		if (this.slots.length === 0 || !this.options.showImages || !getCapabilities().images) return undefined;
+		return this.slots.map((slot) => slot.fingerprint).join();
 	}
 
 	updateOptions(options: ToolExecutionImageOptions): void {
@@ -121,7 +130,8 @@ export class ToolExecutionImages extends Container {
 		const images = result.content.filter((part) => part.type === "image" && part.data && part.mimeType);
 		const slots = images.flatMap((image, index) => {
 			if (image.type !== "image") return [];
-			const fingerprint = `${image.mimeType}:${payloadFingerprint(image.data)}`;
+			// The whole payload: a sampled one can miss an edit between its samples.
+			const fingerprint = `${image.mimeType}:${createHash("sha256").update(image.data, "latin1").digest("hex")}`;
 			const current = this.slots[index];
 			// A slot that only names its image is not kept once images are on: the image has arrived again, with its data.
 			if (current?.fingerprint === fingerprint && (current.name === undefined || imagesStayOff())) return [current];
@@ -184,7 +194,8 @@ export class ToolExecutionImages extends Container {
 	}
 
 	private request(slot: ImageSlot, data: string, box: ImagePreviewBox): void {
-		slot.cancel = requestImagePreview(data, box, (preview) => {
+		const release = this.options.showImages && getCapabilities().images ? this.holdFrames() : () => {};
+		const cancel = requestImagePreview(data, box, (preview) => {
 			slot.cancel = undefined;
 			if (preview) {
 				slot.preview = preview;
@@ -192,7 +203,12 @@ export class ToolExecutionImages extends Container {
 				slot.source = undefined;
 			} else slot.failed = true;
 			this.onAsyncChange();
+			release();
 		});
+		slot.cancel = () => {
+			cancel();
+			release();
+		};
 	}
 
 	/** Stores `png` as the slot's preview: at once when it already fits the cells, else when the queue has scaled it. */

@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { resolve } from "node:path";
 import executableSettings from "./executable-settings.json" with { type: "json" };
 import type { CodemodeSettings } from "./settings.ts";
 
@@ -11,13 +11,18 @@ import type { CodemodeSettings } from "./settings.ts";
  */
 export const PROJECT_EXECUTABLE_SETTINGS: readonly string[] = executableSettings.projectExecutableSettings;
 
+/** Absolute, so that it is recognized however the working directory or another settings directory is spelled. */
+export function projectCodemodeFile(cwd: string): string {
+	return resolve(cwd, ".senpi", "codemode.json");
+}
+
 export function withoutUntrustedInterpreter<Settings extends CodemodeSettings>(
 	settings: Settings,
 	source: string | null,
 	cwd: string,
 	isProjectTrusted: (() => boolean) | undefined,
 ): { readonly settings: Settings; readonly warning?: string } {
-	const projectFile = join(cwd, ".senpi", "codemode.json");
+	const projectFile = projectCodemodeFile(cwd);
 	if (source !== projectFile) return { settings };
 	const named = PROJECT_EXECUTABLE_SETTINGS.filter((path) => valueAt(settings, path) !== undefined);
 	if (named.length === 0 || isProjectTrusted?.() === true) return { settings };

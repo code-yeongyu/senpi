@@ -1545,6 +1545,7 @@ export class InteractiveMode {
 		// the earlier history in background chunks, so /resume is not blocked on
 		// Markdown-rendering every persisted message before the first frame.
 		const transcript = new ExplorationTranscriptContainer({
+			exiting: () => this.isShuttingDown,
 			tailBudget: DEFAULT_TAIL_BUDGET,
 			warmChunkSize: DEFAULT_WARM_CHUNK_SIZE,
 			requestRender: () => this.ui.requestRender(false, TRANSCRIPT_RENDER),
@@ -5832,6 +5833,14 @@ export class InteractiveMode {
 				this.footer.invalidate();
 				this.updateEditorBorderColor();
 				this.showStatus(`Thinking level: ${event.level}`);
+				break;
+
+			case "route_input_limit_learned":
+				this.showWarning(
+					`${event.model.provider} takes ${event.limit.toLocaleString()} input tokens for ${event.model.name || event.model.id}, ` +
+						`not ${event.previous.toLocaleString()}. Using that for 24 hours; pick the model again with /model to drop it.`,
+				);
+				this.footer.invalidate();
 				break;
 
 			case "model_change_skipped":

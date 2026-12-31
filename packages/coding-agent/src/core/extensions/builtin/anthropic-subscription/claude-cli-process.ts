@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { signalSpawnedChild } from "../../../../utils/child-signal.ts";
-import { buildClaudeCliEnvironment } from "./claude-cli-environment.ts";
+import { buildClaudeSignInEnvironment, claudeSignInArguments } from "./claude-cli-environment.ts";
 
 /** One `claude auth *` invocation for a CLI-store account. */
 export type ClaudeCliRun = {
@@ -10,13 +10,28 @@ export type ClaudeCliRun = {
 	readonly parentEnv?: NodeJS.ProcessEnv;
 };
 
-export function spawnClaudeCli(run: ClaudeCliRun, args: readonly string[], browser?: string): ChildProcess {
-	return spawn(run.executable, [...args], {
-		cwd: run.configDir,
-		env: buildClaudeCliEnvironment(run.parentEnv ?? process.env, {
+/** The arguments and environment of one invocation, ready before the child starts so its first event is never missed. */
+export type ClaudeCliLaunch = { readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv };
+
+export async function prepareClaudeCli(
+	run: ClaudeCliRun,
+	args: readonly string[],
+	browser?: string,
+): Promise<ClaudeCliLaunch> {
+	const parent = run.parentEnv ?? process.env;
+	return {
+		args: await claudeSignInArguments(parent, args),
+		env: await buildClaudeSignInEnvironment(parent, {
 			configDir: run.configDir,
 			...(browser === undefined ? {} : { browser }),
 		}),
+	};
+}
+
+export function spawnClaudeCli(run: ClaudeCliRun, launch: ClaudeCliLaunch): ChildProcess {
+	return spawn(run.executable, [...launch.args], {
+		cwd: run.configDir,
+		env: launch.env,
 		stdio: ["pipe", "pipe", "pipe"],
 		windowsHide: true,
 	});
@@ -39,15 +54,16 @@ const DEFAULT_SHORT_COMMAND_TIMEOUT_MS = 10_000;
  * Runs a short command (`auth status`, `auth logout`) to exit, killing it at the deadline or when `signal` aborts
  * (both answer `undefined`). Never logs its output.
  */
-export function runClaudeCliToExit(
+export async function runClaudeCliToExit(
 	run: ClaudeCliRun,
 	args: readonly string[],
 	timeoutMs: number = DEFAULT_SHORT_COMMAND_TIMEOUT_MS,
 	signal?: AbortSignal,
 ): Promise<ClaudeCliExit | undefined> {
-	if (signal?.aborted) return Promise.resolve(undefined);
+	const launch = await prepareClaudeCli(run, args);
+	if (signal?.aborted) return undefined;
 	return new Promise((resolve) => {
-		const child = spawnClaudeCli(run, args);
+		const child = spawnClaudeCli(run, launch);
 		child.stdin?.end();
 		let stdout = "";
 		child.stdout?.setEncoding("utf8");

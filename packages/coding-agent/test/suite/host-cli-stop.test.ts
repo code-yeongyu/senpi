@@ -38,7 +38,14 @@ describe.skipIf(process.platform === "win32")("senpi host stop", () => {
 
 		expect(result.exitCode).toBe(3);
 		const payload = onlyJsonLine(result);
-		expect(payload).toMatchObject({ action: "refuse", reason: "sessions_live" });
+		// senpi#10021: the session check refused before any registration proof.
+		expect(payload).toMatchObject({
+			action: "refuse",
+			reason: "sessions_live",
+			probe: "answered",
+			registration: "unknown",
+			inventory: "senpi host status --all",
+		});
 		expect(payload.sessions).toEqual({
 			total: 1,
 			interactive: 1,

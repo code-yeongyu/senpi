@@ -12,6 +12,133 @@
 
 ### Removed
 
+## [2026.12.31-4] - 2026-12-31
+
+### Breaking Changes
+
+### Added
+
+- Claude responses over the Anthropic API that stop at the output limit, at the server timeout or with `pause_turn` can continue in the same message; set `supportsResumption` to `true` for the model in `models.json` (off by default) ([#9606](https://github.com/code-yeongyu/senpi/pull/9606) by [@audreyt](https://github.com/audreyt))
+- Desktop can hold automatic work on a dedicated host until controls are ready. Stop works during a hold, and an update carries a pending hold to the new host (#10019).
+
+### Changed
+
+- Updated `ws` to 8.23.4 ([#10155](https://github.com/code-yeongyu/senpi/pull/10155))
+
+### Fixed
+
+- Explain why `host stop` refuses and when `host stop --all` found nothing to stop. A `stop --all` that leaves something running now says `action: "refuse"` instead of `"stopped_all"`; its exit code is still 3 ([#10021](https://github.com/code-yeongyu/senpi/issues/10021)).
+- On Windows a command longer than about 32 KB did not start in the shell senpi brings ([#10142](https://github.com/code-yeongyu/senpi/issues/10142))
+- Tool image previews are made many times faster, so a session with many screenshots opens without a long wait ([#10147](https://github.com/code-yeongyu/senpi/pull/10147))
+- Pictures of tool results no longer go missing in a DoriTerm pane when a session with many of them is opened ([#10147](https://github.com/code-yeongyu/senpi/pull/10147))
+- Another session's message no longer fails with "Provider scope is closed" before the model is asked. Its turn runs in the session that got the message, also when it came in through a connection that a closed session had opened ([#10150](https://github.com/code-yeongyu/senpi/issues/10150))
+- Another session's message whose turn fails before any server answered gets its turn once more, instead of staying without an answer while its sender was told "ok" ([#10150](https://github.com/code-yeongyu/senpi/issues/10150))
+
+### Removed
+
+## [2026.12.31-3] - 2026-12-31
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- GPT-6 Astra models use senpi's 600K input budget on custom providers too, whatever the provider's model list says. A `contextWindow` you set still wins ([#10144](https://github.com/code-yeongyu/senpi/pull/10144))
+
+### Fixed
+
+- Images a tool returns no longer stay at `[Image Loading...]` for good on the main screen: a card appears with its picture ([#10140](https://github.com/code-yeongyu/senpi/pull/10140))
+- When a provider refuses a request and names a lower input limit than the model has, senpi uses that limit from then on and compacts before it is reached, instead of being refused again on every turn. It tells you so; the limit lapses after 24 hours, or when you pick the model again ([#10144](https://github.com/code-yeongyu/senpi/pull/10144))
+
+### Removed
+
+## [2026.12.31-2] - 2026-12-31
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The shell senpi brings on Windows is now that of oh-my-pi v19.8.16. `awk` accepts a slash inside brackets, and `perl` reads environment variables with accented letters as bytes, as it does elsewhere ([#10005](https://github.com/code-yeongyu/senpi/issues/10005))
+- On Windows senpi runs commands in Git Bash again when it is installed, because a program started with `&` ends together with its command in the shell senpi brings. Without Git Bash that limit remains: use a background session of the terminal tools for a server ([#10133](https://github.com/code-yeongyu/senpi/issues/10133))
+
+### Fixed
+
+- Send the new name with `session_status` when a worker-hosted session is renamed or gets its automatic title ([#9968](https://github.com/code-yeongyu/senpi/issues/9968), by [@volkan-creator](https://github.com/volkan-creator))
+- On some Windows PCs every Git Bash command took about 0.3 s longer since v2026.12.30 ([#10129](https://github.com/code-yeongyu/senpi/issues/10129))
+
+### Removed
+
+## [2026.12.31] - 2026-12-31
+
+### Breaking Changes
+
+### Added
+
+- Session entries now record whether a person or an agent sent an input and can identify an authenticated outside sender. Extension RPC handlers can read the connection's `interactiveUser` flag ([#10117](https://github.com/code-yeongyu/senpi/issues/10117)).
+
+### Changed
+
+### Fixed
+
+- The limits of a Sign in with ChatGPT account that can't be read say so, instead of asking for a new sign-in that wouldn't help ([#7117](https://github.com/code-yeongyu/senpi/issues/7117))
+- Eval settings are read from `codemode.json` in the active agent directory (`~/.omo/agent` in OmO), then from `~/.senpi/agent` as before. Reported by [@ayden94](https://github.com/ayden94) ([#9778](https://github.com/code-yeongyu/senpi/issues/9778))
+- Parked RPC sessions stay shared by default across connections; `park_session { ownerEvents: true }` opts into owner-only extension events and answers, closes with its connection, and replacement parks keep the kind of the park they replace (senpi#9821).
+- With `memory.idleParkMinutes` set, an idle Python eval kernel closes even when it holds globals, and the next result names them, as JavaScript does. Without the setting such a kernel stays, as before. Reported by [@vibewriter-hand](https://github.com/vibewriter-hand) ([#9864](https://github.com/code-yeongyu/senpi/issues/9864))
+- A config reload no longer comes between a compaction and the turn that goes on after it, which left the session waiting for input. The changed settings apply right after that turn ([#9998](https://github.com/code-yeongyu/senpi/issues/9998))
+- A single-session `--mode rpc` process, and an extension's `switchSession` in RPC and print mode, refuse a session that another process is running (`session_held`), as every other way to open it does ([#10053](https://github.com/code-yeongyu/senpi/issues/10053))
+- The fork export for another device leaves the texts of waiting messages with the original, lands no second session with an id the receiver has, and drops a fork that nobody finished within a week ([#10114](https://github.com/code-yeongyu/senpi/issues/10114))
+- A host whose sessions run in workers no longer offers `move_session`, which it refuses ([#10114](https://github.com/code-yeongyu/senpi/issues/10114))
+
+### Removed
+
+## [2026.12.30-10] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The published files are built with TypeScript 7.1.2, the version that checks them, instead of a preview and 6.0.3 ([#9765](https://github.com/code-yeongyu/senpi/issues/9765))
+
+### Fixed
+
+### Removed
+
+## [2026.12.30-9] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- On macOS, an engine with a home of its own keeps its Claude sign-in in the login keychain
+- An extension named `herdr-*` no longer silences the built-in herdr status unless it reports the pane itself, and then a notice at startup names it ([oh-my-openagent#18274](https://github.com/code-yeongyu/oh-my-openagent/issues/18274))
+
+### Removed
+
+## [2026.12.30-8] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+- RPC: `move_session` can export a fork of an open session for another device (`forkSessionId`, capability `move_session_export_fork`). The original stays as it is ([#7457](https://github.com/code-yeongyu/senpi/issues/7457))
+
+### Changed
+
+### Fixed
+
+- Modern MCP requests now report `MCP_MRTR_CONTEXT_CHANGED` instead of `MCP_MRTR_TRANSPORT_FAILED` when the client closes after credentials change or sign-in is cleared in flight ([#10106](https://github.com/code-yeongyu/senpi/issues/10106))
+
+### Removed
+
 ## [2026.12.30-7] - 2026-12-30
 
 ### Breaking Changes

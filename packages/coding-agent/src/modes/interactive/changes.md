@@ -1,3 +1,61 @@
+## 2026-12-31 - Tool image previews are decoded in parallel (senpi#10147)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/image-preview-store.ts` uses the built-in Bun.Image pipeline when available for PNG and JPEG and up to four fallback workers. Previews are still reused by content, and the newest request comes first.
+- `packages/coding-agent/src/modes/interactive/components/tool-execution-images.ts` compares whole images. A sampled fingerprint took an edited picture of the same length for the old one.
+- `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts` paints cards with new pictures one per 1/60 s in a DoriTerm pane. `packages/coding-agent/src/modes/interactive/components/tool-execution.ts` names the pictures of a card for it, and `packages/coding-agent/src/modes/interactive/interactive-mode.ts` ends this on exit.
+
+### Why
+
+- The main screen waits for the previews of its cards, up to three seconds. Made one at a time, 100 screenshots took longer than that.
+- A DoriTerm pane drops the pictures of cards that scroll away between two of its paints: of 100, a viewer got 8.
+
+### Why an extension could not handle it
+
+- The preview queue is internal to the interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the preview queue and the image slots of a tool card.
+
+## 2026-12-31 - A learned route limit is shown once (senpi#10143)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: a warning for `route_input_limit_learned` names the limit and how to drop it.
+
+### Why
+
+- A window that shrinks without a word looks like a fault, above all after the route's limit was raised.
+
+### Why an extension could not handle it
+
+- The built-in session events are rendered here.
+
+### Expected merge conflict zones
+
+- LOW: one case above `model_change_skipped`.
+
+## 2026-12-31 - A main-screen card is painted with its pictures (senpi#10140)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/tool-execution-images.ts`: every preview asked for takes a hold on the screen's frames and releases it when the preview is there, failed or was cancelled. No hold is taken where no image is drawn.
+- `packages/coding-agent/src/modes/interactive/components/tool-execution.ts`: passes `TUI.holdFrames` on the main screen; fullscreen takes no hold.
+
+### Why
+
+- The card held its image's rows under `[Image Loading...]` and filled them later. On the main screen those rows were often in the scrollback by then: a session with 25 screenshots drew 3.
+
+### Why an extension could not handle it
+
+- The tool card and its image rows are built by the interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the constructor of `ToolExecutionImages` and its one call.
+
 ## 2026-12-29 - No image preview is made where images stay off for the run (senpi#10000)
 
 ### What changed

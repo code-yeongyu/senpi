@@ -1,3 +1,39 @@
+## 2026-12-31 - The bundled shell gets its command in the environment (senpi#10142)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `getBundledShellConfig` uses the environment transport of Git Bash.
+
+### Why
+
+- A Windows command line is at most 32,767 characters, so a longer command did not start.
+
+### Why an extension could not handle it
+
+- The shell look-up decides how a command reaches the shell.
+
+### Expected merge conflict zones
+
+- LOW: `getBundledShellConfig` exists only in this fork.
+
+## 2026-12-31 - Windows takes a Bash of the machine first again, for a limited time (senpi#10133)
+
+### What changed
+
+- `harness/env/shell-config.ts`: without a setting, a real `bash.exe` of the machine comes before the bundled shell, and a WSL launcher after it.
+
+### Why
+
+- A program that a command leaves with `&` ends together with its command in the bundled shell.
+
+### Why an extension could not handle it
+
+- The harness starts the shell itself.
+
+### Expected merge conflict zones
+
+- LOW: `getShellConfig`.
+
 ## 2026-12-29 - `shellPath: "system"` asks for the shell of the machine (senpi#10005)
 
 ### What changed

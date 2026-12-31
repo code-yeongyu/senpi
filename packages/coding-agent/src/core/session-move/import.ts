@@ -11,7 +11,7 @@ import { listedFiles, MoveBundleInvalidError, readManifest, verifyBundle } from 
 import { movedStateDir } from "./extension-state.ts";
 import { discardMoveStaging, placeExtensionState, stageSession, withStagingAttempt } from "./import-staging.ts";
 import { type LandedFile, outcomeIn, readLanding } from "./landed-file.ts";
-import { landingFile, MoveTargetOccupiedError } from "./landing-occupied.ts";
+import { landingFile, MoveTargetOccupiedError, refuseSecondSession } from "./landing-occupied.ts";
 import { type MoveAnswer, MoveFencedError, type MoveLedger } from "./move-ledger.ts";
 import { moveStep } from "./move-steps.ts";
 import { type NameFolding, refuseNamesThatFold } from "./name-folding.ts";
@@ -27,6 +27,8 @@ export interface ImportMovedSessionOptions {
 	readonly targetCwd: string;
 	readonly ledger: MoveLedger;
 	readonly sessionDir?: string;
+	/** The folder of all projects' session folders, looked through for a session that has the bundle's id already. */
+	readonly sessionsRoot?: string;
 	readonly from?: string;
 	/** The sha256 each file of an inline bundle was sent with (senpi#6267); checked beside the manifest's. */
 	readonly sent?: ReadonlyMap<string, string>;
@@ -193,6 +195,7 @@ export async function importMovedSession(
 				},
 				async () => {
 					const assertHeld = () => options.ledger.assertHeld(manifest.moveId);
+					await refuseSecondSession(target, manifest.sessionId, sessionDir, options.sessionsRoot);
 					await replacePredecessor(target, manifest.sessionId, sessionDir, assertHeld);
 					// Before the rename: a crash here re-copies on retry, and after it the state is already in place.
 					await placeExtensionState(staging, manifest, movedStateDir(target, manifest.moveId), assertHeld);

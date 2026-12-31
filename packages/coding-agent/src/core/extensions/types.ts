@@ -803,6 +803,11 @@ export interface ExtensionContext {
 	readonly resolveSecretForFill?: (request: SecretFillRequest, signal?: AbortSignal) => Promise<SecretFillResolution>;
 	/** Abort the current agent operation */
 	abort(source?: "user" | "system"): void;
+	/**
+	 * From a `message_update` handler: end the response that update belongs to as a completed reply. The run goes on,
+	 * unlike `abort`. False when that response is already over, was aborted or holds a tool call.
+	 */
+	endResponse?(): boolean;
 	/** Whether there are queued messages waiting */
 	hasPendingMessages(): boolean;
 	/**
@@ -4419,6 +4424,7 @@ export interface ExtensionContextActions {
 	refreshProjectTrust?: () => Promise<boolean>;
 	getSignal: () => AbortSignal | undefined;
 	abort: (source?: "user" | "system") => void;
+	endResponse?: () => boolean;
 	hasPendingMessages: () => boolean;
 	hasQueuedPersonInput?: () => boolean;
 	isCompacting: () => boolean;

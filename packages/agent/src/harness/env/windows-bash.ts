@@ -2,7 +2,10 @@ import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 
 export const WINDOWS_SHELL_MODE_ENV = "SENPI_WINDOWS_SHELL";
-/** `auto` takes the bundled shell first, `installed` a bash of the machine first, `bundled` nothing but the bundled one. */
+/**
+ * `auto` takes a real bash of the machine, then the bundled shell, then the WSL launcher; `installed` takes the launcher
+ * before the bundled shell; `bundled` takes nothing but the bundled one.
+ */
 export type WindowsShellMode = "auto" | "installed" | "bundled";
 export function readWindowsShellMode(env: NodeJS.ProcessEnv): WindowsShellMode {
 	const mode = env[WINDOWS_SHELL_MODE_ENV];
@@ -34,6 +37,8 @@ export interface BashShellConfig {
 	shell: string;
 	args: string[];
 	commandTransport?: CommandTransport;
+	/** What this shell needs in its environment. */
+	env?: Record<string, string>;
 	/** The way out named when this shell is the WSL launcher and it fails, beside a usable bundled shell. */
 	failureHint?: string;
 }
@@ -111,19 +116,24 @@ export function getBashShellConfig(shell: string): BashShellConfig {
 	return { shell, args: ["-c"] };
 }
 
-/** The bundled shell reads its command line as any Windows program does. */
+/** A command line is at most 32,767 characters on Windows; the environment has no such limit (senpi#10142). */
 export function getBundledShellConfig(shell: string): BashShellConfig {
-	return { shell, args: ["-c"] };
+	// It stays for loops and pipes a command left with `&`, and answers whoever takes the answer before it ends: on Windows
+	// the job helper of packages/pty, elsewhere packages/machine-ops. Nobody else understands `inherit`, and then only
+	// programs run on (senpi#10133).
+	const env = { SENPI_SHELL_ANSWER: "inherit" };
+	return { shell, args: ["-c", RUN_COMMAND_FROM_ENV], commandTransport: { env: COMMAND_ENV }, env };
 }
 
 /** What to start `config`'s shell with so that it runs `command`: the arguments, and what else carries the command. */
 export function shellInvocation(
-	{ args, commandTransport = "argv" }: Pick<BashShellConfig, "args" | "commandTransport">,
+	{ args, commandTransport = "argv", env }: Pick<BashShellConfig, "args" | "commandTransport" | "env">,
 	command: string,
 ): { args: string[]; env?: Record<string, string>; stdin?: string } {
-	if (commandTransport === "argv") return { args: [...args, command] };
-	if (commandTransport === "stdin") return { args: [...args], stdin: command };
-	return { args: [...args], env: { [commandTransport.env]: command } };
+	const own = env === undefined ? {} : { env };
+	if (commandTransport === "argv") return { args: [...args, command], ...own };
+	if (commandTransport === "stdin") return { args: [...args], stdin: command, ...own };
+	return { args: [...args], env: { ...env, [commandTransport.env]: command } };
 }
 
 type Host = "win32-x64" | "win32-arm64";

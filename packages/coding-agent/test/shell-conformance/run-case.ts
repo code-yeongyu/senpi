@@ -9,6 +9,7 @@ import { commandForShell } from "../../src/core/tools/windows-nul-redirect.ts";
 import { CaseProcesses, deadlineMs, type ProcessHost, systemHost } from "./case-processes.ts";
 import type { ConformanceCase } from "./cases.ts";
 import { prepareCase } from "./prepare-case.ts";
+import { runInBackground } from "./run-in-background.ts";
 import { runInTerminal } from "./run-in-terminal.ts";
 
 export type CaseResult = { stdout: Buffer; stderr: Buffer; exit: number | null };
@@ -110,6 +111,7 @@ async function judge(
 		assert.equal(result.exit, 0);
 		assert.equal(result.stdout.toString().trim().replaceAll("\\", "/"), "//localhost/C$/Windows");
 	}
+	if (c.background) return runInBackground(command, cwd, env, c.script, processes);
 	if (["W09", "W10", "W11", "W17"].includes(c.id)) return runInTerminal(command, cwd, env, c, host, processes);
 	if (c.id === "W12") {
 		const runs = await Promise.all(Array.from({ length: 8 }, () => execute(command, cwd, env, c, host, processes)));

@@ -191,7 +191,15 @@ describe("Fireworks models", () => {
 	// Regression for #9323: accepted aliases are not distinct native effort levels.
 	it.each([
 		...glmModels.map((model) => [model.id, model, ["off", "high", "max"]] as const),
-		...kimiK3Models.map((model) => [model.id, model, ["low", "high", "max"]] as const),
+		// Kimi K3.2 Flash can also run without thinking on Fireworks; the earlier K3 models can't.
+		...kimiK3Models.map(
+			(model) =>
+				[
+					model.id,
+					model,
+					model.id.includes("k3p2") ? ["off", "low", "high", "max"] : ["low", "high", "max"],
+				] as const,
+		),
 	])("exposes distinct native effort levels for %s", (_id, model, levels) => {
 		expect(getSupportedThinkingLevels(model)).toEqual(levels);
 	});

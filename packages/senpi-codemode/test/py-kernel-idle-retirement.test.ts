@@ -3,7 +3,7 @@ import { DEFAULT_PYTHON_RETIRE_IDLE_MINUTES, parkWhenIdle } from "../src/extensi
 import { ReplaceableKernel } from "../src/extension/kernel-replacement.ts";
 import { createInterpreterDetector } from "../src/interpreters/detect.ts";
 import { PythonKernel } from "../src/kernels/py/kernel.ts";
-import type { EvalKernel, EvalKernelResult, EvalKernelRunInput } from "../src/tool/types.ts";
+import type { EvalKernel, EvalKernelResult, EvalKernelRunInput, RetireOptions } from "../src/tool/types.ts";
 
 const MINUTE = 60_000;
 const MIB = 1024 * 1024;
@@ -157,6 +157,85 @@ describe("Python idle kernel retirement and GC/trim (K1, #8072)", () => {
 			expect(isPidAlive(pid)).toBe(false);
 		},
 	);
+
+	describe("with memory.idleParkMinutes (senpi#9864)", () => {
+		async function idleFor(idleMinutes: number | undefined, code: string) {
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			const start = async (lifecycle: Parameters<Parameters<typeof ReplaceableKernel.create>[1]>[0]) => {
+				if (!detected.ok) throw new Error("python unavailable");
+				return await PythonKernel.start({
+					interpreterPath: detected.path,
+					sessionId: `py-idle-window-${crypto.randomUUID()}`,
+					cwd: process.cwd(),
+					connection: { port: 1, token: "unused" },
+					...lifecycle,
+				});
+			};
+			const create = () => ReplaceableKernel.create("py", start);
+			const first = await create();
+			const offered: Promise<boolean>[] = [];
+			const offer = first.retireIfIdle?.bind(first);
+			if (offer === undefined) throw new Error("no retire offer");
+			Object.assign(first, {
+				retireIfIdle: (options?: RetireOptions) => {
+					const answer = offer(options);
+					offered.push(answer);
+					return answer;
+				},
+			});
+			const kernel = parkWhenIdle("py", idleMinutes, first, create);
+			cleanups.push(() => kernel.close());
+			const pidOf = async (cellId: string, before: string) => {
+				const cell = await kernel.run({ cellId, code: `${before}__import__('os').getpid()` });
+				if (!cell.ok) throw new Error(cell.error.message);
+				return { cell, pid: Number(cell.valueRepr) };
+			};
+			const before = await pidOf("before", `${code}\n`);
+			await vi.advanceTimersByTimeAsync((idleMinutes || DEFAULT_PYTHON_RETIRE_IDLE_MINUTES) * MINUTE);
+			const answers = await Promise.all(offered);
+			const after = await pidOf("after", "");
+			return { answers, kernel, after: after.cell, samePid: after.pid === before.pid };
+		}
+
+		it.runIf(detected.ok)("closes an idle kernel that holds a global, and names what is lost", async () => {
+			const { answers, after, samePid, kernel } = await idleFor(1, "x = 1");
+			expect(answers).toEqual([true]);
+			expect(samePid).toBe(false);
+			expect(after).toMatchObject({ kernelState: "restarted", lostGlobals: ["x"] });
+			expect(after.notice).toContain("Lost: x");
+			expect(await kernel.run({ cellId: "gone", code: "x" })).toMatchObject({ ok: false });
+		});
+
+		it.runIf(detected.ok).each([
+			["a thread", "import threading; e = threading.Event(); threading.Thread(target=e.wait, daemon=True).start()"],
+			["a timer", "import asyncio; asyncio.get_running_loop().call_later(60, lambda: None)"],
+			[
+				"a child process",
+				"import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', 'input()'], stdin=subprocess.PIPE)",
+			],
+		])("keeps a kernel with %s alive in it", async (_what, code) => {
+			const { answers, after, samePid } = await idleFor(1, code);
+			expect(answers).toEqual([false]);
+			expect(samePid).toBe(true);
+			expect(after.kernelState).toBeUndefined();
+		});
+
+		it.runIf(detected.ok)("keeps a kernel whose cell defined a @tool", async () => {
+			const { answers, samePid } = await idleFor(1, "@tool\ndef ping() -> str:\n    return 'pong'");
+			expect(answers).toEqual([]);
+			expect(samePid).toBe(true);
+		});
+
+		it.runIf(detected.ok).each([
+			["not set", undefined, [false]],
+			["0", 0, []],
+		] as const)("keeps a kernel that holds a global when it is %s", async (_what, minutes, expected) => {
+			const { answers, kernel, samePid } = await idleFor(minutes, "x = 1");
+			expect(answers).toEqual(expected);
+			expect(samePid).toBe(true);
+			expect(await kernel.run({ cellId: "kept", code: "x" })).toMatchObject({ ok: true, valueRepr: "1" });
+		});
+	});
 
 	it.runIf(detected.ok)(
 		"declines Python retirement while a live background thread exists even with 0 user globals",

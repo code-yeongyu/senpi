@@ -8,6 +8,11 @@ import { isMainThread, parentPort, Worker, workerData } from "node:worker_thread
 
 // #9118: Change one transition at a time. Require both the invariant and the action that exposes the fault.
 const faults = {
+	"desktop-startup": [
+		["!pending || held || stopped", "!pending || stopped", "controlsFirst", "reopen"],
+		["closing || observed !== epoch", "closing", "noStaleRelease", "release"],
+		["!held || closing || observed", "!held || observed", "stopWins", "endClose"],
+	],
 	"prepare-child-lifetime": [
 		[
 			"if (parent !== \"joiningChild\" || child !== \"exited\") return",
@@ -385,6 +390,15 @@ faults["windows-plain-command"] = [
 	['  if (program === "running") program = "ended"\n', "", "stoppedLeavesNoProgram", "report"],
 	["  if (killSent) return\n", "", "nothingStartsAfterAStop", "decide"],
 	['  if (command !== "running") return\n  command = "ended"', '  if (command !== "running") return\n  command = "ended"\n  program = "ended"', "backgroundStays", "commandExits"],
+];
+
+faults["shell-background-work"] = [
+	['  if (work === "inside") return\n  shell = "gone"', '  shell = "gone"', "insideWorkHasItsShell", "shellLeaves"],
+	['  if (work === "starting") return\n', "", "programIsStartedBeforeTheShellLeaves", "shellDecides"],
+	["    told = true\n", "", "stayingShellHasAnswered", "shellDecides"],
+	['  if (shell !== "running" || script !== "done") return', '  if (shell !== "running") return', "answerNeedsTheScriptsEnd", "exitSeen"],
+	['  endAll()\n  result = "stopped"', '  result = "stopped"', "stopLeavesNothing", "stop"],
+	['  senpi = "gone"\n  endAll()', '  senpi = "gone"', "senpiLeavesNothing", "senpiEnds"],
 ];
 
 faults["shell-timeout"] = [
@@ -788,7 +802,13 @@ faults["shell-resolve"].push(
 		"resolve",
 	],
 	['  if (withBundled && startUsable()) return "bundled"\n', "", "errorOnlyWithoutAnyShell", "resolve"],
-	['  if (withBundled && mode === "auto" && startUsable()) return "bundled"\n', "", "bundledRunsFirst", "resolve"],
+	['  if (withBundled && mode === "auto" && startUsable()) return "bundled"\n', "", "bundledRunsWithoutARealBash", "resolve"],
+	[
+		'  const onPath = pathMatch()\n  if (gitBash',
+		'  if (withBundled && mode === "auto" && startUsable()) return "bundled"\n  const onPath = pathMatch()\n  if (gitBash',
+		"realBashRunsFirst",
+		"resolve",
+	],
 	[
 		'if (withBundled && mode === "auto" && startUsable()) return "bundled"',
 		'if (withBundled && mode === "auto") return startUsable() ? "bundled" : nothing()',
@@ -803,6 +823,14 @@ faults["codemode-idle-park-closed"] = [
 	['  waiting = "cancelled"\n  inFlight--\n  phase = "ready"', '  inFlight--\n  phase = "ready"', "waitingCellSettles", "cancelWaiting"],
 	['if (phase !== "ready" || inFlight !== 0) return', 'if (phase === "parked") return', "parksOnlyWhenIdle", "park"],
 ];
+faults["terminal-host-restart"] = [
+	['  if (lease === "old" && oldHost === "running") return\n', "", "oneHostRunsTheWatches", "respawnWatch"],
+	['  if (reading === "unclear" || watchPid === "stranger") {', '  if (reading === "unclear") {', "noStrangerIsKilled", "endOldWatch"],
+	['    told = "unverified"', '    told = "clean"', "aSecondCopyIsSaid", "respawnWatch"],
+	['  restores++\n  newHost = "owner"', '  restores++', "restoredOnce", "respawnWatch"],
+	['  if (newHost !== "waiting") lease = "free"', '  if (newHost === "owner") lease = "free"', "leaseHasALiveOwner", "newHostQuits"],
+];
+
 faults["written-files-index"] = [
 	[
 		'  copyMtime = "source"',
@@ -843,6 +871,14 @@ faults["openai-ws-cache"] = [
 	["  if (busy) return;\n  open = false;", "  open = false;", "leasedSocketStaysOpen", "expireFirst"],
 	["  busy = false;\n  open = false;\n  if (cache === 1) cache = 0;", "  busy = false;\n  open = false;\n  cache = 0;", "replacementKeepsItsSlot", "releaseFirst"],
 	["  if (busy) return;\n  open = false;\n  if (cache === 1) cache = 0;", "  if (busy) return;\n  open = false;\n  cache = 0;", "replacementKeepsItsSlot", "expireFirst"],
+];
+
+faults["response-end"] = [
+	['  if (current() !== "first") return\n', "", "onlyTheJudgedResponseIsCut", "judge"],
+	["  if (callOpen) return\n", "", "noTruncatedCallRuns", "cutSettles"],
+	['  if (personStopped) {\n    first = "aborted"', '  if (false) {\n    first = "aborted"', "noReplyCompletesAfterTheStop", "cutSettles"],
+	["    deliveries++\n", "    deliveries += 2\n", "inputRunsOnce", "next"],
+	["  first = \"completed\"\n}\n\nexport function providerFinishes", "  first = \"completed\"\n  run = \"over\"\n}\n\nexport function providerFinishes", "inputRunsOnce", "cutSettles"],
 ];
 
 faults["tui-control-retirement"] = [

@@ -1,3 +1,21 @@
+## 2026-12-30 - The build runs the root's pinned compiler (senpi#9765)
+
+### What changed
+
+- `packages/tui/package.json`: its compile scripts call `scripts/tsc.mjs` in place of `tsc` or `tsgo`.
+
+### Why
+
+- The type check ran on TypeScript 7.1.2, but four packages were built by a preview of July and the others by 6.0.3, whose `tsc` a dependency puts in front.
+
+### Why an extension could not handle it
+
+- This is how the package is built.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/package.json`, `scripts`.
+
 ## 2026-12-23 - The Darwin helper reports the display refresh rate
 
 ### What changed

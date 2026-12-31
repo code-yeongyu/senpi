@@ -66,6 +66,7 @@ import {
 	UNLOAD_GRACEFUL_CAPABILITY,
 	WARM_CAPABILITY,
 	PARK_CLAIM_CAPABILITY,
+	PARK_OWNER_EVENTS_CAPABILITY,
 } from "./custom-capability.ts";
 import { EFFECT_LEDGER_CAPABILITY } from "./effect-record.ts";
 import { EXPECTED_SESSION_CAPABILITY } from "./session-identity-guard.ts";
@@ -75,6 +76,7 @@ import { STEER_AS_TEXT_CAPABILITY, STEER_WHEN_IDLE_CAPABILITY, USER_ACTIVITY_CAP
 import {
 	MOVE_SESSION_CAPABILITY,
 	MOVE_SESSION_COPY_CAPABILITY,
+	MOVE_SESSION_EXPORT_FORK_CAPABILITY,
 	MOVE_SESSION_EXPORT_INLINE_CAPABILITY,
 	MOVE_SESSION_IDENTITY_CAPABILITY,
 	MOVE_SESSION_IMPORT_FILES_CAPABILITY,
@@ -126,10 +128,13 @@ export const SET_PERMISSION_PRESET_CAPABILITY = "set_permission_preset_v1";
 export function multiSessionHostCapabilities(options: {
 	readonly warm: boolean;
 	readonly parkClaim?: boolean;
+	readonly parkOwnerEvents?: boolean;
 	readonly sessionSpawns?: boolean;
 	readonly toolRuntime: ToolRuntimeKind;
 	readonly negotiated: readonly string[];
 	readonly mcpPresenters?: boolean;
+	/** False on a host whose sessions run in workers: it refuses every `move_session` with `move_unsupported`. */
+	readonly movesSessions?: boolean;
 }): string[] {
 	return [
 		...new Set([
@@ -220,30 +225,35 @@ export function multiSessionHostCapabilities(options: {
 			UNLOAD_GRACEFUL_CAPABILITY,
 			UNLOAD_SESSION_DRY_RUN_CAPABILITY,
 			CLIENT_IDENTITY_CAPABILITY,
-			// Only a multi-session host owns a move ledger and the hosted-session list export checks against.
-			MOVE_SESSION_CAPABILITY,
-			MOVE_SESSION_REVOKE_CAPABILITY,
-			MOVE_SESSION_COPY_CAPABILITY,
-			// A move's bundle travels inside the move answers, and an import lands and opens where the caller says (senpi#6267).
-			MOVE_SESSION_EXPORT_INLINE_CAPABILITY,
-			MOVE_SESSION_IMPORT_FILES_CAPABILITY,
-			MOVE_SESSION_IMPORT_SESSION_DIR_CAPABILITY,
-			MOVE_SESSION_IMPORT_OPEN_CAPABILITY,
-			MOVE_SESSION_INLINE_MAX_BYTES_CAPABILITY,
-			// ...and answers a session's or a folder's recorded repository, and checks it before a release (senpi#6435).
-			MOVE_SESSION_IDENTITY_CAPABILITY,
-			MOVE_SESSION_PREPARE_REPOSITORY_CAPABILITY,
-			// ...and refuses a landing file that is already taken, before the release (senpi#6471).
-			MOVE_SESSION_PREPARE_OCCUPIED_CAPABILITY,
-			// ...and says where an accepted move landed (senpi#6436).
-			MOVE_SESSION_STATUS_LANDED_PATH_CAPABILITY,
-			// ...and whether the copy there can still be written (senpi#6473).
-			MOVE_SESSION_STATUS_WRITABLE_CAPABILITY,
-			// ...and a `status` that names where the move would have landed is answered from the file there first.
-			MOVE_SESSION_STATUS_LANDING_CAPABILITY,
+			...(options.movesSessions === false
+				? []
+				: [
+						// Only a multi-session host owns a move ledger and the hosted-session list export checks against.
+						MOVE_SESSION_CAPABILITY,
+						MOVE_SESSION_REVOKE_CAPABILITY,
+						MOVE_SESSION_COPY_CAPABILITY,
+						// A move's bundle travels inside the move answers, and an import lands and opens where the caller says (senpi#6267).
+						MOVE_SESSION_EXPORT_FORK_CAPABILITY,
+						MOVE_SESSION_EXPORT_INLINE_CAPABILITY,
+						MOVE_SESSION_IMPORT_FILES_CAPABILITY,
+						MOVE_SESSION_IMPORT_SESSION_DIR_CAPABILITY,
+						MOVE_SESSION_IMPORT_OPEN_CAPABILITY,
+						MOVE_SESSION_INLINE_MAX_BYTES_CAPABILITY,
+						// ...and answers a session's or a folder's recorded repository, and checks it before a release (senpi#6435).
+						MOVE_SESSION_IDENTITY_CAPABILITY,
+						MOVE_SESSION_PREPARE_REPOSITORY_CAPABILITY,
+						// ...and refuses a landing file that is already taken, before the release (senpi#6471).
+						MOVE_SESSION_PREPARE_OCCUPIED_CAPABILITY,
+						// ...and says where an accepted move landed (senpi#6436).
+						MOVE_SESSION_STATUS_LANDED_PATH_CAPABILITY,
+						// ...and whether the copy there can still be written (senpi#6473).
+						MOVE_SESSION_STATUS_WRITABLE_CAPABILITY,
+						// ...and a `status` that names where the move would have landed is answered from the file there first.
+						MOVE_SESSION_STATUS_LANDING_CAPABILITY,
+					]),
 			// ...and its release compares the session the caller expects (senpi#6484).
 			RELEASE_SESSION_EXPECT_ID_CAPABILITY,
-			MOVE_SESSION_OWNERSHIP_CAPABILITY,
+			...(options.movesSessions === false ? [] : [MOVE_SESSION_OWNERSHIP_CAPABILITY]),
 			// A host session asks the client that offers it to continue the session elsewhere (`host_request`).
 			SESSION_RELOCATION_CAPABILITY,
 			SESSION_CONTEXT_CAPABILITY,
@@ -289,12 +299,14 @@ export function multiSessionHostCapabilities(options: {
 			// Only an in-process runtime shares the loop a warm loads into (senpi#2314).
 			...(options.warm ? [WARM_CAPABILITY] : []),
 			...(options.parkClaim ? [PARK_CLAIM_CAPABILITY] : []),
+			...(options.parkOwnerEvents ? [PARK_OWNER_EVENTS_CAPABILITY] : []),
 			...toolRuntimeCapabilities(options.toolRuntime),
 			// The host alone says where tool work runs; a negotiated copy would make two answers.
 			...options.negotiated.filter(
 				(capability) =>
 					capability !== "mcp_form_presenter_v1" &&
 					capability !== PARK_CLAIM_CAPABILITY &&
+					capability !== PARK_OWNER_EVENTS_CAPABILITY &&
 					// RULING-111 (LEAK-E): only the compact negotiation owns these names; flag off echoes them as main does.
 					(!compactUpdatesEnabled() ||
 						(capability !== "compact_message_updates_v1" && capability !== "compact_events")) &&
