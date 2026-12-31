@@ -1,3 +1,40 @@
+## 2026-12-31 - The echoed-tag rule of #10151 is taken back
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/rule-activation/renderer.ts`: as before #10151.
+- `packages/coding-agent/src/core/extensions/builtin/rule-activation/types.ts`: as before #10151.
+
+### Why
+
+- It counted equal blocks in a code block as a loop and cut text after engine tags (senpi#10148).
+
+### Why an extension could not handle it
+
+- The change it takes back was in the core.
+
+### Expected merge conflict zones
+
+- LOW.
+
+## 2026-12-31 - A `trim` remediation in rule-activation records (senpi#10148)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/rule-activation/types.ts`, `packages/coding-agent/src/core/extensions/builtin/rule-activation/renderer.ts`: `trim` means the reply was kept without its tail and nothing was sent to the model.
+
+### Why
+
+- The notice said a nudge was queued for every rule that is not a provider error.
+
+### Why an extension could not handle it
+
+- The entry type and its renderer live here.
+
+### Expected merge conflict zones
+
+- LOW: the remediation union.
+
 ## 2026-12-29 - Explain dropped connections on auxiliary model requests (senpi#9991)
 
 ### What changed

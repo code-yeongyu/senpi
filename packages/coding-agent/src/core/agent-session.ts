@@ -126,7 +126,6 @@ import { type BashResult, executeBashWithOperations } from "./bash-executor.ts";
 import { envValue } from "./brand.ts";
 import { QueuedInputDispositions } from "./queued-input-dispositions.ts";
 import { isTurnRetryableFailure, TURN_RETRY_SUPPRESSION_PREFIX } from "./turn-retry-eligibility.ts";
-import { UnansweredDelivery } from "./unanswered-delivery.ts";
 import { BridgedCallKeys } from "./session-call-keys.ts";
 import { CLOSING_HOLD_KEY, SESSION_CLOSED_ENTRY, type SessionClosedRecord } from "./session-closed.ts";
 import { carryRecovery, recoveryCarrier, SessionRecoveryIdentity } from "./session-recovery-identity.ts";
@@ -2116,7 +2115,6 @@ export class AgentSession {
 	private _retryAttempt = 0;
 	/** Replays on the pool's other logins that one model may still take in this turn; another model starts its own count. */
 	private _poolFailoverRetry: { readonly model: string; left: number } | undefined = undefined;
-	private readonly _unansweredDelivery = new UnansweredDelivery();
 	/** Attempt time spent on the current same-model retry sequence and the rung (model and thinking level) it ran on (senpi#9420). */
 	private _sameModelAttemptTimeMs = 0;
 	private _sameModelAttemptSelector: string | undefined = undefined;
@@ -2172,6 +2170,9 @@ export class AgentSession {
 	private _hadClearedQueuedMessages = false;
 	private _closedOnRequest = false;
 	private _extensionEventSignal: AbortSignal | undefined = undefined;
+	/** The response each queued update came from: extensions read it after the agent may have moved on (senpi#10148). */
+	private readonly _updateResponseIds = new WeakMap<AgentEvent, number>();
+	private _extensionEventResponseId: number | undefined;
 
 	// Bash execution state
 	private readonly _bashAbortControllers = new Set<AbortController>();
@@ -4630,6 +4631,8 @@ export class AgentSession {
 			for (const message of messagesOfEvent(event)) this.sessionManager.noteMessageEdited(message);
 		}
 		let queuedEvent: AgentEvent = event;
+		if (event.type === "message_update" && this.agent.responseId !== undefined)
+			this._updateResponseIds.set(event, this.agent.responseId);
 		let pendingMessage: AgentMessage | undefined;
 		// Lifecycle events this event raises are delivered just before it, in the same queue (LifecycleEventSequencer).
 		const heldLifecycle = this._lifecycleEvents.hold(() => {
@@ -5091,7 +5094,7 @@ export class AgentSession {
 		}
 
 		if (!retryableError) {
-			return this._mayRepeatDeliveryTurn(lastAssistant);
+			return false;
 		}
 
 		if (this._retryAttempt + 1 > turnMaxRetries || this._waitBudgetCallsForFallback()) {
@@ -5220,10 +5223,12 @@ export class AgentSession {
 		// Emit to extensions first. Agent event persistence is intentionally
 		// asynchronous, so retain the source run signal while dispatching.
 		this._extensionEventSignal = signal;
+		this._extensionEventResponseId = this._updateResponseIds.get(event);
 		try {
 			await this._emitExtensionEvent(event, agentEndWillRetry);
 		} finally {
 			this._extensionEventSignal = undefined;
+			this._extensionEventResponseId = undefined;
 		}
 		if (event.type === "agent_end" && this._abortProvenance.takeLateUserJoin()) await this._emitSessionAbort();
 		// Notify all listeners
@@ -5414,16 +5419,6 @@ export class AgentSession {
 			const cursorZeroTokenRe = mayRecoverCursor && isCursorZeroTokenResourceExhausted(msg);
 			const cursorQuotaRe = mayRecoverCursor && isCursorQuotaResourceExhausted(msg, this.model?.contextWindow ?? 0);
 			const claudeSdkSameModelRemint = mayReplay && this._isClaudeSdkSameModelRemintError(msg);
-			// Last: every other recovery knows more about its failure.
-			const repeatsDeliveryTurn =
-				mayReplay &&
-				!forcedToolChoiceRecover &&
-				!retryableError &&
-				!hardErrorFallbackEligible &&
-				!cursorZeroTokenRe &&
-				!cursorQuotaRe &&
-				!claudeSdkSameModelRemint &&
-				this._mayRepeatDeliveryTurn(msg);
 			const retryCanAdmitProvider =
 				!userAbortSuppressedQueuedContinuation &&
 				this.settingsManager.getRetrySettings().enabled &&
@@ -5433,8 +5428,7 @@ export class AgentSession {
 					hardErrorFallbackEligible ||
 					cursorZeroTokenRe ||
 					cursorQuotaRe ||
-					claudeSdkSameModelRemint ||
-					repeatsDeliveryTurn);
+					claudeSdkSameModelRemint);
 			let compactedBeforeRetry = false;
 			if (
 				retryCanAdmitProvider &&
@@ -5451,14 +5445,12 @@ export class AgentSession {
 			const retryOwnedDeferredQueue = DEFERRED_RETRY_QUEUE_OWNERS.has(this);
 			DEFERRED_RETRY_QUEUE_OWNERS.delete(this);
 			if (!retryContinuationBlocked && !userAbortSuppressedQueuedContinuation) {
-				if (poolFailoverRetry || repeatsDeliveryTurn) {
-					if (poolFailoverRetry) {
-						const model = `${msg.provider}/${msg.model}`;
-						if (this._poolFailoverRetry?.model !== model) {
-							this._poolFailoverRetry = { model, left: msg.credentialPoolRemainingSlots ?? 0 };
-						}
-						this._poolFailoverRetry.left -= 1;
-					} else this._unansweredDelivery.noteRepeated(msg, this.agent.state.messages);
+				if (poolFailoverRetry) {
+					const model = `${msg.provider}/${msg.model}`;
+					if (this._poolFailoverRetry?.model !== model) {
+						this._poolFailoverRetry = { model, left: msg.credentialPoolRemainingSlots ?? 0 };
+					}
+					this._poolFailoverRetry.left -= 1;
 					await this._retireFailedRetryAssistant(msg);
 					retryOutcome = await this._handleRetryableError(msg, { sameModelImmediate: true });
 				} else if (cursorZeroTokenRe) {
@@ -7679,7 +7671,7 @@ export class AgentSession {
 			});
 			if (heldByNewerStop) {
 				// A Stop landed after this input was accepted: it became held input and the released holds come back.
-				this._deliveredHeldInputIds.length = 0;
+				this._dropReleaseExtras();
 				this._engineTurnInput.reject();
 			}
 		} finally {
@@ -7753,7 +7745,7 @@ export class AgentSession {
 		if (this._agentSettledDelivery.active || this._extensionRunner.sessionStartTurnsHeld()) return undefined;
 		// Held human input counts as delivered only if no newer Stop aborted the turn that carried it (senpi#3811).
 		const newerStop = this._releaseExtrasGeneration !== this._userAbortGeneration;
-		if (newerStop) this._deliveredHeldInputIds.length = 0;
+		if (newerStop || !this._engineTurnInput.admitted) this._dropReleaseExtras();
 		return this._engineTurnInput.settle(
 			async (sources) => {
 				this._heldInputs.consume(this._deliveredHeldInputIds.splice(0));
@@ -10189,6 +10181,12 @@ export class AgentSession {
 		this._releaseExtras.push(...messages);
 		// A later capture that finds no commands keeps the run an earlier one (a question answer's) still owes.
 		if (commands !== undefined) this._heldCommandRun = commands;
+	}
+
+	/** A release that delivered nothing: what rode it is still in custody, and the next release takes it from there. */
+	private _dropReleaseExtras(): void {
+		this._releaseExtras.length = 0;
+		this._deliveredHeldInputIds.length = 0;
 	}
 
 	/** The held-command run the last release started, for the person input it releases to await (senpi#3811). */
@@ -15649,6 +15647,8 @@ export class AgentSession {
 						this._extensionAborts = false;
 					}
 				},
+				endResponse: () =>
+					this._extensionEventResponseId !== undefined && this.agent.endResponse(this._extensionEventResponseId),
 				hasPendingMessages: () => this.pendingMessageCount > 0,
 				hasQueuedPersonInput: () => this.hasQueuedPersonInput,
 				isCompacting: () => this.isCompacting,
@@ -16406,11 +16406,6 @@ export class AgentSession {
 		if (remaining === undefined || remaining <= 0) return false;
 		const counted = this._poolFailoverRetry;
 		return counted?.model !== `${message.provider}/${message.model}` || counted.left > 0;
-	}
-
-	/** Whether a peer's delivery lost its turn to `message` before any server answered, for the first time (senpi#10150). */
-	private _mayRepeatDeliveryTurn(message: AssistantMessage): boolean {
-		return this._unansweredDelivery.mayRepeat(message, this.agent.state.messages, this.model?.contextWindow ?? 0);
 	}
 
 	private _isRetryableError(message: AssistantMessage): boolean {

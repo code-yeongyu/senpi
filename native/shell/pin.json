@@ -4,7 +4,7 @@
   },
   "overlay": {
     "dir": "native/shell/overlay",
-    "sha256": "ded24f167c57eaebb9c3670b7d82e2dc4f7e45e52e8f1087c814373163d3e04c"
+    "sha256": "6c2a4a0a4164d8816524100ea15b384dac1c3cb2097b8734c323df7ab2ae4976"
   },
   "published": {
     "commit": "83588ff44170f7d425c20e3d09a708fb8ee18a76",
@@ -48,6 +48,6 @@
   "candidate": {
     "commit": "83588ff44170f7d425c20e3d09a708fb8ee18a76",
     "tag": "v19.8.16",
-    "version": "1.1.1"
+    "version": "1.1.2"
   }
 }

@@ -120,7 +120,7 @@ async function notifyStatus(ctx: ExtensionCommandContext, pi: object, service: M
 
 async function renderStatus(title: string, pi: object, service: McpCommandService): Promise<string> {
 	const rows = await buildMcpStatusRows(service.getOwnServerSnapshots(pi), (name) =>
-		service.getServerExposureStatus(name),
+		service.getServerExposureStatus(name, pi),
 	);
 	return formatMcpStatus(title, rows);
 }
@@ -181,7 +181,7 @@ async function testServer(
 	notify: Notify = (text, type) => ctx.ui.notify(text, type),
 ): Promise<void> {
 	if (!ensureKnown(name, ctx, pi, service, notify)) return;
-	const connection = service.getConnection(name);
+	const connection = service.getConnection(name, pi);
 	if (connection === undefined) return;
 	const started = Date.now();
 	connection.forgetDiagnosis();
@@ -189,11 +189,11 @@ async function testServer(
 		await connection.connect();
 		const result = await listMcpTools(connection.client, {}, { timeout: 2000 });
 		const elapsedMs = Date.now() - started;
-		service.recordCall(name, elapsedMs, false);
+		service.recordCall(name, elapsedMs, false, pi);
 		notify(`MCP test ${name} ok (${elapsedMs}ms): ${result.tools.length} tools`);
 	} catch (error) {
 		const elapsedMs = Date.now() - started;
-		service.recordCall(name, elapsedMs, true);
+		service.recordCall(name, elapsedMs, true, pi);
 		const message = error instanceof Error ? error.message : String(error);
 		notify(redactResolvedReferenceValues(`MCP test ${name} failed (${elapsedMs}ms): ${message}`), "error");
 	}
@@ -201,7 +201,7 @@ async function testServer(
 
 function showLogs(name: string, ctx: ExtensionCommandContext, pi: object, service: McpCommandService): void {
 	if (!ensureKnown(name, ctx, pi, service)) return;
-	const lines = service.getLogLines(name, 20);
+	const lines = service.getLogLines(name, 20, pi);
 	ctx.ui.notify(lines.length === 0 ? `MCP logs for ${name}: (empty)` : lines.join("\n"));
 }
 
@@ -214,7 +214,7 @@ async function reconnectServer(
 ): Promise<void> {
 	if (!ensureKnown(name, ctx, pi, service, notify)) return;
 	try {
-		await service.reconnectServer(name);
+		await service.reconnectServer(name, pi);
 		await reattachSession(service, ctx, pi);
 		notify(`MCP reconnect ${name} connected`);
 	} catch (error) {

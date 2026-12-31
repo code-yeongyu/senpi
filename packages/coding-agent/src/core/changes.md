@@ -1,3 +1,64 @@
+## 2026-12-31 - The echoed-tag rule of #10151 is taken back
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: as before #10151.
+- `packages/coding-agent/src/core/echoed-context-tags.ts`: as before #10151.
+
+### Why
+
+- It counted equal blocks in a code block as a loop and cut text after engine tags (senpi#10148).
+
+### Why an extension could not handle it
+
+- The change it takes back was in the core.
+
+### Expected merge conflict zones
+
+- LOW.
+
+## 2026-12-31 - Extensions can end one response (senpi#10148)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: remembers which response each queued `message_update` came from, so a late verdict cannot end a later response; backs `ctx.endResponse()`.
+- `packages/coding-agent/src/core/echoed-context-tags.ts`: finds and trims echoed engine context tags.
+
+### Why
+
+- Extension events are delivered from a queue and can lag behind the stream.
+
+### Why an extension could not handle it
+
+- The session owns the event queue and the agent.
+
+### Expected merge conflict zones
+
+- LOW: `_handleAgentEvent` and the extension context actions.
+
+## 2026-12-31 - A held prompt can be ended (senpi#9479)
+
+### What changed
+
+- `packages/coding-agent/src/core/held-starts.ts` (new): the starts that wait on a preflight handler, and how they end. A person's Stop keeps the input for the resume (senpi#3811), every other end refuses it to its sender.
+- `packages/coding-agent/src/core/held-inputs.ts`: input kept before its `input` handlers were done carries `unjudged`. They run when it is delivered: one that takes it keeps it from the model, one that changes it is followed.
+- `packages/coding-agent/src/core/agent-session.ts`: every prompt has its own cancel signal. An abort ends held starts at once; a peer's delivery ends the ones reported as stalled. What joined such a start runs once if the session goes on (`abort({ goesOn: true })`, a client's abort), and stays queued under a Stop and when the session is replaced, released or quit. `sendUserMessage` doesn't queue an ended message again. An extension's own `ctx.abort()` stops the running turn only, as before.
+- `packages/coding-agent/src/core/external-admission.ts`: a delivery that would open a turn ends stalled starts first; one that is refused, held or only queued doesn't. A delivery whose own start is ended stays held and joins the next turn, and later ones may start at once.
+
+- The no-sync ledger gains the calls that ask the `input` handlers about kept input, the same ones every prompt makes.
+
+### Why
+
+- Without a person, a prompt whose handler never returned held the session for up to 20 minutes.
+
+### Why an extension could not handle it
+
+- The start, its claim and the queue behind it belong to the session.
+
+### Expected merge conflict zones
+
+- MEDIUM: `prompt`, the preflight part of `_prompt`, and `_abortWithProvenance` in `agent-session.ts`.
+
 ## 2026-12-31 - An unanswered delivery's turn runs once more (senpi#10150)
 
 ### What changed
