@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseArgs } from "../../src/cli/args.ts";
+import { AuthStorage } from "../../src/core/auth-storage.ts";
 import { ModelRuntime } from "../../src/core/model-runtime.ts";
 import { createCliRuntimeFactory } from "../../src/main.ts";
 import { ClientOccupancy } from "../../src/modes/rpc/host-client-occupancy.ts";
@@ -85,8 +86,9 @@ async function realHost(): Promise<{
 	const probe = join(scratch, "probe.ts");
 	await writeFile(probe, PROBE_SOURCE);
 	const parsed = parseArgs(["--mode", "rpc", "--multi-session", "--no-skills", "--no-context-files", "-e", probe]);
+	// In memory: a login checks its credential once more in the background, which would race the folder's removal.
 	const modelRuntime = await ModelRuntime.create({
-		authPath: join(agentDir, "auth.json"),
+		credentials: AuthStorage.inMemory(),
 		modelsPath: null,
 		allowModelNetwork: false,
 	});
