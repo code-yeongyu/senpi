@@ -102,42 +102,62 @@ function refusedExchangeEdits(
 	});
 }
 
-/**
- * A tool request already accepted the person's input. If the next request ends in a refusal,
- * remove the new results with their calls. Keep wake turns and incomplete batches indivisible.
- */
+export const REFUSED_TOOL_RESULT =
+	"The tool ran. Its result was removed because the provider refused it under its usage policy.";
+
+/** A tool call already ran. Keep its identity and replace only the results in this request. */
+function toolRequestEdits(messages: readonly AgentMessage[], entryIdOf: (message: AgentMessage) => string | undefined) {
+	const refusal = messages.at(-1);
+	const callIndex = messages.findLastIndex((message) => message !== refusal && message.role === "assistant");
+	const call = messages[callIndex];
+	if (call?.role !== "assistant" || !call.content.some((part) => part.type === "toolCall")) return undefined;
+
+	const edits: ContextEditEntryDraft[] = [];
+	const removed: string[] = [];
+	for (const message of messages.slice(callIndex + 1)) {
+		if (message.role !== "toolResult" && message.role !== "user" && message.role !== "custom" && message !== refusal)
+			continue;
+		const targetId = entryIdOf(message);
+		// Without an entry for every input we cannot safely continue.
+		if (!targetId) return { edits: [], input: newestTurnInput(messages), removed: "" };
+		const result = message.role === "toolResult";
+		edits.push({ type: "context_edit", targetId, replacement: result ? { content: REFUSED_TOOL_RESULT } : null });
+		if (message === refusal) continue;
+		const kind = result
+			? `tool result from ${message.toolName}`
+			: message.role === "user"
+				? "user message"
+				: message.role === "custom" && message.customType.startsWith("senpi-monitor:")
+					? "monitor notice"
+					: "automatic message";
+		removed.push(`${kind} (entry ${targetId})`);
+	}
+	const description = removed.join(", ");
+	return { edits, input: description, removed: description };
+}
+
 export function policyRefusalRemoval(
-	messages: readonly AgentMessage[],
+	history: readonly AgentMessage[],
 	entryIdOf: (message: AgentMessage) => string | undefined,
 	recover: boolean,
 ) {
-	const start = turnsOf(messages).at(-1)?.start ?? 0;
-	const input = messages[start];
-	const last = messages.at(-1);
-	if (recover && input?.role === "user" && last?.role === "assistant" && isClassifierRefusal(last)) {
-		let callIndex = messages.length - 2;
-		while (messages[callIndex]?.role === "toolResult") callIndex--;
-		const call = messages[callIndex];
-		if (callIndex > start && call?.role === "assistant" && call.stopReason === "toolUse") {
-			const results = messages.slice(callIndex + 1, -1).filter((message) => message.role === "toolResult");
-			const calls = call.content.filter((part) => part.type === "toolCall");
-			const edits = refusedExchangeEdits(messages.slice(callIndex), entryIdOf);
-			if (
-				results.length > 0 &&
-				results.length === calls.length &&
-				calls.every((part) => results.some((result) => result.toolCallId === part.id)) &&
-				edits.length === results.length + 2
-			) {
-				const names = results.map((result) => `${result.toolName} (entry ${entryIdOf(result)})`).join(", ");
-				return {
-					edits,
-					input: `tool-result:${names}`,
-					removed: `tool result${results.length === 1 ? "" : "s"} from ${names} and the corresponding call`,
-				};
-			}
+	let messages = history;
+	if (recover) {
+		// A directive appended after the provider stopped was never part of its request.
+		const end = history.findLastIndex((message) => message.role === "assistant");
+		const refusal = history[end];
+		if (refusal?.role !== "assistant" || !isClassifierRefusal(refusal)) return { edits: [], input: "", removed: "" };
+		messages = history.slice(0, end + 1);
+		const toolRequest = toolRequestEdits(messages, entryIdOf);
+		if (toolRequest) return toolRequest;
+		// A session can start with shell output before its first wake. That output did not open the request.
+		const shell = messages.findLastIndex((message) => message.role === "bashExecution");
+		if (shell >= 0 && messages[shell + 1]?.role === "custom" && !messages.slice(0, shell).some(isExchangeMessage)) {
+			messages = messages.slice(shell + 1);
 		}
 	}
-
+	const start = turnsOf(messages).at(-1)?.start ?? 0;
+	const input = messages[start];
 	const edits = refusedExchangeEdits(messages, entryIdOf);
 	const id = input && entryIdOf(input);
 	const kind = input?.role === "user" ? "the latest user message" : "the latest automatic message";

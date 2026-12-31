@@ -1,5 +1,6 @@
 import { rmSync } from "node:fs";
 import type { Api, Context, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { REFUSED_TOOL_RESULT } from "../../../policy-refusal-exchange.ts";
 import { initializationOrAbort } from "./auth-attempt.ts";
 import { type AuthenticatedAttemptInput, queryWithAuthLane } from "./auth-lane.ts";
 import {
@@ -151,7 +152,7 @@ async function createResidentAttempt(
 		seat: seatDigest(auth.accountName),
 		...(lineageSeat === undefined ? {} : { seatChanged: lineageSeat !== auth.accountName }),
 	};
-	const decision = decideNativeContinuity({
+	let decision = decideNativeContinuity({
 		entry: existing ? entrySnapshot(existing, residentHashes) : undefined,
 		binding,
 		currentHashes: hashes,
@@ -166,6 +167,20 @@ async function createResidentAttempt(
 		credentialDigest: auth.credentialDigest,
 		changedToolTextRemedy: changedToolTextRemedy((existing ?? binding)?.promptRecord, toolTexts),
 	});
+	// An unanswered SDK attempt can retain the original result beyond the last confirmed boundary.
+	// Start from Senpi's edited transcript once, while the receipt is in the current request.
+	const lastAnswer = input.context.messages.findLastIndex((message) => message.role === "assistant");
+	if (
+		input.context.messages
+			.slice(lastAnswer + 1)
+			.some(
+				(message) =>
+					message.role === "toolResult" &&
+					message.content.some((part) => part.type === "text" && part.text === REFUSED_TOOL_RESULT),
+			)
+	) {
+		decision = { kind: "flatten", reason: "sent_stream_diverged" };
+	}
 	const firstTurn =
 		existing === undefined && getBinding(sessionId) === undefined && !contextHasPriorAssistantMessage(input.context);
 	let observedReason =

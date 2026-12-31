@@ -219,9 +219,19 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 	const turnMessages: { readonly entry: SessionEntry; readonly message: AgentMessage }[] = [];
 	let totalTokens = 0;
 
+	// Apply recorded removals before detecting legacy refusals. A removed refusal must not take a
+	// successful continuation with it. Tool results, including replacement receipts, are never summarized.
+	const omitted = new Set<string>();
+	for (const entry of entries) {
+		if (entry.type !== "context_edit") continue;
+		if (entry.replacement === null) omitted.add(entry.targetId);
+		else omitted.delete(entry.targetId);
+	}
+
 	// Refusal detection and built-in summaries' file history both span the entire branch,
 	// including entries outside the token budget.
 	for (const entry of entries) {
+		if (omitted.has(entry.id)) continue;
 		const turnMessage = entry.type === "message" ? entry.message : getMessageFromEntry(entry);
 		if (turnMessage) turnMessages.push({ entry, message: turnMessage });
 		if (entry.type === "branch_summary" && !entry.fromHook && entry.details) {
@@ -246,7 +256,7 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 	// Second pass: walk from newest to oldest, adding messages until token budget
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const entry = entries[i];
-		if (refusedEntries.has(entry)) continue;
+		if (omitted.has(entry.id) || refusedEntries.has(entry)) continue;
 		const message = getMessageFromEntry(entry);
 		if (!message) continue;
 
