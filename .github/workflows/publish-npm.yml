@@ -86,7 +86,7 @@ permissions:
 
 concurrency:
   # A newer pending run replaces the previous waiter even with cancellation disabled.
-  group: ${{ inputs.dry_run && format('release-dry-run-{0}', github.run_id) || 'release' }}
+  group: ${{ inputs.ask-publishing-right && format('release-check-{0}', github.run_id) || inputs.dry_run && format('release-dry-run-{0}', github.run_id) || 'release' }}
   cancel-in-progress: false
 
 jobs:

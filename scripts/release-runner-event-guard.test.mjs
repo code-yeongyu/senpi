@@ -35,6 +35,16 @@ describe("release runner and event guard", () => {
 	const dispatch = { ...RUNNER_CONTEXTS.workflow_dispatch, workflow: release.name };
 	const selected = { github: dispatch, inputs: { release_pool: "instabox" }, needs: { pool: { outputs: { pool: "instabox" } } } };
 
+	it("keeps the publishing-right check and dry runs out of the group where a release may be waiting", () => {
+		const group = (inputs) =>
+			release.concurrency.group.replace(/^\$\{\{ (.*) \}\}$/, (_, expression) =>
+				evaluateExpression(expression, { github: { ...dispatch, run_id: "7" }, inputs: { "ask-publishing-right": false, dry_run: false, ...inputs } }));
+		assert.equal(group({}), "release");
+		assert.equal(group({ dry_run: true }), "release-dry-run-7");
+		assert.equal(group({ "ask-publishing-right": true }), "release-check-7");
+		assert.equal(group({ "ask-publishing-right": true, dry_run: true }), "release-check-7");
+	});
+
 	it("accepts only workflow_dispatch and keeps npm trusted publishing on GitHub with OIDC", () => {
 		assert.deepEqual(Object.keys(release.on), ["workflow_dispatch"]);
 		assert.equal(release.on.workflow_dispatch.inputs["publish-only"].type, "boolean");
