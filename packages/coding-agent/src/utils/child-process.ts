@@ -13,8 +13,6 @@ import {
 import type { Readable } from "node:stream";
 import crossSpawn from "cross-spawn";
 
-export { waitForChildProcess } from "@code-yeongyu/senpi-machine-ops";
-
 export function spawnProcess(
 	command: string,
 	args: string[],

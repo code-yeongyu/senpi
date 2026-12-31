@@ -1,4 +1,5 @@
 import type { ExecShell } from "@code-yeongyu/senpi-machine-ops";
+import { encodeUtf8 } from "./encoding.ts";
 import { posixSignalTable } from "./posix-signals.ts";
 import type { ToolMachine } from "./tool-machine.ts";
 
@@ -58,6 +59,8 @@ export interface ShellExecHost {
 	checkCwd(cwd: string, signal: AbortSignal | undefined): Promise<void>;
 	/** "exact" runs with the tool's environment alone; "overlay" lays it over the machine's curated base. */
 	readonly envMode: "exact" | "overlay";
+	/** Text as output bytes: a real `Buffer` where Node has one, because callers may use its methods. */
+	encode(text: string): Buffer;
 	/** The environment when the caller passes none. */
 	defaultEnv(): NodeJS.ProcessEnv | undefined;
 	/** The number of a terminating signal, for the 128 + n exit code. */
@@ -81,6 +84,7 @@ export function machineShellExecHost(machine: ToolMachine, shell?: ExecShell): S
 			await machine.ops.files.stat({ path: cwd }, machine.context(signal));
 		},
 		envMode: "overlay",
+		encode: (text) => encodeUtf8(text) as Buffer,
 		defaultEnv: () => undefined,
 		signalNumber: (signal) => posixSignalTable(machine.ops.info.host().os)[signal],
 	};
@@ -177,7 +181,7 @@ export function createShellOperations(shellName: string, machine: ToolMachine, h
 			if (result.timedOut) {
 				throw new Error(`timeout:${timeout}`);
 			}
-			if (result.outputCut === true) handleData(Buffer.from(OUTPUT_CUT_NOTE), "stdout");
+			if (result.outputCut === true) handleData(host.encode(OUTPUT_CUT_NOTE), "stdout");
 			// A signal-killed shell has no exit code. Use the standard shell convention so
 			// callers do not mistake the termination for a successful command.
 			return {

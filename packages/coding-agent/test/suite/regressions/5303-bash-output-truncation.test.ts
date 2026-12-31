@@ -1,8 +1,8 @@
 import type { ChildProcessByStdio } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { waitForChildProcess } from "@code-yeongyu/senpi-machine-ops";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { waitForChildProcess } from "../../../src/utils/child-process.ts";
 
 /**
  * Regression test for https://github.com/earendil-works/pi/issues/5303
