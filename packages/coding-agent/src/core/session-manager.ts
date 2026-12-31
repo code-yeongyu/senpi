@@ -3076,6 +3076,7 @@ export class SessionManager {
 		usage?: Usage,
 		replyLanguage?: CompactionReplyLanguageFields,
 		source?: SessionEntry[],
+		options?: { omitFirstUserMessage?: boolean },
 	): string {
 		const timestamp = new Date().toISOString();
 		const current = source && this.compactionRevisions.get(source) === this.mutationCount ? source : undefined;
@@ -3086,7 +3087,10 @@ export class SessionManager {
 		const systemMessage = getCurrentSystemMessage(
 			from.messages.map((message) => (message.role === "system" ? this.residentStore.materialize(message) : message)),
 		);
-		const firstUserMessage = this._briefBeforeKeptWindow(firstKeptEntryId, from, current);
+		// A policy recovery replaces the suspect prefix, including any previously pinned brief.
+		const firstUserMessage = options?.omitFirstUserMessage
+			? undefined
+			: this._briefBeforeKeptWindow(firstKeptEntryId, from, current);
 		const id = generateId(this.idsInUse);
 		const entry: CompactionEntry<T> = {
 			type: "compaction",

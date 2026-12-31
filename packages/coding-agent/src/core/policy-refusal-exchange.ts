@@ -167,7 +167,7 @@ function toolRequestEdits(
 		removed.push(`${kind} (entry ${targetId})`);
 	}
 	const description = removed.join(", ");
-	return { edits, input: description, removed: description };
+	return { edits, input: description, removed: description, toolRequest: true };
 }
 
 export function policyRefusalRemoval(

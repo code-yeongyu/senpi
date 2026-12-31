@@ -640,6 +640,47 @@ export class RetryFallbackController {
 		return own && chains[own] ? own : undefined;
 	}
 
+	/** Select one route for independent work. Never start, advance or pin an outage fallback. */
+	policyRecoveryRoute(
+		refusedId: string,
+		canUse: (model: Model<Api>) => boolean,
+	): { model: Model<Api>; thinkingLevel: ThinkingLevel } | undefined {
+		const current = this.deps.getCurrentSelector();
+		if (!current) return undefined;
+		const key = this.managedChainKey(current);
+		const entries = key ? this.canonicalChains()[key] : undefined;
+		if (!entries?.length) return undefined;
+		const ids = new Set([refusedId, current.model.id, this.deps.registry.getUpstreamModelId?.(current.model)]);
+		const filters = this.candidateFilters(undefined, (selector) => {
+			const model = this.deps.registry.find(selector.provider, selector.id);
+			if (!model || ids.has(model.id)) return true;
+			const upstream = this.deps.registry.getUpstreamModelId?.(model);
+			return (upstream !== undefined && ids.has(upstream)) || !canUse(model);
+		});
+		const candidate = firstUsableCandidate(entries, current, filters);
+		if (!candidate || candidate.circuitOpen || this.probes.admit(baseSelector(candidate.selector)) === "open")
+			return undefined;
+		return {
+			model: candidate.model,
+			thinkingLevel: this.selectThinking(candidate.selector, candidate.model, current.thinkingLevel),
+		};
+	}
+
+	private candidateFilters(refusedProvider?: string, previewLimit?: CandidateFilters["isSpent"]): CandidateFilters {
+		return {
+			registry: this.deps.registry,
+			tried: this.triedSelectors,
+			isSuppressed: (base) => this.deps.cooldowns.isSuppressed(base),
+			isAuthAvailable: (provider) => this.deps.isAuthAvailable(provider),
+			isCircuitOpen: (base) => this.deps.circuits?.isOpen(base) ?? false,
+			isSpent: (selector) => this.unusable.skipCandidate(selector) || previewLimit?.(selector) === true,
+			isProviderRefused: (provider) => provider === refusedProvider || this.refusedProviders.has(provider),
+			skippedModel: (base) =>
+				base === this.configFailedModel ? "model-config" : base === this.blipModel ? "network-blip" : undefined,
+			skip: (raw, skipReason) => this.skip(raw, skipReason),
+		};
+	}
+
 	private nextCandidate(
 		reserve = true,
 		logDecision = reserve,
@@ -659,18 +700,7 @@ export class RetryFallbackController {
 		const holdPrimary = state?.pinned === true || this.deps.getSettings().revertPolicy === "never";
 		const original = state && parseFallbackSelector(state.originalSelector, this.deps.registry);
 		const originalRung = original && rungSelector({ ...original, thinkingLevel: state?.originalThinkingLevel });
-		const filters: CandidateFilters = {
-			registry: this.deps.registry,
-			tried: this.triedSelectors,
-			isSuppressed: (base) => this.deps.cooldowns.isSuppressed(base),
-			isAuthAvailable: (provider) => this.deps.isAuthAvailable(provider),
-			isCircuitOpen: (base) => this.deps.circuits?.isOpen(base) ?? false,
-			isSpent: (selector) => this.unusable.skipCandidate(selector) || previewLimit?.(selector) === true,
-			isProviderRefused: (provider) => provider === refusedProvider || this.refusedProviders.has(provider),
-			skippedModel: (base) =>
-				base === this.configFailedModel ? "model-config" : base === this.blipModel ? "network-blip" : undefined,
-			skip: (raw, skipReason) => this.skip(raw, skipReason),
-		};
+		const filters = this.candidateFilters(refusedProvider, previewLimit);
 		let candidate = firstUsableCandidate(entries, current, filters);
 		// Only the original head may wrap, once per turn, and only once it has
 		// actually recovered: its circuit closed (or free for this session to
