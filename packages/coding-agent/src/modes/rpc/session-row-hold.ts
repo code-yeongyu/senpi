@@ -4,7 +4,7 @@ import type { BlockedByHistory } from "../../core/policy-refusal-streak.ts";
 export const SESSION_ROW_HOLD_KEYS = {
 	session_hold: ["interrupted-run", "session_hold"],
 	inherited_hold: ["inherited_hold"],
-	unattended: ["unattended", "closing", "host-drain"],
+	unattended: ["unattended", "closing", "host-drain", "desktop-startup"],
 	run_fence: [],
 	blocked_by_history: ["blocked-by-history"],
 } as const satisfies Record<SessionHold["kind"], readonly string[]>;

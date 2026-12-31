@@ -84,7 +84,15 @@ export interface SessionControlRemoteOrigin {
 	readonly deviceName?: string;
 }
 
+/** An outside author verified by the admitting gateway. Display labels alone identify nobody. */
+export interface InputSender {
+	readonly id: string;
+	readonly label?: string;
+}
+
 export interface AdmitExternalMessageInput {
+	/** Only the in-process gateway may supply this, after authenticating the author of an external delivery. */
+	readonly authenticatedSender?: InputSender;
 	readonly delivery_id: string;
 	readonly text: string;
 	/** Who sent it; a delivery without one renders as a generic remote message. */
@@ -239,7 +247,7 @@ export interface SessionControlDeliveryDetails {
 	readonly delivery_id: string;
 	readonly source: "session_control";
 	readonly deliverAs: ExternalDeliverAs;
-	readonly sender?: SessionControlSender;
+	readonly sender?: SessionControlSender | (Extract<SessionControlSender, { kind: "external" }> & InputSender);
 	readonly display_text?: string;
 	/** Engine-stamped: the remote device the admitting connection speaks for. */
 	readonly remote_origin?: SessionControlRemoteOrigin;
@@ -262,8 +270,21 @@ export function sessionControlRemoteOriginOf(details: unknown): SessionControlRe
 		: { deviceId: origin.deviceId };
 }
 
+/** Copy just the authenticated identity. An older display-only author never becomes an id. */
+export function inputSenderOf(value: unknown): InputSender | undefined {
+	if (
+		typeof value !== "object" ||
+		value === null ||
+		!("id" in value) ||
+		typeof value.id !== "string" ||
+		!value.id.trim()
+	)
+		return undefined;
+	return { id: value.id, ...("label" in value && typeof value.label === "string" ? { label: value.label } : {}) };
+}
+
 /** The sender a delivery's `details` names, when it names a well-formed one. */
-export function sessionControlSenderOf(details: unknown): SessionControlSender | undefined {
+export function sessionControlSenderOf(details: unknown): SessionControlDeliveryDetails["sender"] {
 	if (!isSessionControlDeliveryDetails(details) || typeof details.sender !== "object" || details.sender === null)
 		return undefined;
 	const sender: Record<string, unknown> = { ...details.sender };
@@ -273,7 +294,7 @@ export function sessionControlSenderOf(details: unknown): SessionControlSender |
 	}
 	if (sender.kind === "command_line") return { kind: "command_line", ...optional("user") };
 	if (sender.kind === "external" && typeof sender.platform === "string") {
-		return { kind: "external", platform: sender.platform, ...optional("author") };
+		return { kind: "external", platform: sender.platform, ...optional("author"), ...inputSenderOf(sender) };
 	}
 	return undefined;
 }

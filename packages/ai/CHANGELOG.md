@@ -12,6 +12,63 @@
 
 ### Removed
 
+## [2026.12.31-4] - 2026-12-31
+
+### Breaking Changes
+
+### Added
+
+- Anthropic responses that stop at the output limit, at the server timeout or with `pause_turn` continue in the same assistant message through the Resumable Messages beta, when `compat.supportsResumption` is set ([#9606](https://github.com/code-yeongyu/senpi/pull/9606) by [@audreyt](https://github.com/audreyt))
+
+### Changed
+
+### Fixed
+
+- An Anthropic response that stops with `server_timeout` ends as cut off by length instead of failing ([#9606](https://github.com/code-yeongyu/senpi/pull/9606) by [@audreyt](https://github.com/audreyt))
+
+### Removed
+
+## [2026.12.31-3] - 2026-12-31
+
+### Breaking Changes
+
+### Added
+
+- `statedInputLimit()` reads the input limit an overflow error names ([#10144](https://github.com/code-yeongyu/senpi/pull/10144))
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.31-2] - 2026-12-31
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`amazon-bedrock`, `fireworks`, `github-copilot`, `google-vertex`, `huggingface`, `moonshotai`, `moonshotai-cn`, `opencode`, `opencode-go`, `opengateway`, `openrouter`, `together`, `venice`, `vercel-ai-gateway`).
+- The OpenGateway model catalog now matches the gateway: it removes `amazon/ergo-1.0-ultrafast`; updates limits, prices, or capabilities for 1 models.
+
+### Fixed
+
+### Removed
+
+## [2026.12.31] - 2026-12-31
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.30-10] - 2026-12-30
 
 ### Breaking Changes

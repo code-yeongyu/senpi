@@ -1,3 +1,44 @@
+## 2026-12-31 - A multiplexer pane with images keeps one copy of the transcript (senpi#10141)
+
+### What changed
+
+- `packages/tui/src/tui.ts`: a resize is placed by the reported cursor also when the transcript has images. `renderAfterMuxResize` and `renderMuxViewportRepaint` draw image rows themselves (`#frameRows`), delete only the images that were on the screen, and draw an image whole that now begins above the screen; `renderMuxViewportRepaint` no longer refuses a frame with images. Where such a pane still fell back to a full render for deleted rows or an image that cannot be placed, it repaints the screen.
+- `packages/tui/src/tui.ts`: a pane resized after the last frame is placed also when it is back at the size of that frame. Terminals with `readPane` (tmux) are left out.
+
+- Known limit: where a multiplexer never answers the cursor question, a resized pane with images can lose rows, as a pane with text only already does.
+
+### Why
+
+- A full render in a pane that keeps its scrollback is a second copy of the transcript there. Three resizes of a herdr-core pane took a session with 25 screenshots from 747 to 2,857 rows.
+- A smaller pane drops the rows under the cursor, and nothing drew them again when the size was back before the next frame.
+
+### Why an extension could not handle it
+
+- The main-screen renderer owns the frame and the terminal's rows.
+
+### Expected merge conflict zones
+
+- MEDIUM: `renderAfterMuxResize`, `renderMuxViewportRepaint` and its callers in `doRender`.
+
+## 2026-12-31 - Frames can wait for content that is ready within moments (senpi#10140)
+
+### What changed
+
+- `packages/tui/src/frame-scheduler.ts`: `hold()` keeps requested frames back until every hold is released; they then share one frame. Frames are held for `HOLD_LIMIT_MS` (3 seconds) at most, counted from the first hold: a session with many pictures must not keep the screen and typing waiting. `paintNow` is not held.
+- `packages/tui/src/tui.ts`: `holdFrames()` passes the hold on.
+
+### Why
+
+- A main-screen row that scrolled into the terminal's scrollback is not drawn again, so what is painted as a placeholder may stay one for good.
+
+### Why an extension could not handle it
+
+- The renderer owns the frame schedule.
+
+### Expected merge conflict zones
+
+- LOW: one method in `tui.ts` above `setMaxRenderFps`; `frame-scheduler.ts` exists only in this fork.
+
 ## 2026-12-29 - imagesStayOff() tells whether images can come back in this run (senpi#10000)
 
 ### What changed

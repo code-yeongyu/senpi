@@ -2532,7 +2532,7 @@ def _handle_message(message: dict[str, Any]) -> bool:
         )
         return True
     if message_type == "retire-offer":
-        if not _can_retire_idle():
+        if not _can_retire_idle(allow_globals=message.get("allowGlobals") is True):
             KERNEL_MEMORY.trim_idle()
             emit({"type": "retire-declined"})
             return True
@@ -2699,8 +2699,8 @@ def _has_live_asyncio_work() -> bool:
     return False
 
 
-def _can_retire_idle() -> bool:
-    if _user_global_names():
+def _can_retire_idle(*, allow_globals: bool) -> bool:
+    if not allow_globals and _user_global_names():
         return False
     if KERNEL_TOOL_REGISTRY.defined():
         return False

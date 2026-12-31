@@ -24,6 +24,8 @@ export interface ShellConfig {
 	shell: string;
 	args: string[];
 	commandTransport?: CommandTransport;
+	/** What this shell needs in its environment. */
+	env?: Record<string, string>;
 	/** Detected shell family. Lets PTY callers pass the right command transport per shell. */
 	kind?: ShellKind;
 	/** The way out named when this WSL launcher fails, beside a usable bundled shell. */

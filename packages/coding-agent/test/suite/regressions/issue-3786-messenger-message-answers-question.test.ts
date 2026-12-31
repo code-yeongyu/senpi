@@ -41,9 +41,17 @@ async function questionWorld(tools: AgentTool[] = []) {
 		if (frame.method === "question") asked.resolve();
 		if (frame.type === "question_resolved") resolved.resolve(frame);
 	});
+	const attributions: string[] = [];
 	const harness = await createHarness({
 		tools,
-		extensionFactories: [askUserExtension],
+		extensionFactories: [
+			(pi) => {
+				pi.on("input", (event) => {
+					if (event.source === "session_control") attributions.push(event.attribution);
+				});
+			},
+			askUserExtension,
+		],
 		settings: { askUser: { enabled: true, timeoutMinutes: 30 } },
 		persistSession: true,
 	});
@@ -57,7 +65,7 @@ async function questionWorld(tools: AgentTool[] = []) {
 			[fauxToolCall("ask_user_question", { questions: [QUESTION], waitForAnswer }, { id: CALL_ID }), ...extra],
 			{ stopReason: "toolUse" },
 		);
-	return { harness, frames, asked: asked.promise, resolved: resolved.promise, askCall };
+	return { harness, frames, attributions, asked: asked.promise, resolved: resolved.promise, askCall };
 }
 
 function deliver(harness: Harness, deliveryId: string, deliverAs: "steer" | "followUp") {
@@ -79,7 +87,7 @@ function deliveryMessages(harness: Harness) {
 
 describe("senpi#3786 a messenger message while an ask-user question is open", () => {
 	it.each(["steer", "followUp"] as const)("answers a blocking question (%s lane)", async (lane) => {
-		const { harness, asked, resolved, askCall } = await questionWorld();
+		const { harness, asked, resolved, askCall, attributions } = await questionWorld();
 		harness.setResponses([askCall(true), fauxAssistantMessage("going with beta")]);
 		const run = harness.session.prompt("pick a library");
 		await asked;
@@ -101,6 +109,8 @@ describe("senpi#3786 a messenger message while an ask-user question is open", ()
 			freeText: TEXT,
 		});
 		expect(deliveryMessages(harness)).toEqual([]);
+		// senpi#10117: intercepting a delivery does not make it typed input.
+		expect(attributions).toEqual(["agent"]);
 		expect(harness.session.pendingMessageCount).toBe(0);
 		expect(harness.session.externalAdmission.list()).toEqual({ pending: [], emitted: [`d-${lane}`] });
 		expect(harness.session.messages.at(-1)).toMatchObject({ role: "assistant" });

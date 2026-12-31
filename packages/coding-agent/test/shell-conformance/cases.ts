@@ -10,6 +10,8 @@ export type ConformanceCase = {
 	legs: readonly ConformanceLeg[];
 	oracle: boolean;
 	platform?: "win32";
+	/** Leaves work that writes `out` only once `go` exists, which it does after the command was answered. */
+	background?: true;
 };
 
 const both = ["oracle", "git-free"] as const;
@@ -32,6 +34,12 @@ const row = (
 const windows = (id: string, script: string, stdout: string, compare = false): ConformanceCase => ({
 	...row(id, script, stdout, compare ? both : win, compare),
 	platform: "win32",
+});
+// What a command leaves with `&` runs on after it (senpi#10133). Loops, `cat` and `sleep` run inside omp's shell itself.
+const background = (id: string, script: string, out: string): ConformanceCase => ({
+	...row(id, `${script}\necho up; exit 7`, `up\n${out}`),
+	expect: { stdout: `up\n${out}`, exit: 7 },
+	background: true,
 });
 // Frozen from the first artifact run: https://github.com/code-yeongyu/senpi/actions/runs/51016543858
 const nativePwd = "cd resolves a drive path to its native Windows spelling, which pwd prints";
@@ -137,4 +145,10 @@ bash no-such-script.sh 2>/dev/null || echo $?; ./x.sh; mv crlf.sh x.sh; ./x.sh`,
 		"a\nb\nc\ne\nposix on\n",
 	),
 	windows("W17", "cmd.exe /c wait.cmd", "rc=0\n"),
+	background("B01", '"$NODE" late.cjs >out 2>&1 &', "late\n"),
+	background("B02", 'f() { "$NODE" -e 1 && "$NODE" late.cjs; }; (f) >out 2>&1 &', "late\n"),
+	background("B03", '"$NODE" late.cjs 2>/dev/null | cat >out &', "late\n"),
+	background("B04", '"$NODE" late.cjs 2>/dev/null | "$NODE" copy.cjs >out &', "late\n"),
+	background("B05", "{ until [ -e go ]; do sleep 0.05; done; echo late; } >out 2>&1 &", "late\n"),
+	background("B06", `"$NODE" copy.cjs >out 2>/dev/null <<EOF &\n$("$NODE" lines.cjs)\nEOF`, "line\n".repeat(20_000)),
 ];

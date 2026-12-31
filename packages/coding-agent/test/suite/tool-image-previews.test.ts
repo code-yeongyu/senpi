@@ -14,7 +14,8 @@ import {
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getKittyImageMetadata } from "../../../tui/src/terminal-image.ts";
 import { withBuiltInRenderers } from "../../src/core/tools/renderers/index.ts";
-import { imagePreviewBox } from "../../src/modes/interactive/components/image-preview-store.ts";
+import { imagePreviewBox, keepImageAsPreview } from "../../src/modes/interactive/components/image-preview-store.ts";
+import { ProgressiveTranscriptContainer } from "../../src/modes/interactive/components/progressive-transcript-container.ts";
 import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
 import { ToolExecutionImages } from "../../src/modes/interactive/components/tool-execution-images.ts";
 import type { ToolRenderers } from "../../src/modes/interactive/components/tool-execution-types.ts";
@@ -136,6 +137,128 @@ describe("the images of a tool card", () => {
 		images.dispose();
 	});
 
+	it("come one card per interval in a DoriTerm pane, and never take painted rows back", () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		vi.stubEnv("HC_TERMINAL_ID", "t1");
+		const terminal = { start() {}, stop() {}, hideCursor() {}, showCursor() {}, setTitle() {}, write() {} };
+		const tui = new TUI({ ...terminal, columns: 100, rows: 30 } as unknown as ProcessTerminal);
+		const transcript = new ProgressiveTranscriptContainer({
+			tailBudget: 60,
+			warmChunkSize: 10,
+			requestRender: () => {},
+		});
+		const card = (name: string) => new ToolExecutionComponent("custom_tool", name, {}, {}, undefined, tui, "/");
+		const result = (name: string, shade: number) => {
+			const image = imageResult(png(32, 32, shade));
+			return { ...image, content: [{ type: "text" as const, text: name }, ...image.content] };
+		};
+		let painted: string[] = [];
+		const paint = () => {
+			tui.renderNow();
+			return painted.join("\n").match(/card-\d|answer/g) ?? [];
+		};
+		const render = transcript.render.bind(transcript);
+		vi.spyOn(transcript, "render").mockImplementation((width) => {
+			painted = render(width);
+			return painted;
+		});
+		const open = () => {
+			const cards = [1, 2, 3].map((n) => {
+				const child = card(`c${n}`);
+				child.updateResult(result(`card-${n}`, n));
+				transcript.addChild(child);
+				return child;
+			});
+			transcript.addChild(new Text("answer", 0, 0));
+			return cards;
+		};
+		tui.addChild(transcript);
+		try {
+			open();
+			expect(paint()).toEqual(["card-1"]);
+			expect(paint()).toEqual(["card-1"]);
+			vi.advanceTimersByTime(17);
+			expect(paint()).toEqual(["card-1", "card-2"]);
+			vi.advanceTimersByTime(17);
+			const all = ["card-1", "card-2", "card-3", "answer"];
+			expect(paint()).toEqual(all);
+
+			// A shown card with a new picture, and the transcript built again from the same pictures.
+			transcript.clear();
+			const [first] = open();
+			expect(paint()).toEqual(all);
+			first?.updateResult(result("card-1", 9));
+			expect(paint()).toEqual(all);
+
+			// Pictures that arrive for cards already on the screen.
+			const late = [card("d1"), card("d2")];
+			for (const child of late) transcript.addChild(child);
+			transcript.addChild(new Text("answer", 0, 0));
+			paint();
+			late.forEach((child, index) => child.updateResult(result(`card-${index + 4}`, index + 20)));
+			expect(paint()).toEqual([...all, "card-4", "card-5", "answer"]);
+		} finally {
+			transcript.clear();
+			tui.stop();
+			vi.unstubAllEnvs();
+			vi.useRealTimers();
+		}
+	});
+
+	it.each(["png", "jpeg"] as const)(
+		"are in the first frame a main screen paints of their card: %s",
+		async (format) => {
+			// Given: a running main-screen TUI that shows a card without a result yet
+			const photon = await loadPhoton();
+			if (!photon) throw new Error("Photon is required");
+			const source = photon.PhotonImage.new_from_byteslice(Buffer.from(png(2400, 1500, 7), "base64"));
+			const data = Buffer.from(format === "png" ? source.get_bytes() : source.get_bytes_jpeg(80)).toString("base64");
+			source.free();
+			let sent = "";
+			let painted: (() => void) | undefined;
+			const terminal = {
+				start: () => {},
+				stop: () => {},
+				write: (text: string) => {
+					sent += text;
+					if (sent.includes("shot 1")) painted?.();
+				},
+				hideCursor: () => {},
+				showCursor: () => {},
+				setTitle: () => {},
+				columns: 100,
+				rows: 30,
+				kittyProtocolActive: false,
+			} as unknown as ProcessTerminal;
+			const tui = new TUI(terminal);
+			const card = new ToolExecutionComponent("custom_tool", "shot-card", {}, {}, undefined, tui, "/");
+			tui.addChild(card);
+			tui.start();
+			try {
+				// When: the result arrives
+				const shown = new Promise<void>((resolve) => {
+					painted = resolve;
+				});
+				card.updateResult({
+					content: [
+						{ type: "text", text: "shot 1" },
+						{ type: "image", data, mimeType: `image/${format}` },
+					],
+					isError: false,
+				});
+				tui.requestRender();
+				await shown;
+
+				// Then: no frame showed the card without its picture, which came at the size of its cells
+				expect(sent).not.toContain("[Image Loading...]");
+				expect(pixels(transmittedPng([sent]))).toEqual({ width: 960, height: 600 });
+			} finally {
+				card.dispose();
+				tui.stop();
+			}
+		},
+	);
+
 	it("make no preview on a terminal whose images stay off, and name the image if the user turns them on later", () => {
 		// Given: images turned off by the setting, and a card that receives a screenshot that would have to be scaled
 		setCapabilityOverrides({ images: null });
@@ -249,6 +372,75 @@ describe("the images of a tool card", () => {
 		expect(kept).toEqual({ components: 0, cachedLines: 0 });
 		expect(repainted).toStrictEqual(painted);
 		images.dispose();
+	});
+
+	it("store an image shown as it is once, however often its card is built", () => {
+		const data = png(16, 16, 77);
+		const size = { widthPx: 16, heightPx: 16 };
+		expect(keepImageAsPreview(data, size)).toBe(keepImageAsPreview(data, size));
+	});
+
+	it("leave the shown tail alone in a DoriTerm pane while the history above it is filled in", async () => {
+		vi.stubEnv("HC_TERMINAL_ID", "t1");
+		const terminal = { start() {}, stop() {}, hideCursor() {}, showCursor() {}, setTitle() {}, write() {} };
+		const tui = new TUI({ ...terminal, columns: 100, rows: 30 } as unknown as ProcessTerminal);
+		const filled = Promise.withResolvers<void>();
+		const transcript = new ProgressiveTranscriptContainer({
+			tailBudget: 5,
+			warmChunkSize: 100,
+			requestRender: () => filled.resolve(),
+		});
+		for (const shade of [101, 102]) {
+			const card = new ToolExecutionComponent("custom_tool", `h${shade}`, {}, {}, undefined, tui, "/");
+			card.updateResult(imageResult(png(32, 32, shade)));
+			transcript.addChild(card);
+		}
+		for (let line = 0; line < 20; line++) transcript.addChild(new Text(`line-${line}.`, 0, 0));
+		// A frame outside the main screen, as fullscreen paints it: only the tail is there yet.
+		transcript.render(100);
+		const render = vi.spyOn(transcript, "render");
+		tui.addChild(transcript);
+		try {
+			tui.renderNow();
+			expect(render.mock.results.at(-1)?.value.join("\n")).toContain("line-19.");
+			await filled.promise;
+			tui.renderNow();
+			const text = render.mock.results.at(-1)?.value.join("\n");
+			expect(text.match(/custom_tool/g)).toHaveLength(2);
+			expect(text).toContain("line-0.");
+			expect(text).toContain("line-19.");
+		} finally {
+			transcript.clear();
+			tui.stop();
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it("replaces same-length PNGs even when all five sampled regions match", () => {
+		const make = (shade: number) => {
+			const source = Buffer.from(png(32, 32, shade), "base64");
+			const pad = (n: number) => pngChunk("tEXt", Buffer.from(`note\0${"a".repeat(n)}`));
+			return Buffer.concat([
+				source.subarray(0, 33),
+				pad(400),
+				source.subarray(33, -12),
+				pad(3200),
+				source.subarray(-12),
+			]).toString("base64");
+		};
+		const first = make(10);
+		const last = make(11);
+		expect(first).not.toBe(last);
+		expect(first.length).toBe(last.length);
+		const images = new ToolExecutionImages(() => {});
+		try {
+			images.updateResult(imageResult(first));
+			expect(transmittedPng(images.render(100))?.toString("base64")).toBe(first);
+			images.updateResult(imageResult(last));
+			expect(transmittedPng(images.render(100))?.toString("base64")).toBe(last);
+		} finally {
+			images.dispose();
+		}
 	});
 
 	it("keep the preview of the image a result ends with when an earlier one is still being scaled", async () => {
@@ -427,6 +619,49 @@ describe("the images of a tool card", () => {
 		expect(shown).toHaveLength(held.length);
 		expect({ columns: metadata?.columns, rows: metadata?.rows }).toEqual({ columns: 45, rows: 30 });
 		images.dispose();
+	});
+
+	it("uses at most four decoders and reuses a free decoder after an error", async () => {
+		const release = Promise.withResolvers<void>();
+		const firstBatch = Promise.withResolvers<void>();
+		const busy = new Set<ImagePreviewRenderer>();
+		let peak = 0;
+		let failed = false;
+		const render = vi.spyOn(ImagePreviewRenderer.prototype, "render").mockImplementation(async function (
+			this: ImagePreviewRenderer,
+		) {
+			if (busy.has(this)) throw new Error("concurrent requests on the same decoder");
+			busy.add(this);
+			peak = Math.max(busy.size, peak);
+			if (busy.size === 4) firstBatch.resolve();
+			await release.promise;
+			busy.delete(this);
+			if (!failed) {
+				failed = true;
+				throw new RangeError("Out of memory");
+			}
+			return null;
+		});
+		const cards = Array.from({ length: 8 }, (_, index) => {
+			const card = watchedImages();
+			const settled = card.changed();
+			// Neither PNG nor JPEG: `Bun.Image`, where it is there, would take those.
+			const data = Buffer.from(`not a png, queued picture ${index}`).toString("base64");
+			card.images.updateResult({ content: [{ type: "image", data, mimeType: "image/webp" }], isError: false });
+			return { ...card, settled };
+		});
+		try {
+			await firstBatch.promise;
+			release.resolve();
+			await Promise.all(cards.map((card) => card.settled));
+			expect(peak).toBe(4);
+			expect(render).toHaveBeenCalledTimes(8);
+			expect(new Set(render.mock.contexts).size).toBe(4);
+		} finally {
+			release.resolve();
+			for (const card of cards) card.images.dispose();
+			render.mockRestore();
+		}
 	});
 
 	it("go on with the pictures queued behind one that could not be handled", async () => {

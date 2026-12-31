@@ -47,8 +47,10 @@ import { readDrainWatch, writeDrainRequest } from "./host-stop-intent.ts";
 import { isRecord, requestOnSocket } from "./host-socket-request.ts";
 import type { ConditionalDrainRefusal } from "./host-conditional-drain.ts";
 import type { RpcEndpointAuthErrorCode } from "./rpc-auth-proof.ts";
+import type { StopDiagnostics } from "./host-stop-diagnostics.ts";
 
 export interface DrainHostOptions {
+	readonly diagnostics?: StopDiagnostics;
 	readonly socket: string;
 	/** Drain this generation instead of the one the pointer names. */
 	readonly instanceId?: string;
@@ -78,9 +80,12 @@ const HELD_POLL_MS = 10;
 export async function drainHost(paths: HostDaemonPaths, options: DrainHostOptions): Promise<DrainHostResult> {
 	const named = options.instanceId;
 	if (named !== undefined && !isGenerationId(named)) return { action: "refuse", reason: "unknown_owner" };
+	const report = options.diagnostics?.onRegistration;
 	const registered =
-		named === undefined ? await readHostRegistration(paths) : await readGenerationRegistration(paths, named);
-	const owner = await provenOwner(registered, options.socket);
+		named === undefined
+			? await readHostRegistration(paths, report)
+			: await readGenerationRegistration(paths, named, report);
+	const owner = await provenOwner(registered, options.socket, report);
 	if (options.ifIdle === true) {
 		if (named === undefined || owner === undefined) return { action: "refuse", reason: "unknown_owner" };
 		const reply = await requestOnSocket(

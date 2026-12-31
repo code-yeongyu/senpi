@@ -156,6 +156,7 @@ export class MonitorAwareGoalContinuation {
 	#recentNormalizedOutputHashes: string[] = [];
 	#toollessContinuationStreak = 0;
 	#recentToolEffects: string[] = [];
+	#lastTurnNewToolEffect = false;
 	#recentToolCalls: string[] = [];
 	#idleReplyStreak = 0;
 	/** Timer wakes in a row that fired only because a question to the user was still pending (#5160). */
@@ -297,6 +298,7 @@ export class MonitorAwareGoalContinuation {
 		}
 		const immediateInput = await this.#buildVerdictInput(options.ctx, options.goal, "immediate", options.messages);
 		const toolEffect = this.#recordToolEffect(options.messages);
+		this.#lastTurnNewToolEffect = toolEffect.newEffect;
 		const otherProgress = humanInput || hasGoalTodoProgress(immediateInput);
 		const madeProgress = toolEffect.progress || otherProgress;
 		// Work done between wakes means the goal is not only waiting on the question.
@@ -1111,6 +1113,7 @@ export class MonitorAwareGoalContinuation {
 			lastTurnWasMalformedToolUse: lastAssistant?.role === "assistant" && isMalformedToolUseTurn(lastAssistant),
 			consecutiveContinuations: goal.consecutiveContinuations ?? 0,
 			lastContinuationSignature: goal.lastContinuationSignature,
+			newToolEffect: this.#lastTurnNewToolEffect,
 			currentSignature: await buildCurrentGoalContinuationSignature(ctx, goal, lastAssistantText(messages)),
 			consecutiveLengthRecoveries: this.#consecutiveLengthRecoveries.get(goal.id) ?? 0,
 			recentNormalizedOutputHashes: this.#recentNormalizedOutputHashes,
@@ -1452,6 +1455,7 @@ export class MonitorAwareGoalContinuation {
 		this.#consecutiveLengthRecoveries.clear();
 		this.#recentNormalizedOutputHashes = [];
 		this.#recentToolEffects = [];
+		this.#lastTurnNewToolEffect = false;
 		this.#recentToolCalls = [];
 		this.#idleReplyStreak = 0;
 		this.#askUserWaitWakes = 0;

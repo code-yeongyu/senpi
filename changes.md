@@ -1,5 +1,60 @@
 # changes — senpi-monorepo root
 
+## 2026-12-31 - ws 8.23.4 in every lock
+
+### What changed
+
+- `package.json`: the `ws` override is 8.23.4, as in `package-lock.json`, `bun.lock` and the coding agent's install lock.
+
+### Why
+
+- The daily npm audit names 8.23.3.
+
+### Why an extension could not handle it
+
+- The locks decide what a build contains.
+
+### Expected merge conflict zones
+
+- LOW: the `overrides` block in `package.json`.
+
+## 2026-12-31 - Windows takes a Bash of the machine first again, for a limited time (senpi#10133)
+
+### What changed
+
+- `packages/coding-agent/src/utils/windows-bash-shell.ts`, `packages/agent/src/harness/env/shell-config.ts` and `packages/senpi-codemode/src/extension/kernel-path-env.ts`: without a setting, Git Bash and any other real `bash.exe` on PATH come before the bundled shell, and a WSL launcher after it.
+
+### Why
+
+- A program that a command leaves with `&` ends together with its command in the bundled shell. In Git Bash it runs on. The order goes back when the bundled shell keeps such a program.
+
+### Why an extension could not handle it
+
+- The shell look-up runs before extensions can take part.
+
+### Expected merge conflict zones
+
+- LOW: `getShellConfig` in `shell-config.ts`.
+
+## 2026-12-31 - A Windows command is answered when its output ends (senpi#10129)
+
+### What changed
+
+- `packages/pty/runtime/windows-job-supervisor.mjs` and its embedded copy: the helper lets go of the command's input and output once the shell runs.
+- `packages/pty/src/pipe-fallback.ts`: a session in a job settles on the shell's exit plus the end of both streams. The 250 ms wait stays for output that a program left behind still holds.
+
+### Why
+
+- The helper outlives the shell while its job has a member, and it held the output. On one PC every Git Bash command waited 250 ms for it.
+
+### Why an extension could not handle it
+
+- The session owns the process and its pipes.
+
+### Expected merge conflict zones
+
+- LOW: `packages/pty` exists only in this fork.
+
 ## 2026-12-30 - The workspaces' build scripts start the root's pinned compiler (senpi#9765)
 
 ### What changed

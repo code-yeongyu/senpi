@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import type { Readable } from "node:stream";
 import type { createPipeFallbackSession, PipeFallbackSession } from "@earendil-works/pi-pty";
 import { loadPty } from "./pty.lazy.ts";
 import { waitForChildProcess } from "./wait-child.ts";
@@ -64,11 +65,18 @@ function whenKilled(killed: AbortSignal, action: () => void): void {
 }
 
 async function runInProcessGroup(request: ExecChildRequest): Promise<ExecChildExit> {
+	// The bundled shell stays for loops and pipes its command left with `&`, and says the status here then (senpi#10133).
+	const asksToAnswer = request.env.SENPI_SHELL_ANSWER === "inherit";
 	const child = spawn(request.command, [...request.args], {
 		cwd: request.cwd,
 		detached: true,
-		env: request.env,
-		stdio: [request.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+		env: asksToAnswer ? { ...request.env, SENPI_SHELL_ANSWER: "fd:3" } : request.env,
+		stdio: [
+			request.input === undefined ? "ignore" : "pipe",
+			"pipe",
+			"pipe",
+			...(asksToAnswer ? (["pipe"] as const) : []),
+		],
 	});
 	if (request.input !== undefined) {
 		child.stdin?.on("error", () => {});
@@ -85,7 +93,13 @@ async function runInProcessGroup(request: ExecChildRequest): Promise<ExecChildEx
 		child[stream]?.once("end", () => request.onEnd(stream));
 	}
 	try {
-		return { exitCode: await waitForChildProcess(child, { signal: request.killed }), signal: child.signalCode };
+		return {
+			exitCode: await waitForChildProcess(child, {
+				signal: request.killed,
+				answer: child.stdio[3] as Readable | undefined,
+			}),
+			signal: child.signalCode,
+		};
 	} finally {
 		// The kill grace released the wait while the child is still alive: it must not pin the event loop.
 		if (child.exitCode === null && child.signalCode === null) child.unref();

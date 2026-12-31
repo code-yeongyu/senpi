@@ -2,7 +2,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TODO_CONTEXT } from "@earendil-works/pi-agent-core";
-import { getBashShellConfig, gitBashCandidates, NodeExecutionEnv } from "@earendil-works/pi-agent-core/node";
+import {
+	getBashShellConfig,
+	getBundledShellConfig,
+	gitBashCandidates,
+	NodeExecutionEnv,
+} from "@earendil-works/pi-agent-core/node";
 import { loadPtyNative } from "@earendil-works/pi-pty";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TerminalToolContext } from "../../../src/core/extensions/builtin/terminal/tools/context.ts";
@@ -10,6 +15,7 @@ import { TerminalManager } from "../../../src/core/extensions/builtin/terminal/m
 import { spawnCommandSession } from "../../../src/core/extensions/builtin/terminal/tools/spawn.ts";
 import { resolveConfigValueUncached } from "../../../src/core/resolve-config-value.ts";
 import { createLocalBashOperations } from "../../../src/core/tools/bash.ts";
+import { locateBundledWindowsShell } from "../../../src/utils/bundled-shell.ts";
 import * as shellModule from "../../../src/utils/shell.ts";
 import { waitForPidGone } from "../../helpers/spawned-host-reaper.ts";
 
@@ -17,6 +23,8 @@ import { waitForPidGone } from "../../helpers/spawned-host-reaper.ts";
 // real Git Bash. Elsewhere they hand the command to this machine's bash in the way senpi chose for Git Bash.
 const onWindows = process.platform === "win32";
 const gitBash = onWindows ? gitBashCandidates(process.env).find((path) => existsSync(path)) : undefined;
+const located = onWindows ? await locateBundledWindowsShell() : undefined;
+const bundled = located?.kind === "found" ? located.bash : undefined;
 const platform = Object.getOwnPropertyDescriptor(process, "platform");
 const setPlatform = (value: string) => Object.defineProperty(process, "platform", { configurable: true, value });
 const restorePlatform = () => platform && Object.defineProperty(process, "platform", platform);
@@ -123,6 +131,24 @@ describe.skipIf(onWindows && gitBash === undefined).each(Object.entries(PATHS))(
 		expect((await run("env | grep -c SENPI_SHELL_COMMAND || true")).trim()).toBe("0");
 	});
 });
+
+// senpi#10142: Windows allows a command line of 32,767 characters, so a longer command did not start in the bundled shell.
+describe
+	.skipIf(onWindows && bundled === undefined)
+	.each(Object.entries(PATHS).filter(([path]) => !path.includes("harness")))(
+	"%s with the bundled shell",
+	(_path, run) => {
+		beforeEach(() => {
+			vi.mocked(shellModule.getShellConfig).mockResolvedValue({
+				...getBundledShellConfig(bundled ?? "/bin/bash"),
+				kind: "bash",
+			});
+		});
+		it.each(CASES)("runs the whole command: %s", async (_name, command, expected) => {
+			expect((await run(command)).replaceAll("\r", "").trim()).toBe(expected);
+		});
+	},
+);
 
 it("reports a shell that is not there as a missing file", async () => {
 	// A remote machine tells the caller why by this code. On Windows the shell starts through a job (senpi#9952).

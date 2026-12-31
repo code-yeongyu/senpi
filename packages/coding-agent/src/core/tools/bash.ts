@@ -55,6 +55,7 @@ export function createLocalShellOperations(
 				path: shellConfig.shell,
 				args: shellConfig.args,
 				commandTransport: shellConfig.commandTransport ?? "argv",
+				...(shellConfig.env === undefined ? {} : { env: shellConfig.env }),
 			};
 		},
 		checkCwd: (cwd) => fsAccess(cwd, constants.F_OK),

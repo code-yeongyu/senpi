@@ -1,3 +1,40 @@
+## 2026-12-24 - Anthropic compat gains supportsResumption (senpi#9606)
+
+### What changed
+
+- `packages/ai/src/utils/prompt-cache-ttl.ts`: `getAnthropicCompat` resolves `supportsResumption`, default false.
+- `packages/ai/src/utils/anthropic-resumption.ts` (fork-only): `resumeAnthropicEvents` joins the responses of a turn into one event stream, and `addRequestUsage` adds up their usage.
+
+### Why
+
+- With it, preferred strict tools go non-strict on newer models, so it stays a choice.
+
+### Why an extension could not handle it
+
+- The compat matrix is resolved in `pi-ai` and read by the adapter before any extension hook.
+
+### Expected merge conflict zones
+
+- LOW: the returned object of `getAnthropicCompat`.
+
+## 2026-12-31 - An overflow error's stated limit can be read (senpi#10143)
+
+### What changed
+
+- `packages/ai/src/utils/overflow.ts`: `statedInputLimit()` returns the number in the refusals that name one.
+
+### Why
+
+- The coding agent sizes a route by it.
+
+### Why an extension could not handle it
+
+- The overflow texts of all providers are kept in this file.
+
+### Expected merge conflict zones
+
+- LOW: one function above `getOverflowPatterns`.
+
 ## 2026-12-25 - Provider User-Agent follows configured wire identity (senpi#3720)
 
 ### What changed

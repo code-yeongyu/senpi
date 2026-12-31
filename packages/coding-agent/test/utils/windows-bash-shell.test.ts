@@ -119,7 +119,7 @@ it("forced bundled wins over Git Bash and PATH", async () => {
 				manifest: { target: "win32-x64", files: {} as never },
 			}),
 		),
-	).toEqual({ shell: bundled, args: ["-c"], kind: "bash" });
+	).toMatchObject({ shell: bundled, commandTransport: { env: "SENPI_SHELL_COMMAND" }, kind: "bash" });
 });
 
 it("forced bundled reports searched paths when absent", async () => {
@@ -135,7 +135,7 @@ it("forced bundled reports searched paths when absent", async () => {
 	).rejects.toThrow(/SENPI_WINDOWS_SHELL=bundled[\s\S]*beside[\s\S]*package/);
 });
 
-it("takes the bundled shell before Git Bash and PATH, and after them when set to installed (senpi#10005)", async () => {
+it("takes the bundled shell after a real bash of the machine and before the WSL launcher (senpi#10133)", async () => {
 	const bundled = join(root, "bundled", "bash.exe");
 	const locate = async () =>
 		({
@@ -155,10 +155,12 @@ it("takes the bundled shell before Git Bash and PATH, and after them when set to
 				locate,
 			)
 		).shell;
-	expect(await resolve(true, onPath)).toBe(bundled);
-	expect(await resolve(false, onPath)).toBe(bundled);
-	vi.stubEnv("SENPI_WINDOWS_SHELL", "installed");
+	const launcher = "C:\\Windows\\System32\\bash.exe";
 	expect(await resolve(true, onPath)).toBe(first);
 	expect(await resolve(false, onPath)).toBe(onPath);
+	expect(await resolve(false, null)).toBe(bundled);
+	expect(await resolve(false, launcher)).toBe(bundled);
+	vi.stubEnv("SENPI_WINDOWS_SHELL", "installed");
+	expect(await resolve(true, onPath)).toBe(first);
 	expect(await resolve(false, null)).toBe(bundled);
 });

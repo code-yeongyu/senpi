@@ -4,8 +4,9 @@
  * fails. The receiver imports the bundle as it imports a moved session.
  */
 import { randomUUID } from "node:crypto";
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import { CLIENT_ADMISSION_ENTRY } from "../client-message-identity.ts";
 import { PENDING_INPUT_TRANSITION } from "../pending-input-store.ts";
 import {
 	type CompactionEntry,
@@ -15,7 +16,7 @@ import {
 	type SessionHeader,
 } from "../session-manager.ts";
 import { recordedRepositoryIdentity } from "../session-rebind.ts";
-import { serializeByKey } from "../session-sidecar-store.ts";
+import { serializeByKey, writeAtomic } from "../session-sidecar-store.ts";
 import { pathExists } from "../tools/path-utils.ts";
 import {
 	MANIFEST_FILE,
@@ -35,14 +36,29 @@ export interface ExportSessionForkOptions {
 	/** The fork's session id, a plain id the source never had. */
 	readonly forkSessionId: string;
 	readonly bundleDir: string;
+	/** The folder that says which session a kept fork came from, and since when it is kept. */
+	readonly recordsDir: string;
 }
 
 /**
  * Work that waits or runs belongs to the original: queued input would be sent on both devices, and an approval mode is
- * given for one session. An active goal and an extension's state are files under the original's id and are not bundled.
+ * given for one session. The receipts of a client's messages name the original's id, and hold the text of the waiting
+ * ones. An active goal and an extension's state are files under the original's id and are not bundled.
  */
 const staysWithTheOriginal = (entry: FileEntry): boolean =>
-	entry.type === "custom" && (entry.customType === PENDING_INPUT_TRANSITION || entry.customType === "permission_mode");
+	entry.type === "custom" &&
+	(entry.customType === PENDING_INPUT_TRANSITION ||
+		entry.customType === CLIENT_ADMISSION_ENTRY ||
+		entry.customType === "permission_mode");
+
+/** A receiver answers within minutes. One that never does leaves a whole conversation here, so it goes after a week. */
+const FORK_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
+
+interface ForkRecord {
+	readonly sessionFile: string;
+	readonly forkSessionId: string;
+	readonly exportedAt: string;
+}
 
 /**
  * Writes the fork's bundle and hands its folder to `read` before another export or a finish of this move may change it.
@@ -62,17 +78,81 @@ export function exportSessionForkAndRead<T>(
 export function discardSessionFork(options: Omit<ExportSessionForkOptions, "sessionFile">): Promise<void> {
 	return serializeByKey(forkKey(options.bundleDir), async () => {
 		if ((await keptFork(options)) !== undefined) await rm(options.bundleDir, { recursive: true, force: true });
+		await rm(recordFile(options), { force: true });
 	});
+}
+
+/**
+ * Removes the forks nobody finished within a week, and what a host that died while writing one left. A damaged record,
+ * or the temporary file of one, keeps nothing else from going, and goes itself once it is a week old. A bundle beside a
+ * damaged record then stays: nothing says any more that it is a fork's.
+ */
+export async function discardOldForks(outgoing: string, recordsDir: string, now = Date.now()): Promise<void> {
+	for (const name of await namesIn(recordsDir)) {
+		const bundleDir = join(outgoing, basename(name, ".json"));
+		await serializeByKey(forkKey(bundleDir), async () => {
+			const file = join(recordsDir, name);
+			if (!(await pathExists(file))) return;
+			const record = await readRecord(file);
+			const since = record === undefined ? (await stat(file)).mtimeMs : Date.parse(record.exportedAt);
+			if (now - since < FORK_KEPT_MS) return;
+			for (const left of await namesIn(outgoing))
+				if (left.startsWith(`${basename(bundleDir)}${PARTIAL}`))
+					await rm(join(outgoing, left), { recursive: true });
+			const kept = (await pathExists(bundleDir)) ? await readManifest(bundleDir) : undefined;
+			if (kept !== undefined && kept.sessionId === record?.forkSessionId) await rm(bundleDir, { recursive: true });
+			await rm(join(recordsDir, name), { force: true });
+		});
+	}
+}
+
+const PARTIAL = ".partial-";
+const recordFile = (of: Pick<ExportSessionForkOptions, "recordsDir" | "moveId">): string =>
+	join(of.recordsDir, `${of.moveId}.json`);
+
+async function namesIn(folder: string): Promise<string[]> {
+	return (await pathExists(folder)) ? readdir(folder) : [];
+}
+
+/** Nothing for a record that is missing or damaged: it only helps to tidy up, so it must never stop an export. */
+async function readRecord(file: string): Promise<ForkRecord | undefined> {
+	if (!(await pathExists(file))) return undefined;
+	try {
+		const value: unknown = JSON.parse(await readFile(file, "utf8"));
+		return isForkRecord(value) ? value : undefined;
+	} catch (error) {
+		if (error instanceof SyntaxError) return undefined;
+		throw error;
+	}
+}
+
+function isForkRecord(value: unknown): value is ForkRecord {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		"sessionFile" in value &&
+		typeof value.sessionFile === "string" &&
+		"forkSessionId" in value &&
+		typeof value.forkSessionId === "string" &&
+		"exportedAt" in value &&
+		typeof value.exportedAt === "string" &&
+		Number.isFinite(Date.parse(value.exportedAt))
+	);
 }
 
 const forkKey = (bundleDir: string): string => `session-fork:${bundleDir}`;
 
-async function keptFork(options: Omit<ExportSessionForkOptions, "sessionFile">): Promise<MoveManifest | undefined> {
+async function keptFork(
+	options: Omit<ExportSessionForkOptions, "sessionFile"> & { readonly sessionFile?: string },
+): Promise<MoveManifest | undefined> {
 	if (!(await pathExists(options.bundleDir))) return undefined;
 	const kept = await readManifest(options.bundleDir);
 	if (kept.moveId !== options.moveId) throw new MoveMismatchError(options.moveId, kept.moveId, "the kept bundle");
 	if (kept.sessionId !== options.forkSessionId)
 		throw new MoveMismatchError(options.moveId, `${kept.moveId} (session ${kept.sessionId})`, "the kept bundle");
+	const from = (await readRecord(recordFile(options)))?.sessionFile;
+	if (options.sessionFile !== undefined && from !== undefined && from !== options.sessionFile)
+		throw new MoveMismatchError(options.moveId, `${kept.moveId} (from ${from})`, "the kept bundle");
 	return kept;
 }
 
@@ -85,7 +165,10 @@ async function writeForkBundle(options: ExportSessionForkOptions): Promise<MoveM
 	const timestamp = new Date().toISOString();
 	// The original's path means nothing on the other device, so the fork names no parent file.
 	const { parentSession: _parentSession, ...kept } = header;
-	const staging = `${bundleDir}.partial-${process.pid}`;
+	const record: ForkRecord = { sessionFile, forkSessionId, exportedAt: timestamp };
+	await mkdir(options.recordsDir, { recursive: true });
+	await writeAtomic(recordFile(options), JSON.stringify(record), "fork");
+	const staging = `${bundleDir}${PARTIAL}${process.pid}`;
 	await rm(staging, { recursive: true, force: true });
 	try {
 		const session = join(staging, SESSION_BUNDLE_PATH);

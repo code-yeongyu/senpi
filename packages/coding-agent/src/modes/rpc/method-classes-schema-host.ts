@@ -80,6 +80,12 @@ const MoveInlineFile = Type.Object({
 const { sessionPath: _sessionPath, cwd: _cwd, ...moveImportOpenProperties } = openProperties;
 
 export const HOST_RECORD_SCHEMAS = {
+	desktop_startup: command("desktop_startup", {
+		instanceId: Id,
+		epoch: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+		action: literals("hold", "release", "stop"),
+		sessionId: OptId,
+	}),
 	drain_if_idle: command("drain_if_idle", { instanceId: Id }),
 	get_protocol_info: command("get_protocol_info", {
 		auth: Opt(Type.Object({ client_nonce: Id })),
@@ -92,7 +98,12 @@ export const HOST_RECORD_SCHEMAS = {
 		reopenRetired: Opt(Type.Literal(true)),
 	}),
 	claim_session: command("claim_session", { ...openProperties, cwd: PathStr }),
-	park_session: command("park_session", { cwd: PathStr, kind: Opt(SessionKind), context: Opt(SessionContext) }),
+	park_session: command("park_session", {
+		cwd: PathStr,
+		kind: Opt(SessionKind),
+		context: Opt(SessionContext),
+		ownerEvents: OptBool,
+	}),
 	close_session: command("close_session", { sessionId: Id, retire: OptBool }),
 	move_session: Type.Union([
 		move({

@@ -25,10 +25,12 @@ export function answerProtocolInfo(
 	const hostCapabilities = multiSessionHostCapabilities({
 		warm: host.registry.warm !== undefined,
 		parkClaim: host.registry.supportsParkClaim === true,
+		parkOwnerEvents: host.registry.supportsParkClaim === true,
 		sessionSpawns: supportsSessionSpawns(host),
 		toolRuntime: host.defaults.toolRuntime ?? "in-process",
 		negotiated: host.connectionOptions?.capabilities ?? [],
 		mcpPresenters: host.writer.mcpPresenters !== undefined,
+		movesSessions: host.registry.agentDir !== undefined,
 	});
 	const capabilities =
 		host.defaults.handSelection === undefined ? hostCapabilities : [...hostCapabilities, HAND_SELECTION_CAPABILITY];

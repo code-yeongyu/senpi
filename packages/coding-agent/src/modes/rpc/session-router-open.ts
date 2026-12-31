@@ -89,6 +89,12 @@ export async function open(
 		readonly replyAs?: OpenReplyAs;
 		/** An invisible speculative open, published only when its ledger hands it to a caller. */
 		readonly park?: (opened: OpenRpcSession) => void;
+		/** The connection that owns an owned parked session and supplies its binding capabilities. */
+		readonly parkOwner?: string;
+		/** Whether this park opted into owner events (true only for `ownerEvents: true`). */
+		readonly parkOwned?: boolean;
+		/** Whether the parking connection has already fenced this park before the open finished. */
+		readonly parkReleased?: () => boolean;
 		/** A successor's reopen of a session that was live on its predecessor; never set from the wire. */
 		readonly continued?: boolean;
 		/** No connection asked for this open: it counts no attachment (the successor's restore). */
@@ -177,6 +183,9 @@ export async function open(
 			});
 		}
 		if (!opened.attached && options?.contextOverlay !== undefined) entry.contextOverlay = options.contextOverlay;
+		if (options?.park && options.parkOwned === true) entry.parkOwned = true;
+		if (options?.park && options.parkOwner !== undefined) entry.parkOwner = options.parkOwner;
+		if (options?.park && options.parkReleased?.() === true) entry.parkClosed = true;
 		const state = entry.worker?.snapshot?.state;
 		await turn?.check(entry.runtime?.session.sessionId ?? state?.sessionId ?? entry.durableSessionId);
 		// The runtime has now published its own lease. Recheck before attaching or replying,
@@ -207,7 +216,8 @@ export async function open(
 			telemetryKind,
 		);
 		if (telemetry !== "confirmed") throw new RpcSessionRegistryError("telemetry_update_unconfirmed");
-		const bind = () => bindOpenedSession(host, openedSession, entry, owner, timer);
+		const bindingOwner = options?.park ? options.parkOwner : owner;
+		const bind = () => bindOpenedSession(host, openedSession, entry, bindingOwner, timer);
 		// A worker's session can be joined only once its binding is ready: its open keeps the turn until then.
 		if (entry.worker !== undefined) await bind();
 		await turn?.consume();
@@ -218,6 +228,7 @@ export async function open(
 		await bound;
 		options?.signal?.throwIfAborted();
 		if (options?.park) {
+			if (options.parkReleased?.()) throw new RpcSessionRegistryError("session_closing");
 			options.park(openedSession);
 			return undefined;
 		}

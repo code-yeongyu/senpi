@@ -1,5 +1,23 @@
 # changes
 
+## 2026-12-31 - Move streaming PNG scaling to preview workers (senpi#10147)
+
+### What changed
+
+- `packages/coding-agent/src/utils/image-resize-worker.ts` tries streaming PNG downscaling before Photon. `packages/coding-agent/src/utils/image-resize.ts` preserves that path if workers cannot start and closes an unresponsive decoder after 30 seconds.
+
+### Why
+
+- Scaling on the UI thread competed with input. An unresponsive worker never gave its slot back.
+
+### Why an extension could not handle it
+
+- The worker entry point and request lifecycle are internal.
+
+### Expected merge conflict zones
+
+- Worker message dispatch and error handling.
+
 ## 2026-12-29 - The bash tool and the terminal know `shellPath: "system"` (senpi#10005)
 
 ### What changed
