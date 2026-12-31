@@ -66,8 +66,9 @@ export class RouteInputLimits {
 		if (typeof stored !== "object" || stored === null) return limits;
 		for (const [route, entry] of Object.entries(stored as Record<string, Partial<RouteInputLimit> | null>)) {
 			const { limit, learnedAt } = entry ?? {};
-			if (!Number.isSafeInteger(limit) || limit! <= 0 || typeof learnedAt !== "number") continue;
-			if ((limits.get(route)?.learnedAt ?? 0) < learnedAt) limits.set(route, { limit: limit!, learnedAt });
+			if (typeof limit !== "number" || typeof learnedAt !== "number") continue;
+			if (!Number.isSafeInteger(limit) || limit <= 0) continue;
+			if ((limits.get(route)?.learnedAt ?? 0) < learnedAt) limits.set(route, { limit, learnedAt });
 		}
 		return limits;
 	}
