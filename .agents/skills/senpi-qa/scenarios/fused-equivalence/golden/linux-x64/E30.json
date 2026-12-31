@@ -5466,7 +5466,8 @@
         ],
         "timestamp": "<ts:message.timestamp:5>"
        },
-       "inputSource": "rpc"
+       "inputSource": "rpc",
+       "inputAttribution": "agent"
       },
       "sessionId": "<id:1>"
      },
@@ -7726,7 +7727,8 @@
         ],
         "timestamp": "<ts:message.timestamp:29>"
        },
-       "inputSource": "rpc"
+       "inputSource": "rpc",
+       "inputAttribution": "agent"
       },
       "sessionId": "<id:4>"
      },
@@ -9517,7 +9519,8 @@
       ],
       "timestamp": "<ts:message.timestamp:1>"
      },
-     "inputSource": "rpc"
+     "inputSource": "rpc",
+     "inputAttribution": "agent"
     },
     {
      "type": "custom_message",
@@ -9800,7 +9803,8 @@
        ],
        "timestamp": "<ts:message.timestamp:5>"
       },
-      "inputSource": "rpc"
+      "inputSource": "rpc",
+      "inputAttribution": "agent"
      },
      {
       "type": "custom_message",

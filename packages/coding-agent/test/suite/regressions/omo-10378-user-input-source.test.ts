@@ -11,10 +11,17 @@ import { createHarness, getMessageText, type Harness } from "../harness.ts";
 // message from one an extension injected. The live `input` event carries that source; the persisted
 // user entry must carry the same value, or a resumed session cannot replay it.
 
-async function persistedUserSources(harness: Harness): Promise<{ text: string; inputSource: unknown }[]> {
+// senpi#10117: source alone cannot tell a person from an agent on the same channel.
+async function persistedUserSources(harness: Harness) {
 	return (await harness.sessionManager.getEntries()).flatMap((entry) => {
 		if (entry.type !== "message" || entry.message.role !== "user") return [];
-		return [{ text: getMessageText(entry.message), inputSource: entry.inputSource }];
+		return [
+			{
+				text: getMessageText(entry.message),
+				inputSource: entry.inputSource,
+				inputAttribution: entry.inputAttribution,
+			},
+		];
 	});
 }
 
@@ -45,7 +52,9 @@ describe("omo#10378 persisted user input source", () => {
 
 		await harness.session.prompt("typed by a person");
 
-		expect(await persistedUserSources(harness)).toEqual([{ text: "typed by a person", inputSource: "interactive" }]);
+		expect(await persistedUserSources(harness)).toEqual([
+			{ text: "typed by a person", inputSource: "interactive", inputAttribution: "user" },
+		]);
 	});
 
 	it("#given a stamped prompt #when it reaches the provider #then the context carries no inputSource while the entry keeps it", async () => {
@@ -59,7 +68,9 @@ describe("omo#10378 persisted user input source", () => {
 		expect(sent.filter((message) => message.role === "user")).toEqual([
 			{ role: "user", content: [{ type: "text", text: "typed by a person" }], timestamp: expect.any(Number) },
 		]);
-		expect(await persistedUserSources(harness)).toEqual([{ text: "typed by a person", inputSource: "interactive" }]);
+		expect(await persistedUserSources(harness)).toEqual([
+			{ text: "typed by a person", inputSource: "interactive", inputAttribution: "user" },
+		]);
 	});
 
 	it("#given a queued follow-up #when it is prepared for durable custody #then the prepared record carries the same source and survives the admission schema", async () => {
@@ -102,7 +113,7 @@ describe("omo#10378 persisted user input source", () => {
 			state: "queued",
 			prepared: prepared[0],
 		});
-		expect(stored.state === "queued" ? stored.prepared.source : undefined).toBe("rpc");
+		expect(stored).toMatchObject({ state: "queued", prepared: { source: "rpc", inputAttribution: "agent" } });
 	});
 
 	it("#given a prompt that loses the start race and is queued as a steer #when it is handed to durable custody #then the prepared record keeps the prompt's source", async () => {
@@ -141,7 +152,7 @@ describe("omo#10378 persisted user input source", () => {
 		void run.catch(() => undefined);
 
 		expect(raced).toBe(true);
-		expect({ text: prepared.text, source: prepared.source }).toEqual({ text: "raced rpc prompt", source: "rpc" });
+		expect(prepared).toMatchObject({ text: "raced rpc prompt", source: "rpc", inputAttribution: "agent" });
 	});
 
 	it("#given input restored from durable custody #when it is delivered #then a recorded source is kept and a missing one stays unknown", async () => {
@@ -171,6 +182,7 @@ describe("omo#10378 persisted user input source", () => {
 			text: "restored rpc",
 			mode: "followUp",
 			enqueueOrder: 100,
+			inputAttribution: "user",
 			source: "rpc",
 		});
 		await harness.session.restoreQueuedInput({ text: "restored legacy", mode: "followUp", enqueueOrder: 101 });
@@ -180,8 +192,8 @@ describe("omo#10378 persisted user input source", () => {
 		await harness.session.agent.waitForIdle();
 
 		expect((await persistedUserSources(harness)).filter((entry) => entry.text.startsWith("restored"))).toEqual([
-			{ text: "restored rpc", inputSource: "rpc" },
-			{ text: "restored legacy", inputSource: undefined },
+			{ text: "restored rpc", inputSource: "rpc", inputAttribution: "user" },
+			{ text: "restored legacy", inputSource: undefined, inputAttribution: undefined },
 		]);
 	});
 
@@ -192,7 +204,9 @@ describe("omo#10378 persisted user input source", () => {
 
 		await harness.session.prompt("sent by a client", { source: "rpc" });
 
-		expect(await persistedUserSources(harness)).toEqual([{ text: "sent by a client", inputSource: "rpc" }]);
+		expect(await persistedUserSources(harness)).toEqual([
+			{ text: "sent by a client", inputSource: "rpc", inputAttribution: "agent" },
+		]);
 	});
 
 	it("#given an extension sendUserMessage while idle #when it runs #then the entry records extension", async () => {
@@ -220,7 +234,7 @@ describe("omo#10378 persisted user input source", () => {
 		await harness.session.waitForSettledSessionWork();
 
 		expect(await persistedUserSources(harness)).toEqual([
-			{ text: "injected by an extension", inputSource: "extension" },
+			{ text: "injected by an extension", inputSource: "extension", inputAttribution: "agent" },
 		]);
 	});
 
@@ -284,10 +298,10 @@ describe("omo#10378 persisted user input source", () => {
 		await harness.session.agent.waitForIdle();
 
 		expect(await persistedUserSources(harness)).toEqual([
-			{ text: "start", inputSource: "interactive" },
-			{ text: "typed steer", inputSource: "interactive" },
-			{ text: "typed follow-up", inputSource: "interactive" },
-			{ text: "injected follow-up", inputSource: "extension" },
+			{ text: "start", inputSource: "interactive", inputAttribution: "user" },
+			{ text: "typed steer", inputSource: "interactive", inputAttribution: "user" },
+			{ text: "typed follow-up", inputSource: "interactive", inputAttribution: "user" },
+			{ text: "injected follow-up", inputSource: "extension", inputAttribution: "agent" },
 		]);
 	});
 });

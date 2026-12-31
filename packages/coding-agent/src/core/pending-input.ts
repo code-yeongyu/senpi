@@ -45,6 +45,8 @@ function submit(current: PendingInput | undefined, event: SubmitEvent): PendingI
 		text: event.text,
 		attachments: event.attachments,
 		requestedMode: event.requestedMode,
+		...(event.source === undefined ? {} : { source: event.source }),
+		...(event.inputAttribution === undefined ? {} : { inputAttribution: event.inputAttribution }),
 		phase: "queued",
 		attemptCount: 0,
 		superseded: [],

@@ -521,6 +521,7 @@ import {
 	getSessionContextEntryId,
 	inheritSessionContextEntryId,
 	type SessionHeader,
+	type SessionInputMetadata,
 	SessionManager,
 	type SessionRecoveryCause,
 	sessionEntryToContextMessages,
@@ -1474,8 +1475,8 @@ export interface QueuedInputOptions extends ClientMessageIdentity {
 	unknownCommandAsText?: boolean;
 }
 
-/** Internal: the id of the `input` event a queued input passed, so its delivery can report `started`. */
-type QueuedInputEventId = { readonly inputId?: string | undefined };
+/** The event id for reporting delivery and the decision already made before running its hooks. */
+type QueuedInputEvent = { readonly inputId?: string | undefined; readonly inputAttribution?: InputAttribution };
 
 export interface PromptOptions extends ClientMessageIdentity {
 	/** Native audio and video parts appended to the prompt. */
@@ -1875,10 +1876,10 @@ export class AgentSession {
 	/** The exact message object queued for each `queuedId`, so removal and edits hit the native queue by identity. */
 	private readonly _queuedMessages = new Map<string, AgentMessage>();
 	/**
-	 * Input source of each user message this session admitted, written onto its session entry when the
+	 * Input metadata of each user message this session admitted, written onto its session entry when the
 	 * message is persisted. Kept off the message itself so it can never reach a provider request.
 	 */
-	private readonly _userInputSources = new WeakMap<AgentMessage, InputSource>();
+	private readonly _userInputs = new WeakMap<AgentMessage, SessionInputMetadata>();
 	// `queued` then `started` for input queued while a turn runs, keyed by the user message the queue hands over.
 	private readonly _queuedInputDispositions = new QueuedInputDispositions((inputId, disposition) =>
 		this._emitInputDisposition(inputId, disposition),
@@ -2319,8 +2320,7 @@ export class AgentSession {
 			// Input a move put back, or typed into a TUI that closed, is in the journal only; the session queues it like
 			// any restored input (senpi#6481, senpi#3549).
 			restoreRequeued: (inputs) => {
-				for (const { clientMessageId, text, mode, queuedId } of inputs)
-					this._enqueuePreparedInput({ clientMessageId, text, mode, queuedId });
+				for (const input of inputs) this._enqueuePreparedInput(input);
 			},
 		});
 		const queuedInputPort = this._pendingInputs.queuedInputPort();
@@ -4514,7 +4514,7 @@ export class AgentSession {
 			) {
 				const queuedMessages = Array.isArray(messages) ? messages : [messages];
 				const userMessage = queuedMessages.find((message) => message.role === "user");
-				const source = userMessage === undefined ? undefined : this._userInputSources.get(userMessage);
+				const metadata = userMessage === undefined ? undefined : this._userInputs.get(userMessage);
 				// The caller was already told this input started; it now waits in the queue, so persist
 				// it as queued input before it is enqueued, exactly like the regular queue path (source included).
 				const prepared =
@@ -4529,7 +4529,8 @@ export class AgentSession {
 								content: typeof userMessage.content === "string" ? undefined : userMessage.content.filter(part => part.type === "audio" || part.type === "video"),
 								mode: "steer" as const,
 								enqueueOrder: this.reserveQueuedInputOrder(),
-								...(source === undefined ? {} : { source }),
+								...(metadata?.inputSource === undefined ? {} : { source: metadata.inputSource }),
+								...(metadata?.inputAttribution === undefined ? {} : { inputAttribution: metadata.inputAttribution }),
 							}
 						: undefined;
 				if (prepared) onQueuedInput?.(prepared);
@@ -5650,7 +5651,7 @@ export class AgentSession {
 			) {
 				// Regular LLM message - persist as SessionMessageEntry
 				entryId = this.sessionManager.appendOwnedMessage(event.message, {
-					inputSource: this._userInputSources.get(event.message),
+					...this._userInputs.get(event.message),
 					recoveryOwner: recoveryCarrier(event),
 					...(event.message.role === "assistant" ? { bridgedCalls: this._bridgedCallKeys.take() } : {}),
 				});
@@ -7392,7 +7393,10 @@ export class AgentSession {
 		const inputId = `${this.sessionManager.getSessionId()}:${++this._nextInputId}`;
 		let handled = false;
 		try {
-			const result = await this._extensionRunner.emitInput(message.content, undefined, "session_control", lane, inputId);
+			// The connection may be interactive, but a delivery is never the operator's own input.
+			const result = await this._extensionRunner.emitInput(
+				message.content, undefined, "session_control", lane, inputId, "agent",
+			);
 			handled = result.action === "handled";
 		} finally {
 			if (handled) {
@@ -7868,11 +7872,12 @@ export class AgentSession {
 			options?.onSessionWorkReady?.();
 		}
 
+		const inputAttribution = attributionOf(options);
 		// Turn boundary: restore the primary model if the fallback cooldown expired.
 		if (!this.isStreaming) {
 			try {
 				await this._maybeRestoreFallbackPrimary();
-				const guarded = this._guardAccountHolds(attributionOf(options));
+				const guarded = this._guardAccountHolds(inputAttribution);
 				claudeRecheckProvider = guarded instanceof Promise ? await guarded : guarded;
 			} catch (error) {
 				releaseStart(false);
@@ -7976,7 +7981,7 @@ export class AgentSession {
 					options?.source ?? "interactive",
 					this.isStreaming ? options?.streamingBehavior : undefined,
 					inputId,
-					attributionOf(options),
+					inputAttribution,
 					undefined,
 					options?.chainCount,
 				);
@@ -8039,9 +8044,9 @@ export class AgentSession {
 				// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
 				releaseStart(false);
 				if (queueBehavior === "followUp") {
-					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId });
+					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId, inputAttribution });
 				} else {
-					await this._queueSteer(expandedText, currentImages, { ...options, inputId });
+					await this._queueSteer(expandedText, currentImages, { ...options, inputId, inputAttribution });
 				}
 				noteJoined();
 				// The run or compaction this input was meant for can end while hooks run or its record is written. When nothing
@@ -8079,9 +8084,9 @@ export class AgentSession {
 				// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
 				releaseStart(false);
 				if (queueBehavior === "followUp") {
-					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId });
+					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId, inputAttribution });
 				} else {
-					await this._queueSteer(expandedText, currentImages, { ...options, inputId });
+					await this._queueSteer(expandedText, currentImages, { ...options, inputId, inputAttribution });
 				}
 				noteJoined();
 				emitPendingCommandInvocation();
@@ -8140,8 +8145,8 @@ export class AgentSession {
 				...clientMessageIdentity(options),
 				...(options?.details === undefined ? {} : { details: options.details }),
 			};
-			this._userInputSources.set(userMessage, options?.source ?? "interactive");
-			markInputTurnOrigin(userMessage, inputTurnMark(options ?? {}), attributionOf(options) === "user");
+			this._userInputs.set(userMessage, { inputSource: options?.source ?? "interactive", inputAttribution });
+			markInputTurnOrigin(userMessage, inputTurnMark(options ?? {}), inputAttribution === "user");
 			messages.push(userMessage);
 
 			// Consume next-turn messages transactionally: a final admission rejection
@@ -8479,11 +8484,12 @@ export class AgentSession {
 			this._throwIfExtensionCommand(text);
 		}
 
+		const inputAttribution = attributionOf(options);
 		const processedInput = await this._runInputHandlers(
 			text,
 			images,
 			options?.source ?? "interactive",
-			attributionOf(options),
+			inputAttribution,
 			this.isStreaming ? behavior : undefined,
 			options?.chainCount,
 		);
@@ -8495,7 +8501,7 @@ export class AgentSession {
 		const templateExpansion = expandPromptTemplateWithMetadata(skillText, expands ? [...this.promptTemplates] : []);
 		const expandedText = templateExpansion.text;
 
-		const queuedOptions = { ...options, inputId: processedInput.inputId };
+		const queuedOptions = { ...options, inputId: processedInput.inputId, inputAttribution };
 		if (behavior === "steer") {
 			await this._queueSteer(expandedText, processedInput.images, queuedOptions);
 		} else {
@@ -8716,7 +8722,7 @@ export class AgentSession {
 	private async _queueSteer(
 		text: string,
 		images?: ImageContent[],
-		options?: QueuedInputOptions & Pick<PromptOptions, "textBlocks"> & QueuedInputEventId,
+		options?: QueuedInputOptions & Pick<PromptOptions, "textBlocks"> & QueuedInputEvent,
 	): Promise<void> {
 		await this._enqueueQueuedInput({ ...options, text, images, mode: "steer" });
 	}
@@ -8727,7 +8733,7 @@ export class AgentSession {
 	private async _queueFollowUp(
 		text: string,
 		images?: ImageContent[],
-		options?: QueuedInputOptions & Pick<PromptOptions, "textBlocks"> & QueuedInputEventId,
+		options?: QueuedInputOptions & Pick<PromptOptions, "textBlocks"> & QueuedInputEvent,
 	): Promise<void> {
 		await this._enqueueQueuedInput({ ...options, text, images, mode: "followUp" });
 	}
@@ -8737,10 +8743,14 @@ export class AgentSession {
 		input: QueuedInputOptions &
 			Omit<PreparedClientInput, "enqueueOrder"> &
 			Pick<PromptOptions, "textBlocks"> &
-			QueuedInputEventId,
+			QueuedInputEvent,
 	): Promise<void> {
 		const clientMessageId = input.clientMessageId;
-		const sourced = { ...input, source: input.source ?? "interactive" };
+		const sourced = {
+			...input,
+			source: input.source ?? "interactive",
+			inputAttribution: input.inputAttribution ?? attributionOf(input),
+		};
 		// Read in the same synchronous step as the enqueue it guards (senpi#5776).
 		const refusal = (): TurnConflictError | undefined => turnConflict(input.expectedTurnId, this.currentTurnId);
 		if (clientMessageId === undefined) {
@@ -8750,7 +8760,7 @@ export class AgentSession {
 			return;
 		}
 		await this._pendingInputs.admit(
-			{ clientMessageId, text: input.text, ...(input.images ? { images: input.images } : {}), content: input.content, mode: input.mode },
+			{ ...sourced, clientMessageId },
 			(queuedId) => this._enqueuePreparedInput({ ...sourced, queuedId }),
 			refusal,
 		);
@@ -8771,7 +8781,7 @@ export class AgentSession {
 		input: QueuedInputOptions &
 			Omit<PreparedClientInput, "enqueueOrder"> &
 			Pick<PromptOptions, "textBlocks"> &
-			QueuedInputEventId & { readonly queuedId?: string },
+			QueuedInputEvent & { readonly queuedId?: string },
 	): void {
 		const ahead = input.ahead === true;
 		const enqueueOrder = input.enqueueOrder ?? (ahead ? this._orderAheadOfQueued() : this.reserveQueuedInputOrder());
@@ -8783,6 +8793,7 @@ export class AgentSession {
 			mode: input.mode,
 			enqueueOrder,
 			...(input.source === undefined ? {} : { source: input.source }),
+			...(input.inputAttribution === undefined ? {} : { inputAttribution: input.inputAttribution }),
 		};
 		input.onQueuedInput?.(prepared);
 		const queue = input.mode === "steer" ? this._steeringMessages : this._followUpMessages;
@@ -8809,10 +8820,11 @@ export class AgentSession {
 		// New input always arrives with a source: `_enqueueQueuedInput` applies the same "interactive" default
 		// `prompt()` does. Only restored input can lack one (a record written before sources were kept), and it
 		// stays unstamped: unknown origin, never defaulted to a trusted source.
-		if (input.source !== undefined) this._userInputSources.set(message, input.source);
+		if (input.source !== undefined || input.inputAttribution !== undefined)
+			this._userInputs.set(message, { inputSource: input.source, inputAttribution: input.inputAttribution });
 		// Restored input with no source keeps no mark: an unmarked turn is engine work, never a trusted origin.
 		if (input.source !== undefined)
-			markInputTurnOrigin(message, inputTurnMark(input), attributionOf(input) === "user");
+			markInputTurnOrigin(message, inputTurnMark(input), input.inputAttribution === "user");
 		else if (recordIsDelegated()) markInputTurnOrigin(message, "delegated");
 		if (input.inputId !== undefined) this._queuedInputDispositions.track(message, input.inputId);
 		this._queuedMessages.set(queuedId, message);
@@ -10644,7 +10656,9 @@ export class AgentSession {
 		if (this._sizesOnlyStartup) {
 			// Size inspection makes no model call (#3483): queue the input instead of starting a turn.
 			try {
-				await this._queueFollowUp(text, images, { content: media, textBlocks, details: options?.details });
+				await this._queueFollowUp(text, images, {
+					content: media, textBlocks, details: options?.details, source: "extension", inputOrigin,
+				});
 			} finally {
 				deferredTurnClaim?.resolve("finished-without-start");
 				resolveBindingPromptReadiness?.();
@@ -10766,7 +10780,7 @@ export class AgentSession {
 				queuedId,
 				mode: input?.mode,
 				ageMs,
-				source: message === undefined ? undefined : this._userInputSources.get(message),
+				source: message === undefined ? undefined : this._userInputs.get(message)?.inputSource,
 			});
 		}
 	}

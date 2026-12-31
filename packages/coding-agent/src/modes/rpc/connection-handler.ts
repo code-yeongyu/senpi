@@ -2620,7 +2620,9 @@ export function createRpcConnectionHandler(
 					const data = await session.extensionRunner.requestRpc(
 						name,
 						command.type === "extension_request" ? command.data : command,
-						requestContext,
+						requestContext === undefined
+							? undefined
+							: Object.freeze({ ...requestContext, interactiveUser: hasRole(INTERACTIVE_USER_CAPABILITY) }),
 					);
 					return success(id, command.type, data);
 				} catch (cause) {
