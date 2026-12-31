@@ -752,6 +752,7 @@ export class ExtensionRunner {
 	private getSignalFn: () => AbortSignal | undefined = () => undefined;
 	private waitForIdleFn: () => Promise<void> = async () => {};
 	private abortFn: ExtensionContextActions["abort"] = () => {};
+	private endResponseFn: () => boolean = () => false;
 	private hasPendingMessagesFn: () => boolean = () => false;
 	private hasQueuedPersonInputFn: () => boolean = () => false;
 	private isCompactingFn: () => boolean = () => false;
@@ -1057,6 +1058,7 @@ export class ExtensionRunner {
 		this.refreshProjectTrustFn = contextActions.refreshProjectTrust;
 		this.getSignalFn = contextActions.getSignal;
 		this.abortFn = contextActions.abort;
+		this.endResponseFn = contextActions.endResponse ?? (() => false);
 		this.hasPendingMessagesFn = contextActions.hasPendingMessages;
 		this.hasQueuedPersonInputFn = contextActions.hasQueuedPersonInput ?? (() => false);
 		this.isCompactingFn = contextActions.isCompacting;
@@ -2166,6 +2168,10 @@ export class ExtensionRunner {
 			abort: (source) => {
 				runner.assertActive();
 				runner.abortFn(source);
+			},
+			endResponse: () => {
+				runner.assertActive();
+				return runner.endResponseFn();
 			},
 			hasPendingMessages: () => {
 				runner.assertActive();

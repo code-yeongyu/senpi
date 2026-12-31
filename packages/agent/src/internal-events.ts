@@ -8,6 +8,8 @@ export type InternalLoopConfig = AgentLoopConfig & {
 	[internalProgressSink]?: ProgressSink;
 	/** Poll the follow-up queue at the first turn boundary when no steering is queued (omo#14428). */
 	takeFollowUpsAtStart?: boolean;
+	/** Told how to end the response being streamed, and `undefined` once it is over (senpi#10148). */
+	onResponseOpen?: (end: (() => boolean) | undefined) => void;
 };
 type InternalEvent = { event: AgentEvent } | { progress: AssistantProgress };
 /** @internal For senpi's session layer only. */
