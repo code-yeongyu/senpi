@@ -16,8 +16,8 @@ export interface HeldStart {
 	readonly stage: "input" | "before_agent_start";
 	readonly cancel: AbortController;
 	readonly claim: JoinableStart | undefined;
-	/** Lets the deliveries go that this input held back. */
-	readonly endInputHold?: () => void;
+	/** At once, not when the ended start unwinds: whoever ends it reads the session's state right after. */
+	readonly onEnded?: () => void;
 	readonly since: number;
 }
 
@@ -48,28 +48,27 @@ export class HeldStarts {
 		return () => this.starts.delete(held);
 	}
 
-	/**
-	 * `stalledExtension` names the extension whose handler was reported as stalled; a peer ends no other start.
-	 * `runJoined`: false leaves the input that joined in the queue.
-	 */
+	/** A peer ends only a start whose handler was reported as stalled. `runJoined`: false leaves what joined in the queue. */
 	end(
 		by: StartEnder,
 		runJoined: boolean,
-		stalledExtension: (owner: AbortSignal) => string | undefined,
+		holderOf: (
+			owner: AbortSignal,
+		) => { readonly extensionPath: string | undefined; readonly stalled: boolean } | undefined,
 	): EndedHeldStarts {
 		const ended: { start: HeldStart; extensionPath: string | undefined }[] = [];
 		let runsJoined = false;
 		for (const start of [...this.starts]) {
-			const extensionPath = stalledExtension(start.cancel.signal);
-			if (by === "peer_delivery" && extensionPath === undefined) continue;
+			const holder = holderOf(start.cancel.signal);
+			if (by === "peer_delivery" && holder?.stalled !== true) continue;
 			this.starts.delete(start);
 			if (start.claim?.joined === true) {
 				if (runJoined) runsJoined = true;
 				else start.claim.joined = false;
 			}
 			start.cancel.abort(new HeldStartEndedError(by));
-			start.endInputHold?.();
-			ended.push({ start, extensionPath });
+			start.onEnded?.();
+			ended.push({ start, extensionPath: holder?.extensionPath });
 		}
 		return { ended, runsJoined };
 	}

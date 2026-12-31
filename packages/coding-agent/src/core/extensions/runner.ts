@@ -1672,9 +1672,9 @@ export class ExtensionRunner {
 		return this.preflightHandlerWaits.releaseOwned(owner);
 	}
 
-	/** The extension whose preflight handler holds `owner`'s start and was already reported as stalled. */
-	stalledPreflightOf(owner: AbortSignal): string | undefined {
-		return this.preflightHandlerWaits.stalledExtension(owner);
+	/** The extension whose preflight handler holds `owner`'s start. */
+	preflightHolderOf(owner: AbortSignal): ReturnType<HeldHandlerWaits["holderOf"]> {
+		return this.preflightHandlerWaits.holderOf(owner);
 	}
 
 	private walkHandlers<R>(

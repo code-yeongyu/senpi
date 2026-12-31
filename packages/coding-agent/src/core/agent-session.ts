@@ -16,7 +16,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { bindPipelineWitness } from "./execution/pipeline-witness.ts";
 import { runExecuteToolOnHost } from "./execute-tool-on-host.ts";
@@ -1907,7 +1907,8 @@ export class AgentSession {
 	private readonly _modelSwitchMarkers = new PendingModelSwitchMarkers();
 	/** Deliveries from other sessions: admitted once into the queues below, tracked until their entry is written. */
 	readonly externalAdmission = new ExternalAdmission({
-		isBusy: () => this._isAgentRunActive || this._promptStartPending,
+		// Input that joined an ended start is on its way to the next turn (senpi#9479).
+		isBusy: () => this._isAgentRunActive || this._promptStartPending || this._continueWithQueuedInput,
 		endStalledStarts: () => void this._endHeldStarts("peer_delivery", true),
 		heldBy: () => this._peerDeliveryHolds(),
 		owns: (ticket) =>
@@ -7576,7 +7577,7 @@ export class AgentSession {
 				const heldCommands = this._takeHeldCommandRun();
 				if (heldCommands !== undefined) await heldCommands;
 			}
-			await this._prompt(text, { cancel, endInputHold: () => inputHold.end() }, {
+			await this._prompt(text, { cancel, onEnded: () => inputHold.end() }, {
 				...options,
 				signal: cancel.signal,
 				observedPauseSeq,
@@ -7725,7 +7726,7 @@ export class AgentSession {
 
 	private async _prompt(
 		text: string,
-		start: Pick<HeldStart, "cancel" | "endInputHold">,
+		start: Pick<HeldStart, "cancel" | "onEnded">,
 		options: PromptOptions,
 	): Promise<void> {
 		let claudeRecheckProvider: string | undefined;
@@ -9482,7 +9483,16 @@ export class AgentSession {
 						this._refreshToolDeclarationsForModel();
 						this._promptCachePrefixBuilds.cancelAll();
 						const cancel = new AbortController();
-						const handled = this._heldStarts.hold({ stage: "before_agent_start", cancel, claim: wakeTurnClaim });
+						const deliveryId = deliveryIdOf(appMessage);
+						const ticket = options.ticket;
+						const handled = this._heldStarts.hold({
+							stage: "before_agent_start",
+							cancel,
+							claim: wakeTurnClaim,
+							...(deliveryId === undefined || ticket === undefined
+								? {}
+								: { onEnded: () => this.externalAdmission.startEnded(deliveryId, ticket) }),
+						});
 						const result = await deliveryGate(delivery, "before_agent_start", () =>
 							this._extensionRunner.emitBeforeAgentStart(
 								contentText(appMessage.content, ""),
@@ -11307,14 +11317,14 @@ export class AgentSession {
 	/** Ends the starts an extension's handler holds, and lets the input that joined them run or wait. */
 	private _endHeldStarts(by: StartEnder, runJoined: boolean): boolean {
 		const runner = this._extensionRunner;
-		const { ended, runsJoined } = this._heldStarts.end(by, runJoined, (owner) => runner.stalledPreflightOf(owner));
+		const { ended, runsJoined } = this._heldStarts.end(by, runJoined, (owner) => runner.preflightHolderOf(owner));
 		for (const { start, extensionPath } of ended) {
 			runner.releasePreflightOf(start.cancel.signal);
 			this._sessionLogger.info("held_start_ended", {
-				by,
+				cause: by,
 				stage: start.stage,
 				ageMs: Date.now() - start.since,
-				...(extensionPath === undefined ? {} : { extensionPath }),
+				...(extensionPath === undefined ? {} : { extension: basename(extensionPath) }),
 			});
 		}
 		return runsJoined;

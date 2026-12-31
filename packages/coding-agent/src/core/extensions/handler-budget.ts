@@ -68,9 +68,10 @@ export class HeldHandlerWaits {
 		return this.releaseWhere((wait) => wait.owner === owner, verdict);
 	}
 
-	/** The extension whose handler was reported as stalled while it prepares `owner`'s start. */
-	stalledExtension(owner: AbortSignal): string | undefined {
-		return [...this.waits.values()].find((wait) => wait.owner === owner && wait.stalled())?.extensionPath;
+	/** The extension whose handler prepares `owner`'s start, and whether it was reported as stalled. */
+	holderOf(owner: AbortSignal): { readonly extensionPath: string | undefined; readonly stalled: boolean } | undefined {
+		const wait = [...this.waits.values()].find((each) => each.owner === owner);
+		return wait && { extensionPath: wait.extensionPath, stalled: wait.stalled() };
 	}
 
 	private releaseWhere(matches: (wait: HeldWait) => boolean, verdict: HandlerStopVerdict): number {

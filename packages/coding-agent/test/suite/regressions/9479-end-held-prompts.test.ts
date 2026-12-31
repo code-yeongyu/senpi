@@ -2,9 +2,12 @@
  * A prompt that waits on an extension's handler holds the session's next turn (senpi#9479). An interrupt ends it at once,
  * a peer's delivery once the handler was reported as stalled. It never runs without its handler, also not later.
  */
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
+import type { AdmitExternalMessageInput } from "../../../src/core/extensions/session-control-types.ts";
 import type { ExtensionAPI } from "../../../src/core/extensions/types.ts";
 import { DEFAULT_EXTENSION_EVENT_HANDLER_WARN_MS } from "../../../src/core/settings-manager.ts";
 import { abortAndSettle } from "../../../src/modes/rpc/session-release-interrupt.ts";
@@ -42,6 +45,13 @@ function nextIdle(): Promise<void> {
 			resolve();
 		});
 	});
+}
+
+function sessionLog(of: Harness): Array<Record<string, unknown>> {
+	const path = join(of.tempDir, "agent", "logs", "session.log");
+	if (!existsSync(path)) return [];
+	const lines = readFileSync(path, "utf-8").trim().split("\n");
+	return lines.map((line): Record<string, unknown> => JSON.parse(line));
 }
 
 /** Every message the transcript holds, whoever sent it. */
@@ -179,6 +189,115 @@ describe.each(STAGES)("a prompt held in a %s handler", (stage) => {
 		expect(getUserTexts(harness)).toContain("held");
 		expect(dispositions[0]).toBe("started");
 	});
+});
+
+describe("what a peer's delivery finds and leaves", () => {
+	const WARN = DEFAULT_EXTENSION_EVENT_HANDLER_WARN_MS;
+	const peer = (delivery_id: string, options: Partial<AdmitExternalMessageInput> = {}) =>
+		harness.session.externalAdmission.admit({
+			delivery_id,
+			text: delivery_id,
+			deliverAs: "followUp",
+			whenIdle: "start",
+			...options,
+		});
+	const waiting = () => harness.session.externalAdmission.list().pending;
+	const ended = () => sessionLog(harness).filter(({ event }) => event === "held_start_ended");
+
+	it("a delivery whose own start is held joins the turn of the next one", async () => {
+		await hold("before_agent_start", () => void peer("peer-0"));
+		vi.advanceTimersByTime(WARN);
+		const idle = nextIdle();
+		expect(peer("peer-1")).toEqual({ kind: "started", turn_epoch: 1 });
+		await idle;
+
+		expect((await transcript()).toSorted()).toEqual(["one", "peer-0", "peer-1"]);
+		expect(harness.eventsOfType("agent_start")).toHaveLength(1);
+		expect(waiting()).toEqual([]);
+	});
+
+	it("a delivery whose own start is interrupted waits for the next turn, as a queued one does", async () => {
+		await hold("before_agent_start", () => void peer("peer-0"));
+		await harness.session.abort({ goesOn: true });
+		await harness.session.waitForSettledSessionWork();
+		expect(harness.eventsOfType("agent_start")).toHaveLength(0);
+		expect(waiting()).toEqual(["peer-0"]);
+
+		const idle = nextIdle();
+		expect(peer("peer-1")).toEqual({ kind: "started", turn_epoch: 1 });
+		await idle;
+		expect((await transcript()).toSorted()).toEqual(["one", "peer-0", "peer-1"]);
+		expect(waiting()).toEqual([]);
+	});
+
+	it("a delivery whose own start is held goes back to its sender when the session is released", async () => {
+		await hold("before_agent_start", () => void peer("peer-0"));
+		vi.useRealTimers();
+		expect(await abortAndSettle(NO_OTHERS, "handle", harness.session)).toEqual(["peer-0"]);
+		expect(harness.eventsOfType("agent_start")).toHaveLength(0);
+		expect(waiting()).toEqual([]);
+	});
+
+	it.each([
+		["names a turn that isn't running", { expected_turn_id: 99 }],
+		["has a turn number that was taken", { start_turn_epoch: 3 }],
+	])("a delivery that %s ends nothing", async (_why, options) => {
+		const { sent } = await hold("input", () => harness.session.prompt("held"));
+		harness.session.externalAdmission.restoreTurnEpoch(3);
+		vi.advanceTimersByTime(WARN);
+		// As for any input on its way: the sender keeps it, and is told of the turn once that input is through.
+		expect(peer("peer-1", options)).toMatchObject({ kind: "held_draft" });
+		await expectStillHeld(sent);
+	});
+
+	it("a delivery that waits for the person's draft ends nothing", async () => {
+		const { sent } = await hold("input", () => harness.session.prompt("held"));
+		harness.session.externalAdmission.setEditorSource(() => ({ hold_reason: "draft", revision: 1 }));
+		vi.advanceTimersByTime(WARN);
+		expect(peer("peer-1")).toMatchObject({ kind: "held_draft" });
+		await expectStillHeld(sent);
+	});
+
+	it("a delivery behind joined input is told that it waits, and runs after it", async () => {
+		await hold("input", () => harness.session.sendUserMessage("held"));
+		await harness.session.prompt("typed", { streamingBehavior: "steer" });
+		vi.advanceTimersByTime(WARN);
+		const idle = nextIdle();
+		const answers = [peer("peer-1"), peer("peer-2")];
+		await idle;
+
+		expect(answers.map(({ kind }) => kind)).toEqual(["queued", "queued"]);
+		const texts = await transcript();
+		expect(texts.indexOf("typed")).toBeLessThan(texts.indexOf("peer-1"));
+		expect(texts.filter((text) => /peer|typed|held/.test(text)).toSorted()).toEqual(["peer-1", "peer-2", "typed"]);
+		expect(waiting()).toEqual([]);
+	});
+
+	it.each(["interrupt", "peer_delivery"] as const)("session.log names who held a start ended by %s", async (by) => {
+		await hold("input", () => harness.session.sendUserMessage("held"));
+		if (by === "interrupt") await harness.session.abort();
+		else {
+			vi.advanceTimersByTime(WARN);
+			const idle = nextIdle();
+			peer("peer-1");
+			await idle;
+		}
+		expect(ended()).toEqual([
+			expect.objectContaining({
+				cause: by,
+				stage: "input",
+				ageMs: by === "interrupt" ? 0 : WARN,
+				extension: expect.stringMatching(/./),
+			}),
+		]);
+	});
+
+	async function expectStillHeld(sent: Promise<unknown>): Promise<void> {
+		expect(ended()).toEqual([]);
+		release();
+		expect(await sent).toBeUndefined();
+		expect(getUserTexts(harness)).toEqual(["held"]);
+	}
 });
 
 it("a client's abort ends a held prompt, and what was queued behind it runs", async () => {

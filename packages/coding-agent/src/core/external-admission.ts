@@ -60,7 +60,7 @@ export type ExternalAdmissionAnswer = ExternalAdmissionResult | HeldDeliveriesFu
 
 export interface ExternalAdmissionPort {
 	readonly projectedHold?: (depth: number) => ExternalAdmissionResult["hold"];
-	/** A run is active, or a prompt has claimed its start: new input queues behind it. */
+	/** A run is active, or a prompt or queued input has claimed the next start: new input queues behind it. */
 	readonly isBusy: () => boolean;
 	/** Ends turn starts that a stalled extension handler holds, so that a delivery can start its own (senpi#9479). */
 	readonly endStalledStarts?: () => void;
@@ -279,8 +279,7 @@ export class ExternalAdmission {
 		}
 		// Every entry point shares the cap, and nothing is written past it, so the sender keeps the delivery (senpi#7628).
 		if (this.heldPeerDeliveryCount() >= MAX_HELD_PEER_DELIVERIES) return { kind: "held_deliveries_full", turn_epoch };
-		// Only a delivery that asks for a turn: a queued one or a notice waits as long as the start does.
-		if (input.whenIdle !== "queue" && input.deliverAs !== "notice") this.port.endStalledStarts?.();
+		if (this.startsOnceIdle(input)) this.port.endStalledStarts?.();
 		const message = deliveryMessage(input, stamp);
 		const retain: Retain = (lane) => {
 			this.pending.set(id, lane);
@@ -304,6 +303,22 @@ export class ExternalAdmission {
 			return { kind: "queued", turn_epoch, ...this.position(id) };
 		}
 		return this.route(input, turn_epoch, retain);
+	}
+
+	/**
+	 * Whether this delivery would open a turn of its own on an idle session. One that is refused, held or only queued
+	 * leaves a stalled start alone.
+	 */
+	private startsOnceIdle(input: AdmitExternalMessageInput): boolean {
+		if (input.whenIdle === "queue" || input.deliverAs === "notice") return false;
+		if (this.editorSource?.().hold_reason !== undefined) return false;
+		if (input.expected_turn_id !== undefined && input.expected_turn_id !== this.epochs.current) return false;
+		if (
+			input.start_turn_epoch !== undefined &&
+			this.epochs.taken(turnEpochArgument("start_turn_epoch", input.start_turn_epoch))
+		)
+			return false;
+		return this.port.heldBy().length === 0 && this.port.cappedBy() === undefined;
 	}
 
 	/** Places an admitted delivery: written as a notice, started, joined to a pending start, steered or queued. */
@@ -469,6 +484,11 @@ export class ExternalAdmission {
 	 */
 	observeRunSettled(): void {
 		if (this.fileTakesWrites) this.failed.clear();
+	}
+
+	/** The turn this delivery was to open was ended before it began: it stays held, and later deliveries may start. */
+	startEnded(deliveryId: string, ticket: string): void {
+		if (this.pending.get(deliveryId) === "start") this.pending.set(deliveryId, () => this.port.owns(ticket));
 	}
 
 	/** Whether a queued (not started) delivery is still held: neither written, handled, nor cleared. */
