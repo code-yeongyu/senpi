@@ -313,13 +313,14 @@ export class McpService {
 					if (server.source === "skill") config.servers[name] ??= server;
 				}
 			}
+			const cwd = resolve(ctx.cwd);
 			const owner: McpUnboundOwner = {
 				config,
 				options: sessionOptions,
 				context: ctx,
-				cwd: ctx.cwd,
+				cwd,
 				// A service of one session has one folder, and its connection keys stay as they were.
-				projectFolder: this.#servesManySessions ? resolve(ctx.cwd) : undefined,
+				projectFolder: this.#servesManySessions ? cwd : undefined,
 			};
 			const binding = _pi === undefined ? undefined : this.#bind(_pi, owner);
 			const current = this.#effectiveConfig(config);
@@ -1667,7 +1668,7 @@ export class McpService {
 		readonly warnings: Map<string, string>;
 	}): { readonly owner: ProjectSkillPolicyOwner; readonly prepared: (server: ResolvedMcpServer) => void } {
 		const { name, skillName, warnings } = skill;
-		const { cwd } = skill.binding.context;
+		const { cwd } = skill.binding;
 		const { agentDir, env } = skill.binding.options;
 		let declared: McpDeclaredServer | undefined;
 		const live = this.#liveDeclarer(skill.binding, () => declared);

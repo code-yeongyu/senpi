@@ -111,6 +111,30 @@ it("keeps a project's server of one folder going when the same project's session
 	);
 });
 
+it.each([
+	["", "/"],
+	["/", ""],
+])(
+	"keeps a project's server going when its first session leaves and both wrote the folder differently (%j, %j)",
+	async (...ends) => {
+		service = new McpService({ servesManySessions: true });
+		const { cwd, agentDir } = makeRoot("spelling", cleanupTasks);
+		writeProjectConfig(cwd, { fx: { ...stdioServer(["--tools", "1"]), exposure: "search", lifecycle: "eager" } });
+		const [one, two] = [capturingPi(), capturingPi()];
+		await attach(service, { cwd: cwd + ends[0], agentDir }, "startup", true, one);
+		await attach(service, { cwd: cwd + ends[1], agentDir }, "startup", true, two);
+		await service.whenAttachSettled(8_000);
+		expect(service.getSnapshot().connectionCount).toBe(1);
+
+		await service.releaseSession(one, "quit");
+
+		const tool = registeredTool(two, "mcp_fx_tool_1");
+		expect(textOf(await tool.execute("call", { value: "mine" }, undefined, undefined, {} as never))).toContain(
+			"value=mine",
+		);
+	},
+);
+
 it("offers a server once to a session whose project declares what a peer has globally", async () => {
 	service = new McpService({ servesManySessions: true });
 	const global = await session("global", 1);
