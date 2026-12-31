@@ -119,13 +119,14 @@ describe("McpService session lifecycle", () => {
 			stable: stdioServer(["--tools", "1", "--spawn-counter-file", stableCounter]),
 		});
 		const service = getMcpService();
+		const firstSession = fakePi();
 
-		await attach(service, root, "startup");
+		await attach(service, root, "startup", true, firstSession);
 		await awaitMcpConnected(service, "changed");
 		await awaitMcpConnected(service, "stable");
 		const changedPidBefore = requiredPid(service, "changed");
 		const stablePidBefore = requiredPid(service, "stable");
-		await service.handleSessionShutdown({ type: "session_shutdown", reason: "new" });
+		await service.releaseSession(firstSession);
 
 		setConfig(root, {
 			changed: stdioServer(["--tools", "2", "--spawn-counter-file", changedCounter]),

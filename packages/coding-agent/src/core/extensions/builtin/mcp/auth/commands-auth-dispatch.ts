@@ -32,7 +32,7 @@ export async function handleMcpAuthCommand(
 		},
 		onReconnect: async () => {
 			try {
-				await service.reconnectServer(name);
+				await service.reconnectServer(name, pi);
 			} catch {
 				// A needs_auth/degraded state after logout is expected; status shows it.
 			}

@@ -117,14 +117,15 @@ it("admits a reused project server under its live successor's own trust once the
 	await expect(callProjectTool(successor.pi, "untrusted")).rejects.toThrow("the project is not trusted");
 });
 
-it("refuses a reused project server to a peer from another project once the opening session retired", async () => {
+it("runs a project server of its own for a peer from another project, on that project's trust", async () => {
 	const elsewhere = join(dirname(root.cwd), "elsewhere");
 	writeProjectConfig(elsewhere, { proj: PROJECT_SERVER });
 	const pid = await retiredProjectOpener();
 	const stranger = await attachPeer(elsewhere);
-	expect(requiredPid(getMcpService(), "proj")).toBe(pid);
-	// Its own project is trusted, yet the connection serves another project's declaration: no trust read moves across.
-	await expect(callProjectTool(stranger.pi, "elsewhere")).rejects.toThrow("the project is not trusted");
+	expect(await getMcpService().whenAttachSettled(WAIT_MS)).toBe("settled");
+	// The same declaration in another folder: neither the process nor the trust read moves across (senpi#9615).
+	expect(getMcpService().getConnection("proj", stranger.pi)?.getRootPid()).not.toBe(pid);
+	expect(await callProjectTool(stranger.pi, "elsewhere")).toContain("elsewhere");
 });
 
 it("never re-keys a connection as a session released while its queued credential re-key waited", async () => {
