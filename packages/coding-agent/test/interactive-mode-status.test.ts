@@ -729,6 +729,7 @@ describe("InteractiveMode.getWorkingIndicatorOptions", () => {
 			workingIndicatorOptions: undefined,
 			sessionManager: { getEntries: () => [], getEntryCount: () => 0 },
 			getWorkingElapsedSeconds: () => 7,
+			indicatorSweeps: () => true,
 		};
 
 		// When
@@ -756,6 +757,24 @@ describe("InteractiveMode.getWorkingIndicatorOptions", () => {
 		expect(firstFrame).not.toBe(nextFrame);
 	});
 
+	test.each([
+		["reduced motion", true, []],
+		["ultraworking, which sweeps instead", false, [["ulw-loop", "⚡ ultraworking"]]],
+	] as const)("holds the indicator still under %s", (_name, reducedMotion, statuses) => {
+		const mode = Object.create(InteractiveMode.prototype, {
+			sessionManager: { value: { getEntryCount: () => 0 } },
+			getWorkingElapsedSeconds: { value: () => 7 },
+			settingsManager: { value: { getReducedMotion: () => reducedMotion } },
+			footerDataProvider: { value: { getExtensionStatuses: () => new Map(statuses) } },
+		});
+
+		const options = mode.getWorkingIndicatorOptions();
+
+		const content = options.messageFormatter("Working", 0);
+		expect(options.presentationFormatter(content, 1_000)).toBe(options.presentationFormatter(content, 0));
+		expect(options.indicatorFormatter("•", 1_000)).toBe(options.indicatorFormatter("•", 0));
+	});
+
 	test("falls back to Codex's 600ms bullet blink outside truecolor", () => {
 		// Given
 		resetCapabilitiesCache();
@@ -765,6 +784,7 @@ describe("InteractiveMode.getWorkingIndicatorOptions", () => {
 			workingIndicatorOptions: undefined,
 			sessionManager: { getEntries: () => [], getEntryCount: () => 0 },
 			getWorkingElapsedSeconds: () => 7,
+			indicatorSweeps: () => true,
 		};
 
 		// When

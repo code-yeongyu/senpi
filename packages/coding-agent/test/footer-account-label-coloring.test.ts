@@ -52,16 +52,16 @@ describe("FooterComponent account display names", () => {
 		expect(plain).toContain("gpt-5-codex • effort high");
 		for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
 
-		// The exact colouring: muted "(provider@label) " run, accented model id,
+		// The exact colouring: muted "(provider@label) " run, bold accented model id,
 		// muted "effort high". A regex over the rendered string would paint the
 		// whole segment with the model accent instead.
 		const providerRun = theme.fg("muted", "(chatgpt-subscription@Work: dev (b) (second)) ");
-		const modelRun = theme.fg("accent", "gpt-5-codex");
+		const modelRun = theme.bold(theme.fg("accent", "gpt-5-codex"));
 		const levelRun = `${theme.fg("borderMuted", " • ")}${theme.fg("muted", "effort high")}`;
 		expect(lines[0]).toContain(`${providerRun}${modelRun}${levelRun}`);
 	});
 
-	it("renders an unnamed account identically to before", () => {
+	it("names an unnamed account by its slot name", () => {
 		const width = 120;
 		const session = createFooterSession({
 			sessionName: "",
@@ -75,7 +75,7 @@ describe("FooterComponent account display names", () => {
 		const lines = footer.render(width);
 		expect(stripAnsi(lines[0] ?? "")).toContain("(chatgpt-subscription@second)");
 		expect(lines[0]).toContain(
-			`${theme.fg("muted", "(chatgpt-subscription@second) ")}${theme.fg("accent", "gpt-5-codex")}${theme.fg("borderMuted", " • ")}${theme.fg("muted", "effort high")}`,
+			`${theme.fg("muted", "(chatgpt-subscription@second) ")}${theme.bold(theme.fg("accent", "gpt-5-codex"))}${theme.fg("borderMuted", " • ")}${theme.fg("muted", "effort high")}`,
 		);
 	});
 

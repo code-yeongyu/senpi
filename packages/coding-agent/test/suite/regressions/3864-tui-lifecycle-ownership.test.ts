@@ -17,19 +17,20 @@ function lifecycleStatus(mode: InteractiveMode): string | undefined {
 	return provider.getExtensionStatuses().get(LIFECYCLE_STATUS_KEY);
 }
 
-it("keeps the lifecycle footer status through /reload and keeps following later lifecycle changes", async () => {
+it("keeps the lifecycle status through /reload and keeps following later lifecycle changes", async () => {
 	const { harness, mode, base } = await createTuiLifecycle(cleanups);
 	const state = harness.session.lifecycle.state;
 	expect(lifecycleStatus(mode)).toBe(state);
-	expect(render(mode)).toContain(state);
+	expect(state).toBe("done");
+	expect(render(mode)).not.toContain("Done");
 	const showError = vi.spyOn(mode as unknown as { showError(message: string): void }, "showError");
 	await invoke(mode, "handleReloadCommand");
 	expect(showError).not.toHaveBeenCalled();
 	expect(lifecycleStatus(mode)).toBe(state);
-	expect(render(mode)).toContain(state);
+	expect(render(mode)).not.toContain("Done");
 	emit(harness.session, { ...base, state: "waiting_background" });
 	expect(lifecycleStatus(mode)).toBe("waiting_background");
-	expect(render(mode)).toContain("waiting_background");
+	expect(render(mode)).toContain("Waiting for background work");
 });
 
 it("an extension UI reset clears extension statuses but keeps the host-owned lifecycle status", async () => {
@@ -43,17 +44,18 @@ it("an extension UI reset clears extension statuses but keeps the host-owned lif
 });
 
 it("reserves the lifecycle status key: extensions cannot overwrite or clear it", async () => {
-	const { harness, mode } = await createTuiLifecycle(cleanups);
+	const { harness, mode, base } = await createTuiLifecycle(cleanups);
+	emit(harness.session, { ...base, state: "waiting_background" });
 	const ui = invoke(mode, "createExtensionUIContext") as ExtensionUIContext;
 	const before = render(mode);
-	expect(before).toContain(harness.session.lifecycle.state);
+	expect(before).toContain("Waiting for background work");
 	ui.setStatus(LIFECYCLE_STATUS_KEY, "hijacked");
 	expect(render(mode)).toBe(before);
 	ui.setStatus(LIFECYCLE_STATUS_KEY, undefined);
 	expect(render(mode)).toBe(before);
 	ui.setStatus("my-ext", "mine");
 	expect(render(mode)).toContain("mine");
-	expect(render(mode)).toContain(harness.session.lifecycle.state);
+	expect(render(mode)).toContain("Waiting for background work");
 });
 
 it("clears the lifecycle status on stop() without requesting a frame after the footer is disposed", async () => {

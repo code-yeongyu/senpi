@@ -40,8 +40,8 @@ export interface FooterLayoutInput {
 	readonly pwdIndex: number;
 	/** Droppable middle segments in display order; dropped from the right end first. */
 	readonly middle: readonly FooterSegment[];
-	/** Always-kept trailing segment (context usage). */
-	readonly tail: FooterSegment;
+	/** Always-kept trailing segment, when the line has one. */
+	readonly tail?: FooterSegment;
 	readonly right: FooterRightLabel;
 	/** Plain separator placed between left segments. */
 	readonly separator: string;
@@ -125,7 +125,8 @@ export function elideHead(text: string, maxWidth: number): string {
  * steps down its own ladder (`right.forms`) one form at a time before that.
  */
 export function planFooterLayout(input: FooterLayoutInput): FooterLayout {
-	const { anchor, middle, tail, right } = input;
+	const { anchor, middle, right } = input;
+	const tail = input.tail === undefined ? [] : [input.tail];
 	const pwd = anchor[input.pwdIndex];
 	if (pwd === undefined) throw new RangeError(`pwdIndex ${input.pwdIndex} is outside the footer anchor`);
 	const anchorRest = anchor.filter((_, index) => index !== input.pwdIndex);
@@ -146,7 +147,7 @@ export function planFooterLayout(input: FooterLayoutInput): FooterLayout {
 		for (const candidate of candidates) {
 			const retainedMiddle = middle.slice(0, candidate.keptMiddleCount);
 			const marker = candidate.showMarker ? [input.ellipsisMarker] : [];
-			const left = [...anchor, ...retainedMiddle, ...marker, tail];
+			const left = [...anchor, ...retainedMiddle, ...marker, ...tail];
 			if (fits(left, rightSegment, input)) {
 				if (candidate.keptMiddleCount === middle.length) {
 					return { kind: "full", rightForm };
@@ -157,7 +158,7 @@ export function planFooterLayout(input: FooterLayoutInput): FooterLayout {
 
 			const emptyMiddle = candidate.keptMiddleCount === 0 && !candidate.showMarker;
 			if (preferPwdElision || (fit === "pwd-elision" && emptyMiddle)) {
-				const budget = pwdBudget([...anchorRest, ...retainedMiddle, ...marker, tail], rightSegment, input);
+				const budget = pwdBudget([...anchorRest, ...retainedMiddle, ...marker, ...tail], rightSegment, input);
 				if (budget >= 2) {
 					return {
 						kind: "pwd-elided",
@@ -180,8 +181,24 @@ export function planFooterLayout(input: FooterLayoutInput): FooterLayout {
 	const floor = right.forms[floorForm] ?? right.forms[0];
 	const leftBudget = input.width - input.minPadding - visibleWidth(floor.plain);
 	if (leftBudget >= 1) {
-		const allLeftPlain = [...anchor, tail].map((segment) => segment.plain).join(input.separator);
+		const allLeftPlain = [...anchor, ...tail].map((segment) => segment.plain).join(input.separator);
 		return { kind: "left-elided", leftPlain: elideHead(allLeftPlain, leftBudget) };
 	}
 	return { kind: "right-truncated", rightPlain: truncateToWidth(floor.plain, input.width, "") };
+}
+
+/**
+ * Pick the richest usage form (forms run richest to poorest) that leaves the extension statuses their room.
+ * Statuses claim at most two fifths of the width, so long statuses never strip the line of its stats. The poorest
+ * form is the floor and may still be wider than the terminal; the caller truncates it.
+ */
+export function pickUsageForm(input: {
+	readonly width: number;
+	readonly forms: readonly [FooterSegment, ...FooterSegment[]];
+	readonly statusWidth: number;
+	readonly minPadding: number;
+}): FooterSegment {
+	const { width, forms, statusWidth, minPadding } = input;
+	const reserved = statusWidth === 0 ? 0 : Math.min(statusWidth, Math.floor((width * 2) / 5)) + minPadding;
+	return forms.find((form) => visibleWidth(form.plain) + reserved <= width) ?? forms[forms.length - 1] ?? forms[0];
 }

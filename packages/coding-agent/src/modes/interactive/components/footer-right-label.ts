@@ -6,8 +6,8 @@ import { keyText } from "./keybinding-hints.ts";
 /**
  * Widest held-target id the floor form carries. With the running model's compact
  * label, ` → `, this cap and ` (after compact)` the floor stays near 55 columns,
- * which leaves an 80-column terminal the whole context meter (`321K/1M (32.1%)
- * (auto)`), the number that explains why the switch is held (senpi#6120).
+ * which leaves an 80-column terminal room for the directory and the branch
+ * (senpi#6120).
  */
 const HELD_TARGET_FLOOR_COLUMNS = 14;
 
@@ -15,10 +15,11 @@ const HELD_TARGET_FLOOR_COLUMNS = 14;
 export type RightSideRun = {
 	readonly text: string;
 	readonly color: "muted" | "warning" | "accent" | "dim" | "borderMuted";
+	readonly bold?: true;
 };
 
 /**
- * Color the right side of the footer: (provider) muted, model accent, the
+ * Color the right side of the footer: (provider) muted, model bold accent, the
  * `effort <level>` label muted and its cycle-key hint dim.
  *
  * The runs come from the values that produced the text, never from re-parsing
@@ -40,7 +41,8 @@ export function colorRightSide(runs: readonly RightSideRun[], plain: string): st
 		if (offset >= text.length) break;
 		const visible = text.slice(offset, offset + run.text.length);
 		if (visible.length === 0) break;
-		colored += theme.fg(run.color, visible);
+		const tinted = theme.fg(run.color, visible);
+		colored += run.bold ? theme.bold(tinted) : tinted;
 		offset += visible.length;
 	}
 	return colored;
@@ -84,12 +86,12 @@ function segmentFromRuns(runs: readonly RightSideRun[]): FooterSegment {
  * Below the compact form with the full target id sits one more rung, the floor,
  * where the target id is head-elided to `HELD_TARGET_FLOOR_COLUMNS` and the
  * `(after compact)` marker is kept whole, so a narrow terminal never shows a
- * mid-id fragment and keeps its context meter.
+ * mid-id fragment and keeps its directory.
  */
 export function buildRightLabel(input: RightLabelInput): RightLabel {
 	const modelRuns: RightSideRun[] = [
 		...(input.fastIndicator ? [{ text: input.fastIndicator, color: "warning" as const }] : []),
-		{ text: input.modelName, color: "accent" },
+		{ text: input.modelName, color: "accent", bold: true },
 	];
 	const routedRuns: RightSideRun[] = [];
 	if (input.routed) {
@@ -130,7 +132,7 @@ export function buildRightLabel(input: RightLabelInput): RightLabel {
 	if (input.providerPrefix) {
 		richer.push({ ...segmentFromRuns([...providerRuns, ...compactRuns]), fitsWith: "middle-elision" });
 	}
-	if (pendingFloorRuns !== pendingRuns) richer.push(segmentFromRuns(compactRuns));
+	if (pendingFloorRuns !== pendingRuns) richer.push({ ...segmentFromRuns(compactRuns), fitsWith: "middle-elision" });
 	const floor = segmentFromRuns(compactFloorRuns);
 	const forms: [FooterRightForm, ...FooterRightForm[]] = [floor];
 	forms.unshift(...richer);

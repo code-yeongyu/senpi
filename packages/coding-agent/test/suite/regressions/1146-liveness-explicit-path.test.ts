@@ -20,8 +20,8 @@ async function explicitOnly(consumer: Consumer, options: { trust?: boolean; star
 
 function expectWorking(session: Awaited<ReturnType<typeof loaderSession>>, consumer: Consumer, working: boolean): void {
 	if (consumer === "herdr") expect(session.pane()).toBe(working ? "working" : "idle");
-	else if (working) expect(session.todo()).toContain("[•] Open the pull request");
-	else expect(session.todo()).not.toContain("[•]");
+	else if (working) expect(session.todo()).toContain("now   Open the pull request");
+	else expect(session.todo()).not.toContain("now   Open");
 }
 
 describe.each<Consumer>(["herdr", "todowrite"])(

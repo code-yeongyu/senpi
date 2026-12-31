@@ -23,7 +23,16 @@ export const plainTheme = {
 	fg: (_name: string, text: string) => text,
 	bold: (text: string) => text,
 	strikethrough: (text: string) => text,
-} as Theme;
+	style: (text: string) => text,
+	colors: {
+		text: { kind: "rgb", r: 255, g: 255, b: 255 },
+		selectedBg: { kind: "rgb", r: 0, g: 0, b: 0 },
+		success: { kind: "rgb", r: 0, g: 255, b: 0 },
+		accent: { kind: "rgb", r: 0, g: 0, b: 255 },
+		muted: { kind: "rgb", r: 99, g: 99, b: 99 },
+		warning: { kind: "rgb", r: 255, g: 255, b: 0 },
+	},
+} as unknown as Theme;
 
 export function shipPhases(): TodoPhase[] {
 	return [

@@ -58,7 +58,7 @@ describe("todo widget across a reload (senpi#1146)", () => {
 		runner.emitBusEvent(WAKE_SOURCE_STATE_EVENT, { source: "senpi-task", activeCount: 1 });
 
 		expect(getPendingQuestions(session.sessionManager.getSessionId())).toHaveLength(1);
-		expect(renderWidget(widgets.at(-1))).toContain("[ ] Open the pull request");
-		expect(renderWidget(widgets.at(-1))).not.toContain("[•]");
+		expect(renderWidget(widgets.at(-1))).toContain("todo  Open the pull request");
+		expect(renderWidget(widgets.at(-1))).not.toContain("now   Open");
 	});
 });

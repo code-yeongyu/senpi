@@ -28,7 +28,16 @@ const markerTheme = {
 	fg: (name: string, text: string) => `<fg:${name}>${text}</fg:${name}>`,
 	bold: (text: string) => `<bold>${text}</bold>`,
 	strikethrough: (text: string) => `<s>${text}</s>`,
-} as Theme;
+	style: (text: string) => text,
+	colors: {
+		text: { kind: "rgb", r: 255, g: 255, b: 255 },
+		selectedBg: { kind: "rgb", r: 0, g: 0, b: 0 },
+		success: { kind: "rgb", r: 0, g: 255, b: 0 },
+		accent: { kind: "rgb", r: 0, g: 0, b: 255 },
+		muted: { kind: "rgb", r: 99, g: 99, b: 99 },
+		warning: { kind: "rgb", r: 255, g: 255, b: 0 },
+	},
+} as unknown as Theme;
 
 function createTodoHarness(
 	options: { readonly mountWidgets?: boolean; readonly sessionManager?: SessionManager } = {},
@@ -129,16 +138,17 @@ describe("todo sidebar completion animation", () => {
 		const component = widget({ requestRender } as unknown as TUI, markerTheme);
 
 		const initial = component.render(120).join("\n");
-		expect(initial).toContain(`<fg:dim>[✓] ${completedTask}</fg:dim>`);
-		expect(initial).toContain(`<fg:accent><bold>[•] ${activeTask}</bold></fg:accent>`);
+		expect(initial).toContain(` done  <fg:dim>${completedTask}</fg:dim>`);
+		expect(initial).toContain(` now   <fg:accent><bold>${activeTask}</bold></fg:accent>`);
 
 		await vi.advanceTimersByTimeAsync(TODO_STRIKE_FRAME_INTERVAL_MS * 8);
 		const midpoint = component.render(120).join("\n");
-		expect(midpoint).toContain("<fg:dim><s>[✓] Monitor CI and reso</s>lve active review gates</fg:dim>");
+		expect(midpoint).toContain("<fg:dim><s>Monitor CI and resolv</s>e active review gates</fg:dim>");
 
 		await vi.advanceTimersByTimeAsync(TODO_STRIKE_FRAME_INTERVAL_MS * (TODO_STRIKE_TOTAL_FRAMES - 8));
 		const settled = component.render(120).join("\n");
-		expect(settled).toContain(`<fg:dim><s>[✓] ${completedTask}</s></fg:dim>`);
+		expect(settled).toMatch(/Todo<.*>1\/2<.*Delivery/);
+		expect(settled).toContain(` done  <fg:dim><s>${completedTask}</s></fg:dim>`);
 		component.dispose?.();
 	});
 
@@ -200,7 +210,7 @@ describe("todo sidebar completion animation", () => {
 		expect(liveComponent).toBeDefined();
 		const liveRender = liveComponent?.render(120).join("\n") ?? "";
 		expect(liveRender).toContain("Foundation");
-		expect(liveRender).toContain("<fg:accent><bold>[•] Build core</bold></fg:accent>");
+		expect(liveRender).toContain(" now   <fg:accent><bold>Build core</bold></fg:accent>");
 		expect(liveRender).not.toContain("Verification");
 		expect(liveRender).not.toContain("Run checks");
 		expect(vi.getTimerCount()).toBe(0);
@@ -228,8 +238,8 @@ describe("todo sidebar completion animation", () => {
 		const restoredComponent = restoredHarness.getMountedComponent();
 		expect(restoredComponent).toBeDefined();
 		const restoredRender = restoredComponent?.render(120).join("\n") ?? "";
-		expect(restoredRender).toContain(`<fg:dim><s>[✓] ${completedTask}</s></fg:dim>`);
-		expect(restoredRender).toContain(`<fg:accent><bold>[•] ${activeTask}</bold></fg:accent>`);
+		expect(restoredRender).toContain(` done  <fg:dim><s>${completedTask}</s></fg:dim>`);
+		expect(restoredRender).toContain(` now   <fg:accent><bold>${activeTask}</bold></fg:accent>`);
 		expect(vi.getTimerCount()).toBe(0);
 	});
 });

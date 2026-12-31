@@ -274,7 +274,7 @@ describe("terminal extension footer status wiring", () => {
 		await monitorTool?.execute("call_1", { description, command: "printf 'line\\n'" });
 
 		const plainStatus = `◉ watching ${description} (0s)`;
-		expect(setStatus).toHaveBeenCalledWith("monitors", theme.bg("selectedBg", theme.fg("text", plainStatus)));
+		expect(setStatus).toHaveBeenCalledWith("monitors", theme.fg("dim", plainStatus));
 		await cleared.promise;
 		expect(setStatus).toHaveBeenCalledWith("monitors", undefined);
 

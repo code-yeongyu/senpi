@@ -105,12 +105,12 @@ describe("todo widget liveness outside the TUI (senpi#1146)", () => {
 		await runner.emit({ type: "session_start", reason: "startup" });
 
 		// The running child record keeps the session working until it ends.
-		expect(renderWidget(widgets.at(-1))).toContain("[•] Open the pull request");
+		expect(renderWidget(widgets.at(-1))).toContain("now   Open the pull request");
 		writeFileSync(
 			join(harness.tempDir, ".omo", "senpi-task", "tasks", "child.json"),
 			JSON.stringify({ status: "completed", parent_session_id: harness.session.sessionManager.getSessionId() }),
 		);
 		await runner.emit({ type: "agent_settled" });
-		expect(renderWidget(widgets.at(-1))).not.toContain("[•]");
+		expect(renderWidget(widgets.at(-1))).not.toContain("now   Open");
 	});
 });

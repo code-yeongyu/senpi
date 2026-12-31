@@ -255,6 +255,7 @@ import {
 	buildTimedOutResponse,
 	unansweredIds,
 } from "./components/ask-user-async-widget.ts";
+import { joinBorderStatus, renderActivityStatuses, ULTRAWORKING_STATUS_KEY } from "./components/activity-status.ts";
 import { AskUserQuestionComponent } from "./components/ask-user-question.ts";
 import { formatCountdownLabel, type QuestionDraft } from "./components/ask-user-question-state.ts";
 import { AnimatedStatusText } from "./components/animated-status-text.ts";
@@ -275,7 +276,7 @@ import { ExtensionEditorComponent } from "./components/extension-editor.ts";
 import { ExtensionInputComponent } from "./components/extension-input.ts";
 import { ExtensionSelectorComponent } from "./components/extension-selector.ts";
 import { FavoriteModelsSelectorComponent } from "./components/favorite-models-selector.ts";
-import { FooterComponent, formatTokens } from "./components/footer.ts";
+import { FALLBACK_STATUS_KEY, FooterComponent, formatTokens } from "./components/footer.ts";
 import { formatKeyText, keyDisplayText, keyHint, keyText, rawKeyHint } from "./components/keybinding-hints.ts";
 import { LoadedResourceSection } from "./components/loaded-resource-section.ts";
 import { LoginDialogComponent } from "./components/login-dialog.ts";
@@ -333,6 +334,7 @@ import {
 } from "./interactive-stderr-guard.ts";
 import { applyKeybindingsFileEdit, seedKeybindingsFile } from "./keybindings-command.ts";
 import { LIFECYCLE_STATUS_KEY, LifecycleStatus } from "./lifecycle-status.ts";
+import { LiveThroughput } from "./live-throughput.ts";
 import {
 	buildResourceScopeGroups,
 	type DisplaySourceInfo,
@@ -414,6 +416,7 @@ import { reportUnknownCommand, submitsCommandAsText } from "./unknown-command-fe
 import { formatDisplayVersion } from "./version-label.ts";
 import {
 	formatActiveToolWorkingLabel,
+	formatWorkingStatusTextFrame,
 	largeSessionWorkingStatusInterval,
 	sanitizeWorkingStatusPlainText,
 	WorkingStatusShimmer,
@@ -466,6 +469,21 @@ function isWorkingStatusEditor(editor: EditorComponent): editor is WorkingStatus
 		editor.embedWorkingStatus === true &&
 		"setWorkingStatusIndicator" in editor &&
 		typeof editor.setWorkingStatusIndicator === "function"
+	);
+}
+
+interface ActivityStatusEditor extends EditorComponent {
+	setActivityStatus(render: () => readonly string[]): void;
+	showsActivityStatus(): boolean;
+}
+
+function isActivityStatusEditor(editor: EditorComponent): editor is ActivityStatusEditor {
+	return (
+		isWorkingStatusEditor(editor) &&
+		"setActivityStatus" in editor &&
+		typeof editor.setActivityStatus === "function" &&
+		"showsActivityStatus" in editor &&
+		typeof editor.showsActivityStatus === "function"
 	);
 }
 
@@ -750,16 +768,16 @@ const LARGE_SESSION_WORKING_STATUS_MESSAGE_INTERVAL_MS = 1_000;
 // A hook gets a status row only once it has run this long, so the many hooks that finish in a few ms never add a
 // line for one frame and shift the transcript (senpi#8259).
 const TOOL_HOOK_STATUS_VISIBILITY_DELAY_MS = 400;
-const FALLBACK_STATUS_KEY = "fallback";
 const workingStatusShimmer = new WorkingStatusShimmer(theme);
 
-/** Styles of one working or hook status frame. */
-function workingStatusFrameStyle() {
+/** Styles of one working or hook status frame; without `sweep` the text rests. */
+function workingStatusFrameStyle(sweep = true) {
+	const shimmer = workingStatusShimmer.frameShimmer();
 	return {
 		base: (text: string) => theme.fg("dim", text),
 		glow: (text: string) => theme.fg("text", text),
 		highlight: (text: string) => theme.bold(theme.fg("text", text)),
-		shimmer: workingStatusShimmer.frameShimmer(),
+		shimmer: sweep ? shimmer : (text: string) => shimmer(text, 0),
 		suffix: (text: string) => theme.fg("dim", text),
 	};
 }
@@ -1288,6 +1306,7 @@ export class InteractiveMode {
 	private preResolvedSubmissionImages?: ImageContent[];
 	private startupParkedSubmission: { readonly text: string; readonly details?: EditorSubmitDetails } | undefined;
 	private activeStatusIndicator: StatusIndicator | undefined = undefined;
+	private liveThroughput = new LiveThroughput();
 	private activeWorkingIndicatorEmbedded = false;
 	private readonly idleStatus = new IdleStatus();
 	private workingMessage: string | undefined = undefined;
@@ -1598,6 +1617,7 @@ export class InteractiveMode {
 				autocompleteMaxVisible,
 				embedWorkingStatus: true,
 			});
+			this.defaultEditor.setActivityStatus(() => this.renderActivityStatuses());
 		}
 		this.editor = this.defaultEditor;
 		observeComposerActivity(this.defaultEditor, () => emitUserActivity(this.session, "draft"));
@@ -1620,6 +1640,7 @@ export class InteractiveMode {
 							).pinnedAccount,
 							undefined,
 						),
+					activityShownElsewhere: () => this.showsActivityInBorder(),
 				});
 		this.footer.setAutoCompactEnabled(this.session.autoCompactionEnabled);
 		this.footerContainer = new Container();
@@ -3341,6 +3362,8 @@ export class InteractiveMode {
 		// A session switch/reset ends any external-owner delegation episode.
 		this.externalOwnerCompactionNoticeShown = false;
 		this.footer?.setCompactionDelegated?.(false);
+		// So does its output speed: the next event would write it back into the footer.
+		this.liveThroughput = new LiveThroughput();
 		const session = this.session;
 		this.agentSubscriptionGeneration++;
 		this.unsubscribe?.();
@@ -3567,6 +3590,50 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
+	/** Whether light sweeps over the working indicator: only one label moves at a time, and ultraworking comes first. */
+	private indicatorSweeps(): boolean {
+		return (
+			!this.settingsManager.getReducedMotion() &&
+			!this.footerDataProvider.getExtensionStatuses().has(ULTRAWORKING_STATUS_KEY)
+		);
+	}
+
+	/** Ultraworking already says that the session works; a message that asks for something still stands beside it. */
+	private ultraworkingCoversIndicator(): boolean {
+		const message = this.workingMessage;
+		const routine = message === undefined || Array.from(this.activeToolExecutions.values()).includes(message);
+		return routine && this.footerDataProvider.getExtensionStatuses().has(ULTRAWORKING_STATUS_KEY);
+	}
+
+	/** The activity statuses in the working indicator's look; ultraworking sweeps while the session works. */
+	private renderActivityStatuses(): string[] {
+		const active = this.activeStatusIndicator !== undefined;
+		const style = workingStatusFrameStyle();
+		const sweeps = active && !this.settingsManager.getReducedMotion();
+		const rest = (label: string) => style.shimmer(label, 0);
+		return renderActivityStatuses(this.footerDataProvider.getExtensionStatuses(), active, rest, (label) =>
+			sweeps ? formatWorkingStatusTextFrame(label, Date.now(), style) : rest(label),
+		);
+	}
+
+	/** The status line of a dialog that hides the prompt: the indicator the prompt was showing, then the activity. */
+	private renderDialogStatus(width: number): string {
+		const indicator = this.activeWorkingIndicatorEmbedded ? this.activeStatusIndicator : undefined;
+		const working = indicator?.renderInBorder(width);
+		return joinBorderStatus(width, [...(working ? [working] : []), ...this.renderActivityStatuses()]);
+	}
+
+	/** Whether a border on screen draws the activity statuses; otherwise the footer has to. */
+	private showsActivityInBorder(): boolean {
+		const shown = this.editorContainer.children;
+		if (this.askUserQuestion !== undefined && shown.includes(this.askUserQuestion)) return true;
+		return (
+			isActivityStatusEditor(this.editor) &&
+			this.editor.showsActivityStatus() &&
+			shown.includes(this.editor as Component)
+		);
+	}
+
 	private startToolHookStatusTimer(): void {
 		if (this.hookStatusTicker) {
 			return;
@@ -3769,12 +3836,13 @@ export class InteractiveMode {
 			),
 			indicatorFormatter:
 				theme.getColorMode() === "truecolor"
-					? (frame, elapsedMs) => workingStatusShimmer.frameShimmer()(frame, elapsedMs)
+					? (frame, elapsedMs) =>
+							workingStatusShimmer.frameShimmer()(frame, this.indicatorSweeps() ? elapsedMs : 0)
 					: undefined,
 			...workingStatusAnimation(
 				() => this.getWorkingElapsedSeconds(),
 				keyText("app.interrupt"),
-				workingStatusFrameStyle,
+				() => workingStatusFrameStyle(this.indicatorSweeps()),
 				largeSessionWorkingStatusInterval(
 					sessionEntryCount,
 					DEFAULT_WORKING_STATUS_MESSAGE_ANIMATION_INTERVAL_MS,
@@ -3863,6 +3931,7 @@ export class InteractiveMode {
 				this.workingMessage ?? this.defaultWorkingMessage,
 				this.getWorkingIndicatorOptions(),
 				colorFn,
+				() => this.ultraworkingCoversIndicator(),
 			),
 		);
 	}
@@ -3886,6 +3955,8 @@ export class InteractiveMode {
 							this.ui,
 							this.workingMessage ?? this.defaultWorkingMessage,
 							this.getWorkingIndicatorOptions(),
+							undefined,
+							() => this.ultraworkingCoversIndicator(),
 						),
 			);
 		}
@@ -4492,6 +4563,7 @@ export class InteractiveMode {
 				getDeadlineAtMs: opts?.getDeadlineAtMs,
 				initialDraft: opts?.initialDraft,
 				onProgress: opts?.onProgress,
+				borderStatus: (width) => this.renderDialogStatus(width),
 			});
 			this.disposeActiveSelector();
 			this.editorContainer.clear();
@@ -4819,6 +4891,7 @@ export class InteractiveMode {
 					state.draft = draft;
 					state.onProgress?.(draft);
 				},
+				borderStatus: (width) => this.renderDialogStatus(width),
 			},
 		);
 		this.askUserQuestion = component;
@@ -4943,6 +5016,7 @@ export class InteractiveMode {
 				adoptDefaultEditorActions(this.defaultEditor, customEditor);
 			}
 
+			if (isActivityStatusEditor(newEditor)) newEditor.setActivityStatus(() => this.renderActivityStatuses());
 			this.editor = newEditor;
 		} else {
 			// Restore default editor with text from custom editor. Skip the
@@ -5725,6 +5799,10 @@ export class InteractiveMode {
 		}
 
 		this.footer.invalidate();
+		if (this.liveThroughput) {
+			this.liveThroughput.observe(event);
+			this.footer.setThroughput?.(this.liveThroughput.rate);
+		}
 
 		switch (event.type) {
 			case "agent_start":
@@ -6182,8 +6260,16 @@ export class InteractiveMode {
 				const indicator = new CompactionStatusIndicator(this.ui, event.reason);
 				this.activeStatusIndicator?.dispose();
 				this.activeStatusIndicator = indicator;
-				this.statusContainer.clear();
-				this.statusContainer.addChild(indicator);
+				this.activeWorkingIndicatorEmbedded = embedStatusIndicatorInEditor(
+					this.defaultEditor,
+					this.editor,
+					indicator,
+				);
+				renderStatusRow(
+					this.statusContainer,
+					this.activeWorkingIndicatorEmbedded ? undefined : indicator,
+					undefined,
+				);
 				this.autoCompactionProgressText = "";
 				this.ui.requestRender();
 				break;

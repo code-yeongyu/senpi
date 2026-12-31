@@ -10,11 +10,36 @@ import { hasInferredWindow } from "../../../core/custom-model.ts";
 import { ANTHROPIC_SUBSCRIPTION_PROVIDER_ID } from "../../../core/extensions/builtin/anthropic-subscription/provider-id.ts";
 import type { ReadonlyFooterDataProvider } from "../../../core/footer-data-provider.ts";
 import { theme } from "../theme/theme.ts";
-import { type FooterSegment, planFooterLayout } from "./footer-layout.ts";
+import { isActivityStatus, isRedundantStatus } from "./activity-status.ts";
+import { paintGauge } from "./gauge.ts";
+import { type FooterSegment, pickUsageForm, planFooterLayout } from "./footer-layout.ts";
 import { buildRightLabel, colorRightSide, type RightLabel, type RightLabelInput } from "./footer-right-label.ts";
 import { keyText } from "./keybinding-hints.ts";
 
+/** Names the model that answers instead of the chosen one. */
+export const FALLBACK_STATUS_KEY = "fallback";
 const FAST_MODE_INDICATOR = "\u26a1 ";
+const SECTION_SEPARATOR = " \u2022 ";
+/** Minimum gap between the left and the right block of a footer line. */
+const MIN_PADDING = 2;
+
+function joinSections(segments: readonly FooterSegment[]): FooterSegment {
+	return {
+		plain: segments.map((segment) => segment.plain).join(SECTION_SEPARATOR),
+		colored: segments.map((segment) => segment.colored).join(theme.fg("borderMuted", SECTION_SEPARATOR)),
+	};
+}
+
+/** The directory name stands out; the path leading to it recedes. */
+function pathSegment(plain: string): FooterSegment {
+	const nameStart = plain.lastIndexOf(sep) + 1;
+	const name = plain.slice(nameStart);
+	if (nameStart === 0 || name === "") return { plain, colored: theme.bold(theme.fg("accent", plain)) };
+	return {
+		plain,
+		colored: `${theme.fg("muted", plain.slice(0, nameStart))}${theme.bold(theme.fg("accent", name))}`,
+	};
+}
 
 /**
  * Sanitize text for display in a single-line status.
@@ -150,17 +175,24 @@ export function formatCwdForFooter(cwd: string, home: string | undefined): strin
 	return relativeToHome === "" ? "~" : `~${sep}${relativeToHome}`;
 }
 
-/** Everything the footer's main line reads besides the component's own flags; see the memo keys in render(). */
-interface FooterMainLineInput {
+/** Everything the footer's usage line reads besides the component's own flags; see the memo keys in render(). */
+interface FooterUsageLineInput {
 	readonly width: number;
 	readonly state: AgentSession["state"];
 	readonly usageTotals: ReturnType<AgentSession["sessionManager"]["getUsageTotals"]>;
 	readonly contextUsage: ReturnType<AgentSession["getContextUsage"]>;
+	readonly usingSubscription: boolean;
+	readonly subagentCost: number;
+	readonly statuses: ReadonlyMap<string, string>;
+}
+
+/** Everything the footer's main line reads; see the memo keys in render(). */
+interface FooterMainLineInput {
+	readonly width: number;
+	readonly state: AgentSession["state"];
 	readonly pwdRaw: string;
 	readonly branch: string | null;
 	readonly sessionName: string | undefined;
-	readonly usingSubscription: boolean;
-	readonly subagentCost: number;
 	readonly fastIndicator: string;
 	readonly routed: AgentSession["routedModel"];
 	readonly pending: AgentSession["pendingModelSwitch"];
@@ -172,19 +204,28 @@ interface FooterMainLineInput {
 	readonly cycleKey: string;
 }
 
-/** Extension statuses on a single line, sorted by key alphabetically and truncated to the width. */
-function renderStatusLine(statuses: ReadonlyMap<string, string>, width: number): string | undefined {
-	if (statuses.size === 0) return undefined;
-	const statusLine = Array.from(statuses.entries())
-		.sort(([a], [b]) => a.localeCompare(b))
-		.map(([, text]) => sanitizeStatusText(text))
-		.join(" ");
-	// Truncate to terminal width with dim ellipsis for consistency with footer style
-	return truncateToWidth(statusLine, width, theme.fg("dim", "..."));
+/**
+ * Extension statuses sorted by key alphabetically. A status may bring its own styling, so its text is only tinted.
+ * A key that starts with a space sorts first and is a badge: it is drawn in the full text color, not muted.
+ * A model fallback comes before everything else, so that a narrow terminal cuts the others and not the warning.
+ */
+function statusSection(statuses: ReadonlyMap<string, string>): FooterSegment {
+	return joinSections(
+		Array.from(statuses.entries())
+			.sort(
+				([a], [b]) => Number(b === FALLBACK_STATUS_KEY) - Number(a === FALLBACK_STATUS_KEY) || a.localeCompare(b),
+			)
+			.map(([key, text]) => {
+				const plain = sanitizeStatusText(text);
+				const color = key === FALLBACK_STATUS_KEY ? "warning" : key.startsWith(" ") ? "text" : "muted";
+				return { plain, colored: theme.fg(color, plain) };
+			}),
+	);
 }
 
 /**
- * Footer component that shows pwd, token stats, and context usage.
+ * Footer component: the main line says where the session runs (pwd, branch, name) and on which model, the usage
+ * line below it shows the extension statuses, with the context meter, cost and cache hit rate at the right edge.
  * Computes token/context stats from session, gets git branch and extension statuses from provider.
  */
 export class FooterComponent implements Component {
@@ -192,25 +233,33 @@ export class FooterComponent implements Component {
 	private footerData: ReadonlyFooterDataProvider;
 	private autoCompactEnabled = true;
 	private compactionDelegated = false;
+	private throughput: string | undefined;
 	private resolveAccountPin: ((sessionId: string) => string | undefined) | undefined;
+	private activityShownElsewhere: (() => boolean) | undefined;
 	// Last-value memos of the render's pure pieces, each keyed on every value its piece reads (see render()).
 	private mainLineMemo: { key: readonly unknown[]; line: string } | undefined;
-	private statusLineMemo: { key: readonly unknown[]; line: string | undefined } | undefined;
+	private usageLineMemo: { key: readonly unknown[]; line: string } | undefined;
 	private rightLabelMemo: { key: readonly unknown[]; label: RightLabel } | undefined;
 	private cwdLabelMemo: { cwd: string; home: string | undefined; label: string } | undefined;
-	private renderMemo: { mainLine: string; statusLine: string | undefined; lines: string[] } | undefined;
+	private renderMemo: { mainLine: string; usageLine: string; lines: string[] } | undefined;
 
 	constructor(
 		session: AgentSession,
 		footerData: ReadonlyFooterDataProvider,
-		options: { resolveAccountPin?: (sessionId: string) => string | undefined } = {},
+		options: {
+			resolveAccountPin?: (sessionId: string) => string | undefined;
+			/** True while the prompt's border draws the activity statuses, which the footer then leaves out. */
+			activityShownElsewhere?: () => boolean;
+		} = {},
 	) {
 		this.session = session;
 		this.footerData = footerData;
 		this.resolveAccountPin = options.resolveAccountPin;
+		this.activityShownElsewhere = options.activityShownElsewhere;
 	}
 
 	setSession(session: AgentSession): void {
+		if (session !== this.session) this.throughput = undefined;
 		this.session = session;
 	}
 
@@ -227,10 +276,16 @@ export class FooterComponent implements Component {
 		this.compactionDelegated = delegated;
 	}
 
+	/** Output tokens per second of the running or last turn; undefined hides the figure. */
+	setThroughput(tokensPerSecond: number | undefined): void {
+		this.throughput =
+			tokensPerSecond === undefined ? undefined : tokensPerSecond.toFixed(tokensPerSecond < 10 ? 1 : 0);
+	}
+
 	/** Drop the memoized lines and labels; git branch caching is handled by the provider. */
 	invalidate(): void {
 		this.mainLineMemo = undefined;
-		this.statusLineMemo = undefined;
+		this.usageLineMemo = undefined;
 		this.rightLabelMemo = undefined;
 		this.cwdLabelMemo = undefined;
 		this.renderMemo = undefined;
@@ -290,27 +345,23 @@ export class FooterComponent implements Component {
 			}
 		}
 		const availableProviderCount = this.footerData.getAvailableProviderCount();
-		const extensionStatuses = this.footerData.getExtensionStatuses();
+		const activityShownElsewhere = this.activityShownElsewhere?.() ?? false;
+		const extensionStatuses = new Map(
+			[...this.footerData.getExtensionStatuses()].filter(
+				([key]) => !isRedundantStatus(key) && !(activityShownElsewhere && isActivityStatus(key)),
+			),
+		);
 		const themeColors = theme.colors;
 		const cycleKey = state.model?.reasoning === true ? keyText("app.thinking.cycle") : "";
 
-		// The main line is a pure function of the values read above except the extension statuses, the width, the
-		// active theme instance (each one resolves its own `colors` object) and the thinking-cycle key that
-		// buildRightLabel shows for reasoning models; the status line is one of the width, the theme and the
-		// statuses. Each line is rebuilt only when a value it reads changes, and equal lines return the previous array.
+		// Each line is a pure function of the values in its key: the width, the active theme instance (each one
+		// resolves its own `colors` object) and what that line shows, including the thinking-cycle key that
+		// buildRightLabel shows for reasoning models. A line is rebuilt only when a value it reads changes, so a
+		// ticking status leaves the main line alone, and equal lines return the previous array.
 		const mainLineKey: unknown[] = [
 			width,
 			themeColors,
 			cycleKey,
-			usageTotals.cacheRead,
-			usageTotals.cacheWrite,
-			usageTotals.cost,
-			usageTotals.costUnknown,
-			usageTotals.latestCacheHitRate,
-			contextUsage?.contextWindow,
-			contextUsage?.percent,
-			contextUsage?.tokens,
-			state.model?.contextWindow,
 			state.model?.provider,
 			state.model?.id,
 			state.model?.reasoning,
@@ -318,10 +369,6 @@ export class FooterComponent implements Component {
 			pwdRaw,
 			branch,
 			sessionName,
-			usingSubscription,
-			subagentCost,
-			this.autoCompactEnabled,
-			this.compactionDelegated,
 			fastIndicator,
 			routed?.model.id,
 			routed?.thinkingLevel,
@@ -336,13 +383,9 @@ export class FooterComponent implements Component {
 				line: this.renderMainLine({
 					width,
 					state,
-					usageTotals,
-					contextUsage,
 					pwdRaw,
 					branch,
 					sessionName,
-					usingSubscription,
-					subagentCost,
 					fastIndicator,
 					routed,
 					pending,
@@ -355,20 +398,50 @@ export class FooterComponent implements Component {
 			this.mainLineMemo = mainLine;
 		}
 
-		const statusLineKey: unknown[] = [width, themeColors];
-		for (const [key, text] of extensionStatuses) statusLineKey.push(key, text);
-		let statusLine = this.statusLineMemo;
-		if (statusLine === undefined || !sameValues(statusLine.key, statusLineKey)) {
-			statusLine = { key: statusLineKey, line: renderStatusLine(extensionStatuses, width) };
-			this.statusLineMemo = statusLine;
+		const usageLineKey: unknown[] = [
+			width,
+			themeColors,
+			usageTotals.cacheRead,
+			usageTotals.cacheWrite,
+			usageTotals.cost,
+			usageTotals.costUnknown,
+			usageTotals.latestCacheHitRate,
+			contextUsage?.contextWindow,
+			contextUsage?.percent,
+			contextUsage?.tokens,
+			state.model?.contextWindow,
+			state.model?.provider,
+			state.model?.id,
+			usingSubscription,
+			subagentCost,
+			this.autoCompactEnabled,
+			this.compactionDelegated,
+			this.throughput,
+		];
+		for (const [key, text] of extensionStatuses) usageLineKey.push(key, text);
+		let usageLine = this.usageLineMemo;
+		if (usageLine === undefined || !sameValues(usageLine.key, usageLineKey)) {
+			usageLine = {
+				key: usageLineKey,
+				line: this.renderUsageLine({
+					width,
+					state,
+					usageTotals,
+					contextUsage,
+					usingSubscription,
+					subagentCost,
+					statuses: extensionStatuses,
+				}),
+			};
+			this.usageLineMemo = usageLine;
 		}
 
 		const rendered = this.renderMemo;
-		if (rendered !== undefined && rendered.mainLine === mainLine.line && rendered.statusLine === statusLine.line) {
+		if (rendered !== undefined && rendered.mainLine === mainLine.line && rendered.usageLine === usageLine.line) {
 			return rendered.lines;
 		}
-		const lines = statusLine.line === undefined ? [mainLine.line] : [mainLine.line, statusLine.line];
-		this.renderMemo = { mainLine: mainLine.line, statusLine: statusLine.line, lines };
+		const lines = [mainLine.line, usageLine.line];
+		this.renderMemo = { mainLine: mainLine.line, usageLine: usageLine.line, lines };
 		return lines;
 	}
 
@@ -411,23 +484,8 @@ export class FooterComponent implements Component {
 		return label;
 	}
 
-	private renderMainLine(input: FooterMainLineInput): string {
-		const {
-			width,
-			state,
-			usageTotals,
-			contextUsage,
-			pwdRaw,
-			branch,
-			sessionName,
-			usingSubscription,
-			subagentCost,
-			fastIndicator,
-			routed,
-			pending,
-			accountSuffix,
-			availableProviderCount,
-		} = input;
+	private renderUsageLine(input: FooterUsageLineInput): string {
+		const { width, state, usageTotals, contextUsage, usingSubscription, subagentCost, statuses } = input;
 		const totalCacheRead = usageTotals.cacheRead;
 		const totalCacheWrite = usageTotals.cacheWrite;
 		const totalCost = usageTotals.cost;
@@ -443,47 +501,82 @@ export class FooterComponent implements Component {
 					? formatTokens(Math.round((contextWindow * contextUsage.percent) / 100))
 					: "?";
 
-		// Segments in priority order: anchors (pwd, branch, context) and the model
-		// label always stay; middle stats elide from the right when space runs out.
-		// The width ladder itself lives in ./footer-layout.ts.
-		const separator = " • ";
-		const sepColored = theme.fg("borderMuted", separator);
-
-		const anchor: [FooterSegment, ...FooterSegment[]] = [{ plain: pwdRaw, colored: theme.fg("accent", pwdRaw) }];
-		if (branch) anchor.push({ plain: branch, colored: theme.fg("warning", branch) });
-		const pwdIndex = 0;
-
-		const dim = (plain: string): FooterSegment => ({ plain, colored: theme.fg("dim", plain) });
-		const middle: FooterSegment[] = [];
-		if (sessionName) middle.push({ plain: sessionName, colored: theme.fg("muted", sessionName) });
-		if ((totalCacheRead > 0 || totalCacheWrite > 0) && latestCacheHitRate !== undefined && latestCacheHitRate >= 10) {
-			middle.push(dim(`CH${latestCacheHitRate.toFixed(1)}%`));
+		// Stats beside the context meter, in priority order: the last one yields first when space runs out.
+		const stats: FooterSegment[] = [];
+		if (this.throughput !== undefined) {
+			stats.push({
+				plain: `${this.throughput} TPS`,
+				colored: theme.bold(theme.fg("text", this.throughput)) + theme.fg("dim", " TPS"),
+			});
 		}
-
 		if (totalCost || usageTotals.costUnknown || usingSubscription || subagentCost > 0) {
-			const subagentStr = subagentCost > 0 ? ` (+${subagentCost.toFixed(3)})` : "";
-			const costStr = `$${totalCost.toFixed(3)}${usageTotals.costUnknown ? "+?" : ""}${usingSubscription ? " (sub)" : ""}${subagentStr}`;
-			middle.push({ plain: costStr, colored: theme.fg("success", costStr) });
+			const amount = `$${totalCost.toFixed(3)}${usageTotals.costUnknown ? "+?" : ""}`;
+			const notes = `${usingSubscription ? " (sub)" : ""}${subagentCost > 0 ? ` (+${subagentCost.toFixed(3)})` : ""}`;
+			stats.push({ plain: amount + notes, colored: theme.fg("muted", amount) + theme.fg("dim", notes) });
+		}
+		if ((totalCacheRead > 0 || totalCacheWrite > 0) && latestCacheHitRate !== undefined && latestCacheHitRate >= 10) {
+			const cacheStr = `CH ${Math.round(latestCacheHitRate)}%`;
+			stats.push({ plain: cacheStr, colored: theme.fg("dim", cacheStr) });
 		}
 
 		const autoIndicator = this.autoCompactEnabled ? " (auto)" : "";
 		const delegationIndicator = this.compactionDelegated ? " (SDK)" : "";
 		const estimate = state.model && hasInferredWindow(state.model) ? "~" : "";
 		const percentage = contextPercent === "?" ? "?" : `${contextPercent}%`;
-		const ctxBase = `${contextTokens}/${estimate}${formatTokens(contextWindow)} (${percentage})${autoIndicator}`;
-		const colorCtx = (text: string): string =>
-			contextPercentValue > 90
-				? theme.fg("error", text)
-				: contextPercentValue > 70
-					? theme.fg("warning", text)
-					: theme.fg("muted", text);
-		// The delegation marker stays muted even when the saturated meter is
-		// error/warning tinted: SDK-owned compaction is expected state, not alarm.
-		const makeTail = (withMarker: boolean): FooterSegment => ({
-			plain: withMarker ? `${ctxBase}${delegationIndicator}` : ctxBase,
-			colored: withMarker ? `${colorCtx(ctxBase)}${theme.fg("muted", delegationIndicator)}` : colorCtx(ctxBase),
-		});
-		let tail: FooterSegment = makeTail(delegationIndicator !== "");
+		const ctxTokens = `${contextTokens}/${estimate}${formatTokens(contextWindow)} `;
+		const ctxPercent = `(${percentage})`;
+		const gaugeColor = contextPercentValue > 90 ? "error" : contextPercentValue > 70 ? "warning" : "success";
+		// The markers stay dim even when the saturated meter is error/warning
+		// tinted: SDK-owned compaction is expected state, not alarm.
+		const meter = (markers: string, pad: string): FooterSegment => {
+			const parts = [{ text: pad + ctxTokens }, { text: ctxPercent + pad, bold: true }];
+			const notes = markers.slice(pad.length);
+			return {
+				plain: pad + ctxTokens + ctxPercent + pad + notes,
+				colored: paintGauge(parts, contextPercentValue / 100, gaugeColor) + theme.fg("dim", notes),
+			};
+		};
+		const markers = autoIndicator + delegationIndicator;
+		const context = meter(markers, " ");
+		// The stats yield first, then the padding. The (SDK) marker is dropped whole in
+		// the last form, never cut into a fragment.
+		const forms: [FooterSegment, ...FooterSegment[]] = [joinSections([context, ...stats])];
+		for (let kept = stats.length - 1; kept >= 0; kept--) forms.push(joinSections([context, ...stats.slice(0, kept)]));
+		forms.push(meter(markers, ""));
+		if (delegationIndicator !== "") forms.push(meter(autoIndicator, ""));
+
+		const ellipsis = theme.fg("dim", "…");
+		const status = statusSection(statuses);
+		const right = pickUsageForm({ width, forms, statusWidth: visibleWidth(status.plain), minPadding: MIN_PADDING });
+		const rightWidth = visibleWidth(right.plain);
+		if (rightWidth > width) return truncateToWidth(right.colored, width, ellipsis);
+		const statusBudget = width - rightWidth - MIN_PADDING;
+		const left = statusBudget < 1 ? "" : truncateToWidth(status.colored, statusBudget, ellipsis);
+		return left + " ".repeat(width - visibleWidth(left) - rightWidth) + right.colored;
+	}
+
+	private renderMainLine(input: FooterMainLineInput): string {
+		const {
+			width,
+			state,
+			pwdRaw,
+			branch,
+			sessionName,
+			fastIndicator,
+			routed,
+			pending,
+			accountSuffix,
+			availableProviderCount,
+		} = input;
+
+		// The pwd, branch and model label always stay; the session name yields when
+		// space runs out. The width ladder itself lives in ./footer-layout.ts.
+		const anchor: [FooterSegment, ...FooterSegment[]] = [pathSegment(pwdRaw)];
+		if (branch) anchor.push({ plain: branch, colored: theme.fg("warning", branch) });
+		const pwdIndex = 0;
+		const middle: FooterSegment[] = sessionName
+			? [{ plain: sessionName, colored: theme.fg("muted", sessionName) }]
+			: [];
 
 		// Model label pinned to the right edge; the forms ladder and what each form
 		// may cost the left side live in ./footer-right-label.ts.
@@ -501,7 +594,7 @@ export class FooterComponent implements Component {
 				reasoning: state.model?.reasoning === true,
 				thinkingLevel: state.thinkingLevel || "off",
 				providerPrefix,
-				separator,
+				separator: SECTION_SEPARATOR,
 			},
 			input.themeColors,
 			input.cycleKey,
@@ -509,68 +602,44 @@ export class FooterComponent implements Component {
 		const { forms, floor: floorRight, floorRuns } = rightLabel;
 
 		const marker: FooterSegment = { plain: "…", colored: theme.fg("dim", "…") };
-		const planWithTail = (tailSegment: FooterSegment) =>
-			planFooterLayout({
-				width,
-				anchor,
-				pwdIndex,
-				middle,
-				tail: tailSegment,
-				right: { forms },
-				separator,
-				minPadding: 2,
-				ellipsisMarker: marker,
-			});
-		let plan = planWithTail(tail);
-		// Head elision keeps the string tail, so at narrow widths it can leave a
-		// chopped marker fragment like "…SDK)". Render the complete marker or drop
-		// it entirely — never a fragment.
-		if (
-			delegationIndicator !== "" &&
-			plan.kind === "left-elided" &&
-			!plan.leftPlain.includes(delegationIndicator.trimStart())
-		) {
-			tail = makeTail(false);
-			plan = planWithTail(tail);
-		}
-
-		const joinSegments = (segments: readonly FooterSegment[]): { colored: string; width: number } => ({
-			colored: segments.map((segment) => segment.colored).join(sepColored),
-			width: visibleWidth(segments.map((segment) => segment.plain).join(separator)),
+		const plan = planFooterLayout({
+			width,
+			anchor,
+			pwdIndex,
+			middle,
+			right: { forms },
+			separator: SECTION_SEPARATOR,
+			minPadding: MIN_PADDING,
+			ellipsisMarker: marker,
 		});
 
-		let left: { colored: string; width: number };
+		let left: FooterSegment;
 		let right: FooterSegment;
 		if (plan.kind === "full") {
 			right = forms[plan.rightForm] ?? floorRight;
-			left = joinSegments([...anchor, ...middle, tail]);
+			left = joinSections([...anchor, ...middle]);
 		} else if (plan.kind === "middle-elided") {
 			right = forms[plan.rightForm] ?? floorRight;
 			const segments = [...anchor, ...middle.slice(0, plan.keptMiddleCount)];
 			if (plan.showMarker) segments.push(marker);
-			segments.push(tail);
-			left = joinSegments(segments);
+			left = joinSections(segments);
 		} else if (plan.kind === "pwd-elided") {
 			right = forms[plan.rightForm] ?? floorRight;
 			const segments: FooterSegment[] = [
-				...anchor.map((segment, index) =>
-					index === pwdIndex ? { plain: plan.pwdPlain, colored: theme.fg("accent", plan.pwdPlain) } : segment,
-				),
+				...anchor.map((segment, index) => (index === pwdIndex ? pathSegment(plan.pwdPlain) : segment)),
 				...middle.slice(0, plan.keptMiddleCount),
 			];
 			if (plan.showMarker) segments.push(marker);
-			segments.push(tail);
-			left = joinSegments(segments);
+			left = joinSections(segments);
 		} else if (plan.kind === "left-elided") {
 			right = floorRight;
-			left = { colored: theme.fg("muted", plan.leftPlain), width: visibleWidth(plan.leftPlain) };
+			left = { plain: plan.leftPlain, colored: theme.fg("muted", plan.leftPlain) };
 		} else {
-			left = { colored: "", width: 0 };
+			left = { plain: "", colored: "" };
 			right = { plain: plan.rightPlain, colored: colorRightSide(floorRuns, plan.rightPlain) };
 		}
 
-		const rightWidth = visibleWidth(right.plain);
-		const padding = " ".repeat(Math.max(0, width - left.width - rightWidth));
+		const padding = " ".repeat(Math.max(0, width - visibleWidth(left.plain) - visibleWidth(right.plain)));
 		return left.colored + padding + right.colored;
 	}
 }

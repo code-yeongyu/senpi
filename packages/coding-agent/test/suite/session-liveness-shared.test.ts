@@ -114,7 +114,7 @@ async function sharedHost() {
 			idle = value;
 		},
 		paneWorking: () => setProgramStatus.mock.calls.at(-1)?.[0]?.state === "working",
-		todoActive: () => renderWidget(widgets.at(-1))?.includes("[•]") === true,
+		todoActive: () => renderWidget(widgets.at(-1))?.includes("now   Open") === true,
 	};
 }
 

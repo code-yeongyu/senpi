@@ -5,6 +5,9 @@ vi.mock("@earendil-works/pi-tui", async () => import("@earendil-works/pi-tui"));
 vi.mock("../src/modes/interactive/theme/theme.js", () => ({
 	theme: {
 		fg: (_color: string, text: string) => text,
+		bold: (text: string) => text,
+		style: (text: string) => text,
+		colors: { selectedBg: { kind: "rgb", r: 0, g: 0, b: 0 }, success: { kind: "rgb", r: 0, g: 255, b: 0 } },
 	},
 }));
 
@@ -94,8 +97,8 @@ describe("FooterComponent token formatting", () => {
 		const atThreshold = stripAnsi(new Footer(createSession(10), createFooterData()).render(160).join("\n"));
 
 		// then
-		expect(belowThreshold).not.toContain("CH9.9%");
-		expect(atThreshold).toContain("CH10.0%");
+		expect(belowThreshold).not.toContain("CH ");
+		expect(atThreshold).toContain("CH 10%");
 	});
 
 	it("omits input and output token counters while retaining context details", async () => {
@@ -116,7 +119,7 @@ describe("FooterComponent token formatting", () => {
 		// Cache read/write totals were removed from the footer; only the hit rate stays.
 		expect(rendered).not.toContain("cache 1.5M/44K");
 		expect(rendered).not.toContain("cache ");
-		expect(rendered).toContain("CH97.1%");
+		expect(rendered).toContain("CH 97%");
 		expect(rendered).toContain("44K/800K (5.5%) (auto)");
 		expect(rendered).not.toContain("44,000/800,000");
 		expect(rendered).not.toContain("↓6,800");

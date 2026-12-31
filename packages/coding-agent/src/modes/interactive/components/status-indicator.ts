@@ -48,7 +48,16 @@ export class StatusIndicator extends Loader {
 }
 
 export class WorkingStatusIndicator extends StatusIndicator {
-	constructor(ui: TUI, message: string, indicator?: LoaderIndicatorOptions, colorFn?: (text: string) => string) {
+	private readonly covered: () => boolean;
+
+	/** `covered` tells whether a status beside it in the border already says that the session works. */
+	constructor(
+		ui: TUI,
+		message: string,
+		indicator?: LoaderIndicatorOptions,
+		colorFn?: (text: string) => string,
+		covered: () => boolean = () => false,
+	) {
 		super(
 			"working",
 			ui,
@@ -57,6 +66,11 @@ export class WorkingStatusIndicator extends StatusIndicator {
 			message,
 			indicator,
 		);
+		this.covered = covered;
+	}
+
+	override renderInBorder(width: number): string {
+		return this.covered() ? "" : super.renderInBorder(width);
 	}
 }
 

@@ -9,11 +9,15 @@ import { createFooterData, createFooterSession } from "./helpers/footer-test-fix
 const WIDE = 160;
 const NARROW = 70;
 
-function renderPlain(width: number, options: Parameters<typeof createFooterSession>[0], providerCount = 1): string {
+function renderLines(width: number, options: Parameters<typeof createFooterSession>[0], providerCount = 1): string[] {
 	const footer = new FooterComponent(createFooterSession(options), createFooterData(providerCount));
 	const lines = footer.render(width);
 	for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
-	return stripAnsi(lines[0] ?? "");
+	return lines.map((line) => stripAnsi(line));
+}
+
+function renderPlain(...args: Parameters<typeof renderLines>): string {
+	return renderLines(...args)[0] ?? "";
 }
 
 describe("footer reasoning level and cycle key (senpi#3090)", () => {
@@ -106,7 +110,7 @@ describe("footer reasoning level and cycle key (senpi#3090)", () => {
 		expect(tight).toContain("claude-opus-5-5");
 	});
 
-	it("never lets the key hint evict a live stat: the hint shows only when every stat fits", () => {
+	it("never lets the key hint evict the session name: the hint shows only when the whole line fits", () => {
 		setKeybindings(new KeybindingsManager());
 		const options = {
 			sessionName: "deep-work",
@@ -120,8 +124,6 @@ describe("footer reasoning level and cycle key (senpi#3090)", () => {
 			const plain = renderPlain(width, options, 2);
 			if (!plain.includes("(shift+tab)")) continue;
 			hintSeen = true;
-			expect(plain, `width ${width}`).toContain("$1.234");
-			expect(plain, `width ${width}`).toContain("CH25.0%");
 			expect(plain, `width ${width}`).toContain("deep-work");
 			expect(plain, `width ${width}`).not.toContain("…");
 		}
@@ -138,9 +140,9 @@ describe("footer reasoning level and cycle key (senpi#3090)", () => {
 			usage: { input: 100, output: 10, cacheRead: 50, cacheWrite: 50, cost: { total: 1.234 } },
 		};
 		for (const width of [100, 105, 110, 119]) {
-			const plain = renderPlain(width, options, 2);
-			expect(plain, `width ${width}`).toContain("$1.234");
-			expect(plain, `width ${width}`).toContain("CH25.0%");
+			const [plain, usage] = renderLines(width, options, 2);
+			expect(usage, `width ${width}`).toContain("$1.234");
+			expect(usage, `width ${width}`).toContain("CH 25%");
 			expect(plain, `width ${width}`).toMatch(/\(test\) claude-opus-5-5(:high| • effort high)/);
 		}
 	});
@@ -154,11 +156,11 @@ describe("footer reasoning level and cycle key (senpi#3090)", () => {
 			thinkingLevel: "high",
 			usage: { input: 12_345, output: 6_789, cacheRead: 50, cacheWrite: 50, cost: { total: 1.234 } },
 		};
-		for (const width of [45, 50, 55, 60, 65, 69]) {
+		for (const width of [28, 30, 35, 45, 55, 69]) {
 			const plain = renderPlain(width, options, 2);
 			expect(plain, `width ${width}`).toContain("test-model:high");
 		}
-		expect(renderPlain(60, options, 2)).toMatch(/^…/);
+		expect(renderPlain(30, options, 2)).toMatch(/^…/);
 	});
 
 	it("keeps the routed physical model beside the level label", () => {
