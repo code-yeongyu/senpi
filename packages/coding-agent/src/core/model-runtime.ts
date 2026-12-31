@@ -1228,6 +1228,11 @@ export class ModelRuntime implements Models {
 		return this.credentialPoolModules;
 	}
 
+	/** Whether a request sent without an explicit key selects this provider's credential itself, as the main turn does. */
+	rotatesCredentials(model: Model<Api>): boolean {
+		return this.couldRotateCredentials(model, undefined);
+	}
+
 	/**
 	 * Fully synchronous admission check. A provider that cannot possibly hold a
 	 * pool must not even reach the async rotation path: awaiting an async method
