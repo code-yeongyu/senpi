@@ -1,6 +1,7 @@
-import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import type { InstructionScope } from "../../../../instruction-scope.ts";
+import { contextFileOwner } from "../../../../context-files.ts";
+import { defaultInstructionScope, type InstructionScope } from "../../../../instruction-scope.ts";
+import { readOwnedTextFile } from "../../../../owned-text-file.ts";
 import { resolveAndContain } from "./containment.ts";
 import { InjectionFileReadError } from "./errors.ts";
 import { findAgentsMdUp } from "./find-agents-md-up.ts";
@@ -58,19 +59,16 @@ export async function injectDirectoryContext(input: InjectDirectoryContextInput)
 		if (input.cache.hasInjected(input.sessionKey, agentsDir)) continue;
 		if (bytesBudget <= 0) break;
 
-		let content: string;
-		try {
-			content = await readFile(agentsPath, "utf-8");
-		} catch (error) {
-			errors.push({
-				path: agentsPath,
-				error: new InjectionFileReadError(agentsPath, error),
-			});
+		const file = readOwnedTextFile(agentsPath, contextFileOwner(agentsDir, input.scope ?? defaultInstructionScope()));
+		if (file.kind !== "text") {
+			if (file.kind === "refused") {
+				errors.push({ path: agentsPath, error: new InjectionFileReadError(agentsPath, file.reason) });
+			}
 			continue;
 		}
 
 		const perFileCap = Math.min(config.maxBytesPerFile, bytesBudget);
-		const truncated = truncateBytes(content, perFileCap);
+		const truncated = truncateBytes(file.text, perFileCap);
 
 		injectedFiles.push({
 			absolutePath: agentsPath,

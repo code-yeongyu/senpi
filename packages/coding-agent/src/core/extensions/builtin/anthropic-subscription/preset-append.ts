@@ -1,9 +1,10 @@
 // What the deprecated preset-append mode adds to Claude Code's own preset: the nearest AGENTS.md and the project rules
 // block. The skill catalog (with paths shown as Claude Code's) is extracted in skill-locations.ts.
-import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "../../../../config.ts";
+import { contextFileOwner } from "../../../context-files.ts";
 import { type InstructionScope, instructionWalkStep } from "../../../instruction-scope.ts";
+import { readOwnedTextFile } from "../../../owned-text-file.ts";
 import {
 	PROJECT_RULES_END_MARKER,
 	PROJECT_RULES_HEADING,
@@ -13,14 +14,14 @@ import {
 } from "../rules/rules/constants.ts";
 
 /** The nearest AGENTS.md from cwd up, honouring the instruction scope: never the home directory's under agentDirOnly, nothing above stopAt (omo#15455). */
-function findAgentsMdInParents(cwd: string, scope: InstructionScope): string | undefined {
+function readAgentsMdInParents(cwd: string, scope: InstructionScope): string | undefined {
 	const step = instructionWalkStep(scope);
 	let current = resolve(cwd);
 	while (true) {
 		const at = step(current);
 		if (at === "stop") return undefined;
-		const candidate = join(current, "AGENTS.md");
-		if (existsSync(candidate)) return candidate;
+		const file = readOwnedTextFile(join(current, "AGENTS.md"), contextFileOwner(current, scope));
+		if (file.kind === "text") return file.text;
 		const parent = dirname(current);
 		if (at === "last" || parent === current) return undefined;
 		current = parent;
@@ -37,14 +38,14 @@ function sanitizeAgentsContent(content: string): string {
 }
 
 export function extractAgentsAppend(cwd: string, scope: InstructionScope): string | undefined {
-	const agentsPath = findAgentsMdInParents(cwd, scope) ?? join(getAgentDir(), "AGENTS.md");
-	if (!existsSync(agentsPath)) return undefined;
-	try {
-		const content = sanitizeAgentsContent(readFileSync(agentsPath, "utf-8").trim());
-		return content.length > 0 ? `# CLAUDE.md\n\n${content}` : undefined;
-	} catch {
-		return undefined;
+	let text = readAgentsMdInParents(cwd, scope);
+	if (text === undefined) {
+		const own = readOwnedTextFile(join(getAgentDir(), "AGENTS.md"), undefined);
+		if (own.kind !== "text") return undefined;
+		text = own.text;
 	}
+	const content = sanitizeAgentsContent(text.trim());
+	return content.length > 0 ? `# CLAUDE.md\n\n${content}` : undefined;
 }
 
 /**
