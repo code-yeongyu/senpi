@@ -1,3 +1,21 @@
+## 2027-01-01 - Check that instruction and rule files lie inside the project
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the window lists instruction files that were left out under a heading of their own.
+
+### Why
+
+- These files belong to the project they lie in.
+
+### Why an extension could not handle it
+
+- Reading them is internal to this code; an extension can't change it.
+
+### Expected merge conflict zones
+
+- LOW: the startup notices.
+
 ## 2026-12-31 - Tool image previews are decoded in parallel (senpi#10147)
 
 ### What changed

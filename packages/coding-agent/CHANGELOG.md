@@ -1,5 +1,19 @@
 # Changelog
 
+## [2027.1.1] - 2027-01-01
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- senpi now checks that a project's `AGENTS.md`, `CLAUDE.md` and rules-folder files lie inside the project, and leaves out files that fail the check. The session you are working in shows a note when that happens. If you miss a file, put a copy into the project, or use your own global file. In a project that isn't a Git repository, each of these files has to lie in the folder it is for; to share one file between folders, run `git init` in the project's root folder. ([#10185](https://github.com/code-yeongyu/senpi/issues/10185))
+
+### Fixed
+
+### Removed
+
 ## [2026.12.31-6] - 2026-12-31
 
 ### Breaking Changes

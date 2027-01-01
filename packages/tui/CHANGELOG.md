@@ -1,5 +1,17 @@
 # Changelog
 
+## [2027.1.1] - 2027-01-01
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.31-6] - 2026-12-31
 
 ### Breaking Changes

@@ -1,3 +1,21 @@
+## 2027-01-01 - Check that instruction and rule files lie inside the project
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/preset-append.ts`: the same for the appended `AGENTS.md`.
+
+### Why
+
+- These files belong to the project they lie in.
+
+### Why an extension could not handle it
+
+- Reading them is internal to this code; an extension can't change it.
+
+### Expected merge conflict zones
+
+- LOW: `extractAgentsAppend`.
+
 ## 2026-12-30 - An engine with a home of its own signs in to Claude with the login keychain
 
 ### What changed

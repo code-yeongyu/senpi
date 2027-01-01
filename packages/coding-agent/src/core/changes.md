@@ -1,3 +1,21 @@
+## 2027-01-01 - Check that instruction and rule files lie inside the project
+
+### What changed
+
+- `packages/coding-agent/src/core/context-files.ts`, `packages/coding-agent/src/core/owned-text-file.ts`, `packages/coding-agent/src/core/diagnostics.ts`: instruction files are checked to lie inside the project before they are used; a file that fails the check is left out with a note, for a session without a window on stderr. In a project that isn't a Git repository, each of these files has to lie in the folder it is for; to share one file between folders, run `git init` in the project's root folder.
+
+### Why
+
+- These files belong to the project they lie in.
+
+### Why an extension could not handle it
+
+- Reading them is internal to this code; an extension can't change it.
+
+### Expected merge conflict zones
+
+- LOW: `loadContextFileFromDir`.
+
 ## 2026-12-31 - The repeat of an unanswered delivery is taken out (senpi#10150)
 
 ### What changed
