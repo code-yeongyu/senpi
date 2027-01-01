@@ -533,15 +533,20 @@ it("rebuilds a checkpoint from the one before it and the newest exchanges", asyn
 		await h.session.prompt("start " + "w".repeat(9000));
 		await h.session.compact();
 		h.setResponses(Array.from({ length: 3 }, () => reply("finished")));
-		for (const name of ["first", "second", "third"]) await h.session.prompt(name + " exchange " + "x".repeat(9000));
+		for (const [name, size] of [
+			["first", 9000],
+			["second", 7000],
+			["third", 40_000],
+		] as const)
+			await h.session.prompt(name + " exchange " + "x".repeat(size) + " end of " + name);
 		h.setResponses([assistantCalls(fauxToolCall("look", {})), refusal, refusal]);
 		await h.session.prompt("FLAG");
 		await h.session.waitForIdle();
 		const text = JSON.stringify(convertToLlm((await h.sessionManager.buildSessionContext()).messages));
 		expect(text).toContain("the goal and its decisions");
-		expect(text).toContain("third exchange");
-		expect(text).toMatch(/[23] earlier exchanges left out, see \/tree/);
-		expect(text).not.toMatch(/second exchange|FLAG/);
+		expect(text).toMatch(/second exchange.*end of second.*third exchange.*shortened, see \/tree.*end of third/);
+		expect(text).toMatch(/[12] earlier exchanges? left out, see \/tree/);
+		expect(text).not.toMatch(/first exchange|FLAG/);
 	} finally {
 		h.cleanup();
 	}

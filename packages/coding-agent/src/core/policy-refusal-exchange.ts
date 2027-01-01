@@ -574,7 +574,12 @@ function finishedRecap(prefix: SessionEntry[], recorded: ReadonlySet<string>, om
 	const kept: string[] = [];
 	let room = RECAP_EXCHANGE_CHARACTERS;
 	for (const exchange of exchanges.toReversed()) {
-		const text = exchange.join("\n");
+		let text = exchange.join("\n");
+		// A pasted log must not push out the short exchanges beside it: keep how it begins and ends.
+		if (text.length > RECAP_EXCHANGE_CHARACTERS / 2) {
+			const half = RECAP_EXCHANGE_CHARACTERS / 4;
+			text = text.slice(0, half) + "\n[... shortened, see /tree]\n" + text.slice(-half);
+		}
 		if (text.length > room) break;
 		room -= text.length;
 		kept.unshift(text);
