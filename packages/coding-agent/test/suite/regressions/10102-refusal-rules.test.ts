@@ -203,18 +203,18 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 			await step(source, async () => {
 				if (source === "kept" || source === "resume") {
 					h.session.holdInput({ inputId: "held", revision: 1, text: mark });
-					return;
+					if (source === "kept") return;
 				}
 				const held = nextSessionEvent(
 					h,
 					(e) => e.type === "session_notice" && e.disposition === "notice_persisted",
 				);
-				if (source === "peer")
+				if (source === "peer" || source === "resume")
 					h.session.externalAdmission.admit({
 						delivery_id: "delivery",
 						sender: { kind: "agent", session_id: "sender" },
 						deliverAs: "followUp",
-						text: mark,
+						text: source === "resume" ? "private peer payload" : mark,
 					});
 				else if (source === "monitor")
 					await h.session.sendCustomMessage(
@@ -273,9 +273,19 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 			const replacement = await step("replacement", () => h.session.prompt("replacement"));
 			expect(replacement.map((call) => call.outcome)).toEqual(["declined"]);
 		}
+		if (move !== "tree" && source !== "late" && sent.at(-1)?.outcome === "declined") {
+			mark = "DECLINE-again-" + seed;
+			const next = await step("second refusal", () => h.session.prompt(mark));
+			expect(next.filter((call) => call.outcome === "declined")).toHaveLength(1);
+			expect(h.session.blockedByHistory).toBeDefined();
+		}
 		for (const prompt of ["fresh", "last"]) {
 			const requests = await step(prompt, () => h.session.prompt(prompt));
 			expect(requests.slice(0, 2).some((c) => c.outcome === "answer" && c.text.includes(prompt))).toBe(true);
+			if (source === "resume" && move !== "tree" && move !== "compact") {
+				expect(requests.at(-1)?.text).toMatch(/delivery.*sender.*ask/i);
+				expect(requests.at(-1)?.text).not.toContain("private peer payload");
+			}
 			expect(h.session.blockedByHistory).toBeUndefined();
 			expect(h.session.getQueuedInputs()).toHaveLength(0);
 		}

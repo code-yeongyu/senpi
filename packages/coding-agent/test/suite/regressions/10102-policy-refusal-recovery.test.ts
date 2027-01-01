@@ -148,8 +148,12 @@ it.each([
 });
 
 it("removes unanswered prompts together only when recovery is enabled", async () => {
-	for (const enabled of [false, true]) {
-		const h = await setup(enabled ? {} : { settings: { retry: { policyRefusalRecovery: false } } });
+	for (const enabled of [undefined, false, true]) {
+		const h = await createHarness({
+			persistSession: true,
+			settings: enabled === undefined ? {} : { retry: { policyRefusalRecovery: enabled } },
+		});
+		harnesses.push(h);
 		h.sessionManager.appendMessage({ role: "user", content: "unfinished task", timestamp: 1 });
 		await h.session.refreshContext();
 		h.setResponses([classify, classify]);
