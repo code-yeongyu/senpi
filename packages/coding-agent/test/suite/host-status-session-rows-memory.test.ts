@@ -26,6 +26,7 @@ describe("session row memory parsing (#1960)", () => {
 				cwd: "/tmp",
 				name: null,
 				attachments: 1,
+				dormant: false,
 				context: null,
 				memory: { main_heap_mb: 48, kernel_heap_mb: 200, kernel_count: 1 },
 			},

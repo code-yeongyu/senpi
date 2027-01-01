@@ -27,6 +27,8 @@ export interface HostSessionRow {
 	readonly cwd: string | null;
 	readonly name: string | null;
 	readonly attachments: number;
+	/** A parked session the host lists without holding it (senpi#7609). */
+	readonly dormant: boolean;
 	/** The labels published on a worker listing; `null` when the host published none. */
 	readonly context: Readonly<Record<string, string>> | null;
 	/** The heap split the host published; `{0,0,0}` for a pre-field host. */
@@ -60,6 +62,7 @@ export function parseSessionRows(reply: unknown): readonly HostSessionRow[] | un
 				cwd: typeof entry.cwd === "string" ? entry.cwd : null,
 				name: typeof entry.name === "string" ? entry.name : null,
 				attachments: typeof entry.attachments === "number" ? entry.attachments : 0,
+				dormant: entry.dormant === true,
 				context: stringRecord(entry.context),
 				memory: parseRowMemory(entry.memory),
 			},

@@ -2779,7 +2779,7 @@ which prints the bare socket path).
   This is process-local state, not an environment marker, so a shell child remains free to run the explicit
   `senpi host handoff` command.
 - `status` prints `{ reachable, refusal, lifecycle, socket, pid, pid_source, instanceId, generation, engineVersion, capabilities,
-  launchProfile, runtimeBuildId, binaryPath, installPresent, handover, sessions: { total, interactive, worker, retained, foreign_attached, foreign_retained },
+  launchProfile, runtimeBuildId, binaryPath, installPresent, handover, sessions: { total, interactive, worker, retained, foreign_attached, foreign_retained, dormant },
   zombies, rss_mb, host_rss_mb, host_footprint_mb, open_fds, memory_pressure, path_identity_resolver, env_keys, generations, pointer, crashes, shard, session_rows,
   claims_live, claims }` and exits 3 when nothing answers - with the same
   field set, so a caller parses one shape and branches on one boolean. `pid` is the process that owns the endpoint,
@@ -2800,7 +2800,8 @@ which prints the bare socket path).
   supervisor already holds, so only a hung one runs into the bound, and its listing reads as empty counts here.
   `sessions` is what `list_sessions`
   reports under the same flag, so `worker` stays `0` without `--include-workers`; `foreign_*` is the same
-  count from the point of view of a client holding none of those sessions itself. `rss_mb`, `open_fds` and
+  count from the point of view of a client holding none of those sessions itself. These count only sessions the host
+  holds; `dormant` counts the parked ones it lists without holding, which no other count includes. `rss_mb`, `open_fds` and
   `zombies` describe the daemon's whole process tree (supervisor, host, and every tool, kernel and server its
   sessions spawned); `host_rss_mb` is only the supervisor and the host process, the number `ps` shows for those
   pids (the host's memory sampler judges pressure by the host's footprint instead, see "Memory pressure").
@@ -2874,7 +2875,8 @@ which prints the bare socket path).
   - `shard`: `{ kind: "p" | "i", key }` when the socket's basename is `<kind>-<16 hex>.sock` (the naming
     contract below), else `null`.
   - `session_rows`: under `--include-workers` only (else `[]`), every row of that same `list_sessions
-    { include_workers: true }` reply as `{ id, kind, session_path, cwd, name, attachments, context, memory }`. `session_path` is
+    { include_workers: true }` reply as `{ id, kind, session_path, cwd, name, attachments, dormant, context, memory }`. `dormant` is
+    `true` for a parked session the host lists without holding it. `session_path` is
     the host's canonical path, the key a client matches a session by; `context` is the published labels
     including the host's own `host_socket`/`host_instance`, `null` where none were published. `memory` is the
     per-session heap split the host published on the listing, as `{ main_heap_mb, kernel_heap_mb, kernel_count }`:
@@ -2994,7 +2996,8 @@ which prints the bare socket path).
   connection - whatever `--policy`, `--drain` or `--force` says. A terminal owns its endpoint; `gc` reaps a dead
   one on the same evidence as a host's.
 - `stop` is the I1 carve-out: a plain stop needs a validated pidfile AND `foreign_attached +
-  foreign_retained == 0`, or it refuses `sessions_live` with exit 3 and prints the counts it refused on.
+  foreign_retained == 0`, or it refuses `sessions_live` with exit 3 and prints the counts it refused on. Parked
+  sessions are in neither count, so a host that only lists `dormant` ones stops.
   A host that answers `get_protocol_info` (ready or stopping) but not its session count is refused
   `sessions_unknown`: an unanswered count is never an empty host (senpi#7132). Only a socket where nothing
   answers `get_protocol_info` counts as nobody serving it, and stays stoppable. In every `host stop` answer -

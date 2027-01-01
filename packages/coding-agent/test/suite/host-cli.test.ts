@@ -51,7 +51,15 @@ const STATUS_FIELDS = [
 	"zombies",
 ];
 
-const SESSION_COUNT_FIELDS = ["foreign_attached", "foreign_retained", "interactive", "retained", "total", "worker"];
+const SESSION_COUNT_FIELDS = [
+	"dormant",
+	"foreign_attached",
+	"foreign_retained",
+	"interactive",
+	"retained",
+	"total",
+	"worker",
+];
 
 afterEach(async () => {
 	await sweepHostCliSandboxes();
@@ -171,6 +179,7 @@ describe.skipIf(process.platform === "win32")("senpi host status", () => {
 			retained: 0,
 			foreign_attached: 0,
 			foreign_retained: 0,
+			dormant: 0,
 		});
 		// Names only, and only the allowlist: a value never leaves the ensuring process.
 		expect(status.env_keys).toContain("HOME");
