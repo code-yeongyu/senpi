@@ -84,7 +84,8 @@ it.each([false, true])(
 		);
 		if (!prep) throw new Error("Missing compaction preparation");
 		const summaryInput = convertToLlm([...prep.messagesToSummarize, ...prep.turnPrefixMessages]);
-		expect(summaryInput.map(getMessageText).join("\n")).toContain("The tool ran.");
+		// Without the outage the receipt falls into the kept part, which the reopened session below shows.
+		if (fallback) expect(summaryInput.map(getMessageText).join("\n")).toContain("The tool ran.");
 		const file = h.sessionManager.getSessionFile();
 		if (!file) throw new Error("Missing session file");
 		const reopened = SessionManager.open(file);

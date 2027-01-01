@@ -65,7 +65,7 @@ import {
 	sharedSessionStoreDirs,
 	sharedStoreSummaryDir,
 } from "./shared-session-stores.ts";
-import { isRefusedToolResultText } from "./refused-tool-result.ts";
+import { isRefusedToolResult } from "./refused-tool-result.ts";
 import type { RepositoryIdentity } from "./repository-identity.ts";
 import {
 	ALL_SESSION_LIST_PUBLISH_INTERVAL,
@@ -1044,7 +1044,7 @@ function projectContextEntry(entry: SessionEntry, edit: ContextEditEntry | undef
 				: replacement.content;
 		const edited = { ...message, content } as AgentMessage;
 		// The details can carry the person's typed answer, which every request turns into a message of its own.
-		if (edited.role === "toolResult" && isRefusedToolResultText(replacement.content)) delete edited.details;
+		if (edited.role === "toolResult" && isRefusedToolResult(edited.content)) delete edited.details;
 		// The edited copy keeps the entry identity of the message it replaces.
 		return withContextEntryId(entry.id, edited);
 	});

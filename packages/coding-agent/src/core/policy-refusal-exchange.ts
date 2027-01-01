@@ -3,7 +3,7 @@ import { type AssistantMessage, isClassifierRefusal } from "@earendil-works/pi-a
 import type { ContextEditEntryDraft } from "./extensions/types.ts";
 import { HELD_INPUT_ENTRY } from "./held-inputs.ts";
 import { MODEL_SWITCH_MARKER_TYPE } from "./model-switch-marker.ts";
-import { isRefusedToolResultText, REFUSED_TOOL_RESULT, UNCERTAIN_TOOL_RESULT } from "./refused-tool-result.ts";
+import { isRefusedToolResult, REFUSED_TOOL_RESULT, UNCERTAIN_TOOL_RESULT } from "./refused-tool-result.ts";
 import { STOP_RESUME_CUSTOM_TYPE } from "./stop-resume-directive.ts";
 
 function isExchangeMessage(message: AgentMessage): boolean {
@@ -136,8 +136,7 @@ function toolRequestEdits(
 		if (message.role === "toolResult") {
 			if (batch.skipped.has(message.toolCallId)) continue;
 			// A refusal of the continuation has no new output to remove.
-			const [part] = message.content;
-			if (message.content.length === 1 && part?.type === "text" && isRefusedToolResultText(part.text)) continue;
+			if (isRefusedToolResult(message.content)) continue;
 		}
 		if (message.role !== "toolResult" && message.role !== "user" && message.role !== "custom" && message !== refusal)
 			continue;
