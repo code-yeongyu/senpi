@@ -388,3 +388,53 @@ describe("SettingsManager retry fallback settings", () => {
 		});
 	});
 });
+
+describe("SettingsManager empty session chain designation", () => {
+	// An explicitly empty `retry.fallbackChains` in the session-only override layer names no chain:
+	// it must resolve like no designation at all. Resolving it as the session's whole policy zeroed
+	// the chain table, so such a session had no fallback lane and died on the first usage limit.
+
+	it("resolves an empty designation like no designation at all", () => {
+		const { agentDir, projectDir } = createPaths();
+		writeFileSync(
+			join(agentDir, "settings.json"),
+			JSON.stringify({ retry: { fallbackChains: { "claude-fable-5": ["ccapi/kimi-k3:max"] } } }),
+		);
+		const manager = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
+		manager.applyOverrides({ retry: { fallbackChains: {} } });
+
+		const resolved = manager.getRetryFallbackSettings();
+		// The configured key wins its entry; the shipped defaults still govern every other family.
+		expect(resolved.sessionPolicy).toBe(false);
+		expect(resolved.chains["claude-fable-5"]).toEqual(["ccapi/kimi-k3:max"]);
+		expect(resolved.chains["claude-opus-5-5"]).toEqual(["claude-fable-5-2:medium", "kimi-k3.1-pro:max"]);
+		expect(Object.keys(resolved.chains)).toHaveLength(7);
+	});
+
+	it("keeps a switched-off fallback through an empty designation", () => {
+		const { agentDir, projectDir } = createPaths();
+		const manager = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
+		manager.applyOverrides({ retry: { modelFallback: false, fallbackChains: {} } });
+
+		const resolved = manager.getRetryFallbackSettings();
+		// `retry.modelFallback: false` remains the way a session opener switches fallback off.
+		expect(resolved.modelFallback).toBe(false);
+		expect(resolved.sessionPolicy).toBe(false);
+	});
+
+	it("keeps a non-empty designation the session's whole policy", () => {
+		const { agentDir, projectDir } = createPaths();
+		writeFileSync(
+			join(agentDir, "settings.json"),
+			JSON.stringify({ retry: { fallbackChains: { "claude-fable-5": ["ccapi/kimi-k3:max"] } } }),
+		);
+		const manager = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
+		manager.applyOverrides({ retry: { fallbackChains: { "p/x": ["q/y"] } } });
+
+		const resolved = manager.getRetryFallbackSettings();
+		// senpi#4673: at least one named chain makes the designation the session's whole policy;
+		// neither the settings-file chains nor the shipped defaults come back under it.
+		expect(resolved.sessionPolicy).toBe(true);
+		expect(resolved.chains).toEqual({ "p/x": ["q/y"] });
+	});
+});

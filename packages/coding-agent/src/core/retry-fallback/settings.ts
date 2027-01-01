@@ -137,7 +137,10 @@ function resolveFallbackChains(value: unknown, sessionPolicy: boolean): Fallback
 /**
  * `sessionPolicy`: the chains were supplied by the session's opener (`open_session.retryFallback`,
  * `set_retry_fallback`), so they are the session's whole policy and the shipped defaults are not merged
- * back under them (senpi#4673). Settings-file chains still layer over the defaults.
+ * back under them (senpi#4673). Settings-file chains still layer over the defaults. An explicitly empty
+ * chain map designates nothing: `SettingsManager.getRetryFallbackSettings` resolves it like no
+ * designation at all — settings-file chains and the shipped defaults govern — so an opener that
+ * designates no chain never zeroes the table; `retry.modelFallback: false` switches fallback off.
  */
 export function resolveRetryFallbackSettings(
 	settings: RetrySettings | undefined,

@@ -87,9 +87,21 @@ export class RetryFallbackController {
 		return this.lastExhaustedChainKey;
 	}
 
-	/** A usage limit ended a turn on a model no chain governs: an operator must hear it, not only a debug line (senpi#8758). */
+	/**
+	 * A usage limit ended a turn on a model no chain governs: an operator must hear it, not only a debug line (senpi#8758).
+	 * `reason` says WHY no chain resolved, so an operator can tell a switched-off fallback from a
+	 * session-designated policy that names no chain for the model, from no configured chain at all.
+	 */
 	noteUnavailable(selector: string): void {
-		this.deps.logger.warn("no_fallback_for_limit", { selector });
+		const settings = this.deps.getSettings();
+		const reason = !settings.modelFallback
+			? "model-fallback-disabled"
+			: settings.sessionPolicy === true
+				? Object.keys(settings.chains).length === 0
+					? "session-policy-empty-designation"
+					: "session-policy-no-chain-for-model"
+				: "no-chain-for-model";
+		this.deps.logger.warn("no_fallback_for_limit", { selector, reason });
 	}
 
 	/** The weekly-limit family hold on `model`, while it lasts (senpi#5596). */
@@ -652,7 +664,9 @@ export class RetryFallbackController {
 		const chainKey = this.managedChainKey(current);
 		const entries = chainKey ? this.canonicalChains()[chainKey] : undefined;
 		if (!chainKey || !entries) {
-			if (logDecision) this.deps.logger.debug("no_chain", { selector: formatSelector(current.model) });
+			// Logged even on admission probes (logDecision off): a chainless model must leave a
+			// trace whatever failure class asks, not only when a walk itself runs.
+			this.deps.logger.debug("no_chain", { selector: formatSelector(current.model) });
 			return undefined;
 		}
 		const state = this.state;

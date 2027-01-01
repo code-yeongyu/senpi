@@ -2284,10 +2284,29 @@ export class SettingsManager {
 	}
 
 	getRetryFallbackSettings(): ResolvedRetryFallbackSettings {
-		// Chains in the session-only override layer (applyRetryFallbackProfile, or an SDK applyOverrides call) are the session's whole policy.
-		return resolveRetryFallbackSettings(this.settings.retry, {
-			sessionPolicy: this.runtimeOverrides.retry?.fallbackChains !== undefined,
-		});
+		// Chains in the session-only override layer (applyRetryFallbackProfile, or an SDK applyOverrides call) are the session's whole policy (senpi#4673).
+		const designated = this.runtimeOverrides.retry?.fallbackChains;
+		const designatesChains =
+			typeof designated === "object" &&
+			designated !== null &&
+			!Array.isArray(designated) &&
+			Object.keys(designated).length > 0;
+		if (designated === undefined || designatesChains) {
+			return resolveRetryFallbackSettings(this.settings.retry, { sessionPolicy: designatesChains });
+		}
+		// An explicitly empty (or malformed) designation names no chain: whole-policy
+		// resolution over it yields an empty table, and a session with no fallback lane
+		// dies on the first usage limit. It resolves like no designation instead —
+		// settings-file chains layer over the shipped defaults, with
+		// `getFallbackChainsScope`'s precedence. `retry.modelFallback: false` remains
+		// the way an opener switches fallback off, and this branch keeps it.
+		const fileChains = this.projectSettings.retry?.fallbackChains ?? this.globalSettings.retry?.fallbackChains;
+		return resolveRetryFallbackSettings(
+			{ ...this.settings.retry, fallbackChains: fileChains },
+			{
+				sessionPolicy: false,
+			},
+		);
 	}
 
 	getFallbackCircuitSettings(): ResolvedFallbackCircuitSettings {
