@@ -149,6 +149,11 @@ export class CompactionLifecycleCoordinator {
 		return this._state.status === "running" && this._controller?.signal === signal && !signal.aborted;
 	}
 
+	/** The checkpoint is on the path. Stop cannot roll it back while we load its context. */
+	markCommitted(operationId: string): void {
+		if (this._state.status === "running" && this._state.operationId === operationId) this._controller = undefined;
+	}
+
 	finish(event: FinishCompactionOperation): boolean {
 		const next = finishCompactionOperation(this._state, event);
 		if (next === this._state) return false;
@@ -160,9 +165,9 @@ export class CompactionLifecycleCoordinator {
 	abort(
 		endedRevision: number,
 	): { readonly reason: CompactionReason; readonly stage: "feedback" | "execution" } | undefined {
-		if (this._state.status !== "running") return undefined;
+		if (this._state.status !== "running" || !this._controller) return undefined;
 		const { operationId, reason, stage } = this._state;
-		this._controller?.abort();
+		this._controller.abort();
 		this.finish({
 			operationId,
 			status: "aborted",
