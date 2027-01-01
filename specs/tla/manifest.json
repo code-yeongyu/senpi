@@ -317,6 +317,16 @@
       "description": "What a command leaves with & in the bundled shell runs on after the answer, and a stop or the end of senpi leaves nothing"
     },
     {
+      "id": "background-output",
+      "spec": "specs/tla/background-output.tla.ts",
+      "watch": [
+        "packages/machine-ops/src/process/exec-child.ts",
+        "packages/machine-ops/src/process/wait-child.ts",
+        "packages/pty/src/pipe-fallback.ts"
+      ],
+      "description": "A command is answered in bounded time with all of its own output while a program it left prints on, and the clean-up finds that program"
+    },
+    {
       "id": "shell-timeout",
       "spec": "specs/tla/shell-timeout.tla.ts",
       "watch": [
