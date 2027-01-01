@@ -26,6 +26,7 @@ const LOOP_EVENTS = [
 	"session_start",
 	"session_stop",
 	"session_tree",
+	"turn_end",
 ];
 
 async function loadTodotools(placement: ExtensionPlacement | undefined): Promise<Extension> {

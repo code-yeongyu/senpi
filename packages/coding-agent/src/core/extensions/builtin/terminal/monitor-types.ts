@@ -23,6 +23,8 @@ export interface MonitorSummaryEvent {
 	readonly id: string;
 	readonly description: string;
 	readonly summary: string;
+	/** A full stop ended the watch: the summary waits for the person's next turn. */
+	readonly endedByFullStop?: true;
 }
 
 export type MonitorEvent = MonitorLineEvent | MonitorSummaryEvent;

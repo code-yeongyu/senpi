@@ -1,7 +1,8 @@
 // senpi#10251. A full stop ends what the session had planned: nothing starts it again, now or after a reopen.
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { type FauxResponseStep, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/compat";
 import { afterEach, expect, it, vi } from "vitest";
 import goalExtension from "../../../src/core/extensions/builtin/goal/index.ts";
+import { TERMINAL_MONITOR_ENDED_EVENT } from "../../../src/core/extensions/builtin/monitor-state-event.ts";
 import stopExtension from "../../../src/core/extensions/builtin/stop/index.ts";
 import registerTerminalExtension from "../../../src/core/extensions/builtin/terminal/index.ts";
 import todotoolsExtension, {
@@ -11,6 +12,7 @@ import { SessionManager } from "../../../src/core/session-manager.ts";
 import { createHarness, createTestUiContext, getMessageText, type Harness, type HarnessOptions } from "../harness.ts";
 
 const harnesses: Harness[] = [];
+const watchEnded = { current: Promise.withResolvers<void>() };
 afterEach(() => {
 	while (harnesses.length) harnesses.pop()?.cleanup();
 });
@@ -26,6 +28,10 @@ async function open(sibling?: Harness, settings: HarnessOptions["settings"] = {}
 			{ factory: registerTerminalExtension, path: "<builtin:terminal>" },
 			{ factory: goalExtension, path: "<builtin:goal>" },
 			{ factory: stopExtension, path: "<builtin:stop>" },
+			{
+				factory: (pi) => void pi.events?.on(TERMINAL_MONITOR_ENDED_EVENT, () => watchEnded.current.resolve()),
+				path: "<test:watch-end>",
+			},
 		],
 		...(sibling && file
 			? {
@@ -53,24 +59,25 @@ const statuses = async (h: Harness) =>
 		.flatMap((phase) => phase.tasks)
 		.map((task) => task.status);
 
+/** An answer that runs until it is stopped. */
+function runningAnswer() {
+	const reached = Promise.withResolvers<void>();
+	const step: FauxResponseStep = async (_context, options) => {
+		reached.resolve();
+		await new Promise<void>((resolve) => options?.signal?.addEventListener("abort", () => resolve(), { once: true }));
+		return fauxAssistantMessage("", { stopReason: "aborted" });
+	};
+	return { step, reached: reached.promise };
+}
+
 /** Three planned tasks, one of them done, and the turn is stopped while the second is running. */
 async function stoppedInTheMiddle(beforeStop?: (h: Harness) => Promise<unknown>) {
 	const opened = await open();
 	const { h } = opened;
-	const reached = Promise.withResolvers<void>();
-	h.setResponses([
-		plan,
-		todo({ op: "done", task: "first task" }),
-		async (_context, options) => {
-			reached.resolve();
-			await new Promise<void>((resolve) =>
-				options?.signal?.addEventListener("abort", () => resolve(), { once: true }),
-			);
-			return fauxAssistantMessage("", { stopReason: "aborted" });
-		},
-	]);
+	const answer = runningAnswer();
+	h.setResponses([plan, todo({ op: "done", task: "first task" }), answer.step]);
 	const run = h.session.prompt("do the work");
-	await reached.promise;
+	await answer.reached;
 	await beforeStop?.(h);
 	await h.session.stop();
 	await run;
@@ -152,6 +159,53 @@ it("holds as well when it comes before the running answer is cut", async () => {
 	const sent = requests(h).slice(before);
 	expect(sent).toHaveLength(1);
 	expect(sent[0]).toContain("for good");
+});
+
+it("keeps the tasks closed when the model updates the list and stops in one message", async () => {
+	const { h } = await open();
+	h.setResponses([
+		plan,
+		fauxAssistantMessage(
+			[fauxToolCall("todo", { op: "done", task: "first task" }), fauxToolCall("stop_session", {})],
+			{
+				stopReason: "toolUse",
+			},
+		),
+		fauxAssistantMessage("Stopped."),
+		fauxAssistantMessage("it went on by itself"),
+	]);
+	await h.session.prompt("do the first task, then stop");
+	await h.session.waitForIdle();
+	expect(requests(h)).toHaveLength(3);
+	expect(await statuses(h)).toEqual(["completed", "abandoned", "abandoned"]);
+});
+
+it("is over once a run has started: a later plain Stop is a pause again", async () => {
+	const { h } = await stoppedInTheMiddle();
+	await fullStop(h);
+	const answer = runningAnswer();
+	h.setResponses([answer.step, fauxAssistantMessage("going on")]);
+	const resumed = h.session.resumeSession();
+	await answer.reached;
+	await h.session.stop();
+	await resumed;
+	await h.session.prompt("also do this");
+	await h.session.waitForIdle();
+	expect(requests(h).at(-1)).toContain("continue the work");
+	expect(requests(h).at(-1)).not.toContain("for good");
+});
+
+it("passes on what a watch said before the stop, with the next message", async () => {
+	watchEnded.current = Promise.withResolvers<void>();
+	const { h } = await open();
+	await h.session.executeTool("monitor", { description: "the nightly check", command: "echo it broke; exit 3" });
+	await watchEnded.current.promise;
+	await fullStop(h);
+	h.setResponses([fauxAssistantMessage("15"), fauxAssistantMessage("it went on by itself")]);
+	await h.session.prompt("what is 7+8?");
+	await h.session.waitForIdle();
+	expect(requests(h)).toHaveLength(1);
+	expect(requests(h)[0]).toContain("it broke");
 });
 
 it("leaves the tasks open after a plain Stop, so that a Resume goes on with them", async () => {

@@ -40,6 +40,8 @@ const sameState = (a: TodoState, b: TodoState): boolean => JSON.stringify(a) ===
 export default function todotoolsExtension(pi: ExtensionAPI): void {
 	let currentState: TodoState = { phases: [], ask: undefined };
 	const executedHere = new Set<string>();
+	// The last saved todo result of this batch shows an older list than the one in force.
+	let savedResultIsOlder = false;
 	// Armed by the first-turn opener; cleared once that run's first assistant message lands.
 	let pendingForce: { forceNamed: boolean; logged: boolean; offeredTools?: number } | undefined;
 	let logger: SessionLogger | undefined;
@@ -125,6 +127,17 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 		LOOP,
 	);
 
+	// Results are saved after their whole batch: a list that changed in between (a full stop in the same batch) goes last.
+	pi.on(
+		"turn_end",
+		() => {
+			if (!savedResultIsOlder) return;
+			savedResultIsOlder = false;
+			pi.appendEntry(TODO_STATE_ENTRY_TYPE, { schema: "v2", ...currentState });
+		},
+		LOOP,
+	);
+
 	pi.on(
 		"message_end",
 		async (event, ctx) => {
@@ -144,8 +157,11 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 			// the widget, /todo and the next call see it. A call this instance ran already set its list, and its result
 			// arrives only after the whole batch, so adopting it would bring back an older list.
 			if (message?.role === "toolResult" && message.toolName === "todo") {
-				if (executedHere.delete(message.toolCallId)) return;
 				const ranElsewhere = getTodoStateFromToolResult(message);
+				if (executedHere.delete(message.toolCallId)) {
+					savedResultIsOlder = ranElsewhere !== undefined && !sameState(ranElsewhere, currentState);
+					return;
+				}
 				if (ranElsewhere !== undefined && !sameState(ranElsewhere, currentState)) {
 					currentState = ranElsewhere;
 					syncWidget(ctx);

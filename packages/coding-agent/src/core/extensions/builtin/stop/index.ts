@@ -1,6 +1,5 @@
 import { basename, dirname, extname } from "node:path";
 import { Type } from "typebox";
-import { FULL_STOP_ENTRY } from "../../../stop-resume-directive.ts";
 import type {
 	ExtensionAPI,
 	ExtensionContext,
@@ -61,12 +60,6 @@ async function stopSession(ctx: ExtensionContext, requestedBy: SessionStopEvent[
  * model (so "do this, then stop" can be obeyed inside a turn). Both emit `session_stop`, which every owner answers.
  */
 export default function stopExtension(pi: ExtensionAPI): void {
-	// The model's own stop ends inside a turn that it still answers. A person's stop has to hold for the next message.
-	pi.on("session_stop", (event) => {
-		if (event.requestedBy === "user") pi.appendEntry(FULL_STOP_ENTRY);
-		return undefined;
-	});
-
 	pi.registerCommand("stop", {
 		description: "Stop everything this session runs: /stop all",
 		handler: async (rawArgs, ctx) => {

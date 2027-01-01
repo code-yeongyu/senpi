@@ -15,17 +15,16 @@ const DIRECTIVE =
 	"that writes, sends, spends or changes anything outside your working directory, check what it already did. Then " +
 	"continue the work.</system-reminder>";
 
-/** Recorded when a person ends everything the session runs (`session_stop`), so that it still holds after a reopen. */
+/**
+ * Recorded when a person ends everything the session runs (`session_stop`), and again, no longer `active`, when the
+ * next run starts. Both are kept in the session, so the answer is the same after a reopen or a compaction.
+ */
 export const FULL_STOP_ENTRY = "session-full-stop";
 
-/** Whether the person has said nothing on this path since a full stop. The answer it cut may be saved after it. */
+/** Whether no run has started on this path since a person's full stop. */
 export function endedByFullStop(path: readonly SessionEntry[]): boolean {
-	const last = path.findLast(
-		(entry) =>
-			(entry.type === "message" && entry.message.role === "user") ||
-			(entry.type === "custom" && entry.customType === FULL_STOP_ENTRY),
-	);
-	return last?.type === "custom";
+	const last = path.findLast((entry) => entry.type === "custom" && entry.customType === FULL_STOP_ENTRY);
+	return last?.type === "custom" && (last.data as { active?: unknown } | undefined)?.active === true;
 }
 
 /**

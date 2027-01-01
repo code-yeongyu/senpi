@@ -34,8 +34,6 @@ export interface TerminalExtensionState extends PersistenceState {
 	noticeShown: boolean;
 	parked: boolean;
 	agentBusy: boolean;
-	/** A full stop is ending all work: what it ends is in its report, so no exit notice starts a turn (senpi#10251). */
-	stoppingAll: boolean;
 	lostWakeTimer: ReturnType<typeof setTimeout> | undefined;
 }
 
@@ -206,7 +204,7 @@ export function bundleSinks(pi: ExtensionAPI, state: TerminalExtensionState): Te
 		onBackgroundExit: (id, runtime) => {
 			state.recordedBackgroundIds.delete(id);
 			if (state.manifestWriter) void state.manifestWriter.recordBackgroundExit(id);
-			state.notifier?.notifyCompletion(id, runtime, !state.stoppingAll);
+			state.notifier?.notifyCompletion(id, runtime);
 		},
 	};
 }

@@ -596,7 +596,7 @@ import {
 	STALL_WARNING_MS,
 	watchForStall,
 } from "./stall-warning.ts";
-import { endedByFullStop, type ResumeCause, stopResumeDirective } from "./stop-resume-directive.ts";
+import { endedByFullStop, FULL_STOP_ENTRY, type ResumeCause, stopResumeDirective } from "./stop-resume-directive.ts";
 import { type AgentSessionStructuredRecord, StructuredSessionLane } from "./structured-session-lane.ts";
 import {
 	type ClampedThinkingSelection,
@@ -1877,6 +1877,8 @@ export class AgentSession {
 	/** Held person input is captured synchronously but its skills are read asynchronously, so it waits here as a promise. */
 	private readonly _releaseExtras: (CustomMessage | Promise<HeldInputMessage>)[] = [];
 	private _releaseExtrasGeneration = 0;
+	/** A person ended everything and no run has started since (senpi#10251); undefined until the path is read. */
+	private _fullStopActive: boolean | undefined;
 	private _engineTurnPauseRecorded = false;
 	// The pause warning is shown once per pause: a stream of refused events would otherwise add one line each (senpi#2537).
 	private _engineTurnPauseNotified = false;
@@ -5242,6 +5244,7 @@ export class AgentSession {
 		const agentEndWillRetry = event.type === "agent_end" && this._willRetryAfterAgentEnd(event.messages);
 		// A cause belongs to the run it stopped: a new run drops a stale one, the aborted run's agent_end takes it.
 		if (event.type === "agent_start") this._abortCause = undefined;
+		if (event.type === "agent_start" && this._afterFullStop()) this._recordFullStop(false);
 		// Abort provenance, not the last message's shape: a run stopped mid-tool ends on a toolUse message.
 		const abortCause =
 			event.type === "agent_end" && this.currentAbortSource !== undefined ? this._abortCause : undefined;
@@ -10261,7 +10264,7 @@ export class AgentSession {
 		if (!this._engineTurnHold.held || this._engineTurnHold.releasing || this._releaseExtras.length > 0) return;
 		this._releaseExtrasGeneration = this._userAbortGeneration;
 		if (this._stopHoldLive()) {
-			const cause = endedByFullStop(this.sessionManager.getBranchStructure()) ? "full_stop" : this._resumeCause();
+			const cause = this._afterFullStop() ? "full_stop" : this._resumeCause();
 			this._releaseExtras.push({ role: "custom", ...stopResumeDirective(cause), timestamp: Date.now() });
 		}
 		const { messages, commands } = this._takeHeldInputs();
@@ -10579,6 +10582,16 @@ export class AgentSession {
 				hold.kind === "session_hold" &&
 				((hold.data as { localSeq?: number } | undefined)?.localSeq ?? 0) > observedPauseSeq,
 		);
+	}
+
+	private _afterFullStop(): boolean {
+		this._fullStopActive ??= endedByFullStop(this.sessionManager.getBranchStructure());
+		return this._fullStopActive;
+	}
+
+	private _recordFullStop(active: boolean): void {
+		this._emitEntryAppended(this.sessionManager.appendCustomEntry(FULL_STOP_ENTRY, { active }));
+		this._fullStopActive = active;
 	}
 
 	private _stopHoldLive(): boolean {
@@ -15800,6 +15813,7 @@ export class AgentSession {
 				fenceRun: (runRef) => this._runHolds.fence(runRef),
 				releaseRunFence: (runRef) => this._runHolds.releaseFences("run_cancelled", [runRef]),
 				registerRunBackgroundJob: (job) => this.registerRunBackgroundJob(job),
+				fullStopRequested: () => this._recordFullStop(true),
 				questionInput: () => {
 					this._humanInputAdmitted("answer");
 					// Under the parent's run pause the answer is held like every person input: nothing is released or run (senpi#3811).
@@ -17989,6 +18003,7 @@ export class AgentSession {
 			// Update agent state (preserving exact messages still awaiting persistence)
 			await this._restoreAgentMessagesFromSession();
 			this._delegatedCompactionKey = undefined;
+			this._fullStopActive = undefined;
 			this._incrementMessageRevision();
 
 			// Emit session_tree event

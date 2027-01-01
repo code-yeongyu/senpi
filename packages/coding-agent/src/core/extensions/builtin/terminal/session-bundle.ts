@@ -234,6 +234,7 @@ function stoppedByInterruptView(runtime: TerminalExitView, stop: { readonly turn
 			? {}
 			: { autoReapedAfterMinutes: runtime.autoReapedAfterMinutes }),
 		stoppedByInterrupt: stop,
+		...(runtime.endedByFullStop === undefined ? {} : { endedByFullStop: runtime.endedByFullStop }),
 		programsWarning: runtime.programsWarning,
 		fullOutput: () => runtime.fullOutput(),
 	};
