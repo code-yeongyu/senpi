@@ -1,12 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2027.1.1-4] - 2027-01-01
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- A Python installed only as `python3.11`, `python3.12` and so on is found when `python3` and `python` are missing or too old; a Python 3.10 that is used shows a one-line notice that it no longer gets upstream updates ([#10206](https://github.com/code-yeongyu/senpi/pull/10206))
 
 ### Fixed
 

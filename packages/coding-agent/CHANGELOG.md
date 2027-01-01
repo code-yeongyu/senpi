@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2027.1.1-4] - 2027-01-01
 
 ### Breaking Changes
 
@@ -8,7 +8,16 @@
 
 ### Changed
 
+- `retry.policyRefusalRecovery` (off by default) works by a new rule: after a declined request everything that had come in since the last accepted reply leaves the conversation at once, and after a second one the whole unfinished turn. Nothing is sent again by itself. The transcript names each message that left, and the model is told which tools already ran ([#10102](https://github.com/code-yeongyu/senpi/issues/10102))
+- When `webfetch` is refused with a 4xx or a bot challenge, the agent is told to read the page in a browser before reporting it as unreadable ([#10242](https://github.com/code-yeongyu/senpi/pull/10242))
+- After a refused `webfetch`, a browser that is signed in as you is used only for a page you asked for, or if you agree. A 429 no longer sends the agent to a browser ([#10243](https://github.com/code-yeongyu/senpi/pull/10243))
+
 ### Fixed
+
+- A command that starts a server with `&` comes back within about a second also when the server keeps printing. The server runs on, and the result says that its output stops there ([#10202](https://github.com/code-yeongyu/senpi/issues/10202))
+- Recorded terminal input preserves leading and trailing whitespace without changing what the model receives.
+- Delivered steering messages and follow-ups leave the queue even if their text changed while they waited.
+- `senpi -p` ends with exit code 1 and names the reason when the model declines the request ([#10238](https://github.com/code-yeongyu/senpi/issues/10238))
 
 ### Removed
 

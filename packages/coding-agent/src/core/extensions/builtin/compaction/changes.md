@@ -1,3 +1,21 @@
+## 2027-01-01 - Use one branch snapshot for summarization (senpi#10102)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative.ts` prepares summaries from the preview and skips conversation reuse while removals are pending. It shares the revision requirement for these previews with `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-job.ts`. `packages/coding-agent/src/core/extensions/builtin/compaction/extension-wiring.ts` passes the same branch to remote compaction.
+
+### Why
+
+The live request and raw branch can still contain the unfinished turn until the summary is accepted.
+
+### Why an extension could not handle it
+
+The built-in extension selects the snapshot and the provider conversation.
+
+### Expected merge conflict zones
+
+Snapshot preparation and the blocking remote compaction event.
+
 ## 2026-12-31 - Echoed context tags are cleaned before reduction (senpi#10148)
 
 ### What changed

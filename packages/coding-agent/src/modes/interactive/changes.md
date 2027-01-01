@@ -1,3 +1,21 @@
+## 2027-01-01 - Preserve whitespace around submitted text
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: terminal submissions keep the original leading and trailing whitespace, including when queued.
+
+### Why
+
+- Indentation and final line breaks can matter when reading back a message.
+
+### Why an extension could not handle it
+
+- Only the editor has the text before trimming.
+
+### Expected merge conflict zones
+
+- LOW: terminal submission and queue handling.
+
 ## 2027-01-01 - Check that instruction and rule files lie inside the project
 
 ### What changed

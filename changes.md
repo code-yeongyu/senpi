@@ -1,5 +1,25 @@
 # changes — senpi-monorepo root
 
+## 2027-01-01 - A command comes back while its background program keeps printing (senpi#10202)
+
+### What changed
+
+- `packages/machine-ops/src/process/wait-child.ts`: output extends the wait for 750 ms at most. The pipe is then read on and thrown away, not closed. `packages/machine-ops/src/{types,process/exec}.ts`: the result says when a program was still printing.
+- `packages/machine-ops/src/process/exec-child.ts`: the output of a program that stays ends once. On Windows the exit is told when the job is empty, so a clean-up still finds what runs in it.
+- `packages/pty/src/pipe-fallback.ts`: the same bound on Windows, and `whenProgramsGone`.
+
+### Why
+
+- Every chunk after the exit started the wait anew, without an end. A server left with `&` that prints held its command until the time limit.
+
+### Why an extension could not handle it
+
+- The wait is inside the process helper, below every tool.
+
+### Expected merge conflict zones
+
+- LOW: these files exist only in this fork.
+
 ## 2026-12-31 - What a command leaves with & runs on in the bundled shell (senpi#10133)
 
 ### What changed
