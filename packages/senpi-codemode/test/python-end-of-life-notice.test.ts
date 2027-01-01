@@ -3,21 +3,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createRuntime } from "../src/extension/runtime-factory.ts";
+import type { CodemodeSessionManager } from "../src/extension/session-manager-contract.ts";
 import {
 	createInterpreterDetector,
 	createInterpreterProbeCache,
-	type InterpreterDetected,
 	type InterpreterProbeCache,
 } from "../src/interpreters/detect.ts";
 import { fakeExtensionContext } from "./eval/fakes.ts";
 
 const tempDirs: string[] = [];
+const managers: CodemodeSessionManager[] = [];
 
-afterEach(() => {
+afterEach(async () => {
+	for (const manager of managers.splice(0)) await manager.dispose();
 	for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
-
-type OnResolved = (language: "py" | "rb" | "jl", detected: InterpreterDetected) => void;
 
 async function startSession(options: {
 	readonly codemode: Record<string, unknown>;
@@ -33,7 +33,6 @@ async function startSession(options: {
 	mkdirSync(join(dir, ".senpi"), { recursive: true });
 	writeFileSync(join(dir, ".senpi", "codemode.json"), JSON.stringify(options.codemode), "utf8");
 	const notices: string[] = [];
-	let onResolved: OnResolved | undefined;
 	const detector = createInterpreterDetector({
 		platform: "linux",
 		resolveCommandPath: (command) => (command === "python3" || command === python3 ? python3 : undefined),
@@ -50,7 +49,7 @@ async function startSession(options: {
 		ui: { ...base.ui, notify: (message: string) => notices.push(message) },
 		sessionManager: { ...base.sessionManager, getSessionId: () => "notice", getSessionFile: () => undefined },
 	};
-	await createRuntime(
+	const runtime = await createRuntime(
 		{
 			executeTool: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
 			getActiveTools: () => ["read"],
@@ -61,25 +60,12 @@ async function startSession(options: {
 		async () => {
 			throw new Error("unused");
 		},
-		{
-			detector,
-			createSessionManager: (managerOptions) => {
-				onResolved = managerOptions.onInterpreterResolved;
-				return {
-					getKernel: async () => {
-						throw new Error("unused");
-					},
-					dispose: async () => {},
-					complete: async () => {
-						throw new Error("unused");
-					},
-				};
-			},
-		},
+		{ detector },
 	);
+	managers.push(runtime.manager);
+	// The real session manager resolves Python on the first py kernel; the empty fake file then fails to start.
 	const resolveLazily = async (): Promise<void> => {
-		const detected = await detector.detect("py");
-		if (detected.ok) onResolved?.("py", detected);
+		await expect(runtime.manager.getKernel("py", () => {})).rejects.toThrow();
 	};
 	return { notices, dir, resolveLazily };
 }
@@ -91,7 +77,9 @@ describe("the Python 3.10 notice reaches the user once per session (senpi#9929)"
 		const dir = mkdtempSync(join(tmpdir(), "senpi-9929-explicit-"));
 		tempDirs.push(dir);
 		const explicit = join(dir, "python3");
+		writeFileSync(explicit, "", "utf8");
 		const { notices } = await startSession({
+			dir,
 			codemode: { languages: { py: true, pyInterpreter: explicit } },
 			python3Version: "3.10.12",
 		});
