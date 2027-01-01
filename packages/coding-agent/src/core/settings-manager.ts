@@ -84,7 +84,7 @@ import { type SavedProjectTrust, savedTrustOf } from "./trust-manager.ts";
 import { parseSettingsJson } from "./settings-json.ts";
 import { withoutOverride } from "./settings-overrides.ts";
 import { misplacedSettingsKeyWarnings } from "./settings-misplaced-keys.ts";
-import { dropInvalidResourceLists } from "./settings-resource-lists.ts";
+import { dropInvalidResourceLists, dropInvalidShellPath } from "./settings-resource-lists.ts";
 import { removeRetiredSettingsKeys, writeRawScopedSettings } from "./settings-retired-keys.ts";
 import { exists, type FolderProbe, runSync, type Walk } from "./trust-walk.ts";
 import {
@@ -1034,6 +1034,10 @@ export class SettingsManager {
 			initialErrors.push(toSettingsError("global", warning, settingsPaths.global));
 		for (const warning of projectLoad.warnings)
 			initialErrors.push(toSettingsError("project", warning, settingsPaths.project));
+		for (const notice of globalLoad.notices)
+			initialErrors.push(toSettingsError("global", notice, settingsPaths.global, "notice"));
+		for (const notice of projectLoad.notices)
+			initialErrors.push(toSettingsError("project", notice, settingsPaths.project, "notice"));
 
 		const manager = new SettingsManager(
 			storage,
@@ -1060,9 +1064,9 @@ export class SettingsManager {
 		storage: SettingsStorage,
 		projectTrusted: boolean | undefined,
 		path: string | undefined,
-	): { settings: Settings; error: Error | null; warnings: Error[] } {
+	): { settings: Settings; error: Error | null; warnings: Error[]; notices: Error[] } {
 		return projectTrusted === false
-			? { settings: {}, error: null, warnings: [] }
+			? { settings: {}, error: null, warnings: [], notices: [] }
 			: SettingsManager.tryLoadFromStorage(storage, "project", path);
 	}
 
@@ -1156,16 +1160,15 @@ export class SettingsManager {
 		storage: SettingsStorage,
 		scope: SettingsScope,
 		path: string | undefined,
-	): { settings: Settings; error: Error | null; warnings: Error[] } {
+	): { settings: Settings; error: Error | null; warnings: Error[]; notices: Error[] } {
 		try {
 			const settings = SettingsManager.loadFromStorage(storage, scope);
-			const warnings = [
-				...dropInvalidResourceLists(settings, path ?? `${scope} settings`),
-				...misplacedSettingsKeyWarnings(settings),
-			];
-			return { settings, error: null, warnings };
+			const file = path ?? `${scope} settings`;
+			const warnings = [...dropInvalidResourceLists(settings, file), ...misplacedSettingsKeyWarnings(settings)];
+			const notices = dropInvalidShellPath(settings, file);
+			return { settings, error: null, warnings, notices };
 		} catch (error) {
-			return { settings: {}, error: error as Error, warnings: [] };
+			return { settings: {}, error: error as Error, warnings: [], notices: [] };
 		}
 	}
 
@@ -1604,6 +1607,7 @@ export class SettingsManager {
 			this.recordError("project", projectLoad.error);
 		}
 		for (const warning of projectLoad.warnings) this.recordError("project", warning);
+		for (const notice of projectLoad.notices) this.recordError("project", notice, "notice");
 		this.dropUntrustedProjectKeys();
 		this.updateSettings(this.mergedSettings());
 	}
@@ -1618,6 +1622,7 @@ export class SettingsManager {
 			this.globalSettings = globalLoad.settings;
 			this.globalSettingsLoadError = null;
 			for (const warning of globalLoad.warnings) this.recordError("global", warning);
+			for (const notice of globalLoad.notices) this.recordError("global", notice, "notice");
 		} else {
 			this.globalSettingsLoadError = globalLoad.error;
 			this.recordError("global", globalLoad.error);
@@ -1639,6 +1644,7 @@ export class SettingsManager {
 			this.projectSettings = projectLoad.settings;
 			this.projectSettingsLoadError = null;
 			for (const warning of projectLoad.warnings) this.recordError("project", warning);
+			for (const notice of projectLoad.notices) this.recordError("project", notice, "notice");
 			// The look above is what a reader without a decision follows. Nothing saved says nothing against a decision given.
 			const saved = this.trustFolder?.saved;
 			this.dropUntrustedProjectKeys(this.savedTrustFolder === undefined ? (saved ?? undefined) : saved);
@@ -1719,9 +1725,9 @@ export class SettingsManager {
 		}
 	}
 
-	private recordError(scope: SettingsScope, error: unknown): void {
+	private recordError(scope: SettingsScope, error: unknown, kind: SettingsErrorKind = "load"): void {
 		const normalizedError = error instanceof Error ? error : new Error(String(error));
-		const entry = toSettingsError(scope, normalizedError, this.settingsPaths[scope]);
+		const entry = toSettingsError(scope, normalizedError, this.settingsPaths[scope], kind);
 		this.errors.push(entry);
 		if (entry.kind !== "notice") this.loadFailures.push(entry);
 	}
@@ -2664,6 +2670,7 @@ export class SettingsManager {
 
 	getShellPath(): string | undefined {
 		const shellPath = this.settings.shellPath;
+		if (typeof shellPath !== "string") return undefined;
 		return shellPath ? normalizePath(shellPath) : shellPath;
 	}
 

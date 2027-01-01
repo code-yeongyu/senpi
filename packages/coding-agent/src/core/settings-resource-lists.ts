@@ -37,3 +37,17 @@ export function dropInvalidResourceLists(settings: Settings, file: string): Erro
 	}
 	return warnings;
 }
+
+/**
+ * Drops a non-string `shellPath` from one parsed settings scope and returns one notice naming `file`.
+ * Settings are parsed without a schema, so a number, list, boolean, null or object reached
+ * `normalizePath()` and crashed startup with `startsWith is not a function` (senpi#10225).
+ * The file on disk is left unchanged.
+ */
+export function dropInvalidShellPath(settings: Settings, file: string): Error[] {
+	if (!Object.prototype.hasOwnProperty.call(settings, "shellPath")) return [];
+	const value: unknown = settings.shellPath;
+	if (value === undefined || typeof value === "string") return [];
+	delete settings.shellPath;
+	return [new Error(`"shellPath" in ${file} must be a string, got ${shapeOf(value)}; the setting is ignored.`)];
+}
