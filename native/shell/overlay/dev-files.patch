@@ -18,6 +18,47 @@ index 713d350..7d220d3 100644
  		file_type if file_type.is_char_device() => Ok(InputType::CharacterDevice),
  		file_type if file_type.is_fifo() => Ok(InputType::Fifo),
  		#[cfg(unix)]
+diff --git a/crates/builtins/src/stat.rs b/crates/builtins/src/stat.rs
+index d9ad6d8..10b245a 100644
+--- a/crates/builtins/src/stat.rs
++++ b/crates/builtins/src/stat.rs
+@@ -1694,6 +1694,8 @@ for details about the options it supports.";
+ 	const S_IFREG: u32 = 0o100000;
+ 	#[cfg(windows)]
+ 	const S_IFLNK: u32 = 0o120000;
++	#[cfg(windows)]
++	const S_IFCHR: u32 = 0o020000;
+ 
+ 	/// `%F` for the types a synthesized Windows mode carries, mirroring
+ 	/// uucore's Unix-only `pretty_filetype`.
+@@ -1702,6 +1704,7 @@ for details about the options it supports.";
+ 		match mode & 0o170000 {
+ 			S_IFDIR => "directory",
+ 			S_IFLNK => "symbolic link",
++			S_IFCHR => "character special file",
+ 			_ if size == 0 => "regular empty file",
+ 			_ => "regular file",
+ 		}
+diff --git a/crates/builtins/src/stdio.rs b/crates/builtins/src/stdio.rs
+index 64d9478..efffa48 100644
+--- a/crates/builtins/src/stdio.rs
++++ b/crates/builtins/src/stdio.rs
+@@ -388,10 +388,11 @@ impl Source {
+ 			let file = fs.open(path).await?;
+ 			#[cfg(windows)]
+ 			{
+-				let native = file
+-					.into_native()
+-					.map_err(|_| io::Error::from(io::ErrorKind::Unsupported))?;
+-				return Ok(Self::new(Repr::Blocking(Blocking::new(OpenFile::from(native))), metadata));
++				return Ok(match file.into_native() {
++					Ok(native) => Self::new(Repr::Blocking(Blocking::new(OpenFile::from(native))), metadata),
++					// A device the shell answers for itself never blocks.
++					Err(file) => Self::new(Repr::File(file), metadata),
++				});
+ 			}
+ 			#[cfg(not(windows))]
+ 			{
 diff --git a/crates/shell/src/sys/fs.rs b/crates/shell/src/sys/fs.rs
 index 78f3d42..24953d6 100644
 --- a/crates/shell/src/sys/fs.rs
@@ -123,16 +164,17 @@ index 7117fed..84f2c0f 100644
  ] }
 diff --git a/crates/vfs/src/device.rs b/crates/vfs/src/device.rs
 new file mode 100644
-index 0000000..e23b8e6
+index 0000000..18f3aef
 --- /dev/null
 +++ b/crates/vfs/src/device.rs
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,173 @@
 +//! The character devices of Unix that Windows has no file for: `/dev/zero`,
 +//! `/dev/random`, `/dev/urandom` and `/dev/full`. (`/dev/null` is `NUL`.)
 +
 +use std::{
 +	io::{self, SeekFrom},
 +	path::Path,
++	time::SystemTime,
 +};
 +
 +use async_trait::async_trait;
@@ -199,9 +241,15 @@ index 0000000..e23b8e6
 +	}
 +}
 +
-+/// What a stat of a device answers: a character device anyone may use.
++/// What a stat of a device answers: a character device anyone may use, as new
++/// as the question.
 +pub(crate) fn metadata() -> Metadata {
++	let now = SystemTime::now();
 +	Metadata::new(FileType::from_kind(FileKind::CharDevice), 0, Permissions::from_mode(0o666))
++		.with_modified(now)
++		.with_accessed(now)
++		.with_created(now)
++		.with_changed(now)
 +}
 +
 +#[cfg(windows)]
@@ -282,7 +330,9 @@ index 0000000..e23b8e6
 +		assert!(buf.iter().all(|&byte| byte == 0));
 +		let random = || {
 +			let mut bytes = [0; 32];
-+			File::from_handle(Device::Random).read_exact(&mut bytes).unwrap();
++			File::from_handle(Device::Random)
++				.read_exact(&mut bytes)
++				.unwrap();
 +			bytes
 +		};
 +		assert_ne!(random(), random());
@@ -384,15 +434,44 @@ index aec22da..bfd181e 100644
  
  #[cfg(not(windows))]
 diff --git a/crates/vfs/src/native/windows.rs b/crates/vfs/src/native/windows.rs
-index d86738a..7a8ad68 100644
+index d86738a..8767a3b 100644
 --- a/crates/vfs/src/native/windows.rs
 +++ b/crates/vfs/src/native/windows.rs
-@@ -305,6 +305,10 @@ pub(crate) fn path_metadata(path: &Path, follow: bool) -> io::Result<Metadata> {
+@@ -15,8 +15,8 @@ use std::{
+ 
+ use windows_sys::Win32::{
+ 	Foundation::{
+-		CloseHandle, ERROR_ACCESS_DENIED, ERROR_CANT_ACCESS_FILE, ERROR_SHARING_VIOLATION,
+-		GetLastError, HANDLE, MAX_PATH, NO_ERROR,
++		CloseHandle, ERROR_ACCESS_DENIED, ERROR_CANT_ACCESS_FILE, ERROR_INVALID_FUNCTION,
++		ERROR_SHARING_VIOLATION, GetLastError, HANDLE, MAX_PATH, NO_ERROR,
+ 	},
+ 	Storage::FileSystem::{
+ 		BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+@@ -265,7 +265,13 @@ pub(crate) fn allocated_size(path: &Path) -> io::Result<u64> {
+ /// Host metadata plus handle identity; non-disk handles (pipes, consoles)
+ /// simply lack the identity fields.
+ pub(crate) fn file_metadata(file: &fs::File) -> io::Result<Metadata> {
+-	let meta = file.metadata()?;
++	let meta = match file.metadata() {
++		// Only `NUL` is open and refuses this; `tail` and `sort -o` ask for it.
++		Err(error) if error.raw_os_error() == Some(ERROR_INVALID_FUNCTION as i32) => {
++			return Ok(crate::device::metadata());
++		},
++		meta => meta?,
++	};
+ 	Ok(match handle_info(file) {
+ 		Ok(info) => Metadata::native_with_handle(meta, info),
+ 		Err(_) => Metadata::from(meta),
+@@ -305,6 +311,13 @@ pub(crate) fn path_metadata(path: &Path, follow: bool) -> io::Result<Metadata> {
  		},
  		Err(_) => {},
  	}
 +	// `NUL` opens and has no metadata; `cp /dev/null f` asks for it.
-+	if path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("NUL")) {
++	if path
++		.file_name()
++		.is_some_and(|name| name.eq_ignore_ascii_case("NUL"))
++	{
 +		return Ok(crate::device::metadata());
 +	}
  	if follow {
