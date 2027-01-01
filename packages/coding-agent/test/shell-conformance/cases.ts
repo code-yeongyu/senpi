@@ -145,6 +145,30 @@ bash no-such-script.sh 2>/dev/null || echo $?; ./x.sh; mv crlf.sh x.sh; ./x.sh`,
 		"a\nb\nc\ne\nposix on\n",
 	),
 	windows("W17", "cmd.exe /c wait.cmd", "rc=0\n"),
+	row(
+		"D01",
+		"head -c 2 /dev/zero | od -An -tx1; head -c 4 </dev/zero | wc -c | tr -d ' '; dd if=/dev/zero of=z bs=1M count=3 2>/dev/null; wc -c <z | tr -d ' '",
+		" 00 00\n4\n3145728\n",
+	),
+	row(
+		"D02",
+		`for s in urandom random; do head -c 32 /dev/$s | wc -c | tr -d ' '; done; LC_ALL=C tr -dc a-z </dev/urandom | head -c 8 | wc -c | tr -d ' '
+a=$(head -c 16 /dev/urandom | od -An -tx1); b=$(head -c 16 /dev/urandom | od -An -tx1); [ -n "$a" ] && [ "$a" != "$b" ] && echo differ`,
+		"32\n32\n8\ndiffer\n",
+	),
+	row(
+		"D03",
+		"echo old >f; cp /dev/null f; wc -c <f | tr -d ' '; for n in null zero urandom full; do [ -c /dev/$n ] && echo $n; done",
+		"0\nnull\nzero\nurandom\nfull\n",
+	),
+	// No oracle: in Git Bash this command did not end within 15 s, on x64 and arm64.
+	row(
+		"D04",
+		`"$NODE" -e 'const b=Buffer.alloc(8,1);let n=0;while(n<8)n+=require("fs").readSync(0,b,n,8-n,null);console.log(b.toString("hex"))' </dev/zero`,
+		"0000000000000000\n",
+		both,
+		false,
+	),
 	background("B01", '"$NODE" late.cjs >out 2>&1 &', "late\n"),
 	background("B02", 'f() { "$NODE" -e 1 && "$NODE" late.cjs; }; (f) >out 2>&1 &', "late\n"),
 	background("B03", '"$NODE" late.cjs 2>/dev/null | cat >out &', "late\n"),

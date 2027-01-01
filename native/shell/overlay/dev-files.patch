@@ -1,0 +1,380 @@
+diff --git a/crates/shell/src/sys/fs.rs b/crates/shell/src/sys/fs.rs
+index 78f3d42..24953d6 100644
+--- a/crates/shell/src/sys/fs.rs
++++ b/crates/shell/src/sys/fs.rs
+@@ -618,6 +618,10 @@ fn open(path: &BStr, flags: OpenFlags, mode: u32, umask: Option<u32>) -> io::Res
+ 	if let Some(server) = pipe::take(path, flags) {
+ 		return server;
+ 	}
++	#[cfg(windows)]
++	if let Some(device) = omp_vfs::Device::named(path) {
++		return Ok(Box::new(DeviceFile(device)));
++	}
+ 	let file = if flags.contains(OpenFlags::WRITE) || flags.is_mutating() {
+ 		create_with_mode(&host_path(path)?, flags, mode, umask, false)?
+ 	} else {
+@@ -903,8 +907,8 @@ fn access(path: &BStr, mode: Access) -> io::Result<()> {
+ 	}
+ 	#[cfg(windows)]
+ 	{
+-		if path.as_bytes() == b"/dev/null" {
+-			// The null device takes reads and writes; it runs nothing.
++		if is_device(path) {
++			// A device takes reads and writes; it runs nothing.
+ 			return if mode.contains(Access::EXEC) {
+ 				Err(io::ErrorKind::PermissionDenied.into())
+ 			} else {
+@@ -928,6 +932,48 @@ fn access(path: &BStr, mode: Access) -> io::Result<()> {
+ 	}
+ }
+ 
++/// Whether `path` names a device Windows has no metadata for.
++#[cfg(windows)]
++fn is_device(path: &BStr) -> bool {
++	path.as_bytes() == b"/dev/null" || omp_vfs::Device::named(path).is_some()
++}
++
++/// An open `/dev/zero`, `/dev/random`, `/dev/urandom` or `/dev/full`. It has no
++/// OS handle, so the host pumps its bytes to an external program.
++#[cfg(windows)]
++struct DeviceFile(omp_vfs::Device);
++
++#[cfg(windows)]
++impl File for DeviceFile {
++	fn poll_read(&mut self, _cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<io::Result<usize>> {
++		Poll::Ready(self.0.fill(buf).map(|()| buf.len()))
++	}
++
++	fn poll_write(&mut self, _cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
++		Poll::Ready(self.0.take(buf.len()))
++	}
++
++	fn poll_flush(&mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++		Poll::Ready(Ok(()))
++	}
++
++	fn seek(&mut self, _pos: io::SeekFrom) -> io::Result<u64> {
++		Ok(0)
++	}
++
++	fn kind(&self) -> FileKind {
++		FileKind::Device
++	}
++
++	fn os_handle(&self) -> Option<OsHandle> {
++		None
++	}
++
++	fn dup(&self) -> io::Result<Box<dyn File>> {
++		Ok(Box::new(Self(self.0)))
++	}
++}
++
+ /// Directory listing collected up front (a local readdir).
+ struct StdDir(std::vec::IntoIter<io::Result<DirEntry>>);
+ 
+@@ -1179,11 +1225,11 @@ impl Fs for StdFs {
+ 	}
+ 
+ 	fn stat(&mut self, path: &BStr, follow: bool) -> FsPoll<Stat> {
+-		// `NUL` has no metadata on Windows (`GetFileAttributesEx` fails):
+-		// answer as Unix does for `/dev/null`, a world-writable character
+-		// device.
++		// `NUL` has no metadata on Windows (`GetFileAttributesEx` fails), and
++		// the other devices have no file: answer as Unix does, a
++		// world-writable character device.
+ 		#[cfg(windows)]
+-		if path.as_bytes() == b"/dev/null" {
++		if is_device(path) {
+ 			return FsPoll::Ready(Ok(Stat {
+ 				kind:     StatKind::CharDev,
+ 				mode:     0o666,
+diff --git a/crates/vfs/Cargo.toml b/crates/vfs/Cargo.toml
+index 7117fed..84f2c0f 100644
+--- a/crates/vfs/Cargo.toml
++++ b/crates/vfs/Cargo.toml
+@@ -24,6 +24,7 @@ xattr = "1.7"
+ winreg.workspace = true
+ windows-sys = { workspace = true, features = [
+ 	"Win32_Foundation",
++	"Win32_Security_Cryptography",
+ 	"Win32_Storage_FileSystem",
+ 	"Win32_System_Pipes",
+ ] }
+diff --git a/crates/vfs/src/device.rs b/crates/vfs/src/device.rs
+new file mode 100644
+index 0000000..e23b8e6
+--- /dev/null
++++ b/crates/vfs/src/device.rs
+@@ -0,0 +1,164 @@
++//! The character devices of Unix that Windows has no file for: `/dev/zero`,
++//! `/dev/random`, `/dev/urandom` and `/dev/full`. (`/dev/null` is `NUL`.)
++
++use std::{
++	io::{self, SeekFrom},
++	path::Path,
++};
++
++use async_trait::async_trait;
++
++use crate::{FileHandle, FileKind, FileType, Metadata, Permissions};
++
++/// One of the devices; an open one has no state.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Device {
++	/// Reads zero bytes without an end.
++	Zero,
++	/// Reads the random bytes of the system without an end.
++	Random,
++	/// Reads like [`Device::Zero`]; a write finds no space.
++	Full,
++}
++
++impl Device {
++	const ALL: [Self; 3] = [Self::Zero, Self::Random, Self::Full];
++
++	/// The device the POSIX path `path` names.
++	pub fn named(path: &[u8]) -> Option<Self> {
++		match path {
++			b"/dev/zero" => Some(Self::Zero),
++			b"/dev/random" | b"/dev/urandom" => Some(Self::Random),
++			b"/dev/full" => Some(Self::Full),
++			_ => None,
++		}
++	}
++
++	/// The absolute Windows path that stands for the device between the
++	/// translation of a path ([`crate::msys::native_in`]) and its open.
++	pub(crate) const fn native(self) -> &'static str {
++		match self {
++			Self::Zero => r"\\.\omp-dev-zero",
++			Self::Random => r"\\.\omp-dev-random",
++			Self::Full => r"\\.\omp-dev-full",
++		}
++	}
++
++	/// The device whose [`Self::native`] path `path` is.
++	pub(crate) fn at(path: &Path) -> Option<Self> {
++		let path = path.to_str()?;
++		Self::ALL.into_iter().find(|device| device.native() == path)
++	}
++
++	/// Fills `buf`, as one read of the device does.
++	pub fn fill(self, buf: &mut [u8]) -> io::Result<()> {
++		match self {
++			Self::Zero | Self::Full => {
++				buf.fill(0);
++				Ok(())
++			},
++			Self::Random => fill_random(buf),
++		}
++	}
++
++	/// How much of `len` bytes one write takes.
++	pub fn take(self, len: usize) -> io::Result<usize> {
++		if self == Self::Full && len > 0 {
++			return Err(io::ErrorKind::StorageFull.into());
++		}
++		Ok(len)
++	}
++}
++
++/// What a stat of a device answers: a character device anyone may use.
++pub(crate) fn metadata() -> Metadata {
++	Metadata::new(FileType::from_kind(FileKind::CharDevice), 0, Permissions::from_mode(0o666))
++}
++
++#[cfg(windows)]
++fn fill_random(buf: &mut [u8]) -> io::Result<()> {
++	use windows_sys::Win32::Security::Cryptography::{
++		BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
++	};
++	for part in buf.chunks_mut(1 << 30) {
++		// SAFETY: `part` is valid for writes of its length, which fits a u32.
++		let status = unsafe {
++			BCryptGenRandom(
++				std::ptr::null_mut(),
++				part.as_mut_ptr(),
++				part.len() as u32,
++				BCRYPT_USE_SYSTEM_PREFERRED_RNG,
++			)
++		};
++		if status < 0 {
++			return Err(io::Error::other(format!("no random bytes (NTSTATUS {status:#010x})")));
++		}
++	}
++	Ok(())
++}
++
++/// Only the tests use the devices here; the system has its own.
++#[cfg(not(windows))]
++fn fill_random(buf: &mut [u8]) -> io::Result<()> {
++	io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, buf)
++}
++
++#[async_trait]
++impl FileHandle for Device {
++	async fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
++		self.fill(buf).map(|()| buf.len())
++	}
++
++	async fn write(&self, buf: &[u8]) -> io::Result<usize> {
++		self.take(buf.len())
++	}
++
++	/// A device has no position; like Linux, every seek lands at 0.
++	async fn seek(&self, _pos: SeekFrom) -> io::Result<u64> {
++		Ok(0)
++	}
++
++	async fn metadata(&self) -> io::Result<Metadata> {
++		Ok(metadata())
++	}
++}
++
++#[cfg(test)]
++mod tests {
++	use std::io::{Read, Write};
++
++	use super::*;
++	use crate::File;
++
++	#[test]
++	fn a_path_survives_its_windows_spelling() {
++		for (path, device) in [
++			("/dev/zero", Device::Zero),
++			("/dev/random", Device::Random),
++			("/dev/urandom", Device::Random),
++			("/dev/full", Device::Full),
++		] {
++			assert_eq!(Device::named(path.as_bytes()), Some(device));
++			let native = crate::msys::native_in(path.as_bytes(), || unreachable!(), &[]).unwrap();
++			assert_eq!(Device::at(&native), Some(device), "{path}");
++		}
++		assert_eq!(Device::named(b"/dev/zeros"), None);
++		assert_eq!(Device::at(Path::new("/dev/zero")), None);
++	}
++
++	#[test]
++	fn reads_fill_the_buffer_and_full_takes_nothing() {
++		let mut buf = vec![1; 100_000];
++		assert_eq!(File::from_handle(Device::Zero).read(&mut buf).unwrap(), buf.len());
++		assert!(buf.iter().all(|&byte| byte == 0));
++		let random = || {
++			let mut bytes = [0; 32];
++			File::from_handle(Device::Random).read_exact(&mut bytes).unwrap();
++			bytes
++		};
++		assert_ne!(random(), random());
++		assert_eq!(File::from_handle(Device::Zero).write(b"x").unwrap(), 1);
++		let error = File::from_handle(Device::Full).write(b"x").unwrap_err();
++		assert_eq!(error.kind(), io::ErrorKind::StorageFull);
++	}
++}
+diff --git a/crates/vfs/src/lib.rs b/crates/vfs/src/lib.rs
+index 0058a48..2751a91 100644
+--- a/crates/vfs/src/lib.rs
++++ b/crates/vfs/src/lib.rs
+@@ -34,6 +34,8 @@
+ 
+ mod canonicalize;
+ mod changes;
++#[cfg_attr(not(windows), allow(dead_code, reason = "only Windows lacks these devices"))]
++mod device;
+ mod dir;
+ mod error;
+ mod file;
+@@ -57,6 +59,8 @@ pub use changes::{
+ 	canonical_host_path, change_path, decode_touch_path, report_filtered_touch, report_splice,
+ 	report_touch, report_touch_changes,
+ };
++#[cfg(windows)]
++pub use device::Device;
+ pub use dir::{DirEntry, ReadDir};
+ pub use error::{
+ 	cancelled, crosses_devices, invalid_argument, is_a_directory, is_cancelled, no_provider,
+diff --git a/crates/vfs/src/msys.rs b/crates/vfs/src/msys.rs
+index 2ce2b93..4018a53 100644
+--- a/crates/vfs/src/msys.rs
++++ b/crates/vfs/src/msys.rs
+@@ -57,7 +57,8 @@ impl GitRoot {
+ /// The Windows path the POSIX alias `path` names, or `None` when it is no
+ /// alias (relative, already a Windows path, or under no mapped root):
+ ///
+-/// - `/dev/null` → `NUL`;
++/// - `/dev/null` → `NUL`, and `/dev/zero` and its like → a path [`crate::Device`]
++///   answers for;
+ /// - `/c/x`, `/mnt/c/x` → `C:\x`;
+ /// - `/tmp/x` → `x` under `temp` ([`tmp_alias_in`]);
+ /// - `/<dir>/x` → `<root>\<dir>\x` for the first Git installation in `git` that
+@@ -69,6 +70,9 @@ pub fn native_in(path: &[u8], temp: impl FnOnce() -> PathBuf, git: &[GitRoot]) -
+ 	if path == b"/dev/null" {
+ 		return Some(PathBuf::from("NUL"));
+ 	}
++	if let Some(device) = crate::device::Device::named(path) {
++		return Some(PathBuf::from(device.native()));
++	}
+ 	if is_unc(path) {
+ 		return None;
+ 	}
+diff --git a/crates/vfs/src/native/mod.rs b/crates/vfs/src/native/mod.rs
+index aec22da..bfd181e 100644
+--- a/crates/vfs/src/native/mod.rs
++++ b/crates/vfs/src/native/mod.rs
+@@ -41,6 +41,10 @@ use crate::{
+ /// Opens `path`; a read-only open is a lookup and finds `name.exe` for a
+ /// missing `name` on Windows ([`with_exe`]).
+ pub(crate) fn open(path: &Path, options: &OpenOptions) -> io::Result<File> {
++	#[cfg(windows)]
++	if let Some(device) = crate::device::Device::at(path) {
++		return Ok(File::from_handle(device));
++	}
+ 	let std_options = options.to_std();
+ 	if options.is_writable() || options.is_create() || options.is_truncate() {
+ 		return std_options.open(path).map(File::from);
+@@ -53,17 +57,27 @@ pub(crate) fn open(path: &Path, options: &OpenOptions) -> io::Result<File> {
+ // work the way the unix dev/ino pair does.
+ #[cfg(windows)]
+ pub(crate) fn metadata(path: &Path) -> io::Result<Metadata> {
+-	with_exe(path, |path| windows::path_metadata(path, true))
++	match crate::device::Device::at(path) {
++		Some(_) => Ok(crate::device::metadata()),
++		None => with_exe(path, |path| windows::path_metadata(path, true)),
++	}
+ }
+ 
+ #[cfg(windows)]
+ pub(crate) fn symlink_metadata(path: &Path) -> io::Result<Metadata> {
+-	with_exe(path, |path| windows::path_metadata(path, false))
++	match crate::device::Device::at(path) {
++		Some(_) => Ok(crate::device::metadata()),
++		None => with_exe(path, |path| windows::path_metadata(path, false)),
++	}
+ }
+ 
+ #[cfg(windows)]
+ pub(crate) fn access(path: &Path, read: bool, write: bool, execute: bool) -> io::Result<()> {
+-	with_exe(path, |path| windows::access(path, read, write, execute))
++	match crate::device::Device::at(path) {
++		Some(_) if execute => Err(crate::permission_denied()),
++		Some(_) => Ok(()),
++		None => with_exe(path, |path| windows::access(path, read, write, execute)),
++	}
+ }
+ 
+ #[cfg(not(windows))]
+diff --git a/crates/vfs/src/native/windows.rs b/crates/vfs/src/native/windows.rs
+index d86738a..7a8ad68 100644
+--- a/crates/vfs/src/native/windows.rs
++++ b/crates/vfs/src/native/windows.rs
+@@ -305,6 +305,10 @@ pub(crate) fn path_metadata(path: &Path, follow: bool) -> io::Result<Metadata> {
+ 		},
+ 		Err(_) => {},
+ 	}
++	// `NUL` opens and has no metadata; `cp /dev/null f` asks for it.
++	if path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("NUL")) {
++		return Ok(crate::device::metadata());
++	}
+ 	if follow {
+ 		fs::metadata(path).map(Metadata::from)
+ 	} else {
