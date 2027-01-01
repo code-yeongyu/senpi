@@ -10088,7 +10088,8 @@ export class AgentSession {
 					this._engineTurnHold.rejectInput();
 					return false;
 				}
-				return true;
+				// A refusal during this send can put the remaining deliveries back on hold.
+				return !this.settingsManager.getPolicyRefusalRecovery() || !this._engineTurnHold.held;
 			},
 			(sources) => this._extensionRunner.emitHeldWakesReleased(sources),
 		);
