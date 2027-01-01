@@ -248,7 +248,7 @@ it.each(["monitor", "engine", "peer", "child"])(
 					details:
 						source === "monitor"
 							? { monitors: [{ id: "watch-42", description: "private title", kinds: [] }] }
-							: { task_id: "st_42", title: "private title" },
+							: { task_id: "st_0a1b2c3d", title: "private title" },
 					content: "flagged",
 					display: true,
 				},
@@ -278,7 +278,7 @@ it.each(["monitor", "engine", "peer", "child"])(
 			expect(sent.at(-1)).not.toContain("watch-42");
 			expect(sent.at(-1)).toContain("bash_output");
 		}
-		if (source === "child") expect(sent.at(-1)).toMatch(/st_42.*task_output/);
+		if (source === "child") expect(sent.at(-1)).toMatch(/st_0a1b2c3d.*task_output/);
 		expect(sent.at(-1)).not.toContain("private title");
 		expect(sent.at(-1)).toContain("sixth");
 		expect(h.session.blockedByHistory).toBeUndefined();

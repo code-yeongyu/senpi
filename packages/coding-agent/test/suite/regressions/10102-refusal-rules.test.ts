@@ -219,7 +219,7 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 				);
 				if (source === "peer" || source === "resume")
 					h.session.externalAdmission.admit({
-						delivery_id: source === "peer" && !rejectReference ? mark : "123456",
+						delivery_id: source === "peer" && !rejectReference ? (seed % 2 ? "st_" : "") + mark : "123456",
 						sender: {
 							kind: "agent",
 							session_id: source === "resume" ? mark : rejectReference ? declinedId : "67890",
@@ -235,6 +235,7 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 								source: mark,
 								monitors: [
 									{ id: mark, description: mark },
+									{ id: "st_" + mark },
 									{ id: "st_" + mark + " title" },
 									{ id: "st_" + mark + "x".repeat(80) },
 								],
