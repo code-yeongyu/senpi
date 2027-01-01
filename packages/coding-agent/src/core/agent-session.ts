@@ -2160,6 +2160,8 @@ export class AgentSession {
 	private _retryResolve: (() => void) | undefined = undefined;
 	private _userAbortPromise: Promise<void> | undefined = undefined;
 	private readonly _abortProvenance = new AgentAbortProvenance();
+	/** A person stopped the running turn, unlike an abort that closes, releases or replaces the session (senpi#10247). */
+	private _userStoppedRun = false;
 	private _deadlineTracker!: AgentDeadlineTracker;
 	private readonly _agentSettledDelivery = new AgentSettledDelivery();
 	/** Itemized sends the settle window deferred. One left after the window was dropped by a stop and still owes an answer. */
@@ -4641,6 +4643,14 @@ export class AgentSession {
 	/** Internal handler for agent events - shared by subscribe and reconnect */
 	private _handleAgentEvent = (event: AgentEvent, signal: AbortSignal): void => {
 		redactAssistantErrorText(event);
+		if (event.type === "agent_start") this._userStoppedRun = false;
+		if (
+			this._userStoppedRun &&
+			event.type === "message_end" &&
+			event.message.role === "assistant" &&
+			event.message.stopReason === "aborted"
+		)
+			event.message.abortSource ??= "user";
 		// Retry and compaction can start a new run with the same results. Only new calls replace the batch.
 		if (
 			event.type === "message_end" &&
@@ -11729,6 +11739,7 @@ export class AgentSession {
 	async stop(): Promise<void> {
 		this._runHolds.stamp();
 		this.refreshLifecycle();
+		this._userStoppedRun = this.isStreaming;
 		this._stopInterrupt = { pauseSeq: this._engineTurnHold.currentPauseSeq, at: new Date().toISOString() };
 		try {
 			await this.abort();
@@ -11752,6 +11763,7 @@ export class AgentSession {
 		readonly goesOn?: true;
 	}): Promise<void> {
 		const byExtension = this._extensionAborts;
+		if (options?.goesOn === true) this._userStoppedRun = this.isStreaming;
 		const hostShutdown = options?.cause?.kind === "host_shutdown" ? options.cause : undefined;
 		if (hostShutdown && this.isStreaming) return this.abortForHostShutdown();
 		// The first named cause wins until the `agent_end` it explains is emitted (or a new run starts):

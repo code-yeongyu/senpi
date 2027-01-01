@@ -862,10 +862,10 @@ export interface AssistantMessage {
 	/** Structured provider failure family, minted only by a provider adapter from structured error metadata. */
 	providerDiagnostic?: ProviderDiagnostic;
 	/**
-	 * Explicit owner of an abort: the provider retry watchdog, or the session's compaction, which stopped the turn to
-	 * rebuild its context and continues the work afterwards (senpi#4172).
+	 * Explicit owner of an abort: the provider retry watchdog, the session's compaction, which stopped the turn to
+	 * rebuild its context and continues the work afterwards (senpi#4172), or the user, who ended the question (senpi#10247).
 	 */
-	abortSource?: "provider" | "compaction";
+	abortSource?: "provider" | "compaction" | "user";
 	/**
 	 * Set when the run failed in local code (session bookkeeping, a local file) rather than in a provider request.
 	 * No model produced the failure, so retry and model fallback must not act on it.

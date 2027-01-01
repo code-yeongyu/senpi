@@ -16,7 +16,7 @@
  */
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { InputContent, Message } from "@earendil-works/pi-ai";
+import type { InputContent, Message, UserMessage } from "@earendil-works/pi-ai";
 import type { CustomMessage } from "./messages.ts";
 import { shiftRepeatableText } from "./repeated-text.ts";
 
@@ -112,6 +112,11 @@ function contentBlocks(content: string | InputContent[]): InputContent[] {
 	return typeof content === "string" ? [{ type: "text", text: content }] : content;
 }
 
+export function withLeadingBlocks(lead: readonly InputContent[], message: UserMessage): UserMessage {
+	const details = shiftRepeatableText(message.details, lead.length);
+	return { ...message, ...(details && { details }), content: [...lead, ...contentBlocks(message.content)] };
+}
+
 /**
  * Merge each converted environment-context message into the user message that
  * immediately follows it, as that message's leading content block(s). One that
@@ -133,9 +138,7 @@ export function foldEnvironmentContextIntoNextUserMessage(
 			next?.role === "user" &&
 			!environmentMessages.has(next)
 		) {
-			const lead = contentBlocks(message.content);
-			const details = shiftRepeatableText(next.details, lead.length);
-			folded.push({ ...next, ...(details && { details }), content: [...lead, ...contentBlocks(next.content)] });
+			folded.push(withLeadingBlocks(contentBlocks(message.content), next));
 			index++;
 			continue;
 		}
