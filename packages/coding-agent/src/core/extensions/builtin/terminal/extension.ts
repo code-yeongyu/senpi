@@ -189,7 +189,14 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 	pi.on("session_stop", async () => {
 		await state.restoreInFlight;
 		const described = new Map(state.bundle?.backgroundSnapshot().map((entry) => [entry.id, entry.description]));
-		const work = await stopAllTerminalWork(toolCtx);
+		state.stoppingAll = true;
+		const work = await stopAllTerminalWork(toolCtx).finally(() => {
+			state.stoppingAll = false;
+			// Every watch has ended, so what was waiting to wake the session about one is over too (senpi#10251).
+			state.monitorNotifier?.dispose();
+			state.bundle?.unseenAgeIds.clear();
+			clearTimeout(state.lostWakeTimer);
+		});
 		await state.manifestWriter?.recordClosed();
 		const items = work.items.map(({ item, outcome }) => ({
 			item: { ...item, label: described.get(item.id) ?? item.label },

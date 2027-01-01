@@ -142,10 +142,11 @@ export class TerminalNotifier {
 		this.deps = deps;
 	}
 
-	notifyCompletion(id: string, runtime: TerminalExitView): void {
+	/** Without `startTurn` the notice waits for the next turn a person starts. */
+	notifyCompletion(id: string, runtime: TerminalExitView, startTurn = true): void {
 		if (this.retired || this.notified.has(id)) return;
 		withTerminalContext(
-			() => this.deliverCompletion(id, runtime),
+			() => this.deliverCompletion(id, runtime, startTurn),
 			() => this.retire(),
 		);
 	}
@@ -196,7 +197,7 @@ export class TerminalNotifier {
 		this.notified.clear();
 	}
 
-	private deliverCompletion(id: string, runtime: TerminalExitView): void {
+	private deliverCompletion(id: string, runtime: TerminalExitView, startTurn: boolean): void {
 		const delivery = getTerminalNotificationDelivery(this.deps);
 		if (!delivery) return;
 
@@ -206,7 +207,7 @@ export class TerminalNotifier {
 			output: runtime.fullOutput(),
 		});
 		delivery.send(buildNotice(id, runtime, annotation?.text), {
-			...(runtime.stoppedByInterrupt === undefined ? {} : { nextTurn: true }),
+			...(startTurn && runtime.stoppedByInterrupt === undefined ? {} : { nextTurn: true }),
 			...(annotation === undefined ? {} : { details: { trust: annotation.trust } }),
 		});
 	}

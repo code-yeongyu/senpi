@@ -3,23 +3,27 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, expect, it, vi } from "vitest";
 import goalExtension from "../../../src/core/extensions/builtin/goal/index.ts";
 import stopExtension from "../../../src/core/extensions/builtin/stop/index.ts";
+import registerTerminalExtension from "../../../src/core/extensions/builtin/terminal/index.ts";
 import todotoolsExtension, {
 	getLatestPhasesFromBranchEntries,
 } from "../../../src/core/extensions/builtin/todotools/index.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
-import { createHarness, createTestUiContext, getMessageText, type Harness } from "../harness.ts";
+import { createHarness, createTestUiContext, getMessageText, type Harness, type HarnessOptions } from "../harness.ts";
 
 const harnesses: Harness[] = [];
 afterEach(() => {
 	while (harnesses.length) harnesses.pop()?.cleanup();
 });
 
-async function open(sibling?: Harness) {
+async function open(sibling?: Harness, settings: HarnessOptions["settings"] = {}) {
 	const file = sibling?.sessionManager.getSessionFile();
 	const h = await createHarness({
 		persistSession: true,
+		settings,
+		fileSettings: true,
 		extensionFactories: [
 			{ factory: todotoolsExtension, path: "<builtin:todowrite>" },
+			{ factory: registerTerminalExtension, path: "<builtin:terminal>" },
 			{ factory: goalExtension, path: "<builtin:goal>" },
 			{ factory: stopExtension, path: "<builtin:stop>" },
 		],
@@ -117,6 +121,26 @@ it.each([false, true])("starts none of it again after another question (reopened
 	await h.session.waitForIdle();
 	expect(requests(h).at(-1)).toContain("open todo work");
 	expect(requests(h).at(-1)).toContain("new task");
+});
+
+it("ends a watch and a command without waking the session about them", async () => {
+	const { h } = await open(undefined, { terminal: { monitorCoalesceWindowMs: 1 } });
+	h.setResponses([fauxAssistantMessage("15"), fauxAssistantMessage("it went on by itself")]);
+	await h.session.executeTool("monitor", { description: "a watch", command: "sleep 300" });
+	await h.session.executeTool("bash", { command: "sleep 300", run_in_background: true });
+	const report = await fullStop(h);
+	expect(report.owners.flatMap((owner) => owner.stopped.map((item) => item.kind)).sort()).toEqual([
+		"background_shell",
+		"monitor",
+	]);
+	// Timers of equal length fire in the order they were set, so a notice still waiting goes out before this one.
+	await new Promise((resolve) => setTimeout(resolve, 1));
+	await h.session.waitForIdle();
+	expect(requests(h)).toEqual([]);
+
+	await h.session.prompt("what is 7+8?");
+	await h.session.waitForIdle();
+	expect(requests(h)).toHaveLength(1);
 });
 
 it("holds as well when it comes before the running answer is cut", async () => {
