@@ -72,7 +72,7 @@ describe("webfetch reports sources it could not read (senpi#4177)", () => {
 		{ status: 401, body: "Sign in", contentType: "text/plain", sendsToBrowser: true },
 		{ status: 403, body: "Forbidden", contentType: "text/plain", sendsToBrowser: true },
 		{ status: 404, body: "Missing", contentType: "text/plain", sendsToBrowser: true },
-		{ status: 429, body: "Slow down", contentType: "text/plain", sendsToBrowser: true },
+		{ status: 429, body: "Slow down", contentType: "text/plain", sendsToBrowser: false },
 		{ status: 503, body: CHALLENGE, contentType: "text/html", sendsToBrowser: true },
 		{ status: 200, body: CHALLENGE, contentType: "text/html", sendsToBrowser: true },
 		{ status: 500, body: "Broken", contentType: "text/plain", sendsToBrowser: false },
