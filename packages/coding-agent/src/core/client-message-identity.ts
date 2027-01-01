@@ -15,15 +15,19 @@ export type ClientMessageIdentity = Readonly<z.infer<typeof clientMessageIdentit
 
 /** A host decision, never a JSON option or a default inferred from InputSource (senpi#7395). */
 export const INPUT_SENDER = Symbol.for("senpi.inputSender");
+export const TERMINAL_INPUT_TEXT = Symbol.for("senpi.terminalInputText");
 export type InputSenderProof = "terminal" | "interactive_user" | "agent" | undefined;
 export interface InputDecision {
 	readonly [INPUT_SENDER]: InputSenderProof;
+	readonly [TERMINAL_INPUT_TEXT]?: string;
 }
 
 /** Public SDK callers may omit the decision. Every internal writer must carry it, even when unknown. */
 export type InputSurface = Partial<InputDecision>;
 
-export function inputSenderOptions(sender: InputSenderProof): InputSurface {
+export function inputSenderOptions(sender: InputSenderProof, rawText?: string): InputSurface {
+	if (sender === "terminal" && rawText !== undefined)
+		return { [INPUT_SENDER]: sender, [TERMINAL_INPUT_TEXT]: rawText };
 	return sender === undefined ? {} : { [INPUT_SENDER]: sender };
 }
 
@@ -32,9 +36,16 @@ export function admittedInput<T extends InputSurface>(options: T): T & InputDeci
 }
 
 /** Keep the host decision on the submitted object, out of copies and wire data. */
-export function markInputSurface<T extends object>(input: T, sender: InputSenderProof): T {
+export function markInputSurface<T extends object>(input: T, sender: InputSenderProof, rawText?: string): T {
 	if (isPersonalInput(sender)) Object.defineProperty(input, INPUT_SENDER, { value: sender });
+	if (sender === "terminal" && rawText !== undefined)
+		Object.defineProperty(input, TERMINAL_INPUT_TEXT, { value: rawText });
 	return input;
+}
+
+export function inputSurfaceOptions(input: object): InputSurface {
+	const raw = TERMINAL_INPUT_TEXT in input ? input[TERMINAL_INPUT_TEXT] : undefined;
+	return inputSenderOptions(inputSenderOfSurface(input), typeof raw === "string" ? raw : undefined);
 }
 
 /** Read only the symbol attached by a host, never an answer's self-reported resolvedBy. */

@@ -104,7 +104,7 @@ import {
 } from "../../core/cache-stats.ts";
 import { resolveChangelogSource } from "../../core/changelog-source.ts";
 import {
-	INPUT_SENDER,
+	inputSurfaceOptions,
 	type InputSurface,
 	inputSenderOptions,
 	type InputSenderProof,
@@ -5417,7 +5417,9 @@ export class InteractiveMode {
 
 				this.hideShortcutOverlay();
 				this.lastEditorText = "";
+				const rawText = details?.rawText ?? text;
 				text = text.trim();
+				const original = rawText === text ? undefined : rawText;
 				const unknownCommandAsText =
 					InteractiveMode.confirmsRefusedUnknownCommand(this, text) || submitsCommandAsText(text, details);
 				if (!text) {
@@ -5639,7 +5641,7 @@ export class InteractiveMode {
 						this.editor.setText("");
 						await this.session.prompt(text);
 					} else {
-						this.queueCompactionSubmission(text, "steer", unknownCommandAsText, TERMINAL_SENDER);
+						this.queueCompactionSubmission(text, "steer", unknownCommandAsText, TERMINAL_SENDER, original);
 					}
 					return;
 				}
@@ -5660,7 +5662,7 @@ export class InteractiveMode {
 					const echoOptions = submissionOptions(this.optimisticUserEchoes, pendingEchoId, this.session);
 					try {
 						await this.session.prompt(text, {
-							[INPUT_SENDER]: TERMINAL_SENDER,
+							...inputSenderOptions(TERMINAL_SENDER, original),
 							streamingBehavior: "steer",
 							...(images.length > 0 ? { images } : {}),
 							...(unknownCommandAsText ? { unknownCommandAsText } : {}),
@@ -5695,7 +5697,7 @@ export class InteractiveMode {
 					...(unknownCommandAsText ? { unknownCommandAsText } : {}),
 					...(ticket ? { ticket } : {}),
 				};
-				markInputSurface(submission, TERMINAL_SENDER);
+				markInputSurface(submission, TERMINAL_SENDER, original);
 				if (this.onInputCallback) {
 					submission.pendingEchoId = this.beginUserEcho(text, images);
 					this.onInputCallback(submission);
@@ -7695,7 +7697,7 @@ export class InteractiveMode {
 	} {
 		const echoOptions = submissionOptions(this.optimisticUserEchoes, userInput.pendingEchoId, this.session);
 		return {
-			...inputSenderOptions(inputSenderOfSurface(userInput)),
+			...inputSurfaceOptions(userInput),
 			streamingBehavior: "steer",
 			clientMessageId: echoOptions.clientMessageId,
 			...(userInput.images ? { images: userInput.images } : {}),
@@ -8079,6 +8081,7 @@ export class InteractiveMode {
 		this.setComposerReply();
 		const rawText = this.getExpandedEditorText();
 		const text = rawText.trim();
+		const original = rawText === text ? undefined : rawText;
 		if (!text) return;
 		const unknownCommandAsText = submitsCommandAsText(text, { rawText });
 		if (isBareSkillNamespace(text)) {
@@ -8106,6 +8109,7 @@ export class InteractiveMode {
 					"followUp",
 					InteractiveMode.confirmsRefusedUnknownCommand(this, text) || unknownCommandAsText,
 					TERMINAL_SENDER,
+					original,
 				);
 			}
 			return;
@@ -8134,7 +8138,7 @@ export class InteractiveMode {
 			const followUpAsText = InteractiveMode.confirmsRefusedUnknownCommand(this, text) || unknownCommandAsText;
 			try {
 				await this.session.prompt(text, {
-					[INPUT_SENDER]: TERMINAL_SENDER,
+					...inputSenderOptions(TERMINAL_SENDER, original),
 					streamingBehavior: "followUp",
 					...(images.length > 0 ? { images } : {}),
 					...(followUpAsText ? { unknownCommandAsText: true } : {}),
@@ -8598,6 +8602,7 @@ export class InteractiveMode {
 		droppedImageCount: number,
 		unknownCommandAsText: boolean,
 		sender: InputSenderProof,
+		original?: string,
 	): void {
 		// No optimistic echo here: compaction-queued input is waiting state and must
 		// render only in the pending-messages display until it is actually delivered.
@@ -8607,7 +8612,7 @@ export class InteractiveMode {
 			enqueueOrder: this.session.reserveQueuedInputOrder(),
 			...(unknownCommandAsText ? { unknownCommandAsText } : {}),
 		};
-		this.compactionQueuedMessages.push(markInputSurface(message, sender));
+		this.compactionQueuedMessages.push(markInputSurface(message, sender, original));
 		this.getSessionLogger().debug("compaction_queue_enqueue", {
 			mode,
 			count: this.compactionQueuedMessages.length,
@@ -8635,10 +8640,11 @@ export class InteractiveMode {
 		mode: "steer" | "followUp",
 		unknownCommandAsText: boolean,
 		sender: InputSenderProof,
+		original?: string,
 	): void {
 		const images = this.takeSubmissionImages(text);
 		if (images.length === 0) {
-			this.queueCompactionMessage(text, mode, 0, unknownCommandAsText, sender);
+			this.queueCompactionMessage(text, mode, 0, unknownCommandAsText, sender, original);
 			return;
 		}
 		const queued = text.replace(IMAGE_MARKER_PATTERN, "").trim();
@@ -8744,7 +8750,7 @@ export class InteractiveMode {
 									? submissionOptions(this.optimisticUserEchoes, message.pendingEchoId, session)
 									: undefined;
 								return session.prompt(message.text, {
-									...inputSenderOptions(inputSenderOfSurface(message)),
+									...inputSurfaceOptions(message),
 									streamingBehavior: message.mode,
 									...(message.unknownCommandAsText ? { unknownCommandAsText: true } : {}),
 									preflightResult: (success) => {
@@ -8780,7 +8786,7 @@ export class InteractiveMode {
 							return message.mode === "followUp" ? session.followUp(message.text) : session.steer(message.text);
 						}
 						const options = {
-							...inputSenderOptions(sender),
+							...inputSurfaceOptions(message),
 							...(enqueueOrder === undefined ? {} : { enqueueOrder }),
 						};
 						return message.mode === "followUp"

@@ -24,8 +24,9 @@ type Fixture = Awaited<ReturnType<typeof createIdentityHarness>>;
 type Rpc = ReturnType<Fixture["bind"]>;
 type Client = "interactive_user" | "plain" | "task_parent";
 type Expected = Pick<SessionInputMetadata, "inputAttribution" | "inputText" | "inputUnchanged"> | "refused";
-type Row = { path: string; expected: Expected; client?: Client };
+type Row = { path: string; expected: Expected; client?: Client; rawText?: string };
 const typed = "test words";
+const padded = "    test words  \n";
 const unchanged = { inputAttribution: "user", inputUnchanged: true } as const;
 const framed = { inputAttribution: "user", inputText: typed } as const;
 const unproven = { inputAttribution: "user" } as const;
@@ -72,6 +73,14 @@ const cases: Row[] = [
 			expected: expected[i],
 		})),
 	),
+	...[
+		"terminal prompt",
+		"terminal buffered submit",
+		"terminal steer",
+		"terminal follow-up",
+		"terminal submitted during compaction",
+		"terminal follow-up deferred after compaction",
+	].map((path) => ({ path, rawText: padded, expected: { inputAttribution: "user", inputText: padded } as const })),
 	{ path: "terminal prompt", expected: unchanged },
 	{ path: "terminal buffered submit", expected: unchanged },
 	{ path: "terminal buffered without submit", expected: unproven },
@@ -231,7 +240,7 @@ async function interactiveStart(session: Fixture["session"], path: string) {
 	).rejects.toBe(ready);
 }
 
-async function terminal(f: Fixture, path: string) {
+async function terminal(f: Fixture, path: string, rawText = typed) {
 	const { session, harness } = f;
 	const mode = InteractiveMode.prototype as unknown as {
 		setupEditorSubmitHandler(this: object): void;
@@ -244,7 +253,9 @@ async function terminal(f: Fixture, path: string) {
 		handleFollowUp(this: object): Promise<void>;
 		buildMainLoopPromptOptions(this: object, input: { text: string }): PromptOptions;
 	};
-	const editor: { onSubmit?: (text: string) => Promise<void>; setText: () => void } = { setText() {} };
+	const editor: { onSubmit?: (text: string, details?: { rawText: string }) => Promise<void>; setText: () => void } = {
+		setText() {},
+	};
 	const inputs: { text: string }[] = [];
 	const shell = {
 		session,
@@ -271,7 +282,7 @@ async function terminal(f: Fixture, path: string) {
 		pendingImages: new Map([[1, { type: "image", mimeType: "image/png", data: "YQ==" }]]),
 		takeSubmissionImages: mode.takeSubmissionImages,
 		beginUserEcho: () => undefined,
-		getExpandedEditorText: () => typed,
+		getExpandedEditorText: () => rawText,
 		setComposerReply() {},
 		optimisticUserEchoes: { promptOptions: () => ({ preflightResult() {}, promptDisposition() {} }) },
 		updatePendingMessagesDisplay() {},
@@ -285,7 +296,7 @@ async function terminal(f: Fixture, path: string) {
 		return mode.flushCompactionQueue.call(shell);
 	}
 	if (path.startsWith("terminal buffered")) {
-		if (path === "terminal buffered submit") await editor.onSubmit?.(typed);
+		if (path === "terminal buffered submit") await editor.onSubmit?.(typed, { rawText });
 		else inputs.push({ text: typed });
 		const input = await mode.getUserInput.call(shell);
 		return session.prompt(input.text, mode.buildMainLoopPromptOptions.call(shell, input));
@@ -295,7 +306,7 @@ async function terminal(f: Fixture, path: string) {
 		try {
 			if (path === "terminal follow-up deferred after compaction") await mode.handleFollowUp.call(shell);
 			else if (path === "terminal image stripped during compaction") await editor.onSubmit?.(typed + " [Image #1]");
-			else await editor.onSubmit?.(typed);
+			else await editor.onSubmit?.(typed, { rawText });
 		} finally {
 			compacting.mockRestore();
 		}
@@ -321,7 +332,10 @@ async function terminal(f: Fixture, path: string) {
 		});
 	}
 	if (path === "terminal prompt" || path === "terminal template") {
-		await editor.onSubmit?.(path === "terminal template" ? "/expand" : typed);
+		await editor.onSubmit?.(
+			path === "terminal template" ? "/expand" : typed,
+			path === "terminal template" ? undefined : { rawText },
+		);
 		await session.prompt(inputs[0].text, mode.buildMainLoopPromptOptions.call(shell, inputs[0]));
 		return;
 	}
@@ -338,7 +352,7 @@ async function terminal(f: Fixture, path: string) {
 	const running = session.prompt("start");
 	await started.promise;
 	try {
-		if (path === "terminal steer") await editor.onSubmit?.(typed);
+		if (path === "terminal steer") await editor.onSubmit?.(typed, { rawText });
 		else await mode.handleFollowUp.call(shell);
 		expect(session.getQueuedInputs().map((q) => q.text)).toEqual([typed]);
 	} finally {
@@ -435,7 +449,7 @@ async function deliver(f: Fixture, row: Row, pi: ExtensionAPI, context: Extensio
 		case "terminal prompt":
 		case "terminal steer":
 		case "terminal follow-up":
-			return terminal(f, path);
+			return terminal(f, path, row.rawText);
 		case "terminal answer via extension":
 		case "extension supplied answer":
 			return answer(f, path);
@@ -591,7 +605,11 @@ async function deliver(f: Fixture, row: Row, pi: ExtensionAPI, context: Extensio
 	await f.session.prompt("drain", { source: "rpc" });
 }
 
-it.each(cases.map((row) => ({ ...row, name: [row.client, row.path].filter(Boolean).join(" ") })))(
+function inputDeliveryName(row: Row) {
+	return [row.client, row.rawText && "with padding", row.path].filter(Boolean).join(" ");
+}
+
+it.each(cases.map((row) => ({ ...row, name: inputDeliveryName(row) })))(
 	"records only proven input for $name",
 	async (row) => {
 		let api: ExtensionAPI | undefined;
@@ -663,7 +681,7 @@ it.each(cases.map((row) => ({ ...row, name: [row.client, row.path].filter(Boolea
 		}
 		expect(entries).toHaveLength(1);
 		const entry = entries[0];
-		if (row.path === "terminal image stripped during compaction")
+		if (row.rawText || row.path === "terminal image stripped during compaction")
 			expect(entry.type === "message" && getMessageText(entry.message)).toBe(typed);
 		if (row.path === "joined")
 			expect(entry).toMatchObject({
