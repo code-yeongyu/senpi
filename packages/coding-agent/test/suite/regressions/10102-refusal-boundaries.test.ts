@@ -155,7 +155,7 @@ it("removes and identifies every follow-up in a refused all-mode batch while lat
 	for (const entry of batch) expect(notices(h)).toContain(entry.id);
 });
 
-it("does not execute a second append with a fresh call id during recovery", async () => {
+it("tells the model not to repeat a tool whose result was refused, and repeats nothing itself", async () => {
 	const writes: string[] = [];
 	const h = await setup({
 		tools: [
@@ -171,22 +171,26 @@ it("does not execute a second append with a fresh call id during recovery", asyn
 			},
 		],
 	});
-	const append = (id: string) => assistantCalls(fauxToolCall("append", { item: "one" }, { id }));
-	h.setResponses([
-		append("original"),
-		(ctx) => (ctx.messages.some((m) => getMessageText(m).includes("flagged output")) ? refused : answer),
-		append("retry"),
-		answer,
-	]);
+	let calls = 0;
+	const append = () => assistantCalls(fauxToolCall("append", { item: "one" }, { id: "call-" + calls }));
+	// A model that appends for the newest request unless the history says that it is done.
+	const model: Parameters<Harness["setResponses"]>[0][number] = (ctx) => {
+		calls++;
+		const texts = ctx.messages.map(getMessageText);
+		if (texts.some((text) => text.includes("flagged output"))) return refused;
+		const last = ctx.messages.at(-1);
+		if (last?.role === "toolResult" && /do not run it again/i.test(getMessageText(last))) return answer;
+		return append();
+	};
+	h.setResponses(Array.from({ length: 4 }, () => model));
 	await h.session.prompt("append one item");
 	await h.session.waitForIdle();
-	expect(requests(h)[1]).toContain("flagged output");
-	expect(writes).toEqual(["original"]);
-	expect(notices(h)).toMatch(/append.*repeat/i);
-	h.setResponses([append("requested"), answer]);
+	expect(writes).toEqual(["call-1"]);
+	expect(requests(h)).toHaveLength(3);
+	h.setResponses([append, answer]);
 	await h.session.prompt("append another item");
 	await h.session.waitForIdle();
-	expect(writes).toEqual(["original", "requested"]);
+	expect(writes).toHaveLength(2);
 });
 
 it("names the person's held input when Resume delivers it", async () => {
