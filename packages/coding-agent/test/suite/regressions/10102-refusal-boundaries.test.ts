@@ -283,6 +283,35 @@ it("tries a message that Stop had kept exactly once more when the next prompt is
 	expect(h.session.blockedByHistory).toBeUndefined();
 });
 
+it("names every message that leaves with a refused one that Stop had kept", async () => {
+	const h = await setup();
+	h.setResponses(Array.from({ length: 8 }, () => declines(/kept words/)));
+	await h.session.stop();
+	h.session.holdInput({ inputId: "held", revision: 1, text: "kept words" });
+	for (const content of ["first notice", "second notice"])
+		await h.session.sendCustomMessage(
+			{ customType: "senpi-codemode:" + content, content, display: true },
+			{ triggerTurn: true },
+		);
+	for (const text of ["go", "next"]) await h.session.prompt(text);
+	await h.session.waitForIdle();
+	const last = requests(h).at(-1);
+	expect(last).not.toContain("kept words");
+	const left = (await h.sessionManager.getBranch()).filter((entry) => {
+		const text =
+			entry.type === "custom_message"
+				? JSON.stringify(entry.content)
+				: entry.type === "message"
+					? getMessageText(entry.message)
+					: "";
+		return ["kept words", "first notice", "second notice"].some(
+			(word) => text.includes(word) && !last?.includes(word),
+		);
+	});
+	expect(left.length).toBeGreaterThan(0);
+	for (const entry of left) expect(notices(h)).toContain(entry.id);
+});
+
 it("keeps a held notice that was answered when a later prompt is refused", async () => {
 	const h = await setup();
 	h.setResponses(

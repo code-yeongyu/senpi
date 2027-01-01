@@ -230,9 +230,14 @@ export function policyRefusalRemoval(
 	const named = messages.slice(start).find(humanMessage) ?? input;
 	const id = named && entryIdOf(named);
 	const kind = humanMessage(named) ? "the latest user message" : "the latest automatic message";
-	return {
-		edits,
-		input: newestTurnInput(messages),
-		removed: input?.role === "assistant" ? "" : `${kind}${id ? ` (entry ${id})` : ""}`,
-	};
+	const omitted = new Set(edits.map((edit) => edit.targetId));
+	const names = input?.role === "assistant" ? [] : [`${kind}${id ? ` (entry ${id})` : ""}`];
+	// Deliveries and earlier inputs can leave with it: a person has to see every one.
+	for (const message of batch ? messages : []) {
+		const other = entryIdOf(message);
+		if (other === undefined || other === id || !omitted.has(other)) continue;
+		if (humanMessage(message)) names.push(`user message (entry ${other})`);
+		else if (message.role === "custom" && message.display) names.push(`automatic message (entry ${other})`);
+	}
+	return { edits, input: newestTurnInput(messages), removed: names.join(", ") };
 }
