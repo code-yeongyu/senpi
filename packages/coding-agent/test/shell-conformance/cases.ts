@@ -158,8 +158,8 @@ a=$(head -c 16 /dev/urandom | od -An -tx1); b=$(head -c 16 /dev/urandom | od -An
 	),
 	row(
 		"D03",
-		"echo old >f; cp /dev/null f; wc -c <f | tr -d ' '; for n in null zero urandom full; do [ -c /dev/$n ] && echo $n; done",
-		"0\nnull\nzero\nurandom\nfull\n",
+		"echo old >f; cp /dev/null f; wc -c <f | tr -d ' '; cat /dev/null f && cat /dev/zero | head -c 9 | wc -c | tr -d ' '; for n in null zero urandom full; do [ -c /dev/$n ] && echo $n; done",
+		"0\n9\nnull\nzero\nurandom\nfull\n",
 	),
 	// No oracle: in Git Bash this command did not end within 15 s, on x64 and arm64.
 	row(

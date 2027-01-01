@@ -1,3 +1,23 @@
+diff --git a/crates/builtins/src/cat.rs b/crates/builtins/src/cat.rs
+index 713d350..7d220d3 100644
+--- a/crates/builtins/src/cat.rs
++++ b/crates/builtins/src/cat.rs
+@@ -142,7 +142,6 @@ enum InputType {
+ 	SymLink,
+ 	#[cfg(unix)]
+ 	BlockDevice,
+-	#[cfg(unix)]
+ 	CharacterDevice,
+ 	Fifo,
+ 	#[cfg(unix)]
+@@ -398,7 +397,6 @@ fn get_input_type(fs: &BlockingFs, path: &OsString, resolved: &Path) -> CatResul
+ 	match file_type {
+ 		#[cfg(unix)]
+ 		file_type if file_type.is_block_device() => Ok(InputType::BlockDevice),
+-		#[cfg(unix)]
+ 		file_type if file_type.is_char_device() => Ok(InputType::CharacterDevice),
+ 		file_type if file_type.is_fifo() => Ok(InputType::Fifo),
+ 		#[cfg(unix)]
 diff --git a/crates/shell/src/sys/fs.rs b/crates/shell/src/sys/fs.rs
 index 78f3d42..24953d6 100644
 --- a/crates/shell/src/sys/fs.rs
