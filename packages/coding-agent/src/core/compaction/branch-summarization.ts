@@ -19,7 +19,12 @@ import {
 	createCustomMessage,
 	isContextExcludedCustomMessage,
 } from "../messages.ts";
-import { refusedTurnIndexes } from "../policy-refusal-exchange.ts";
+import {
+	POLICY_REFUSAL_CHECKPOINT,
+	POLICY_REFUSAL_WORK,
+	refusedTurnIndexes,
+	stopsPolicyWork,
+} from "../policy-refusal-exchange.ts";
 import type { ReadonlySessionManager, SessionEntry } from "../session-manager.ts";
 import type { CompactionPreparation } from "./compaction.ts";
 import { completeSummarization, estimateTokens, getSummarizationFailure } from "./compaction.ts";
@@ -217,9 +222,26 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 	const turnMessages: { readonly entry: SessionEntry; readonly message: AgentMessage }[] = [];
 	let totalTokens = 0;
 
+	// A raw branch walk crosses compactions. Respect the recovery cut even when the
+	// original entries are still available for /tree and /fork.
+	const recovery = entries.findLast(
+		(entry) =>
+			entry.type === "compaction" &&
+			(entry.details as { schema?: string } | undefined)?.schema === POLICY_REFUSAL_CHECKPOINT,
+	);
+	if (recovery?.type === "compaction") {
+		const start = entries.findIndex((entry) => entry.id === recovery.firstKeptEntryId);
+		// A mid-tool compaction can occur *after* the first kept call. Its summary
+		// is superseded even when the branch starts inside the kept window.
+		const cut = entries.indexOf(recovery);
+		entries = entries.filter((entry, index) => index >= cut || (index >= start && entry.type !== "compaction"));
+	}
+
 	// Refusal notices and file history can both fall outside the selected suffix.
 	const omitted = new Set<string>();
-	for (const entry of entries) {
+	const lastStop = entries.findLastIndex(stopsPolicyWork);
+	for (const [index, entry] of entries.entries()) {
+		if (index < lastStop && entry.type === "custom_message" && entry.customType === POLICY_REFUSAL_WORK) continue;
 		if (entry.type === "custom" && entry.customType === "policy-refusal") {
 			const data = entry.data;
 			if (data && typeof data === "object" && "removedEntryIds" in data && Array.isArray(data.removedEntryIds)) {

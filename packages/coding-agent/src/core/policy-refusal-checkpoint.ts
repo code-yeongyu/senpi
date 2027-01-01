@@ -9,7 +9,12 @@ import {
 import { getLatestTodoStateFromBranchEntries } from "./extensions/builtin/todotools/todo-storage.ts";
 import { HELD_INPUT_ENTRY } from "./held-inputs.ts";
 import { userMessageText } from "./user-text-blocks.ts";
-import { refusedTurnIndexes } from "./policy-refusal-exchange.ts";
+import {
+	POLICY_REFUSAL_CHECKPOINT,
+	POLICY_REFUSAL_WORK,
+	refusedTurnIndexes,
+	stopsPolicyWork,
+} from "./policy-refusal-exchange.ts";
 import {
 	getSessionContextEntryId,
 	type SessionEntry,
@@ -25,11 +30,12 @@ function safeHistory(entries: SessionEntry[]) {
 		const id = getSessionContextEntryId(messages[index]);
 		if (id) excluded.add(id);
 	}
-	// A previous task-only continuation may itself have been refused. Its source tasks stay retired.
-	const retired = entries.findLastIndex(
-		(entry) =>
-			entry.type === "custom_message" && entry.customType === "policy-refusal-work" && excluded.has(entry.id),
-	);
+	// A fresh prompt releases a Stop, but does not authorize replay of tasks from before it.
+	// A refused task-only continuation also retires its source tasks.
+	const retired = entries.findLastIndex((entry) => {
+		if (entry.type === "custom_message") return entry.customType === POLICY_REFUSAL_WORK && excluded.has(entry.id);
+		return stopsPolicyWork(entry);
+	});
 	return entries.slice(retired + 1).filter((entry) => !excluded.has(entry.id));
 }
 
@@ -99,12 +105,12 @@ export function appendPolicyRefusalCheckpoint(
 		(request ? "\n\nUnfinished request\n" + request : "") +
 		(keep && work ? "\n\n" + work : "");
 	const previous = live.findLast((message) => message.role === "compactionSummary");
-	if (!previous || previous.summary === summary) return [];
+	if (previous?.summary === summary) return [];
 	const id = manager.appendCompaction(
 		summary,
 		firstKeptEntryId ?? null,
 		estimateContextTokens(live).tokens,
-		{ schema: "senpi.compaction.policy-refusal.v1" },
+		{ schema: POLICY_REFUSAL_CHECKPOINT },
 		false,
 		undefined,
 		undefined,
@@ -120,7 +126,7 @@ export function appendPolicyRefusalCheckpoint(
 		}
 	} else if (work) {
 		// A task-only request must be independently removable if the provider refuses it too.
-		appended.push(manager.appendCustomMessageEntry("policy-refusal-work", work, false));
+		appended.push(manager.appendCustomMessageEntry(POLICY_REFUSAL_WORK, work, false));
 	}
 	return appended;
 }

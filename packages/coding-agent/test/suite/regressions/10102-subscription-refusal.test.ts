@@ -1,5 +1,6 @@
 import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
+import { prepareBranchEntries } from "../../../src/core/compaction/branch-summarization.ts";
 import { forgetBinding } from "../../../src/core/extensions/builtin/anthropic-subscription/session-reattach.ts";
 import { closeSession } from "../../../src/core/extensions/builtin/anthropic-subscription/session-registry.ts";
 import { streamAnthropicSubscription } from "../../../src/core/extensions/builtin/anthropic-subscription/stream.ts";
@@ -14,20 +15,35 @@ import {
 import { createHarness, getAssistantTexts } from "../harness.ts";
 
 // senpi#10102. Drive AgentSession through the resident subscription stream, replacing only the SDK process.
-it("starts a fresh SDK transcript with the tool receipt after a resident refusal", async () => {
+it.each([false, true])("starts a fresh SDK transcript with the tool receipt (refused summary: %s)", async (summary) => {
+	let executions = 0;
 	const sessionId = "issue-10102-resident";
 	const h = await createHarness({
 		persistSession: true,
 		provider: "anthropic-subscription",
 		api: "claude-sdk-oauth",
 		models: [{ id: "claude-test", contextWindow: 200_000 }],
+		extensionFactories: [
+			(pi) => {
+				if (!summary) return;
+				pi.on("turn_end", (event) => {
+					if (!event.toolResults.length) return;
+					return {
+						entries: [{ type: "compaction", summary: "summary-marker", firstKeptEntryId: event.messageEntryId }],
+					};
+				});
+			},
+		],
 		tools: [
 			{
 				name: "inspect",
 				label: "Inspect",
 				description: "Inspect",
 				parameters: Type.Object({}),
-				execute: async () => ({ content: [{ type: "text", text: "refused-output" }], details: {} }),
+				execute: async () => {
+					executions++;
+					return { content: [{ type: "text", text: "refused-output" }], details: {} };
+				},
 			},
 		],
 	});
@@ -72,7 +88,7 @@ it("starts a fresh SDK transcript with the tool receipt after a resident refusal
 					sdkMessage({ ...result, result: "", stop_reason: "tool_use" }),
 				];
 			}
-			if (request === 2)
+			if (request === 2 || (summary && request === 3))
 				return [
 					sdkMessage({
 						type: "system",
@@ -95,15 +111,27 @@ it("starts a fresh SDK transcript with the tool receipt after a resident refusal
 			});
 		await h.session.prompt("inspect the fixture");
 		await h.session.waitForIdle();
-		expect(queries).toHaveLength(2);
+		expect(executions).toBe(1);
+		expect(request).toBe(summary ? 4 : 3);
+		expect(queries).toHaveLength(summary ? 3 : 2);
 		expect(queries[0].submitted).toHaveLength(2);
-		expect(JSON.stringify(queries[0].submitted[1].message.content)).toContain("refused-output");
-		expect(queries[1].options?.resume).toBeUndefined();
-		const clean = JSON.stringify(queries[1].submitted[0].message.content);
+		expect(JSON.stringify(queries.flatMap((q) => q.submitted)[1].message.content)).toContain("refused-output");
+		if (summary)
+			expect(JSON.stringify(queries.flatMap((q) => q.submitted)[2].message.content)).toContain("summary-marker");
+		expect(queries.at(-1)?.options?.resume).toBeUndefined();
+		const clean = JSON.stringify(queries.at(-1)?.submitted[0].message.content);
 		expect(clean).toContain("inspect the fixture");
 		expect(clean).toContain("The tool ran. Its result was removed");
-		expect(clean).not.toContain("refused-output");
+		expect(clean).not.toMatch(/refused-output|summary-marker/);
 		expect(getAssistantTexts(h).at(-1)).toBe("finished");
+		if (summary) {
+			// The old compaction was recorded after the retained tool call.
+			const branch = prepareBranchEntries(await h.sessionManager.getFullBranch());
+			expect(JSON.stringify(branch.messages)).not.toContain("summary-marker");
+			expect(
+				branch.messages.some((message) => message.role === "assistant" && message.stopReason === "toolUse"),
+			).toBe(true);
+		}
 	} finally {
 		closeSession(sessionId, "test_cleanup");
 		forgetBinding(sessionId);

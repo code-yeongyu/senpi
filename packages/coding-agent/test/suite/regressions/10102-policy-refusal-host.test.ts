@@ -90,6 +90,8 @@ export default function register(api) {
 		const state = await host.request({ type: "get_state", sessionId });
 		expect(state.data?.blockedByHistory).toBeUndefined();
 		const messages = host.records.filter((record) => record.type === "message_end").map((record) => record.message);
+		expect(host.records.filter((event) => event.type === "tool_execution_end")).toHaveLength(1);
+		expect(messages.filter((message) => typeof message === "object" && message.role === "assistant")).toHaveLength(4);
 		expect(JSON.stringify(messages)).toContain("without a model");
 		expect(JSON.stringify(messages)).toContain("finished with receipt");
 	} finally {

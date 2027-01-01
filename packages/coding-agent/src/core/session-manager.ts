@@ -40,7 +40,7 @@ import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../
 import { normalizePath, resolvePath } from "../utils/paths.ts";
 import { isWarmSummaryAnchorValid, type WarmAnchorSnapshot } from "./compaction/warm-anchor.ts";
 import { EventLoopSlicer, mapInSlices, runSync } from "./event-loop-slicer.ts";
-import { refusedTurnIndexes } from "./policy-refusal-exchange.ts";
+import { POLICY_REFUSAL_WORK, refusedTurnIndexes, stopsPolicyWork } from "./policy-refusal-exchange.ts";
 import { projectRetainedMessages } from "./extensions/builtin/compaction/retained-message-projection.ts";
 import { resolveMovedPath } from "./extensions/builtin/moved-path-guard/resolve.ts";
 import type { InputAttribution, InputSource } from "./extensions/types.ts";
@@ -1056,8 +1056,10 @@ function projectSession(
 	const settings = getSessionContextSettings(path);
 	const contextEntries = contextEntriesOfPath(path);
 	const edits = new Map<string, ContextEditEntry>();
-	for (const entry of contextEntries) {
+	let lastStop = -1;
+	for (const [index, entry] of contextEntries.entries()) {
 		if (entry.type === "context_edit") edits.set(entry.targetId, entry);
+		else if (stopsPolicyWork(entry)) lastStop = index;
 	}
 	const projectedEntries = contextEntries.map(
 		(sourceEntry, index): ProjectedSessionEntry => ({
@@ -1066,7 +1068,9 @@ function projectSession(
 			// raw ID lies inside the newest retained range. Only the newest compaction
 			// at index zero contributes a checkpoint and summary.
 			messages:
-				sourceEntry.type === "compaction" && index > 0
+				// A Stop also retires a generated task request that was waiting for admission.
+				(sourceEntry.type === "compaction" && index > 0) ||
+				(index < lastStop && sourceEntry.type === "custom_message" && sourceEntry.customType === POLICY_REFUSAL_WORK)
 					? []
 					: projectContextEntry(sourceEntry, edits.get(sourceEntry.id)),
 		}),

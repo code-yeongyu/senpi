@@ -3,6 +3,7 @@ import { type AssistantMessage, isClassifierRefusal } from "@earendil-works/pi-a
 import type { ContextEditEntryDraft } from "./extensions/types.ts";
 import { HELD_INPUT_ENTRY } from "./held-inputs.ts";
 import { MODEL_SWITCH_MARKER_TYPE } from "./model-switch-marker.ts";
+import type { SessionEntry } from "./session-manager.ts";
 
 function isExchangeMessage(message: AgentMessage): boolean {
 	return message.role === "user" || message.role === "assistant" || message.role === "toolResult";
@@ -104,6 +105,16 @@ function refusedExchangeEdits(
 	});
 }
 
+export const POLICY_REFUSAL_CHECKPOINT = "senpi.compaction.policy-refusal.v1";
+
+export const POLICY_REFUSAL_WORK = "policy-refusal-work";
+
+export function stopsPolicyWork(entry: SessionEntry): boolean {
+	if (entry.type !== "custom" || entry.customType !== "session-hold") return false;
+	const hold = entry.data as { op?: string; kind?: string } | undefined;
+	return hold?.op === "add" && hold.kind === "session_hold";
+}
+
 export const REFUSED_TOOL_RESULT =
 	"The tool ran. Its result was removed because the provider refused it under its usage policy.";
 
@@ -174,7 +185,7 @@ export function policyRefusalRemoval(
 	history: readonly AgentMessage[],
 	entryIdOf: (message: AgentMessage) => string | undefined,
 	batch: RefusalToolBatch | undefined,
-) {
+): { edits: ContextEditEntryDraft[]; input: string; removed: string; toolRequest?: boolean } {
 	let messages = history;
 	if (batch) {
 		// A directive appended after the provider stopped was never part of its request.

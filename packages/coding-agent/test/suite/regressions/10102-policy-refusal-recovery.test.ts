@@ -942,3 +942,126 @@ it.each(["alias", "retry", "outage fallback"])(
 		expect(calls(h).at(-1)?.model).toBe(calls(h)[0].model);
 	},
 );
+
+// senpi#10102. The same marker poisons either kind of history on every model. The primary
+// also refuses the cleaned receipt, so a model switch without a clean projection cannot pass.
+it.each(["turn", "summary", "all refuse"])(
+	"isolates the earlier history and runs a tool only once (%s)",
+	async (source) => {
+		let executions = 0;
+		const h = await setup({
+			models: [{ id: "faux-1" }, { id: "faux-2" }, { id: "faux-3" }],
+			settings: { retry: { fallbackChains: { "faux/faux-1": ["other/faux-2", "other/faux-3"] } } },
+			tools: [
+				{
+					name: "inspect",
+					label: "Inspect",
+					description: "Read the fixture",
+					parameters: Type.Object({}),
+					execute: async () => {
+						executions++;
+						return { content: [{ type: "text", text: "private output" }], details: {} };
+					},
+				},
+			],
+		});
+		registerFallbackModels(h, "other", ["faux-2", "faux-3"]);
+		const manager = h.sessionManager;
+		manager.appendMessage({ role: "user", content: "earlier brief", timestamp: 1 });
+		manager.appendMessage(fauxAssistantMessage(source === "summary" ? "old answer" : marker));
+		if (source === "summary") manager.appendCompaction(marker, null, 300);
+		await h.session.refreshContext();
+		h.setResponses([
+			answered,
+			fauxAssistantMessage(fauxToolCall("inspect", {}), { stopReason: "toolUse" }),
+			classify,
+			classify,
+			refused,
+			source === "all refuse" ? refused : classify,
+			answered,
+		]);
+		await h.session.prompt("ordinary turn");
+		await h.session.waitForIdle();
+		expect(calls(h)[0].text).toContain(marker);
+		expect(calls(h)[0].text).toContain("earlier brief");
+		expect((await manager.getFullBranch()).filter((e) => e.type === "compaction")).toHaveLength(
+			source === "summary" ? 1 : 0,
+		);
+		await h.session.prompt("check fixture");
+		await h.session.waitForIdle();
+		const requests = calls(h);
+		expect(executions).toBe(1);
+		expect(requests.map((r) => r.model)).toEqual(["faux-1", "faux-1", "faux-1", "faux-1", "faux-1", "faux-2"]);
+		expect(requests[2].text).toContain("private output");
+		expect(requests[3].text).toContain(marker);
+		for (const request of requests.slice(4)) {
+			expect(request.text).toContain("check fixture");
+			expect(request.text).toContain(replacement);
+			expect(request.text).not.toMatch(/refusal-marker|earlier brief|private output|ordinary turn/);
+		}
+		if (source === "all refuse") expect(h.session.blockedByHistory?.refusals).toBe(4);
+		else {
+			expect(h.session.blockedByHistory).toBeUndefined();
+			expect(getAssistantTexts(h).at(-1)).toBe("finished");
+		}
+		const branch = await manager.getFullBranch();
+		expect(JSON.stringify(branch)).toContain(marker);
+		expect(JSON.stringify(prepareBranchEntries(branch).messages)).not.toContain(marker);
+		const file = manager.getSessionFile();
+		if (!file) throw new Error("Missing session file");
+		const reopened = await setup({ sessionManager: SessionManager.open(file), restoreSessionContext: true });
+		reopened.setResponses([classify]);
+		await reopened.session.prompt("next question");
+		await reopened.session.waitForIdle();
+		expect(calls(reopened)).toHaveLength(1);
+		expect(calls(reopened)[0].model).toBe("faux-1");
+		expect(calls(reopened)[0].text).toContain(replacement);
+		expect(calls(reopened)[0].text).not.toMatch(/refusal-marker|private output/);
+	},
+);
+
+// senpi#10102. Releasing an earlier Stop with unrelated input must not revive old todos.
+it("omits stopped tasks from a rebuilt summary even across reopen", async () => {
+	const original = await withHistory();
+	await original.session.stop();
+	const file = original.sessionManager.getSessionFile();
+	if (!file) throw new Error("Missing session file");
+	const h = await setup({ sessionManager: SessionManager.open(file), restoreSessionContext: true });
+	h.setResponses([classify, classify, answered]);
+	await h.session.prompt("new question");
+	await h.session.prompt("unrelated question");
+	await h.session.waitForIdle();
+	expect(calls(h)).toHaveLength(2);
+	expect(h.session.blockedByHistory?.refusals).toBe(2);
+	expect(JSON.stringify(h.session.messages)).not.toMatch(/check links|refusal-marker/);
+});
+
+// senpi#10102. Stop can land after the checkpoint is durable, before admission.
+it("does not admit a task stopped at the recovery notice, even after reopening and releasing Stop", async () => {
+	const h = await withHistory(["other/faux-2"]);
+	let stopped: Promise<void> | undefined;
+	h.session.subscribe((event) => {
+		if (
+			event.type === "message_start" &&
+			event.message.role === "custom" &&
+			event.message.customType === "policy-refusal" &&
+			getMessageText(event.message).includes("without a model")
+		)
+			stopped = h.session.stop();
+	});
+	h.setResponses([classify, classify, answered]);
+	await h.session.prompt("first");
+	await h.session.prompt("second");
+	await stopped;
+	await h.session.waitForIdle();
+	expect(stopped).toBeDefined();
+	expect(calls(h)).toHaveLength(2);
+	const file = h.sessionManager.getSessionFile();
+	if (!file) throw new Error("Missing session file");
+	const reopened = await setup({ sessionManager: SessionManager.open(file), restoreSessionContext: true });
+	reopened.setResponses([refused, answered]);
+	await reopened.session.prompt("an unrelated request");
+	await reopened.session.waitForIdle();
+	expect(calls(reopened)).toHaveLength(1);
+	expect(calls(reopened)[0].text).not.toContain("check links");
+});

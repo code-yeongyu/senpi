@@ -421,7 +421,12 @@ import {
 	selectedModelOf,
 } from "./provider-failure.ts";
 import { appendPolicyRefusalCheckpoint } from "./policy-refusal-checkpoint.ts";
-import { newestTurnInput, policyRefusalRemoval, type RefusalToolBatch } from "./policy-refusal-exchange.ts";
+import {
+	newestTurnInput,
+	POLICY_REFUSAL_WORK,
+	policyRefusalRemoval,
+	type RefusalToolBatch,
+} from "./policy-refusal-exchange.ts";
 import { type BlockedByHistory, BLOCKED_BY_HISTORY_HOLD_KEY, PolicyRefusalStreak } from "./policy-refusal-streak.ts";
 import { rejectedImageSources } from "./provider-rejected-images.ts";
 import { createProviderTimeoutRetryPlan, runBoundedRetryContinuation } from "./provider-timeout-retry.ts";
@@ -10643,7 +10648,7 @@ export class AgentSession {
 			HELD_INPUT_ENTRY,
 			SESSION_CONTROL_DELIVERY_TYPE,
 			"rpc-automatic-input",
-			"policy-refusal-work",
+			POLICY_REFUSAL_WORK,
 			"goal",
 			"monitor",
 			"codemode",
@@ -10707,7 +10712,7 @@ export class AgentSession {
 		if (edited && lastResult) notice += " The tool calls remain in context.";
 		if (edited && !repeated && this._policyRefusals.blocked && this._policyContinuations < 3) {
 			try {
-				notice += await this._recoverRefusedHistory(message, abortGeneration, "toolRequest" in removal);
+				notice += await this._recoverRefusedHistory(message, abortGeneration, removal.toolRequest === true);
 			} catch (error) {
 				this._sessionLogger.warn("policy_recovery_failed", { error: String(error) });
 				this._policyContinuations = 3;
@@ -10718,7 +10723,7 @@ export class AgentSession {
 		const removedEntryIds = edited ? edits.filter((edit) => edit.replacement === null).map((edit) => edit.targetId) : [];
 		this._showPolicyNotice(`Policy refusal. ${notice} The selected model is ${selected}.`, removedEntryIds);
 		if (!edited) return "blocked";
-		if (this._policyRecoveryTurn) return "toolRequest" in removal ? "tools" : "continue";
+		if (this._policyRecoveryTurn) return removal.toolRequest === true ? "tools" : "continue";
 		if (this.blockedByHistory || repeated) return "person-only";
 		return lastResult ? "tools" : "continue";
 	}
@@ -10743,7 +10748,15 @@ export class AgentSession {
 		const live = this.agent.state.messages;
 		let rebuilt = false;
 		let notice = "";
-		if (this._policyContinuations < 2 && live.some((item) => item.role === "compactionSummary")) {
+		if (
+			this._policyContinuations < 2 &&
+			live.some(
+				(item) =>
+					item.role === "compactionSummary" ||
+					item.role === "branchSummary" ||
+					(item.role === "assistant" && (item.stopReason === "stop" || item.stopReason === "length")),
+			)
+		) {
 			this._policyContinuations = 2;
 			const leaf = manager.getLeafId();
 			const entries = await manager.getFullBranch(undefined, { withoutImages: true });

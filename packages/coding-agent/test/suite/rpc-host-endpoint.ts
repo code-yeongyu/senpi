@@ -56,7 +56,11 @@ export function endpoint(
 	};
 	const acceptLine = (line: string) => {
 		try {
-			const record = recordSchema.parse(JSON.parse(line));
+			const frame = JSON.parse(line);
+			// A superseded RPC delta has no cumulative snapshot. Keep validating full messages.
+			if (frame.type === "message_update" && frame.message === null && frame.assistantMessageEvent?.partial === null)
+				delete frame.message;
+			const record = recordSchema.parse(frame);
 			records.push(record);
 			if (records.length > 512) records.shift();
 			for (const listener of [...listeners]) listener.accept(record);
