@@ -151,6 +151,22 @@ export interface CredentialStore {
 		options?: AuthOperationOptions,
 	): Promise<Credential | undefined>;
 
+	/**
+	 * Optional companion to `modify` for stores that keep shadowed legacy-key
+	 * duplicates under other spellings of `providerId`. Runs `fn` on the primary
+	 * entry first and then on each shadowed duplicate under the same lock.
+	 * Returning `undefined` leaves an entry unchanged; returning `null` deletes
+	 * a shadowed duplicate (never the primary entry).
+	 */
+	modifyWithShadows?(
+		providerId: string,
+		fn: (
+			current: Credential | undefined,
+			context: { isShadow: boolean },
+		) => Promise<Credential | null | undefined>,
+		options?: AuthOperationOptions,
+	): Promise<Credential | undefined>;
+
 	/** Remove a credential (logout). Implementations serialize this against `modify`. */
 	delete(providerId: string, options?: AuthOperationOptions): Promise<void>;
 

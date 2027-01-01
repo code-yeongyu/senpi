@@ -18,13 +18,14 @@ import type {
 	OAuthLoginCallbacks,
 } from "@earendil-works/pi-ai";
 import {
-	clearTokens,
 	findEnvKeys,
 	getEnvApiKey,
 	legacyProviderIdsFor,
 	normalizeProviderId,
+	type OAuthSignOutTokenMatch,
 	readByProviderId,
 	refreshOAuthCredential,
+	signOutOAuthEntry,
 } from "@earendil-works/pi-ai";
 import type { CredentialKind } from "@earendil-works/pi-ai/auth/pool/kinds";
 import { stampLogin } from "@earendil-works/pi-ai/auth/pool/login-id";
@@ -116,20 +117,27 @@ function providerKeySpellings(provider: string): string[] {
 
 /**
  * A shadowed duplicate under another spelling of a provider id, after a sign-out of `signedOutAccounts` (all of it
- * when undefined): cleared exactly as the sign-out clears the stored credential, or dropped when it is not OAuth.
+ * when undefined): cleared with the same sign-out reducer as the stored credential, or dropped when it is not OAuth.
  */
 function signedOutDuplicate(
 	credential: Credential,
 	signedOutAccounts: ReadonlySet<string> | undefined,
+	matchTokens: readonly OAuthSignOutTokenMatch[] = [],
 ): Credential | undefined {
 	if (credential.type !== "oauth") return signedOutAccounts === undefined ? undefined : credential;
-	const accounts = Array.isArray(credential.accounts)
-		? credential.accounts.map((account) =>
-				signedOutAccounts === undefined || signedOutAccounts.has(account.name) ? clearTokens(account) : account,
-			)
-		: undefined;
-	const base = signedOutAccounts === undefined ? clearTokens(credential) : credential;
-	return accounts ? { ...base, accounts } : base;
+	const outcome = signOutOAuthEntry(credential, signedOutAccounts, matchTokens);
+	return outcome.cleared ? outcome.next : credential;
+}
+
+/** Token material from slots in `current` that a write signed out, used to match flat duplicates. */
+function newlySignedOutTokens(
+	current: Credential | undefined,
+	signedOutAccounts: ReadonlySet<string> | undefined,
+): OAuthSignOutTokenMatch[] {
+	if (!signedOutAccounts || current?.type !== "oauth") return [];
+	return listSlots(current)
+		.filter((slot) => signedOutAccounts.has(slot.name))
+		.map(({ access, refresh }) => ({ access, refresh }));
 }
 
 /** The pooled accounts a write signed out: present in `next` signed out, and not signed out before it. */
@@ -1349,13 +1357,57 @@ export class AuthStorage implements CredentialStore {
 			const fullSignOut = isSignedOutRegistration(next);
 			const accounts = fullSignOut ? undefined : newlySignedOutAccounts(current, next);
 			if (fullSignOut || (accounts !== undefined && accounts.size > 0)) {
+				const matchTokens = newlySignedOutTokens(current, accounts);
 				for (const spelling of providerKeySpellings(provider)) {
 					const shadow = merged[spelling];
 					if (spelling === key || shadow === undefined) continue;
-					const cleared = signedOutDuplicate(shadow, accounts);
+					const cleared = signedOutDuplicate(shadow, accounts, matchTokens);
 					if (cleared === undefined) delete merged[spelling];
 					else merged[spelling] = cleared;
 				}
+			}
+			latestData = merged;
+			return { result: next, next: JSON.stringify(merged, null, 2) };
+		}, options);
+		if (replacement !== undefined) this.replacements.set(provider, replacement);
+		this.updateReadState(latestData, revision);
+		return result;
+	}
+
+	async modifyWithShadows(
+		provider: string,
+		fn: (
+			current: Credential | undefined,
+			context: { isShadow: boolean },
+		) => Promise<Credential | null | undefined>,
+		options?: AuthModifyOptions,
+	): Promise<Credential | undefined> {
+		let latestData = this.readState.data;
+		let revision: string | undefined;
+		let replacement: CredentialReplacement | undefined;
+		const result = await this.storage.withLockAsync(async (content) => {
+			const currentData = this.parseStorageData(content);
+			const key = storedProviderKey(currentData, provider) ?? provider;
+			const current = currentData[key];
+			const next = await fn(current, { isShadow: false });
+			if (next === undefined || next === null) {
+				if (options?.deleteIfUndefined) {
+					for (const spelling of providerKeySpellings(provider)) delete currentData[spelling];
+					latestData = currentData;
+					return { result: current, next: JSON.stringify(currentData, null, 2) };
+				}
+				latestData = currentData;
+				revision = this.authPath ? getFileContentRevision(this.authPath) : undefined;
+				return { result: current };
+			}
+			replacement = this.noteReplacement(provider, current, next, content);
+			const merged: AuthStorageData = { ...currentData, [key]: next };
+			for (const spelling of providerKeySpellings(provider)) {
+				const shadow = merged[spelling];
+				if (spelling === key || shadow === undefined) continue;
+				const shadowNext = await fn(shadow, { isShadow: true });
+				if (shadowNext === null) delete merged[spelling];
+				else if (shadowNext !== undefined) merged[spelling] = shadowNext;
 			}
 			latestData = merged;
 			return { result: next, next: JSON.stringify(merged, null, 2) };
