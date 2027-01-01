@@ -198,6 +198,27 @@ it.each([
 	expect(requests(h).at(-1)).toContain("next");
 });
 
+it("removes a refused notice that woke the session and the message that joined it", async () => {
+	const h = await setup();
+	h.setResponses([refused, answer, answer]);
+	let steered: Promise<unknown> | undefined;
+	h.session.subscribe((event) => {
+		if (event.type === "agent_start") steered ??= h.session.steer("clean");
+	});
+	await h.session.sendCustomMessage(
+		{ customType: "monitor-test", content: "flagged", display: true },
+		{ triggerTurn: true },
+	);
+	await steered;
+	await h.session.waitForIdle();
+	expect(requests(h)[0]).toMatch(/flagged/);
+	expect(requests(h)[0]).toMatch(/clean/);
+	await h.session.prompt("next");
+	await h.session.waitForIdle();
+	for (const text of requests(h).slice(1)) expect(text).not.toMatch(/flagged|clean/);
+	expect(requests(h).at(-1)).toContain("next");
+});
+
 it("marks the input that was sent as delivered when another one waits with the same text", async () => {
 	const h = await setup();
 	h.setResponses([

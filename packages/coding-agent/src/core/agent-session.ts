@@ -1841,6 +1841,11 @@ export class AgentSession {
 	private readonly _policyRefusals = new PolicyRefusalStreak();
 	/** One automatic continuation until an answer, regardless of the next input's identity. */
 	private _policyContinuations = 0;
+	/**
+	 * Notices that open a run without passing through the agent's queues. Held deliveries that only ride along with a
+	 * prompt aren't among them: when the prompt is refused they get one attempt of their own.
+	 */
+	private readonly _openingNotices = new WeakSet<object>();
 	private readonly _refusalTools: RefusalToolBatch = {
 		closed: false,
 		inputs: new Set(),
@@ -5855,7 +5860,11 @@ export class AgentSession {
 		if (entryId) {
 			this._entryIdsByMessage.set(event.message, entryId);
 			// Record inputs as they enter the request. An outage retry can have no new messages of its own.
-			if (event.message.role === "user" || (event.message.role === "custom" && hasInputTurnMark(event.message)))
+			if (
+				event.message.role === "user" ||
+				(event.message.role === "custom" &&
+					(hasInputTurnMark(event.message) || this._openingNotices.has(event.message)))
+			)
 				this._refusalTools.inputs.add(entryId);
 			// A projection after compaction keeps entry IDs but can replace the marked message objects.
 			if (event.message.role === "user" && inputJoinsTurn(event.message)) this._refusalTools.steering.add(entryId);
@@ -9708,6 +9717,7 @@ export class AgentSession {
 					const environmentContext = this._pendingEnvironmentContextMessage();
 					// The wakes a peer's message released ride ahead of it, as they ride ahead of a person's message.
 					const releasedWakes = releasedByPeer ? this._engineTurnInput.messages() : [];
+					this._openingNotices.add(appMessage);
 					const messages: AgentMessage[] = [
 						...(environmentContext ? [environmentContext] : []),
 						...releasedWakes,
