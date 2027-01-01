@@ -3,6 +3,7 @@ import { type AssistantMessage, isClassifierRefusal } from "@earendil-works/pi-a
 import type { ContextEditEntryDraft } from "./extensions/types.ts";
 import { HELD_INPUT_ENTRY } from "./held-inputs.ts";
 import { MODEL_SWITCH_MARKER_TYPE } from "./model-switch-marker.ts";
+import { isRefusedToolResultText, REFUSED_TOOL_RESULT, UNCERTAIN_TOOL_RESULT } from "./refused-tool-result.ts";
 import { STOP_RESUME_CUSTOM_TYPE } from "./stop-resume-directive.ts";
 
 function isExchangeMessage(message: AgentMessage): boolean {
@@ -105,12 +106,6 @@ function refusedExchangeEdits(
 	});
 }
 
-export const REFUSED_TOOL_RESULT =
-	"The tool ran. Its result was removed because the provider refused it under its usage policy.";
-
-export const UNCERTAIN_TOOL_RESULT =
-	"This tool result was removed because the provider refused the request that carried it. It may or may not have run; check before repeating it.";
-
 export interface RefusalToolBatch {
 	closed: boolean;
 	readonly inputs: Set<string>;
@@ -142,12 +137,7 @@ function toolRequestEdits(
 			if (batch.skipped.has(message.toolCallId)) continue;
 			// A refusal of the continuation has no new output to remove.
 			const [part] = message.content;
-			if (
-				message.content.length === 1 &&
-				part?.type === "text" &&
-				(part.text === REFUSED_TOOL_RESULT || part.text === UNCERTAIN_TOOL_RESULT)
-			)
-				continue;
+			if (message.content.length === 1 && part?.type === "text" && isRefusedToolResultText(part.text)) continue;
 		}
 		if (message.role !== "toolResult" && message.role !== "user" && message.role !== "custom" && message !== refusal)
 			continue;
