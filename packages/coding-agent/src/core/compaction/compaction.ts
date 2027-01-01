@@ -43,6 +43,7 @@ import { resolveEffectiveReserveTokens } from "../extensions/builtin/compaction/
 import { withoutServerSearch } from "../extensions/builtin/server-search-fallback.ts";
 import { messageFact } from "../message-facts.ts";
 import { convertToLlm, isContextExcludedCustomMessage } from "../messages.ts";
+import { isRefusedReceipt } from "../refused-tool-result.ts";
 import {
 	buildSessionProjection,
 	type CompactionEntry,
@@ -160,10 +161,23 @@ function contextMessagesForCompactionEntry(entry: SessionEntry): AgentMessage[] 
 	);
 }
 
+/** A second refusal can remove a delivery reference only while it is outside the summary. */
+function summaryMessages({ sourceEntry, messages }: ProjectedSessionEntry): AgentMessage[] {
+	const message = messages[0];
+	if (
+		sourceEntry.type === "custom_message" &&
+		message?.role === "custom" &&
+		message.content !== sourceEntry.content &&
+		isRefusedReceipt(message.content)
+	)
+		return [];
+	return messages;
+}
+
 function getMessagesFromProjectedEntryForCompaction(entry: ProjectedSessionEntry): AgentMessage[] {
 	if (entry.sourceEntry.type === "compaction") return [];
 	// System messages are prompt state, not conversation; the compaction entry carries their replay.
-	return entry.messages.filter(
+	return summaryMessages(entry).filter(
 		(message) =>
 			message.role !== "system" &&
 			(message.role !== "custom" || !isContextExcludedCustomMessage(message.customType)),
@@ -181,7 +195,7 @@ function collectSourceMessages(
 	previousCompactionIndex: number,
 	endIndex: number,
 ): AgentMessage[] {
-	const projectedMessages = new Map(projectedEntries.map((entry) => [entry.sourceEntry, entry.messages]));
+	const projectedMessages = new Map(projectedEntries.map((entry) => [entry.sourceEntry, summaryMessages(entry)]));
 	const rawEnd =
 		endIndex < projectedEntries.length
 			? pathEntries.indexOf(projectedEntries[endIndex].sourceEntry)
