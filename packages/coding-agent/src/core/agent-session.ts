@@ -431,7 +431,13 @@ import {
 	type SelectedModel,
 	selectedModelOf,
 } from "./provider-failure.ts";
-import { newestTurnInput, policyRefusalRemoval, type RefusalToolBatch } from "./policy-refusal-exchange.ts";
+import { POLICY_REFUSAL_ENTRY } from "./policy-refusal-entry.ts";
+import {
+	newestTurnInput,
+	policyRefusalRemoval,
+	type RefusalToolBatch,
+	waitingRefusedInputs,
+} from "./policy-refusal-exchange.ts";
 import { type BlockedByHistory, BLOCKED_BY_HISTORY_HOLD_KEY, PolicyRefusalStreak } from "./policy-refusal-streak.ts";
 import { rejectedImageSources } from "./provider-rejected-images.ts";
 import { createProviderTimeoutRetryPlan, runBoundedRetryContinuation } from "./provider-timeout-retry.ts";
@@ -1848,9 +1854,8 @@ export class AgentSession {
 	private readonly _openingNotices = new WeakSet<object>();
 	/** Held deliveries that ride ahead of a prompt or a wake. */
 	private readonly _ridingInputs = new WeakSet<object>();
-	/** Entries of riding inputs no answer has covered yet: in a request now, and in one refused before. */
-	private _unansweredRiders = new Set<string>();
-	private _refusedRiders = new Set<string>();
+	/** Entries of riding inputs in a request that has no answer yet. */
+	private readonly _unansweredRiders = new Set<string>();
 	private readonly _refusalTools: RefusalToolBatch = {
 		closed: false,
 		inputs: new Set(),
@@ -5348,11 +5353,10 @@ export class AgentSession {
 					assistantMsg.stopReason !== "error" &&
 					assistantMsg.stopReason !== "aborted" &&
 					!isClassifierRefusal(assistantMsg);
-				if (succeeded || assistantMsg.stopReason === "aborted") this._refusalTools.inputs.clear();
-				if (succeeded) {
-					this._unansweredRiders.clear();
-					this._refusedRiders.clear();
-				}
+				// A timed-out request can be sent again with the same inputs; only an answer or a stop ends them.
+				if (succeeded) this._refusalTools.inputs.clear();
+				// A tool step isn't the answer yet: the provider can still decline the request that carries its result.
+				if (succeeded && assistantMsg.stopReason !== "toolUse") this._unansweredRiders.clear();
 				if (succeeded) {
 					// A queued turn can start before agent_end. Only an answer restores automatic recovery.
 					if (assistantMsg.stopReason !== "toolUse" && this.settingsManager.getPolicyRefusalRecovery()) {
@@ -6863,6 +6867,7 @@ export class AgentSession {
 	async abortTurnForDeadline(): Promise<void> {
 		// Input queued behind it starts new work; a refusal of that input must not restart the timed-out tools.
 		this._refusalTools.closed = true;
+		this._refusalTools.inputs.clear();
 		await this._abortActiveAgentAndRetry("system");
 		// An abort that joined an open agent_end boundary returns at once; the run is still held until it settles.
 		if (!this.isIdle) await this._waitForIdleAfterAbort();
@@ -10800,20 +10805,28 @@ export class AgentSession {
 		);
 		const { edits, input } = exchange;
 		let removed = exchange.removed;
+		const waitingEntryIds: string[] = [];
 		this._refusalTools.inputs.clear();
 		if (recover && edits.length > 0) {
 			// What rode along with a refused prompt gets one more request. Refused again, it leaves as well: kept, it
 			// would have every later prompt refused.
 			const omitted = new Set(edits.map((edit) => edit.targetId));
+			const waiting = waitingRefusedInputs(this.sessionManager.getBranchStructure());
+			// The provider had taken them before the tool ran, so its declined result says nothing about them.
+			const resultRefused = edits.some((edit) => edit.replacement !== null);
 			for (const item of this.agent.state.messages) {
 				const id = entryIdOf(item);
-				if (id === undefined || omitted.has(id) || !this._refusedRiders.has(id)) continue;
+				if (id === undefined || omitted.has(id) || !waiting.has(id)) continue;
+				if (resultRefused) {
+					waitingEntryIds.push(id);
+					continue;
+				}
 				edits.unshift({ type: "context_edit", targetId: id, replacement: null });
 				omitted.add(id);
 				removed += `${removed && ", "}an earlier held message (entry ${id})`;
 			}
-			this._refusedRiders = new Set([...this._unansweredRiders].filter((id) => !omitted.has(id)));
-			this._unansweredRiders.clear();
+			for (const id of this._unansweredRiders)
+				if (!omitted.has(id) && !waitingEntryIds.includes(id)) waitingEntryIds.push(id);
 		}
 		this._policyRefusals.refused(
 			{ model, input, at: new Date().toISOString() },
@@ -10842,6 +10855,7 @@ export class AgentSession {
 			}
 			await this._commitBoundaryDrafts(edits);
 			edited = edits.length > 0;
+			if (edited) this._unansweredRiders.clear();
 		} catch (error) {
 			this._sessionLogger.warn("refused_turn_edit_failed", { error: String(error) });
 		}
@@ -10859,7 +10873,7 @@ export class AgentSession {
 		// A display event and a metadata entry keep the notice out of requests, summaries and future turns.
 		const notice: CustomMessage = {
 			role: "custom",
-			customType: "policy-refusal",
+			customType: POLICY_REFUSAL_ENTRY,
 			content,
 			display: true,
 			timestamp: Date.now(),
@@ -10870,7 +10884,11 @@ export class AgentSession {
 				? edits.filter((edit) => edit.replacement === null).map((edit) => edit.targetId)
 				: [];
 			this._emitEntryAppended(
-				this.sessionManager.appendCustomEntry(notice.customType, { content, removedEntryIds }),
+				this.sessionManager.appendCustomEntry(notice.customType, {
+					content,
+					removedEntryIds,
+					...(edited ? { waitingEntryIds } : {}),
+				}),
 			);
 		} catch (error) {
 			this._sessionLogger.warn("refusal_notice_write_failed", { error: String(error) });
@@ -13496,6 +13514,7 @@ export class AgentSession {
 	private _recordUserAbort(): void {
 		// A kept steer or a monitor wake starts new work even if the transcript ends on interrupted tools.
 		this._refusalTools.closed = true;
+		this._refusalTools.inputs.clear();
 		this._suppressQueuedContinuationAfterUserAbort = true;
 		this._userAbortGeneration += 1;
 		this._userAbortedTurnEpoch = this.externalAdmission.turnEpoch;

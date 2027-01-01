@@ -19,6 +19,7 @@ import { hasUnsafeRetainedContent } from "./extensions/builtin/compaction/retain
 import { TTSR_INJECTION_CUSTOM_TYPE } from "./extensions/builtin/ttsr/types.ts";
 import { SESSION_ARCHIVED_CUSTOM_TYPE } from "./session-archived.ts";
 import type { FileEntry } from "./session-manager.ts";
+import { POLICY_REFUSAL_ENTRY } from "./policy-refusal-entry.ts";
 import { SESSION_MOVED, SESSION_MOVED_IN, SESSION_RECLAIMED, SESSION_RELEASED } from "./session-move/ownership.ts";
 import { SESSION_SETTLED_CUSTOM_TYPE } from "./session-settled.ts";
 import { STOP_RESUME_CUSTOM_TYPE } from "./stop-resume-directive.ts";
@@ -41,6 +42,7 @@ const STRUCTURAL_CUSTOM_DATA: ReadonlySet<string> = new Set([
 	SESSION_RECLAIMED,
 	SESSION_ARCHIVED_CUSTOM_TYPE,
 	SESSION_SETTLED_CUSTOM_TYPE,
+	POLICY_REFUSAL_ENTRY,
 ]);
 
 /** `custom_message` entries whose `details` the session core reads synchronously (restart and turn-limit folds). */

@@ -19,6 +19,7 @@ import {
 	createCustomMessage,
 	isContextExcludedCustomMessage,
 } from "../messages.ts";
+import { POLICY_REFUSAL_ENTRY } from "../policy-refusal-entry.ts";
 import { refusedTurnIndexes } from "../policy-refusal-exchange.ts";
 import type { ReadonlySessionManager, SessionEntry } from "../session-manager.ts";
 import type { CompactionPreparation } from "./compaction.ts";
@@ -220,7 +221,7 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 	// Refusal notices and file history can both fall outside the selected suffix.
 	const omitted = new Set<string>();
 	for (const entry of entries) {
-		if (entry.type === "custom" && entry.customType === "policy-refusal") {
+		if (entry.type === "custom" && entry.customType === POLICY_REFUSAL_ENTRY) {
 			const data = entry.data;
 			if (data && typeof data === "object" && "removedEntryIds" in data && Array.isArray(data.removedEntryIds)) {
 				for (const id of data.removedEntryIds) if (typeof id === "string") omitted.add(id);

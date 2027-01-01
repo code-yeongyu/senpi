@@ -3,8 +3,30 @@ import { type AssistantMessage, isClassifierRefusal } from "@earendil-works/pi-a
 import type { ContextEditEntryDraft } from "./extensions/types.ts";
 import { HELD_INPUT_ENTRY } from "./held-inputs.ts";
 import { MODEL_SWITCH_MARKER_TYPE } from "./model-switch-marker.ts";
+import { POLICY_REFUSAL_ENTRY } from "./policy-refusal-entry.ts";
 import { isRefusedToolResult, REFUSED_TOOL_RESULT, UNCERTAIN_TOOL_RESULT } from "./refused-tool-result.ts";
+import type { SessionEntry } from "./session-manager.ts";
 import { STOP_RESUME_CUSTOM_TYPE } from "./stop-resume-directive.ts";
+
+/**
+ * The entries that were in a declined request, got one more and have no answer yet. They are read from the recorded
+ * refusal, so a reopened session and a compaction know them too.
+ */
+export function waitingRefusedInputs(path: readonly SessionEntry[]): ReadonlySet<string> {
+	for (let index = path.length - 1; index >= 0; index--) {
+		const entry = path[index];
+		if (entry.type === "message" && entry.message.role === "assistant") {
+			const { stopReason } = entry.message;
+			if ((stopReason === "stop" || stopReason === "length") && !isClassifierRefusal(entry.message)) break;
+		}
+		if (entry.type !== "custom" || entry.customType !== POLICY_REFUSAL_ENTRY) continue;
+		const data = entry.data;
+		if (typeof data !== "object" || data === null || !("waitingEntryIds" in data)) continue;
+		if (Array.isArray(data.waitingEntryIds))
+			return new Set(data.waitingEntryIds.filter((id): id is string => typeof id === "string"));
+	}
+	return new Set();
+}
 
 function isExchangeMessage(message: AgentMessage): boolean {
 	return message.role === "user" || message.role === "assistant" || message.role === "toolResult";
