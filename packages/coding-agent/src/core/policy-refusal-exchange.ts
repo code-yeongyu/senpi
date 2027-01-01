@@ -128,6 +128,8 @@ function deliveryReceipt(
 		return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value) ? value : local;
 	};
 	const { details, customType } = entry;
+	if (customType === "rpc-automatic-input")
+		return receipt(`An automatic message ${local}`, "was removed. Ask the user about it.");
 	const ids = deliveryIdsIn(entry);
 	if (ids.length) {
 		const sender = isSessionControlDeliveryDetails(details) ? details.sender : undefined;

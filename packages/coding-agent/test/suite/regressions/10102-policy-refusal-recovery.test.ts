@@ -89,7 +89,10 @@ it("removes a held automatic input with the prompt that released it", async () =
 	expect(calls(h)).toHaveLength(1);
 	expect(calls(h)[0]?.text).toContain("review ready");
 	await h.session.prompt("next");
-	expect(calls(h)[1]?.text).toBe("next");
+	const next = calls(h)[1]?.text;
+	expect(next).toMatch(/An automatic message \(entry [^)]+\) was removed\. Ask the user about it\.\nnext$/);
+	expect(next).not.toContain("review ready");
+	expect(next).not.toContain(marker);
 	expect(h.session.pausedNoticeCount).toBe(0);
 	expect(h.session.holds).toEqual([]);
 });
