@@ -55,7 +55,7 @@ it("continues after a refused tool result and reports a second refusal through t
 		);
 		expect(notices).toEqual([
 			expect.stringMatching(/tool result.*inspect_fixture/i),
-			expect.stringMatching(/No new input was removed.*blocked.*retry\.fallbackChains/i),
+			expect.stringMatching(/user message .*entry .*blocked.*retry\.fallbackChains/i),
 		]);
 	} finally {
 		await host.dispose();

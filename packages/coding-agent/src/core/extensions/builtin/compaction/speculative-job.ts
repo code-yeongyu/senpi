@@ -17,6 +17,13 @@ export interface SpeculativeJob {
 	completedAt?: number;
 }
 
+/** An open refusal can be answered without changing any entry in the summarized prefix.
+ * Only the exact revision can use that preview. */
+export function reusableAnchor(snapshot: SpeculativeCompactionSnapshot): WarmAnchorSnapshot | undefined {
+	if (snapshot.preparation.requiresSeparateRequest) return undefined;
+	return createWarmAnchorSnapshot(snapshot.preparation.firstKeptEntryId, snapshot.branchEntries ?? []);
+}
+
 export function trackSpeculativeJob(input: {
 	generation: number;
 	snapshot: SpeculativeCompactionSnapshot;
@@ -27,7 +34,7 @@ export function trackSpeculativeJob(input: {
 	const job: SpeculativeJob = {
 		generation: input.generation,
 		snapshot: input.snapshot,
-		anchor: createWarmAnchorSnapshot(input.snapshot.preparation.firstKeptEntryId, input.snapshot.branchEntries ?? []),
+		anchor: reusableAnchor(input.snapshot),
 		controller: input.controller,
 		promise: input.settled.then(({ result }) => result),
 		failure: input.settled.then(({ error }) => error),

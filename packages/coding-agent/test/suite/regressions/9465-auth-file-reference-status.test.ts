@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseArgs } from "../../../src/cli/args.ts";
 import { runAuthCheck } from "../../../src/cli/auth-check.ts";
 import type { ModelRuntime } from "../../../src/core/model-runtime.ts";
+import { settledFallbackLoggers } from "../../../src/core/retry-fallback/log.ts";
 import { createRpcConnectionHandler } from "../../../src/modes/rpc/connection-handler.ts";
 import { makeHarness, makeSink } from "../rpc-connection-harness.ts";
 import { referenceRoot, SECRET } from "./3858-reference-support.ts";
@@ -75,6 +76,8 @@ describe("auth status of a key read through a config reference (senpi#9465)", ()
 		vi.restoreAllMocks();
 		syncBuiltinESMExports();
 		vi.unstubAllEnvs();
+		// A session creates its fallback log in the background, in the folder removed here.
+		await settledFallbackLoggers();
 		files.close();
 	});
 
