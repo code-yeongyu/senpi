@@ -2209,7 +2209,7 @@ export class SettingsManager {
 	}
 
 	getPolicyRefusalRecovery(): boolean {
-		return this.settings.retry?.policyRefusalRecovery !== false;
+		return this.settings.retry?.policyRefusalRecovery === true;
 	}
 
 	getRetryEnabled(): boolean {
