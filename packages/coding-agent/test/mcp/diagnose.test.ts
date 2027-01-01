@@ -43,6 +43,8 @@ describe("MCP failure diagnosis", () => {
 		expect(error.message).toContain("FATAL: missing FOO_TOKEN=<redacted:");
 		expect(error.message).not.toContain("super-secret-token");
 		expect(connection.lastError?.message).toBe(error.message);
+		connection.refreshCapturedDiagnostics();
+		expect(connection.lastError?.message).toBe(error.message);
 	});
 
 	it("bounds empty-stderr diagnostic reruns at 5s for wedged commands", async () => {
@@ -131,6 +133,7 @@ describe("MCP failure diagnosis", () => {
 		expect(error.message).toContain("no license");
 	});
 
+	// senpi#9573: on Windows cmd.exe answered for a command that does not exist, and hid this message.
 	it("explains missing stdio commands with cwd, PATH, and a repair suggestion", async () => {
 		const root = await tmpRoot("missing-command");
 		const connection = new ServerConnection({
@@ -147,7 +150,30 @@ describe("MCP failure diagnosis", () => {
 		expect(error.message).toContain(`cwd: ${root}`);
 		expect(error.message).toContain("PATH: /tmp/mcp-fixture-bin");
 		expect(error.message).toContain("Install the command, add it to PATH");
+		connection.refreshCapturedDiagnostics();
+		expect(connection.lastError?.message).toBe(error.message);
 	});
+
+	// senpi#9573: a command that was found keeps its own message.
+	it.runIf(process.platform === "win32").each(["license-check", ".\\license-check", "license-check.cmd"])(
+		"keeps the message of a Windows command that was found and failed: %s",
+		async (command) => {
+			const root = await tmpRoot("found-command");
+			await writeFile(join(root, "license-check.cmd"), "@echo FATAL: no license 1>&2\r\n@exit /b 1\r\n");
+			const connection = new ServerConnection({
+				config: serverConfig({ command, cwd: command.startsWith(".") ? root : tmpdir() }),
+				env: { PATH: root },
+				logger: createMcpLogger("found-command", { logDir: root }),
+				serverName: "found-command",
+			});
+			connections.push(connection);
+
+			const error = await captureError(() => connection.connect());
+
+			expect(error.message).toContain("FATAL: no license");
+			expect(error.message).not.toContain("command not found");
+		},
+	);
 
 	it("reinitializes once for HTTP session expiry and surfaces a typed error when the retry also expires", async () => {
 		// No logging capability: logging/setLevel (D-49) would otherwise be the one request before expiry.

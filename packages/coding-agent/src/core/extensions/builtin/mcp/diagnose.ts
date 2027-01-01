@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { statSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
 import { redactResolvedReferenceValues } from "../../../config-reference-redaction.ts";
 import type { McpServerConfig } from "./config-schema.ts";
 import { ConnectError } from "./errors.ts";
@@ -48,9 +50,10 @@ export async function diagnoseMcpConnectFailure(
 
 export function diagnoseCapturedMcpConnectFailure(options: McpConnectFailureDiagnosticOptions): ConnectError | null {
 	if (options.config.type !== "stdio") return null;
-	const diagnostic = extractCapturedStderr(options.logger);
-	if (diagnostic.length === 0) return null;
-	return connectErrorFromDiagnostic(options, boundDiagnostic(diagnostic));
+	const diagnostic = capturedDiagnostic(options);
+	// Every status read asks again with the last error as the cause: what that error already says is not added twice.
+	if (diagnostic === null || options.cause.message.includes(redactResolvedReferenceValues(diagnostic))) return null;
+	return connectErrorFromDiagnostic(options, diagnostic);
 }
 
 function connectErrorFromDiagnostic(
@@ -74,8 +77,8 @@ async function maybeDiagnoseStdioFailure(
 	reruns: McpDiagnosticReruns,
 ): Promise<string | null> {
 	if (options.config.type !== "stdio") return null;
-	const captured = extractCapturedStderr(options.logger);
-	if (captured.length > 0) return boundDiagnostic(captured);
+	const captured = capturedDiagnostic(options);
+	if (captured !== null) return captured;
 	const command = options.config.command;
 	if (command === undefined || command.trim().length === 0) return null;
 	reruns.result ??= rerunForDiagnostic(command, options);
@@ -94,6 +97,42 @@ async function rerunForDiagnostic(command: string, options: McpStdioDiagnosticOp
 	if (lines.length > 0) return boundDiagnostic(lines);
 	if (result.timedOut) return `diagnostic rerun timed out after ${MCP_STDIO_DIAGNOSTIC_TIMEOUT_MS}ms`;
 	return null;
+}
+
+function capturedDiagnostic(options: McpStdioDiagnosticOptions): string | null {
+	const captured = extractCapturedStderr(options.logger);
+	if (captured.length === 0) return null;
+	return missingWindowsCommandDiagnostic(options) ?? boundDiagnostic(captured);
+}
+
+/**
+ * On Windows a command that does not exist still starts a process: cross-spawn hands it to cmd.exe, whose own message,
+ * in the language of that Windows, is all stderr holds. So the command is looked up the way cross-spawn does it: in
+ * the working folder, then on PATH, as written and with each PATHEXT extension.
+ */
+function missingWindowsCommandDiagnostic(options: McpStdioDiagnosticOptions): string | null {
+	const command = options.config.command?.replaceAll('"', "");
+	if (process.platform !== "win32" || command === undefined || command.trim().length === 0) return null;
+	const env: Record<string, string> = { PATH: process.env.PATH ?? "", ...configuredEnv(options) };
+	const valuesOf = (name: string): string[] =>
+		Object.keys(env).flatMap((key) => (key.toUpperCase() === name ? env[key].split(";") : []));
+	const extensions = [...valuesOf("PATHEXT"), ...(process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";")];
+	const names = new Set(["", ...extensions].map((extension) => `${command}${extension}`));
+	const cwd = options.config.cwd ?? process.cwd();
+	const directories = /[\\/]/.test(command) ? [] : valuesOf("PATH").map((entry) => entry.replaceAll('"', ""));
+	for (const directory of new Set([cwd, ...directories])) {
+		for (const name of names) if (mayBeFile(resolvePath(cwd, directory, name))) return null;
+	}
+	return commandNotFoundDiagnostic(command, env, options);
+}
+
+/** A file that cannot be read counts: Windows refuses to stat the app aliases of the Microsoft Store, but runs them. */
+function mayBeFile(path: string): boolean {
+	try {
+		return statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
+	} catch {
+		return true;
+	}
 }
 
 function extractCapturedStderr(logger: McpLogger): string[] {
@@ -206,9 +245,12 @@ async function buildDiagnosticEnv(options: McpStdioDiagnosticOptions): Promise<R
 	const { getDefaultEnvironment } = await loadMcpSdkStdioTransport();
 	return {
 		...getDefaultEnvironment(),
-		...definedEnv(options.env),
-		...(options.config.env ?? {}),
+		...configuredEnv(options),
 	};
+}
+
+function configuredEnv(options: McpStdioDiagnosticOptions): Record<string, string> {
+	return { ...definedEnv(options.env), ...(options.config.env ?? {}) };
 }
 
 function commandNotFoundDiagnostic(
