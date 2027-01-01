@@ -1742,7 +1742,7 @@ export class ModelRuntime implements Models {
 		if (!startupModelCatalogRefreshDisabled() || this.catalogRefresh) return false;
 		const revision = await this.catalogStoreRevisionOf();
 		if (revision === this.catalogStoreRevision) return false;
-		await this.refresh({ allowNetwork: false });
+		await this.refreshCatalog({ allowNetwork: false }, revision);
 		return true;
 	}
 
@@ -1766,7 +1766,7 @@ export class ModelRuntime implements Models {
 			const before = JSON.stringify(this.getAvailableSnapshot());
 			const signal = controller.signal;
 			if (this.catalogStorePath === undefined) {
-				await this.refresh({ allowNetwork: true, signal });
+				await this.refreshCatalog({ allowNetwork: true, signal });
 			} else {
 				await mkdir(dirname(this.catalogStorePath), { recursive: true, mode: 0o700 });
 				const lock = this.catalogStorePath + ".refresh.lock";
@@ -1786,7 +1786,7 @@ export class ModelRuntime implements Models {
 				}
 				try {
 					// The winner already spent this request. A waiter only reads what reached disk.
-					await this.refresh({ allowNetwork: !follower, signal });
+					await this.refreshCatalog({ allowNetwork: !follower, signal });
 				} finally {
 					await releaseLock(lock, record);
 				}
@@ -1815,8 +1815,6 @@ export class ModelRuntime implements Models {
 	}
 
 	async refresh(options: ModelsRefreshOptions = {}): Promise<ModelsRefreshResult> {
-		// Sample before reading the store. A concurrent write must remain visible to the next lookup.
-		const catalogStoreRevision = startupModelCatalogRefreshDisabled() ? await this.catalogStoreRevisionOf() : undefined;
 		const previous = this.config;
 		const loaded = await ModelConfig.load(this.modelsPath);
 		this.config = loaded.getError() === undefined ? loaded : loaded.keepingDisabledProvidersOf(previous);
@@ -1833,6 +1831,15 @@ export class ModelRuntime implements Models {
 		} else {
 			this.rebuildProviders();
 		}
+		return this.refreshCatalog(options);
+	}
+
+	// Picker requests use the configured providers. Only a full refresh may load and migrate models.json.
+	private async refreshCatalog(options: ModelsRefreshOptions, revision?: string): Promise<ModelsRefreshResult> {
+		// Sample before reading the store. A concurrent write must remain visible to the next lookup.
+		const catalogStoreRevision = startupModelCatalogRefreshDisabled()
+			? (revision ?? (await this.catalogStoreRevisionOf()))
+			: undefined;
 		const refreshOptions = {
 			...options,
 			allowNetwork: options.allowNetwork ?? this.modelNetworkEnabled,

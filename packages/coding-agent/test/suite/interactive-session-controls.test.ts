@@ -159,7 +159,8 @@ describe.skipIf(process.platform === "win32")("a terminal session's controls ove
 		const started = Promise.withResolvers<void>();
 		const runtime = harness.session.modelRuntime;
 		const trigger = vi.spyOn(runtime, "requestModelCatalogRefresh");
-		vi.spyOn(runtime, "refresh").mockImplementation(async (options) => {
+		const fullRefresh = vi.spyOn(runtime, "refresh");
+		vi.spyOn(runtime["models"], "refresh").mockImplementation(async (options) => {
 			if (options?.allowNetwork) {
 				started.resolve();
 				await gate.promise;
@@ -181,6 +182,7 @@ describe.skipIf(process.platform === "win32")("a terminal session's controls ove
 		const finished = wire.wait((r) => r.type === "model_catalog_refresh_finished");
 		gate.resolve();
 		expect(await finished).toMatchObject({ requestId: reply.id, refreshed: true });
+		expect(fullRefresh).not.toHaveBeenCalled();
 	});
 
 	it("reuses the availability result of a disk reload", async () => {
