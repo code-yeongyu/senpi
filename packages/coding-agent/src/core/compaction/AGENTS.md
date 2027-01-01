@@ -42,6 +42,7 @@ compaction/
 - A defined preparation must never carry empty summarizable content — return undefined instead.
 - Adaptive threshold and effective keep-recent-cap updates move together; splitting them desynchronizes admission.
 - Provider streams must be returned/consumed under both idle and duration watchdogs; an unwatched stream can hang a turn indefinitely.
+- For refusal recovery, pass the same `modelPath` view to selection, hooks, split-turn summaries and file collection. A preview preserves entry IDs and writes nothing. Check both prefix IDs and edits when validating a warm summary. A preview during an open refusal requires the original revision. Commit the removal IDs and tool warning in the checkpoint and stop accepting cancellation once it is written.
 - Policy changes ship with policy tests in lock-step (`test/compaction/`, `test/fixtures/compaction/`).
 
 ## ANTI-PATTERNS

@@ -1,3 +1,39 @@
+## 2027-01-01 - Select the opening batch of a queued continuation (senpi#10102)
+
+### What changed
+
+- `packages/agent/src/agent.ts` filters the opening batch at claim time when the caller supplies a queue predicate, and returns the whole claim when the inputs left out of it cannot be released.
+
+### Why
+
+A waiting person could let unrelated automatic inputs bypass a refusal hold.
+
+### Why an extension could not handle it
+
+The agent owns queue consumption and the first steering poll.
+
+### Expected merge conflict zones
+
+The queue drain and claim paths in `packages/agent/src/agent.ts`.
+
+## 2027-01-01 - A command comes back while its background program keeps printing (senpi#10202)
+
+### What changed
+
+- `packages/agent/src/harness/env/nodejs.ts`: output extends the wait after the exit for 750 ms at most.
+
+### Why
+
+- Every chunk after the exit started the wait anew, without an end. A server left with `&` that prints held its command until the time limit.
+
+### Why an extension could not handle it
+
+- The wait is inside the execution environment.
+
+### Expected merge conflict zones
+
+- LOW: `waitForChildProcess` in this file.
+
 ## 2026-12-31 - One response can end without its run (senpi#10148)
 
 ### What changed

@@ -1,3 +1,77 @@
+## 2027-01-01 - Match queued input by message identity (senpi#10217)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` removes a delivered input from both queue views by message identity, with client ID matching for reconstructed messages.
+
+### Why
+
+- Comparing text could leave a delivered message waiting or remove a different message with the same words.
+
+### Why an extension could not handle it
+
+- Only the session owns both the waiting list and the messages handed to the agent.
+
+### Expected merge conflict zones
+
+- LOW: user message delivery in `packages/coding-agent/src/core/agent-session.ts`.
+
+## 2027-01-01 - Record the text as typed
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`, `packages/coding-agent/src/core/client-message-identity.ts`: a message is marked unchanged only when the delivered text matches what the person typed.
+
+### Why
+
+- Reading back the original should preserve whitespace.
+
+### Why an extension could not handle it
+
+- The session owns the record of the original input.
+
+### Expected merge conflict zones
+
+- LOW: session input handling.
+
+## 2027-01-01 - Enforce policy refusal boundaries (senpi#10102)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` puts queued human input first and checks for another hold between deliveries. It records execution outcomes through `packages/coding-agent/src/core/session-manager.ts`, which applies edits to pinned prompts and strips details, nested calls and added tool names from receipts. It commits pending removals and the tool warning in one checkpoint. `packages/coding-agent/src/core/session-entry-skeleton.ts` retains the plan for projection on reopen. Shell output included in a request can be omitted by a context edit.
+- `packages/coding-agent/src/core/policy-refusal-exchange.ts` uses the accepted tool step and the finished answer on the current path. It recognizes old tool turns followed by a prompt or wake and lists senders and child tasks in a batch. Requests and summaries share one path reader. A second consecutive refusal or a successful compaction after a refusal removes the whole unfinished turn and leaves one warning if tools ran. The count includes recorded executions before a cut. A further refusal keeps the warning. Output-limited calls remain steps. A checkpoint inside the removed turn is rebuilt from earlier safe text. Branch summaries keep surviving child references. `packages/coding-agent/src/core/refused-tool-result.ts` identifies tool and delivery receipts. `packages/coding-agent/src/core/policy-refusal-entry.ts`, `packages/coding-agent/src/core/session-entry-skeleton.ts` and `packages/coding-agent/src/core/turn-origin.ts` no longer track inputs awaiting another attempt.
+- `packages/coding-agent/src/core/settings-manager.ts` and `packages/coding-agent/src/core/retry-fallback/settings.ts` keep recovery off unless enabled.
+
+### Why
+
+Retrying part of a refused batch could expose it again after a reopen, fork or compaction. The active path also shows when a terminating tool finished the turn.
+
+### Why an extension could not handle it
+
+The session owns provider requests, queued input, transcript projection and history holds.
+
+### Expected merge conflict zones
+
+Tool outcomes, context edits and the continuation decision at agent end.
+
+## 2027-01-01 - A command comes back while its background program keeps printing (senpi#10202)
+
+### What changed
+
+- `packages/coding-agent/src/core/exec.ts`: imports `waitForChildProcess` from machine-ops.
+
+### Why
+
+- The second copy of the wait in `utils/child-process.ts` is gone.
+
+### Why an extension could not handle it
+
+- It is an import inside the core.
+
+### Expected merge conflict zones
+
+- LOW: the import lines.
+
 ## 2027-01-01 - Going on after a policy refusal is opt-in (#10218)
 
 ### What changed

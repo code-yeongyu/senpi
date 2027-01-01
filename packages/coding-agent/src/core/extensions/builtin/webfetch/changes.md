@@ -2,6 +2,43 @@
 
 Vendored from [`code-yeongyu/pi-webfetch`](https://github.com/code-yeongyu/pi-webfetch) (see `external-versions.json`).
 
+## 2027-01-01 - A signed-in browser is for pages the user asked for (senpi#10241)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/webfetch/webfetch/source-denial.ts`: the next step after a refused fetch names a browser that is signed in as the user only for a page the user asked for, or if the user agrees. A 429 no longer names a browser.
+
+### Why
+
+- An address can come from a page or file the model has just read, not from the user. Waiting is the answer to a rate limit, not another client.
+
+### Why an extension could not handle it
+
+- This is the webfetch builtin's own failure text.
+
+### Expected merge conflict zones
+
+- LOW: the next step text and the 429 case in `source-denial.ts`.
+
+## 2027-01-01 - A refused fetch sends the model to a browser (senpi#10241)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/webfetch/webfetch/source-denial.ts`: a 4xx, and a bot challenge at any status, tells the model to read the URL in a real browser before it reports the source as unreadable, and to prefer the user's connected browser.
+- `packages/coding-agent/src/core/extensions/builtin/webfetch/webfetch/tool.ts`: passes whether a browser already read the page, so such a page does not get that instruction again.
+
+### Why
+
+- The result told the model to report the source as unreadable, so it stopped at a 403 although it had a browser it could have tried.
+
+### Why an extension could not handle it
+
+- This is the webfetch builtin's own failure text.
+
+### Expected merge conflict zones
+
+- LOW: `assertSourceRetrieved` and `findDenial` in `source-denial.ts`, and the `assertSourceRetrieved` call in `tool.ts`.
+
 ## 2026-12-25 - A fetched page has a depth limit (senpi#9748)
 
 ### What changed

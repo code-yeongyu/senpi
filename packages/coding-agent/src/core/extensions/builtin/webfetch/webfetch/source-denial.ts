@@ -43,7 +43,7 @@ export function assertSourceRetrieved(source: FetchedSource): void {
 			...(denial.browserMayRead && source.browserRead !== "read"
 				? [
 						`${NOT_SOURCE_CONTENT}.`,
-						"Next step: read this URL in a real browser with the browser tool or skill you have. Prefer the user's own connected browser, because a headless one is often refused the same way. Tell the user this source could not be read only if that fails too or you have no browser, and say what you tried.",
+						"Next step: read this URL in a real browser with the browser tool or skill you have. Use a browser that is signed in as the user only for a page the user asked for, or if the user agrees. Tell the user this source could not be read only if that fails too or you have no browser, and say what you tried.",
 					]
 				: [`${NOT_SOURCE_CONTENT}, and tell the user this source could not be read.`]),
 			...(excerpt === ""
@@ -66,7 +66,7 @@ function findDenial(source: FetchedSource): Denial | undefined {
 		browserMayRead,
 	});
 	if (challenge) return denied("bot challenge", true);
-	if (source.status === 429) return denied("rate limited", true);
+	if (source.status === 429) return denied("rate limited", false);
 	if (source.status === 401 || source.status === 403) return denied("access denied", true);
 	if (source.status >= 400) return denied("request failed", source.status < 500);
 	if (visible.trim() === "" && source.browserRead !== "skipped") return denied("no readable content", false);
