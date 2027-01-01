@@ -65,7 +65,7 @@ import {
 	sharedSessionStoreDirs,
 	sharedStoreSummaryDir,
 } from "./shared-session-stores.ts";
-import { isRefusedReceipt } from "./refused-tool-result.ts";
+import { isRefusedReceipt, toolReceipt } from "./refused-tool-result.ts";
 import type { RepositoryIdentity } from "./repository-identity.ts";
 import {
 	ALL_SESSION_LIST_PUBLISH_INTERVAL,
@@ -1050,9 +1050,9 @@ function projectContextEntry(
 				? [{ type: "text" as const, text: replacement.content }]
 				: replacement.content;
 		const edited = { ...message, content } as AgentMessage;
-		// A receipt must not restore typed answers or add a nested call's paths to a summary.
-		if ((edited.role === "toolResult" || edited.role === "custom") && refusedReceipt) delete edited.details;
-		if (edited.role === "toolResult" && refusedReceipt) delete edited.nestedCalls;
+		if (edited.role === "custom" && refusedReceipt) delete edited.details;
+		if (edited.role === "toolResult" && refusedReceipt)
+			return withContextEntryId(entry.id, toolReceipt(edited, edited.content));
 		// The edited copy keeps the entry identity of the message it replaces.
 		return withContextEntryId(entry.id, edited);
 	});
@@ -3134,9 +3134,11 @@ export class SessionManager {
 		usage?: Usage,
 		replyLanguage?: CompactionReplyLanguageFields,
 		source?: SessionEntry[],
+		modelEntries?: SessionEntry[],
 	): string {
 		const timestamp = new Date().toISOString();
-		const current = source && this.compactionRevisions.get(source) === this.mutationCount ? source : undefined;
+		const current =
+			source && this.compactionRevisions.get(source) === this.mutationCount ? modelEntries ?? source : undefined;
 		const from = current
 			? projectSession(current, this.leafId, undefined, current).projection
 			: this._structuralProjection();

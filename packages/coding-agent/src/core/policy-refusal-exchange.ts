@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { type AssistantMessage, isClassifierRefusal } from "@earendil-works/pi-ai";
+import { type AssistantMessage, isClassifierRefusal, type TextContent } from "@earendil-works/pi-ai";
 import { deliveryIdsIn } from "./delivery-ids.ts";
 import { EngineTurnHoldNotices } from "./engine-turn-hold-notices.ts";
 import { ENVIRONMENT_CONTEXT_MESSAGE_TYPE } from "./environment-context.ts";
@@ -8,13 +8,15 @@ import type { ContextEditEntryDraft, CustomMessageEntryDraft } from "./extension
 import { HELD_INPUT_ENTRY, HeldInputs } from "./held-inputs.ts";
 import { isManualContinueSubmission } from "./manual-continue.ts";
 import { MODEL_SWITCH_MARKER_TYPE } from "./model-switch-marker.ts";
+import { POLICY_REFUSAL_ENTRY } from "./policy-refusal-entry.ts";
 import {
 	isRefusedReceipt,
 	REFUSED_DELIVERY,
 	REFUSED_TOOL_RESULT,
+	toolReceipt,
 	UNCERTAIN_TOOL_RESULT,
 } from "./refused-tool-result.ts";
-import type { CustomMessageEntry, SessionEntry } from "./session-manager.ts";
+import type { CustomMessageEntry, ReadonlySessionManager, SessionEntry } from "./session-manager.ts";
 import { STOP_RESUME_CUSTOM_TYPE } from "./stop-resume-directive.ts";
 
 function isExchangeMessage(message: AgentMessage): boolean {
@@ -110,7 +112,7 @@ export function refusedTurn(
 	const content = first?.role === "user" || first?.role === "custom" ? first.content : "";
 	const input =
 		typeof content === "string" ? content : content.map((part) => (part.type === "text" ? part.text : "")).join("");
-	return { edits, input, removed: "", again: false, tools: false };
+	return { edits, input, removed: "", again: false, tools: false, removedEntryIds: [] as string[] };
 }
 
 /** Routing fields are sender-controlled too. Fall back to the local entry, never a name or title. */
@@ -138,7 +140,14 @@ function deliveryReceipt(
 	const ids = deliveryIdsIn(entry);
 	if (ids.length) {
 		const sender = isSessionControlDeliveryDetails(details) ? details.sender : undefined;
-		const from = sender?.kind === "agent" ? "session " + reference(sender.session_id) : "another session";
+		const from =
+			sender?.kind === "agent"
+				? "session " + reference(sender.session_id)
+				: sender?.kind === "command_line"
+					? "the command line"
+					: sender?.kind === "external"
+						? "an external chat"
+						: "another sender";
 		const deliveries = [...new Set(ids.map(reference))].join(", ");
 		return receipt(`Delivery ${deliveries} from ${from}`, "was removed. Ask the sender for an update.");
 	}
@@ -227,29 +236,127 @@ function resumeItems(before: SessionEntry[], entry: CustomMessageEntry) {
 	return { labels, receipts };
 }
 
-/** Find the accepted step and the finished turn independently. Timeouts and outage retries count as neither. */
-export function refusedRequest(path: readonly SessionEntry[], registered: ReadonlyMap<string, unknown>, whole = false) {
-	const end = path.findLastIndex((e) => e.type === "message" && e.message.role === "assistant");
+type ToolNames = { has(name: string): boolean };
+
+/** A split turn can begin outside the resident window. Read that history only to
+ * decide what left and count executions. Keep the actual window for the model. */
+export async function summaryModelPath(session: ReadonlySessionManager, registered?: ToolNames, signal?: AbortSignal) {
+	const entries = await session.getBranch();
+	const cut = entries.findLastIndex((e) => e.type === "compaction");
+	const split =
+		cut >= 0 && entries.slice(cut + 1).some((e) => e.type === "custom" && e.customType === POLICY_REFUSAL_ENTRY);
+	const history = split ? await session.getFullBranch(entries.at(-1)?.id, { withoutImages: true, signal }) : entries;
+	return modelPath(history, "summary", registered, entries);
+}
+
+/** Requests use the last accepted step. Summaries must also leave out the unfinished turn
+ * after a refusal, without changing the session until the summary is accepted. Keep entry
+ * positions stable so a cut or warm anchor still refers to the original transcript. */
+export function modelPath(
+	path: SessionEntry[],
+	purpose: "request" | "summary" | { branchMessage(entry: SessionEntry): AgentMessage | undefined },
+	registered?: ToolNames,
+	window: SessionEntry[] = path,
+) {
+	const recorded = new Set<string>();
+	const omitted = new Set<string>();
+	const receipts = new Map<string, string | TextContent[]>();
+	const refusals: string[] = [];
+	let end = -1;
+	for (const [i, entry] of path.entries()) {
+		if (entry.type === "message" && entry.message.role === "assistant") {
+			const message = entry.message;
+			if (isClassifierRefusal(message)) {
+				refusals.push(entry.id);
+				end = i;
+			} else if (message.stopReason !== "error" && message.stopReason !== "aborted") end = i;
+		}
+		if (entry.type === "context_edit") {
+			if (!entry.replacement) omitted.add(entry.targetId);
+			else if (isRefusedReceipt(entry.replacement.content)) receipts.set(entry.targetId, entry.replacement.content);
+		}
+		if (entry.type !== "custom" || entry.customType !== POLICY_REFUSAL_ENTRY) continue;
+		const data = entry.data;
+		if (data && typeof data === "object" && "removedEntryIds" in data && Array.isArray(data.removedEntryIds)) {
+			for (const id of data.removedEntryIds) {
+				if (typeof id !== "string") continue;
+				// A second removal retires the receipt, even if a checkpoint trimmed its target.
+				if (recorded.has(id)) receipts.delete(id);
+				recorded.add(id);
+			}
+		}
+	}
+	const last = path[end];
+	const exchange =
+		last && last.id === refusals.at(-1) && (purpose === "request" || recorded.has(last.id))
+			? refusedRequest(path, end, purpose !== "request", recorded, omitted, receipts, registered)
+			: undefined;
+	if (purpose === "request") return { entries: path, exchange };
+	const hidden = new Set(recorded);
+	for (const id of exchange?.removedEntryIds ?? []) {
+		hidden.add(id);
+		receipts.delete(id);
+	}
+	// A branch crosses checkpoints and can include older turns from before recovery
+	// recorded edits. Apply the legacy rule only to what remains visible.
+	if (purpose !== "summary" && refusals.some((id) => !hidden.has(id))) {
+		const visible = path.flatMap((entry) => {
+			const message = !hidden.has(entry.id) && purpose.branchMessage(entry);
+			return message ? [{ id: entry.id, message }] : [];
+		});
+		for (const index of refusedTurnIndexes(visible.map((e) => e.message))) hidden.add(visible[index].id);
+	}
+	if (!hidden.size) return { entries: window, exchange };
+	const warning = exchange?.edits.find((e) => e.type === "custom_message");
+	const warnAt =
+		warning &&
+		window.find(
+			(e) =>
+				hidden.has(e.id) &&
+				e.type === "message" &&
+				e.message.role === "assistant" &&
+				e.message.stopReason === "toolUse" &&
+				!recorded.has(e.id),
+		);
+	const entries = window.map((entry): SessionEntry => {
+		if (entry.type === "compaction" && entry.firstUserMessage && hidden.has(entry.firstUserMessage.entryId)) {
+			const { firstUserMessage: _brief, ...rest } = entry;
+			return rest;
+		}
+		if (!hidden.has(entry.id)) return entry;
+		const { id, parentId, timestamp } = entry;
+		// Some summary hooks consume entries directly, before context projection.
+		const receipt = purpose === "summary" && !omitted.has(id) ? receipts.get(id) : undefined;
+		if (receipt && entry.type === "message" && entry.message.role === "toolResult" && Array.isArray(receipt))
+			return { ...entry, message: toolReceipt(entry.message, receipt) };
+		if (typeof receipt === "string" && entry.type === "custom_message")
+			return { ...entry, content: receipt, details: undefined };
+		return entry === warnAt && warning
+			? { id, parentId, timestamp, ...warning }
+			: { id, parentId, timestamp, type: "custom", customType: "policy-refusal-omitted" };
+	});
+	return { entries, exchange };
+}
+
+function refusedRequest(
+	path: SessionEntry[],
+	end: number,
+	whole: boolean,
+	recorded: ReadonlySet<string>,
+	omitted: ReadonlySet<string>,
+	priorReceipts: ReadonlyMap<string, unknown>,
+	registered?: ToolNames,
+) {
 	const refusal = path[end];
 	const edits: (ContextEditEntryDraft | CustomMessageEntryDraft)[] = [];
-	if (refusal?.type !== "message" || refusal.message.role !== "assistant" || !isClassifierRefusal(refusal.message))
-		return { edits, input: "", removed: "", again: false, tools: false };
-
+	const removedEntryIds: string[] = [];
 	let start = 0;
 	let again = false;
 	let lastResult = 0;
 	let laterInput = false;
 	let terminated = true;
-	const omitted = new Set<string>();
-	const priorReceipts = new Set<string>();
-	// Compaction also sees the edits recorded after the refusal.
-	for (let i = path.length - 1; i >= 0; i--) {
+	for (let i = end - 1; i >= 0; i--) {
 		const entry = path[i];
-		if (entry.type === "context_edit") {
-			if (!entry.replacement) omitted.add(entry.targetId);
-			else if (isRefusedReceipt(entry.replacement.content)) priorReceipts.add(entry.targetId);
-		}
-		if (i >= end) continue;
 		if (entry.type === "custom_message") laterInput = true;
 		if (entry.type !== "message") continue;
 		const message = entry.message;
@@ -291,12 +398,15 @@ export function refusedRequest(path: readonly SessionEntry[], registered: Readon
 	for (let i = start; i <= end; i++) {
 		const entry = path[i];
 		const targetId = entry.id;
-		if (omitted.has(targetId) || (i < kept && targetId !== summary?.firstUserMessage?.entryId)) continue;
+		if (omitted.has(targetId) || (recorded.has(targetId) && !priorReceipts.has(targetId))) continue;
+		const retained = i >= kept || targetId === summary?.firstUserMessage?.entryId;
+		if (!retained && !whole) continue;
 		let kind: string | undefined;
 		let content: string | undefined;
 		if (entry.type === "custom_message" && priorReceipts.has(targetId)) kind = "delivery reference";
 		else if (entry.type === "custom_message") {
 			const type = entry.customType;
+			if (type === "policy-refusal-tools") continue;
 			if (!whole && (type === ENVIRONMENT_CONTEXT_MESSAGE_TYPE || type === MODEL_SWITCH_MARKER_TYPE)) continue;
 			const person = type === HELD_INPUT_ENTRY || (type === STOP_RESUME_CUSTOM_TYPE && entry.display);
 			kind = person ? "user message" : type === STOP_RESUME_CUSTOM_TYPE ? "Resume directive" : "automatic message";
@@ -325,12 +435,13 @@ export function refusedRequest(path: readonly SessionEntry[], registered: Readon
 					tools = true;
 				} else if (executed) {
 					ran++;
-					names.add(registered.has(message.toolName) ? message.toolName : "other tools");
+					names.add(registered?.has(message.toolName) ? message.toolName : "other tools");
 				}
 				kind = "tool result from " + message.toolName;
 			} else continue;
 		} else continue;
-		edits.push({ type: "context_edit", targetId, replacement: !whole && content ? { content } : null });
+		removedEntryIds.push(targetId);
+		if (retained) edits.push({ type: "context_edit", targetId, replacement: !whole && content ? { content } : null });
 		if (kind) removed.push(kind.includes(`(entry ${targetId})`) ? kind : `${kind} (entry ${targetId})`);
 	}
 	if (ran)
@@ -340,5 +451,5 @@ export function refusedRequest(path: readonly SessionEntry[], registered: Readon
 			display: false,
 			content: `${ran} tool ${ran === 1 ? "call" : "calls"} of this turn ran: ${[...names].join(", ")}. Check before repeating them.`,
 		});
-	return { edits, input: refusal.id, removed: removed.join(", "), again, tools };
+	return { edits, removedEntryIds, input: refusal.id, removed: removed.join(", "), again, tools };
 }

@@ -1,4 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { summaryModelPath } from "../../../policy-refusal-exchange.ts";
 import { observeSummaryRetries } from "../../../delivery-timing.ts";
 import {
 	type AssistantMessage,
@@ -250,11 +251,11 @@ export async function createSpeculativeCompactionSnapshot(
 	if (!model) return undefined;
 
 	const expectedRevision = context.getMessageRevision();
-	const branchEntries = await context.sessionManager.getBranch();
+	const view = await summaryModelPath(context.sessionManager, new Set(options.tools?.map((tool) => tool.name)));
 	const contextWindow = context.getContextUsage()?.contextWindow ?? model.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
 	const settings = context.getCompactionSettings?.() ?? DEFAULT_COMPACTION_SETTINGS;
 	const thresholdRatio = computeEffectiveThreshold(contextWindow);
-	const preparation = prepareCompaction(branchEntries, {
+	const preparation = prepareCompaction(view, {
 		...settings,
 		keepRecentTokens: computeEffectiveKeepRecentTokens(settings.keepRecentTokens, contextWindow, thresholdRatio),
 	});
@@ -266,7 +267,7 @@ export async function createSpeculativeCompactionSnapshot(
 		model,
 		contextWindow,
 		preparation,
-		branchEntries,
+		branchEntries: view.entries,
 		promptVariant: getPromptVariant({ reason: "extension", preparation }),
 		systemPrompt: context.getSystemPrompt?.(),
 		systemPromptStablePrefix: context.getSystemPromptStablePrefix?.(),
@@ -360,7 +361,7 @@ export async function runExtensionCompaction(
 	const deadline = createSummarizationDeadline(
 		summarizationTotalBudgetMs(requestSnapshot.preparation.settings.summarizationMaxDurationMs),
 	);
-	if (selectedModel === snapshot.model) {
+	if (selectedModel === snapshot.model && !snapshot.preparation.requiresSeparateRequest) {
 		const forkBudgetMs = summarizationMaxDurationMs(
 			context.getContextUsage()?.tokens ?? 0,
 			snapshot.preparation.settings.summarizationMaxDurationMs,

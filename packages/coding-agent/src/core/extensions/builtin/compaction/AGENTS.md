@@ -39,6 +39,7 @@ On OpenAI Responses models with remote compaction, summarization routes through 
 - An aborted compaction stands down silently: no circuit-breaker failure, no raw abort error, no rejected-compact event.
 - Idle and warm-up continuations must be fenced against retired extension generations. A stale context read becomes an uncaught crash.
 - A preview (`event.preview`) never compacts or restores.
+- Reuse the snapshot’s branch for remote and speculative summaries. If `requiresSeparateRequest` is set, the live conversation can still contain inputs the summary must omit.
 - `session_compact` is the canonical event. Degradation and restoration hang off it.
 
 ## CONVENTIONS

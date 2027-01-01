@@ -150,6 +150,7 @@ import {
 	type CacheFriendlySummaryOptions,
 	type CompactionPreparation,
 	type CompactionResult,
+	branchModelPath,
 	calculateContextTokens,
 	collectEntriesForBranchSummary,
 	compact,
@@ -431,7 +432,7 @@ import {
 	selectedModelOf,
 } from "./provider-failure.ts";
 import { POLICY_REFUSAL_ENTRY } from "./policy-refusal-entry.ts";
-import { refusedRequest, refusedTurn } from "./policy-refusal-exchange.ts";
+import { modelPath, refusedTurn, summaryModelPath } from "./policy-refusal-exchange.ts";
 import { type BlockedByHistory, BLOCKED_BY_HISTORY_HOLD_KEY, PolicyRefusalStreak } from "./policy-refusal-streak.ts";
 import { rejectedImageSources } from "./provider-rejected-images.ts";
 import { createProviderTimeoutRetryPlan, runBoundedRetryContinuation } from "./provider-timeout-retry.ts";
@@ -10725,36 +10726,36 @@ export class AgentSession {
 
 	/** Remove the refused input before the session decides whether any other work can run (senpi#10102). */
 	private async _handlePolicyRefusal(
-		message: AssistantMessage,
-		beforeCompaction?: ReturnType<typeof refusedRequest>,
+		message: AssistantMessage | undefined,
+		compacted?: ReturnType<typeof modelPath>["exchange"],
 	): Promise<"continue" | "tools" | "person-only" | "blocked" | "legacy"> {
 		const recover = this.settingsManager.getPolicyRefusalRecovery();
-		const model = `${message.provider}/${message.model}`;
-		let exchange: ReturnType<typeof refusedRequest>;
+		const model = message ? `${message.provider}/${message.model}` : "unknown";
+		let exchange = compacted;
 		try {
-			// The previous refusal or a terminating tool may precede the retained compaction window.
-			exchange = beforeCompaction ?? (recover
-				? refusedRequest(await this.sessionManager.getFullBranch(undefined, { withoutImages: true }), this._toolRegistry)
-				: refusedTurn(this.agent.state.messages, (item) => this._entryIdsByMessage.get(item)));
+			if (!exchange && recover) {
+				const path = await this.sessionManager.getFullBranch(undefined, { withoutImages: true });
+				exchange = modelPath(path, "request", this._toolRegistry).exchange;
+			}
 		} catch (error) {
 			this._sessionLogger.warn("refused_turn_read_failed", { error: String(error) });
-			exchange = refusedRequest([], this._toolRegistry);
 		}
-		const { edits, input, removed, again, tools } = exchange;
-		if (!beforeCompaction) {
+		const { edits, input, removed, again, tools, removedEntryIds } =
+			exchange ?? refusedTurn(recover ? [] : this.agent.state.messages, (item) => this._entryIdsByMessage.get(item));
+		if (!compacted) {
 			if (recover && !again) this._policyRefusals.reset();
 			this._policyRefusals.refused({ model, input, at: new Date().toISOString() }, again);
 		}
 		const blocked = this.blockedByHistory;
-		if (blocked && !beforeCompaction)
+		if (blocked && !compacted)
 			this._engineTurnHold.addHold("blocked_by_history", { key: BLOCKED_BY_HISTORY_HOLD_KEY, data: blocked });
 
 		let edited = false;
 		try {
 			await this._commitBoundaryDrafts(edits);
-			edited = edits.length > 0;
+			edited = edits.length > 0 || compacted !== undefined;
 		} catch (error) {
-			if (beforeCompaction) throw error;
+			if (compacted) throw error;
 			this._sessionLogger.warn("refused_turn_edit_failed", { error: String(error) });
 		}
 		if (!recover) return "legacy";
@@ -10778,11 +10779,10 @@ export class AgentSession {
 		};
 		try {
 			// Branch summaries read raw entries. Identify only removals committed by this recovery.
-			const removedEntryIds = edited ? edits.flatMap((edit) => (edit.type === "context_edit" ? [edit.targetId] : [])) : [];
 			this._emitEntryAppended(
 				this.sessionManager.appendCustomEntry(notice.customType, {
 					content,
-					removedEntryIds,
+					removedEntryIds: edited ? removedEntryIds : [],
 				}),
 			);
 		} catch (error) {
@@ -13463,7 +13463,7 @@ export class AgentSession {
 	): Promise<CompactionResult> {
 		let cacheFriendly: CacheFriendlySummaryOptions | undefined;
 
-		if (areExperimentalFeaturesEnabled()) {
+		if (areExperimentalFeaturesEnabled() && !preparation.requiresSeparateRequest) {
 			const systemPrompt = this.agent.state.systemPrompt;
 			const systemPromptStablePrefix = this.systemPromptStablePrefix;
 			const tools = this.agent.state.tools.slice();
@@ -13861,26 +13861,6 @@ export class AgentSession {
 		if (!this._ownsCompactionController(controller, request.owner)) {
 			throw new CompactionExecutionError(new CompactionCancelledError(), false, true);
 		}
-		// Finish removing a refused turn before taking the revision and prefix for summarization.
-		let prefix = request.agentMessagesAtStart;
-		if (this.settingsManager.getPolicyRefusalRecovery()) {
-			const last = this.sessionManager.getBranchStructure()
-				.findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
-			if (last?.type === "message" && last.message.role === "assistant" &&
-				(last.message.stopReason === "error" || last.message.stopReason === "toolUse")) {
-				const revision = this._messageRevision;
-				const path = await this.sessionManager.getFullBranch(undefined, { withoutImages: true, signal: controller.signal });
-				if (!this._ownsCompactionController(controller, request.owner) || revision !== this._messageRevision)
-					throw new CompactionCancelledError();
-				const exchange = refusedRequest(path, this._toolRegistry, true);
-				if (exchange.edits.length) {
-					await this._handlePolicyRefusal(last.message, exchange);
-					if (request.precomputed || revision + 1 !== this._messageRevision ||
-						!this._ownsCompactionController(controller, request.owner)) throw new CompactionCancelledError();
-					prefix = undefined;
-				}
-			}
-		}
 		const requestId = request.requestId ?? randomUUID();
 		const operationId = this._compactionLifecycle.begin(
 			{
@@ -13894,14 +13874,15 @@ export class AgentSession {
 		);
 		if (request.willRetry) this._lifecycleBinding.controller.ledger.beginCompacting("retry");
 		const finishCompactionWork = this._beginSessionWork("compaction");
-		const agentMessagesAtStart = prefix ?? this.agent.state.messages.slice();
+		const agentMessagesAtStart = request.agentMessagesAtStart ?? this.agent.state.messages.slice();
 		const compactionOwnedDiagnosticMessages = new Set<AgentMessage>();
 		const signal = controller.signal;
 		try {
 			if (signal.aborted) {
 				throw new CompactionCancelledError();
 			}
-			const pathEntries = await this.sessionManager.getBranch();
+			const view = await summaryModelPath(this.sessionManager, this._toolRegistry, signal);
+			const pathEntries = view.entries;
 			// An abort that landed while the branch was read cancels before any handler sees an aborted signal.
 			if (signal.aborted) {
 				throw new CompactionCancelledError();
@@ -13920,7 +13901,7 @@ export class AgentSession {
 
 			if (!compactionResult) {
 				const preparation = prepareCompaction(
-					pathEntries,
+					view,
 					settings,
 					request.reason === "overflow",
 					request.allowSummaryOnly,
@@ -14072,9 +14053,8 @@ export class AgentSession {
 				(entry) => entry.type === "configuration_update",
 			)?.reasoning.effort;
 			// The reply language is read here, off the awaited branch, so the append reads no history (omo#11527).
-			const replyLanguage = compactionReplyLanguageFields(
-				buildSessionProjection(source, this.sessionManager.getLeafId()).messages,
-			);
+			const preview = view.exchange?.edits.length ? pathEntries : undefined;
+			const replyLanguage = compactionReplyLanguageFields(buildSessionProjection(preview ?? source).messages);
 			const compactionEntryId = this.sessionManager.appendCompaction(
 				compactionResult.summary,
 				compactionResult.firstKeptEntryId,
@@ -14084,7 +14064,17 @@ export class AgentSession {
 				compactionResult.usage,
 				replyLanguage,
 				source,
+				preview,
 			);
+			// Only the committed checkpoint owns these edits. Its discarded prefix can
+			// no longer be edited, but its IDs still belong in the branch notice.
+			if (view.exchange?.edits.length) {
+				const { firstKeptEntryId } = compactionResult;
+				const cut = pathEntries.findIndex((entry) => entry.id === firstKeptEntryId);
+				const retained = new Set(cut < 0 ? [] : pathEntries.slice(cut).map((entry) => entry.id));
+				const edits = view.exchange.edits.filter((edit) => edit.type !== "context_edit" || retained.has(edit.targetId));
+				await this._handlePolicyRefusal(undefined, { ...view.exchange, edits });
+			}
 			const savedEntry = await this.sessionManager.getEntry(compactionEntryId);
 			if (savedEntry?.type !== "compaction") {
 				throw new Error("Compaction entry was not saved");
@@ -17810,12 +17800,14 @@ export class AgentSession {
 		}
 
 		// Collect entries to summarize (from old leaf to common ancestor)
-		const { entries: entriesToSummarize, commonAncestorId } = await collectEntriesForBranchSummary(
+		const { entries: abandoned, commonAncestorId } = await collectEntriesForBranchSummary(
 			this.sessionManager,
 			oldLeafId,
 			targetId,
 		);
 
+		const branch = branchModelPath(abandoned, this._toolRegistry);
+		const entriesToSummarize = branch.entries;
 		// Prepare event data - mutable so extensions can override
 		let customInstructions = options.customInstructions;
 		let replaceInstructions = options.replaceInstructions;
@@ -17886,7 +17878,7 @@ export class AgentSession {
 						extraBody,
 						env,
 					} = await this._getCompactionRequestAuth(candidate, signal);
-					const summary = await generateBranchSummary(entriesToSummarize, {
+					const summary = await generateBranchSummary(branch, {
 						model: requestModel,
 						apiKey,
 						headers,

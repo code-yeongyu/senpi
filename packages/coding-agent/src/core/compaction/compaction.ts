@@ -41,6 +41,7 @@ import { estimateWireTokens } from "./wire-tokens.ts";
 import { serializeSummarizationInput } from "./summarization-input-text.ts";
 import { resolveEffectiveReserveTokens } from "../extensions/builtin/compaction/policy.ts";
 import { withoutServerSearch } from "../extensions/builtin/server-search-fallback.ts";
+import { modelPath } from "../policy-refusal-exchange.ts";
 import { messageFact } from "../message-facts.ts";
 import { convertToLlm, isContextExcludedCustomMessage } from "../messages.ts";
 import {
@@ -1223,6 +1224,8 @@ export async function generateSummaryWithUsage(
 // ============================================================================
 
 export interface CompactionPreparation {
+	/** A live conversation fork still carries the original bytes of a staged edit. */
+	requiresSeparateRequest?: boolean;
 	/** UUID of first entry to keep */
 	firstKeptEntryId: string;
 	/** Messages that will be summarized and discarded */
@@ -1380,11 +1383,13 @@ function findCutPointWithPinnedBrief(
 }
 
 export function prepareCompaction(
-	pathEntries: SessionEntry[],
+	source: SessionEntry[] | ReturnType<typeof modelPath>,
 	settings: CompactionSettings,
 	forceProgress = false,
 	allowSummaryOnly = false,
 ): CompactionPreparation | undefined {
+	const view = Array.isArray(source) ? modelPath(source, "summary") : source;
+	const pathEntries = view.entries;
 	if (pathEntries.length > 0 && pathEntries[pathEntries.length - 1].type === "compaction") {
 		return undefined;
 	}
@@ -1476,6 +1481,7 @@ export function prepareCompaction(
 
 	return {
 		firstKeptEntryId,
+		...(view.exchange ? { requiresSeparateRequest: true } : {}),
 		messagesToSummarize,
 		sourceMessages,
 		turnPrefixMessages,

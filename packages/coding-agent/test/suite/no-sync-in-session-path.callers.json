@@ -4,7 +4,7 @@
 		"src/core/agent-session.ts _commitBoundaryDrafts <- src/core/agent-session.ts _handlePolicyRefusal": "senpi#10102: Move the existing refusal edits into the handler that commits them before deciding whether work can continue.",
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts _handlePolicyRefusal": "senpi#10102: Send the start and end of one display notice through the existing session event path.",
 		"src/core/agent-session.ts _emitEntryAppended <- src/core/agent-session.ts _handlePolicyRefusal": "senpi#10102: Notify RPC listeners of the refusal notice using the entry already held in memory.",
-		"src/core/agent-session.ts _handlePolicyRefusal <- src/core/agent-session.ts _executeCompaction": "senpi#10102: Apply the same transcript edits before compaction reads a refused turn for summary and file lists.",
+		"src/core/agent-session.ts _handlePolicyRefusal <- src/core/agent-session.ts _executeCompaction": "senpi#10102: Record the previewed removals and tool warning only when the session accepts the compaction.",
 		"src/core/agent-session.ts _handlePolicyRefusal <- src/core/agent-session.ts _processAgentEvent": "senpi#10102: Handle a policy refusal once at agent end using the existing context edit and transcript paths.",
 		"src/core/session-manager.ts appendCustomEntry <- src/core/agent-session.ts _handlePolicyRefusal": "senpi#10102: Record one small display notice per refusal through the session manager append path.",
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts _learnRouteInputLimit": "senpi#10143: a learned route limit is announced once, when a refusal teaches it; the event goes the way of every session event and the limit itself is read and written asynchronously",
