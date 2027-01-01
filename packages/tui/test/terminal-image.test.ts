@@ -24,6 +24,7 @@ import {
 	hyperlink,
 	imageFallback,
 	isImageLine,
+	payloadFingerprint,
 	registerKittyImageMetadata,
 	renderImage,
 	resetCapabilitiesCache,
@@ -1209,5 +1210,22 @@ describe("Rex terminal detection", () => {
 		assert.strictEqual(outerKittyGraphicsMode("xterm-rex"), "placeholder");
 		assert.strictEqual(outerKittyGraphicsMode("rex"), "placeholder");
 		assert.strictEqual(outerKittyGraphicsMode("xterm-terex"), null);
+	});
+});
+
+describe("payloadFingerprint", () => {
+	it("notices same-length replacements outside the old sample windows", () => {
+		const length = 4000;
+		const first = "a".repeat(length);
+		const second = `${"a".repeat(64)}b${"a".repeat(length - 65)}`;
+		assert.strictEqual(first.length, second.length);
+		assert.notStrictEqual(payloadFingerprint(first), payloadFingerprint(second));
+		assert.strictEqual(payloadFingerprint(first), payloadFingerprint(first));
+
+		const largeLength = 100_000;
+		const largeFirst = "a".repeat(largeLength);
+		const largeSecond = `${"a".repeat(500)}${"b".repeat(2000)}${"a".repeat(largeLength - 2500)}`;
+		assert.strictEqual(largeFirst.length, largeSecond.length);
+		assert.notStrictEqual(payloadFingerprint(largeFirst), payloadFingerprint(largeSecond));
 	});
 });

@@ -1,4 +1,4 @@
-import { deflateSync, inflateSync } from "node:zlib";
+import { createInflate, deflateSync, inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { loadPhoton } from "../src/utils/photon.ts";
 import { downscalePng } from "../src/utils/png-downscale.ts";
@@ -168,6 +168,59 @@ describe("scaling a PNG down row by row", () => {
 		expect([...pixels.subarray(0, 8)]).toEqual([...own.at(0, 0), ...own.at(1, 0)]);
 		expect([...pixels.subarray(pixels.length - 4)]).toEqual(own.at(63, 42));
 		image.free();
+	});
+
+	it("stops at the first damaged row and frees the unpacker", async () => {
+		const extra = 4;
+		const png = Buffer.concat([
+			encode(8, 8, 3, gradient, (y) => (y === 0 ? 9 : 0)).subarray(0, -12),
+			...Array.from({ length: extra }, () => chunk("IDAT", Buffer.alloc(64))),
+			chunk("IEND", Buffer.alloc(0)),
+		]);
+		const inflate = createInflate();
+		let writes = 0;
+		let freed = false;
+		const write = inflate.write.bind(inflate);
+		const destroy = inflate.destroy.bind(inflate);
+		inflate.write = ((chunk, encoding, callback) => {
+			writes++;
+			if (typeof encoding === "function") return write(chunk, encoding);
+			return write(chunk, encoding as never, callback as never);
+		}) as typeof inflate.write;
+		inflate.destroy = ((error) => {
+			freed = true;
+			return destroy(error);
+		}) as typeof inflate.destroy;
+		expect(await downscalePng(png, { maxWidth: 4, maxHeight: 4 }, () => inflate)).toBeNull();
+		expect(writes).toBe(1);
+		expect(freed).toBe(true);
+	});
+
+	it("does not allocate an unpacker for a non-PNG", async () => {
+		let created = 0;
+		const notPng = Buffer.from("JFIF, not a PNG, padded to more than the thirty-three bytes of a header");
+		expect(
+			await downscalePng(notPng, { maxWidth: 4, maxHeight: 4 }, () => {
+				created++;
+				return createInflate();
+			}),
+		).toBeNull();
+		expect(created).toBe(0);
+	});
+
+	it("returns null instead of hanging on corrupt deflate bytes", async () => {
+		const ihdr = Buffer.alloc(13);
+		ihdr.writeUInt32BE(8, 0);
+		ihdr.writeUInt32BE(8, 4);
+		ihdr[8] = 8;
+		ihdr[9] = 2;
+		const png = Buffer.concat([
+			Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+			chunk("IHDR", ihdr),
+			chunk("IDAT", Buffer.from([0x78, 0x9c, 0xff, 0xff, 0xff, 0xff])),
+			chunk("IEND", Buffer.alloc(0)),
+		]);
+		expect(await downscalePng(png, { maxWidth: 4, maxHeight: 4 })).toBeNull();
 	});
 
 	it.each([

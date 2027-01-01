@@ -1,4 +1,5 @@
 import { execSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { TerminalColorMode } from "./colors.ts";
@@ -591,20 +592,13 @@ export interface KittyImagePlacement {
 const kittyImageMetadata = new Map<number, RegisteredKittyImageMetadata>();
 let kittyTransmissionGeneration = 0;
 
-const FINGERPRINT_SAMPLE = 64;
-
 /**
- * Tells one payload from another without reading all of it: its length and a hash of five samples. Not the samples
- * themselves, because a slice of a string keeps the whole string in memory.
+ * Tells one payload from another by its length and a SHA-256 prefix over the whole string. Hashing avoids keeping
+ * any slice of `data` in memory.
  */
 export function payloadFingerprint(data: string): string {
-	let hash = 0x811c9dc5;
-	for (const at of [0, 0.25, 0.5, 0.75, 1]) {
-		const start = Math.floor(Math.max(0, data.length - FINGERPRINT_SAMPLE) * at);
-		const end = Math.min(data.length, start + FINGERPRINT_SAMPLE);
-		for (let index = start; index < end; index++) hash = Math.imul(hash ^ data.charCodeAt(index), 0x01000193);
-	}
-	return `${data.length}:${(hash >>> 0).toString(36)}`;
+	const digest = createHash("sha256").update(data, "latin1").digest("base64url").slice(0, 16);
+	return `${data.length}:${digest}`;
 }
 
 export function registerKittyImageMetadata(metadata: KittyImageMetadata): void {
