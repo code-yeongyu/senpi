@@ -247,7 +247,7 @@ it.each(["monitor", "engine", "peer", "child"])(
 					customType: source === "monitor" ? "senpi-monitor:notification" : "task-notification",
 					details:
 						source === "monitor"
-							? { monitors: [{ id: "watch-42", description: "private title", kinds: [] }] }
+							? { monitors: [{ id: "watch_42", description: "private title", kinds: [] }] }
 							: { task_id: "st_0a1b2c3d", title: "private title" },
 					content: "flagged",
 					display: true,
@@ -273,11 +273,7 @@ it.each(["monitor", "engine", "peer", "child"])(
 		const sent = requests(h);
 		expect(sent.filter((text) => text.includes("flagged"))).toHaveLength(1);
 		if (source === "peer") expect(sent.at(-1)).toMatch(/654321.*01954fc3-10e1-7812-b24e-3cb29ed605bf.*ask/i);
-		if (source === "monitor") {
-			expect(sent.at(-1)).toContain(entry.id);
-			expect(sent.at(-1)).not.toContain("watch-42");
-			expect(sent.at(-1)).toContain("bash_output");
-		}
+		if (source === "monitor") expect(sent.at(-1)).toMatch(/watch_42.*bash_output/);
 		if (source === "child") expect(sent.at(-1)).toMatch(/st_0a1b2c3d.*task_output/);
 		expect(sent.at(-1)).not.toContain("private title");
 		expect(sent.at(-1)).toContain("sixth");

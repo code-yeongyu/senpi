@@ -121,7 +121,8 @@ function deliveryReceipt(
 	const reference = (value: unknown): string => {
 		if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return String(value);
 		if (typeof value !== "string" || value.length > 80) return local;
-		if (/^(?:[0-9]+|st_[A-Za-z0-9][A-Za-z0-9_.:-]*)$/.test(value)) return value;
+		// The forms the engine gives its own tasks, commands and monitors. Anything wider could carry a sender's words.
+		if (/^(?:[0-9]+|st_[0-9a-f]{8}|(?:bash|watch)_[0-9]+|mon_[0-9A-HJKMNP-TV-Z]{16})$/.test(value)) return value;
 		return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value) ? value : local;
 	};
 	const { details, customType } = entry;
@@ -134,17 +135,19 @@ function deliveryReceipt(
 	}
 	if (details && typeof details === "object") {
 		const task = "taskId" in details ? details.taskId : "task_id" in details ? details.task_id : undefined;
-		if (task !== undefined) return `Child task ${reference(task)} sent an update. Check task_output for its status.`;
+		if (task !== undefined) {
+			const id = reference(task);
+			return `Child task ${id} sent an update. ${id === local ? "Ask the user about it." : "Check task_output for its status."}`;
+		}
 		if ("monitors" in details && Array.isArray(details.monitors)) {
 			const monitors = details.monitors.map((m: unknown) =>
 				m && typeof m === "object" && "id" in m ? reference(m.id) : local,
 			);
 			if (monitors.length)
-				return `Monitor ${[...new Set(monitors)].join(", ")} sent an update. Check bash_output for its status.`;
+				return `Monitor ${[...new Set(monitors)].join(", ")} sent an update. ${monitors.includes(local) ? "Ask the user about it." : "Check bash_output for its status."}`;
 		}
 	}
-	if (customType.startsWith("senpi-monitor:"))
-		return `Monitor ${local} sent an update. Check bash_output for its status.`;
+	if (customType.startsWith("senpi-monitor:")) return `Monitor ${local} sent an update. Ask the user about it.`;
 	return undefined;
 }
 
