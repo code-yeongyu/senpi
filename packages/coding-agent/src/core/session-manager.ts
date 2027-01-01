@@ -1023,7 +1023,11 @@ function contextEntriesOfPath(path: SessionEntry[]): SessionEntry[] {
 	return contextEntries;
 }
 
-function projectContextEntry(entry: SessionEntry, edit: ContextEditEntry | undefined): AgentMessage[] {
+function projectContextEntry(
+	entry: SessionEntry,
+	edit: ContextEditEntry | undefined,
+	refusedResult = false,
+): AgentMessage[] {
 	const messages = sessionEntryToContextMessages(entry);
 	if (!edit) return messages;
 	const replacement = edit.replacement;
@@ -1044,7 +1048,7 @@ function projectContextEntry(entry: SessionEntry, edit: ContextEditEntry | undef
 				: replacement.content;
 		const edited = { ...message, content } as AgentMessage;
 		// The details can carry the person's typed answer, which every request turns into a message of its own.
-		if (edited.role === "toolResult" && isRefusedToolResult(edited.content)) delete edited.details;
+		if (edited.role === "toolResult" && refusedResult) delete edited.details;
 		// The edited copy keeps the entry identity of the message it replaces.
 		return withContextEntryId(entry.id, edited);
 	});
@@ -1077,8 +1081,13 @@ function projectSession(
 	const settings = getSessionContextSettings(path);
 	const contextEntries = contextEntriesOfPath(path);
 	const edits = new Map<string, ContextEditEntry>();
+	const refusedResults = new Set<string>();
 	for (const entry of contextEntries) {
-		if (entry.type === "context_edit") edits.set(entry.targetId, entry);
+		if (entry.type !== "context_edit") continue;
+		edits.set(entry.targetId, entry);
+		const content = entry.replacement?.content;
+		// A later edit of the receipt must not bring the refused result's details back.
+		if (Array.isArray(content) && isRefusedToolResult(content)) refusedResults.add(entry.targetId);
 	}
 	const projectedEntries = contextEntries.map(
 		(sourceEntry, index): ProjectedSessionEntry => ({
@@ -1089,7 +1098,7 @@ function projectSession(
 			messages:
 				sourceEntry.type === "compaction" && index > 0
 					? []
-					: projectContextEntry(sourceEntry, edits.get(sourceEntry.id)),
+					: projectContextEntry(sourceEntry, edits.get(sourceEntry.id), refusedResults.has(sourceEntry.id)),
 		}),
 	);
 	annotateCompactionUserLanguage(projectedEntries[0], path);

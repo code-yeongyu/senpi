@@ -92,7 +92,17 @@ it.each([false, true])(
 		try {
 			const restored = convertToLlm((await reopened.buildSessionContext()).messages);
 			expect(restored.map(getMessageText).join("\n")).toContain("The tool ran.");
-			for (const text of [...calls.slice(index + 1), JSON.stringify(summaryInput), JSON.stringify(restored)]) {
+			const receipt = (await reopened.getBranch()).find(
+				(e) => e.type === "message" && e.message.role === "toolResult",
+			);
+			if (!receipt) throw new Error("Missing tool result");
+			reopened.appendContextEdit(receipt.id, { content: "[result omitted]" });
+			const editedAgain = convertToLlm((await reopened.buildSessionContext()).messages);
+			expect(editedAgain.map(getMessageText).join("\n")).toContain("[result omitted]");
+			for (const text of [
+				...calls.slice(index + 1),
+				...[summaryInput, restored, editedAgain].map((messages) => JSON.stringify(messages)),
+			]) {
 				expect(text).not.toContain(TYPED);
 				expect(text).not.toContain(COMMENT);
 			}
