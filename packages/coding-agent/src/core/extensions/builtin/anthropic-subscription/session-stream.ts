@@ -174,9 +174,7 @@ async function createResidentAttempt(
 		input.context.messages
 			.slice(lastAnswer + 1)
 			.some(
-				(message) =>
-					message.role === "toolResult" &&
-					message.content.some((part) => isRefusedToolResult([part])),
+				(message) => message.role === "toolResult" && message.content.some((part) => isRefusedToolResult([part])),
 			)
 	) {
 		decision = { kind: "flatten", reason: "sent_stream_diverged" };
