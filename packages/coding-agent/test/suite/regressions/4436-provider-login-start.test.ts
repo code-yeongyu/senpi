@@ -8,7 +8,7 @@ import {
 	drainPendingProviderRegistrations,
 	loadExtensionFromFactory,
 } from "../../../src/core/extensions/loader.ts";
-import { ExtensionRunner } from "../../../src/core/extensions/runner.ts";
+import { emitSessionShutdownEvent, ExtensionRunner } from "../../../src/core/extensions/runner.ts";
 import type { ExtensionAPI, ProviderLoginStartEvent } from "../../../src/core/extensions/types.ts";
 import { ModelRegistry } from "../../../src/core/model-registry.ts";
 import { ModelRuntime } from "../../../src/core/model-runtime.ts";
@@ -264,7 +264,7 @@ describe("provider_login_start on a host with several extension loads (senpi#102
 			const scope = where === "the session's scope" ? session : new ProviderScope();
 			await runWithProviderScope(session, () => openSession(own, models));
 			const helping = await runWithProviderScope(scope, () => openSession(helper, models));
-			await helping.emit({ type: "session_shutdown", reason: "quit" });
+			await emitSessionShutdownEvent(helping, { type: "session_shutdown", reason: "quit" });
 			helping.invalidate();
 			if (scope !== session) scope.close();
 			own.releaseHandler.resolve();
