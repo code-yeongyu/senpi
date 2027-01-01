@@ -131,12 +131,14 @@ it.each(["flagged", "useful"])("decides about a %s message apart from a declined
 			},
 		],
 	});
-	await h.session.stop();
-	const held = nextSessionEvent(h, (e) => e.type === "session_notice" && e.disposition === "notice_persisted");
-	expect(h.session.noteAutomaticInput(word)).toBe(true);
-	await held;
+	// The earlier refusals limit automatic work, but the accepted tool step protects its inputs
+	// until a second consecutive refusal.
+	await holdNotice(h, word);
 	h.setResponses([fauxAssistantMessage(fauxToolCall("look", {}), { stopReason: "toolUse" }), refused, ...steps]);
-	await say(h, "use it", "later", "last");
+	await say(h, "use it");
+	expect(requests(h)).toHaveLength(4);
+	await say(h, "later", "last");
+	expect(requests(h).at(-2)).toContain(word);
 	expect(carrying(h, "tool output")).toBe(1);
 	expect(requests(h).at(-1)?.includes(word)).toBe(word === "useful");
 	expect(h.session.blockedByHistory).toBeUndefined();

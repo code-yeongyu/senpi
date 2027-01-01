@@ -144,7 +144,6 @@ export function refusedRequest(path: readonly SessionEntry[]) {
 		return { edits, input: "", removed: "", again: false, tools: false };
 
 	let start = 0;
-	let step = 0;
 	let again = false;
 	let lastResult = 0;
 	let terminated = true;
@@ -164,14 +163,16 @@ export function refusedRequest(path: readonly SessionEntry[]) {
 		if (message.role !== "assistant") continue;
 		if (isClassifierRefusal(message)) again = true;
 		else if (message.stopReason === "stop" || message.stopReason === "length") {
-			start = i + 1;
+			start ||= i + 1;
 			break;
 		} else if (message.stopReason === "toolUse") {
 			if (lastResult && terminated) {
-				start = lastResult;
+				start ||= lastResult;
 				break;
 			}
-			step ||= i + 1;
+			// A refusal before this accepted step still limits automatic work. Only a refusal
+			// after the step moves the cut back to the last finished answer.
+			if (!again) start ||= i + 1;
 			lastResult = 0;
 			terminated = true;
 		}
@@ -182,7 +183,7 @@ export function refusedRequest(path: readonly SessionEntry[]) {
 	const kept = summary ? path.findIndex((entry) => entry.id === summary.firstKeptEntryId) : 0;
 	const removed: string[] = [];
 	let tools = false;
-	for (let i = again ? start : step || start; i <= end; i++) {
+	for (let i = start; i <= end; i++) {
 		const entry = path[i];
 		const targetId = entry.id;
 		if (omitted.has(targetId) || (i < kept && targetId !== summary?.firstUserMessage?.entryId)) continue;
@@ -192,10 +193,16 @@ export function refusedRequest(path: readonly SessionEntry[]) {
 			const type = entry.customType;
 			if (type === ENVIRONMENT_CONTEXT_MESSAGE_TYPE || type === MODEL_SWITCH_MARKER_TYPE) continue;
 			const person = type === HELD_INPUT_ENTRY || (type === STOP_RESUME_CUSTOM_TYPE && entry.display);
-			kind = person ? "user message" : type.startsWith("senpi-monitor:") ? "monitor notice" : "automatic message";
+			kind = person
+				? "user message"
+				: type === STOP_RESUME_CUSTOM_TYPE
+					? "Resume directive"
+					: type.startsWith("senpi-monitor:")
+						? "monitor notice"
+						: "automatic message";
 			// Resume folds the held wakes and the person's input into a single entry.
 			const receipts =
-				type === STOP_RESUME_CUSTOM_TYPE
+				type === STOP_RESUME_CUSTOM_TYPE && Array.isArray(entry.content)
 					? new EngineTurnHoldNotices(
 							path.slice(0, i),
 							() => undefined,
@@ -206,7 +213,7 @@ export function refusedRequest(path: readonly SessionEntry[]) {
 							.filter(Boolean)
 							.join(" ")
 					: undefined;
-			const receipt = receipts || deliveryReceipt(entry);
+			const receipt = receipts || (!person && deliveryReceipt(entry));
 			if (receipt) content = REFUSED_DELIVERY + receipt;
 		} else if (entry.type === "message") {
 			const message = entry.message;
