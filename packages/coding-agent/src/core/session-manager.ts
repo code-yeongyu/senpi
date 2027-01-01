@@ -65,7 +65,7 @@ import {
 	sharedSessionStoreDirs,
 	sharedStoreSummaryDir,
 } from "./shared-session-stores.ts";
-import { isRefusedToolResult } from "./refused-tool-result.ts";
+import { isRefusedReceipt } from "./refused-tool-result.ts";
 import type { RepositoryIdentity } from "./repository-identity.ts";
 import {
 	ALL_SESSION_LIST_PUBLISH_INTERVAL,
@@ -316,9 +316,12 @@ type MessageAppendOptions = (InputWrite | (SessionInputMetadata & {
 	readonly recoveryOwner?: RecoveryCarrier;
 	/** The message's bridge-started calls, content index to the key minted with their start (RULING-127 (b)). */
 	readonly bridgedCalls?: ReadonlyMap<number, string>;
+	readonly toolOutcome?: SessionMessageEntry["toolOutcome"];
 };
 
 export interface SessionMessageEntry extends SessionEntryBase, SessionInputMetadata {
+	/** The execution event distinguishes a finished turn, a preflight denial and a tool that ran. */
+	toolOutcome?: "terminated" | "skipped" | "executed" | "interrupted";
 	type: "message";
 	message: AgentMessage;
 }
@@ -1026,7 +1029,7 @@ function contextEntriesOfPath(path: SessionEntry[]): SessionEntry[] {
 function projectContextEntry(
 	entry: SessionEntry,
 	edit: ContextEditEntry | undefined,
-	refusedResult = false,
+	refusedReceipt = false,
 ): AgentMessage[] {
 	const messages = sessionEntryToContextMessages(entry);
 	if (!edit) return messages;
@@ -1048,7 +1051,7 @@ function projectContextEntry(
 				: replacement.content;
 		const edited = { ...message, content } as AgentMessage;
 		// The details can carry the person's typed answer, which every request turns into a message of its own.
-		if (edited.role === "toolResult" && refusedResult) delete edited.details;
+		if ((edited.role === "toolResult" || edited.role === "custom") && refusedReceipt) delete edited.details;
 		// The edited copy keeps the entry identity of the message it replaces.
 		return withContextEntryId(entry.id, edited);
 	});
@@ -1081,13 +1084,13 @@ function projectSession(
 	const settings = getSessionContextSettings(path);
 	const contextEntries = contextEntriesOfPath(path);
 	const edits = new Map<string, ContextEditEntry>();
-	const refusedResults = new Set<string>();
+	const refusedReceipts = new Set<string>();
 	for (const entry of contextEntries) {
 		if (entry.type !== "context_edit") continue;
 		edits.set(entry.targetId, entry);
 		const content = entry.replacement?.content;
 		// A later edit of the receipt must not bring the refused result's details back.
-		if (Array.isArray(content) && isRefusedToolResult(content)) refusedResults.add(entry.targetId);
+		if (isRefusedReceipt(content)) refusedReceipts.add(entry.targetId);
 	}
 	const projectedEntries = contextEntries.map(
 		(sourceEntry, index): ProjectedSessionEntry => ({
@@ -1098,7 +1101,10 @@ function projectSession(
 			messages:
 				sourceEntry.type === "compaction" && index > 0
 					? []
-					: projectContextEntry(sourceEntry, edits.get(sourceEntry.id), refusedResults.has(sourceEntry.id)),
+					: sourceEntry.type === "compaction" && sourceEntry.firstUserMessage &&
+						edits.get(sourceEntry.firstUserMessage.entryId)?.replacement === null
+						? sessionEntryToContextMessages(sourceEntry).filter((message) => message.role !== "user")
+						: projectContextEntry(sourceEntry, edits.get(sourceEntry.id), refusedReceipts.has(sourceEntry.id)),
 		}),
 	);
 	annotateCompactionUserLanguage(projectedEntries[0], path);
@@ -2947,6 +2953,7 @@ export class SessionManager {
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 			message,
+			...(options?.toolOutcome && { toolOutcome: options.toolOutcome }),
 			...(inputSource === undefined ? {} : { inputSource }),
 			...(inputAttribution === undefined ? {} : { inputAttribution }),
 			...(message.role === "user" ? recordedInputText(options?.[INPUT_SENDER], options) : {}),
@@ -3394,18 +3401,21 @@ export class SessionManager {
 			throw new Error("Context edit replacement must be null or contain string/array content");
 		}
 		const target = this.byId.get(targetId);
-		if (!target) throw new Error(`Entry ${targetId} not found`);
-		if (!this._structuralBranch().some((entry) => entry.id === targetId)) {
+		const path = this._structuralBranch();
+		// A compaction can keep the first prompt after trimming its original entry from the mirror.
+		const pinned = replacement === null && getLatestCompactionEntry(path)?.firstUserMessage?.entryId === targetId;
+		if (!target && !pinned) throw new Error(`Entry ${targetId} not found`);
+		if (!pinned && !path.some((entry) => entry.id === targetId)) {
 			throw new Error(`Entry ${targetId} is not on the active branch`);
 		}
 		const editable =
-			target.type === "custom_message" ||
-			(target.type === "message" &&
+			pinned || target?.type === "custom_message" ||
+			(target?.type === "message" &&
 				(target.message.role === "user" ||
 					target.message.role === "assistant" ||
 					target.message.role === "toolResult"));
 		if (!editable) throw new Error(`Entry ${targetId} does not contribute editable model content`);
-		const targetRole = target.type === "message" ? target.message.role : "custom";
+		const targetRole = target?.type === "message" ? target.message.role : "custom";
 		const normalizedReplacement =
 			replacement !== null &&
 			(targetRole === "assistant" || targetRole === "toolResult") &&

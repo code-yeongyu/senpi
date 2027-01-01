@@ -5,6 +5,14 @@ export const REFUSED_TOOL_RESULT =
 export const UNCERTAIN_TOOL_RESULT =
 	"This tool result was removed because the provider refused the request that carried it. It may or may not have run: do not run it again before you have checked.";
 
+export const REFUSED_DELIVERY = "Delivery withheld under the provider's policy. ";
+
+export function isRefusedReceipt(content: unknown): boolean {
+	return typeof content === "string"
+		? content.startsWith(REFUSED_DELIVERY)
+		: Array.isArray(content) && isRefusedToolResult(content);
+}
+
 /** Whether a tool result's content is one of the receipts: an edit is recorded as one text part. */
 export function isRefusedToolResult(content: readonly { type: string; text?: string }[]): boolean {
 	const text = content.length === 1 ? content[0].text : undefined;

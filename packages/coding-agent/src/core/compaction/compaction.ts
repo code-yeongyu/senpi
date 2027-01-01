@@ -51,7 +51,6 @@ import {
 	type SessionProjection,
 	sessionEntryToContextMessages,
 } from "../session-manager.ts";
-import { waitingRefusedInputs } from "../policy-refusal-exchange.ts";
 import { findSessionBrief } from "../session-brief.ts";
 import { type StringMetricsResolver, weightedChars } from "../string-token-weight.ts";
 import type { CompactionSettings as BaseCompactionSettings } from "./compaction-settings.ts";
@@ -1426,18 +1425,6 @@ export function prepareCompaction(
 				isSplitTurn: turnStartIndex !== -1,
 			};
 		}
-	}
-
-	// A declined message that waits for its further request stays outside the summary: quoted there it could not leave.
-	const waiting = waitingRefusedInputs(pathEntries);
-	const firstWaiting = projectedEntries.findIndex(
-		(entry, index) => index >= boundaryStart && waiting.has(entry.sourceEntry.id) && entry.messages.length > 0,
-	);
-	if (firstWaiting !== -1 && firstWaiting < cutPoint.firstKeptEntryIndex) {
-		const turnStartIndex = isProjectedTurnStart(projectedEntries[firstWaiting])
-			? -1
-			: findProjectedTurnStartIndex(projectedEntries, firstWaiting, boundaryStart);
-		cutPoint = { firstKeptEntryIndex: firstWaiting, turnStartIndex, isSplitTurn: turnStartIndex !== -1 };
 	}
 
 	const locatedBrief = findSessionBrief(projectedEntries);

@@ -1,47 +1,20 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { type AssistantMessage, isClassifierRefusal } from "@earendil-works/pi-ai";
+import { deliveryIdsIn } from "./delivery-ids.ts";
+import { EngineTurnHoldNotices } from "./engine-turn-hold-notices.ts";
 import { ENVIRONMENT_CONTEXT_MESSAGE_TYPE } from "./environment-context.ts";
+import { isSessionControlDeliveryDetails } from "./extensions/session-control-types.ts";
 import type { ContextEditEntryDraft } from "./extensions/types.ts";
 import { HELD_INPUT_ENTRY } from "./held-inputs.ts";
 import { MODEL_SWITCH_MARKER_TYPE } from "./model-switch-marker.ts";
-import { POLICY_REFUSAL_ENTRY } from "./policy-refusal-entry.ts";
-import { isRefusedToolResult, REFUSED_TOOL_RESULT, UNCERTAIN_TOOL_RESULT } from "./refused-tool-result.ts";
-import type { SessionEntry } from "./session-manager.ts";
+import {
+	isRefusedReceipt,
+	REFUSED_DELIVERY,
+	REFUSED_TOOL_RESULT,
+	UNCERTAIN_TOOL_RESULT,
+} from "./refused-tool-result.ts";
+import type { CustomMessageEntry, SessionEntry } from "./session-manager.ts";
 import { STOP_RESUME_CUSTOM_TYPE } from "./stop-resume-directive.ts";
-
-/**
- * The entries that were in a declined request, got one more and have no answer yet. They are read from the recorded
- * refusal, so a reopened session and a compaction know them too.
- */
-export function waitingRefusedInputs(path: readonly SessionEntry[]): ReadonlySet<string> {
-	const omitted = new Set<string>();
-	// Before this record existed, only the removal of the declined reply shows a refusal: what an extension or the
-	// engine had sent ahead of it, back to the last answer, was in that request.
-	const unrecorded = new Set<string>();
-	let refusedBefore = false;
-	for (let index = path.length - 1; index >= 0; index--) {
-		const entry = path[index];
-		if (entry.type === "context_edit" && entry.replacement === null) omitted.add(entry.targetId);
-		if (entry.type === "message" && entry.message.role === "assistant") {
-			const { stopReason } = entry.message;
-			if ((stopReason === "stop" || stopReason === "length") && !isClassifierRefusal(entry.message)) break;
-			refusedBefore ||= omitted.has(entry.id);
-		}
-		if (
-			refusedBefore &&
-			entry.type === "custom_message" &&
-			entry.customType !== ENVIRONMENT_CONTEXT_MESSAGE_TYPE &&
-			!omitted.has(entry.id)
-		)
-			unrecorded.add(entry.id);
-		if (entry.type !== "custom" || entry.customType !== POLICY_REFUSAL_ENTRY) continue;
-		const data = entry.data;
-		if (typeof data !== "object" || data === null || !("waitingEntryIds" in data)) continue;
-		if (Array.isArray(data.waitingEntryIds))
-			return new Set(data.waitingEntryIds.filter((id): id is string => typeof id === "string"));
-	}
-	return unrecorded;
-}
 
 function isExchangeMessage(message: AgentMessage): boolean {
 	return message.role === "user" || message.role === "assistant" || message.role === "toolResult";
@@ -118,163 +91,144 @@ export function refusedTurnIndexes(messages: readonly AgentMessage[]): ReadonlyS
 	return indexes;
 }
 
-/** The text of the input that opened the newest turn, for telling two refused inputs apart. */
-export function newestTurnInput(messages: readonly AgentMessage[]): string {
-	const start = turnsOf(messages).at(-1)?.start ?? 0;
-	const input = messages[start];
-	if (input?.role !== "user" && input?.role !== "custom") return "";
-	if (typeof input.content === "string") return input.content;
-	return input.content.map((part) => (part.type === "text" ? part.text : "")).join("");
-}
-
 /**
  * The recorded `context_edit` marking each refused-turn message out of model context; the transcript keeps them. The
  * first user message a compaction carries, right before its summary, has no entry of its own to edit (senpi#9847).
  */
-function refusedExchangeEdits(
+export function refusedTurn(
 	messages: readonly AgentMessage[],
 	entryIdOf: (message: AgentMessage) => string | undefined,
-): ContextEditEntryDraft[] {
-	return [...refusedTurnIndexes(messages)].flatMap((index) => {
+) {
+	const edits: ContextEditEntryDraft[] = [...refusedTurnIndexes(messages)].flatMap((index) => {
 		const message = messages[index];
 		const carried = messages[index + 1]?.role === "compactionSummary";
 		const targetId = message === undefined || carried ? undefined : entryIdOf(message);
 		return targetId === undefined ? [] : [{ type: "context_edit", targetId, replacement: null }];
 	});
+	const first = messages[turnsOf(messages).at(-1)?.start ?? 0];
+	const content = first?.role === "user" || first?.role === "custom" ? first.content : "";
+	const input =
+		typeof content === "string" ? content : content.map((part) => (part.type === "text" ? part.text : "")).join("");
+	return { edits, input, removed: "", again: false, tools: false };
 }
 
-export interface RefusalToolBatch {
-	closed: boolean;
-	readonly inputs: Set<string>;
-	readonly executed: Set<string>;
-	readonly skipped: Set<string>;
-	readonly terminated: Set<string>;
-	readonly steering: Set<string>;
-}
-
-function humanMessage(message: AgentMessage | undefined): boolean {
-	if (message?.role !== "custom") return message?.role === "user";
-	return (
-		message.customType === HELD_INPUT_ENTRY || (message.customType === STOP_RESUME_CUSTOM_TYPE && message.display)
-	);
-}
-
-/** Only the current batch and the steering that joined it belong to this request. */
-function toolRequestEdits(
-	messages: readonly AgentMessage[],
-	entryIdOf: (message: AgentMessage) => string | undefined,
-	batch: RefusalToolBatch,
-) {
-	const refusal = messages.at(-1);
-	const edits: ContextEditEntryDraft[] = [];
-	const removed: string[] = [];
-	for (const message of messages) {
-		if (message.role === "custom" && message.customType === MODEL_SWITCH_MARKER_TYPE) continue;
-		if (message.role === "toolResult") {
-			if (batch.skipped.has(message.toolCallId)) continue;
-			// A refusal of the continuation has no new output to remove.
-			if (isRefusedToolResult(message.content)) continue;
+/** Use only routing fields. The payload, sender's display name and task title can all carry declined text. */
+function deliveryReceipt(entry: Pick<CustomMessageEntry, "customType" | "details">): string | undefined {
+	const { details, customType } = entry;
+	const ids = deliveryIdsIn(entry);
+	if (ids.length) {
+		const sender = isSessionControlDeliveryDetails(details) ? details.sender : undefined;
+		const from = sender?.kind === "agent" ? "session " + sender.session_id : "another session";
+		return `Delivery ${ids.join(", ")} from ${from} was removed. Ask the sender for an update.`;
+	}
+	if (details && typeof details === "object") {
+		const task = "taskId" in details ? details.taskId : "task_id" in details ? details.task_id : undefined;
+		if (typeof task === "string") return `Child task ${task} sent an update. Check task_output for its status.`;
+		if ("monitors" in details && Array.isArray(details.monitors)) {
+			const monitors = details.monitors.flatMap((m: unknown) =>
+				m && typeof m === "object" && "id" in m && typeof m.id === "string" ? [m.id] : [],
+			);
+			if (monitors.length) return `Monitor ${monitors.join(", ")} sent an update. Check bash_output for its status.`;
 		}
-		if (message.role !== "toolResult" && message.role !== "user" && message.role !== "custom" && message !== refusal)
-			continue;
-		const targetId = entryIdOf(message);
-		// Without an entry for every input we cannot safely continue.
-		if (!targetId) return { edits: [], input: newestTurnInput(messages), removed: "" };
-		const result = message.role === "toolResult";
-		const replacement = result
-			? {
-					content: batch.executed.has(message.toolCallId) ? REFUSED_TOOL_RESULT : UNCERTAIN_TOOL_RESULT,
-				}
-			: null;
-		edits.push({ type: "context_edit", targetId, replacement });
-		if (message === refusal) continue;
-		const kind = result
-			? `tool result from ${message.toolName}`
-			: humanMessage(message)
-				? "user message"
-				: message.role === "custom" && message.customType.startsWith("senpi-monitor:")
-					? "monitor notice"
-					: "automatic message";
+	}
+	if (customType.startsWith("senpi-monitor:")) return "A monitor sent an update. Check bash_output for its status.";
+	return undefined;
+}
+
+/** Find the accepted step and the finished turn independently. Timeouts and outage retries count as neither. */
+export function refusedRequest(path: readonly SessionEntry[]) {
+	const end = path.findLastIndex((e) => e.type === "message" && e.message.role === "assistant");
+	const refusal = path[end];
+	const edits: ContextEditEntryDraft[] = [];
+	if (refusal?.type !== "message" || refusal.message.role !== "assistant" || !isClassifierRefusal(refusal.message))
+		return { edits, input: "", removed: "", again: false, tools: false };
+
+	let start = 0;
+	let step = 0;
+	let again = false;
+	let lastResult = 0;
+	let terminated = true;
+	const omitted = new Set<string>();
+	for (let i = end - 1; i >= 0; i--) {
+		const entry = path[i];
+		if (entry.type === "context_edit") {
+			const content = entry.replacement?.content;
+			if (!entry.replacement || isRefusedReceipt(content)) omitted.add(entry.targetId);
+		}
+		if (entry.type !== "message") continue;
+		const message = entry.message;
+		if (message.role === "toolResult") {
+			lastResult ||= i + 1;
+			terminated &&= entry.toolOutcome === "terminated";
+		}
+		if (message.role !== "assistant") continue;
+		if (isClassifierRefusal(message)) again = true;
+		else if (message.stopReason === "stop" || message.stopReason === "length") {
+			start = i + 1;
+			break;
+		} else if (message.stopReason === "toolUse") {
+			if (lastResult && terminated) {
+				start = lastResult;
+				break;
+			}
+			step ||= i + 1;
+			lastResult = 0;
+			terminated = true;
+		}
+	}
+
+	// A trimmed mirror can edit only the retained suffix and the first prompt pinned to its summary.
+	const summary = path.findLast((entry) => entry.type === "compaction");
+	const kept = summary ? path.findIndex((entry) => entry.id === summary.firstKeptEntryId) : 0;
+	const removed: string[] = [];
+	let tools = false;
+	for (let i = again ? start : step || start; i <= end; i++) {
+		const entry = path[i];
+		const targetId = entry.id;
+		if (omitted.has(targetId) || (i < kept && targetId !== summary?.firstUserMessage?.entryId)) continue;
+		let kind: string;
+		let content: string | undefined;
+		if (entry.type === "custom_message") {
+			const type = entry.customType;
+			if (type === ENVIRONMENT_CONTEXT_MESSAGE_TYPE || type === MODEL_SWITCH_MARKER_TYPE) continue;
+			const person = type === HELD_INPUT_ENTRY || (type === STOP_RESUME_CUSTOM_TYPE && entry.display);
+			kind = person ? "user message" : type.startsWith("senpi-monitor:") ? "monitor notice" : "automatic message";
+			// Resume folds the held wakes and the person's input into a single entry.
+			const receipts =
+				type === STOP_RESUME_CUSTOM_TYPE
+					? new EngineTurnHoldNotices(
+							path.slice(0, i),
+							() => undefined,
+							() => undefined,
+						)
+							.messages()
+							.map(({ message }) => deliveryReceipt(message))
+							.filter(Boolean)
+							.join(" ")
+					: undefined;
+			const receipt = receipts || deliveryReceipt(entry);
+			if (receipt) content = REFUSED_DELIVERY + receipt;
+		} else if (entry.type === "message") {
+			const message = entry.message;
+			if (message.role === "assistant") {
+				// Retry hides failed attempts only in memory. Keep them out when the edits rebuild context.
+				if (entry === refusal || message.stopReason === "error" || message.stopReason === "aborted")
+					edits.push({ type: "context_edit", targetId, replacement: null });
+				continue;
+			}
+			if (message.role === "user") kind = "user message";
+			else if (message.role === "toolResult") {
+				if (entry.toolOutcome === "skipped" || entry.toolOutcome === "interrupted") continue;
+				content =
+					entry.toolOutcome === "executed" || entry.toolOutcome === "terminated"
+						? REFUSED_TOOL_RESULT
+						: UNCERTAIN_TOOL_RESULT;
+				kind = "tool result from " + message.toolName;
+				tools = true;
+			} else continue;
+		} else continue;
+		edits.push({ type: "context_edit", targetId, replacement: content ? { content } : null });
 		removed.push(`${kind} (entry ${targetId})`);
 	}
-	const description = removed.join(", ");
-	return { edits, input: description, removed: description };
-}
-
-export function policyRefusalRemoval(
-	history: readonly AgentMessage[],
-	entryIdOf: (message: AgentMessage) => string | undefined,
-	batch: RefusalToolBatch | undefined,
-) {
-	let messages = history;
-	if (batch) {
-		// A directive appended after the provider stopped was never part of its request.
-		const end = history.findLastIndex((message) => message.role === "assistant");
-		const refusal = history[end];
-		if (refusal?.role !== "assistant" || !isClassifierRefusal(refusal)) return { edits: [], input: "", removed: "" };
-		messages = history.slice(0, end + 1);
-		// A retry may have a new run and an earlier failed attempt in the transcript.
-		const previous = messages.findLastIndex(
-			(message, index) => index < end && message.role === "assistant" && message.stopReason !== "error",
-		);
-		const request = messages.slice(previous + 1);
-		const results = request.filter((message) => message.role === "toolResult");
-		if (results.length > 0) {
-			const after = request.slice(request.lastIndexOf(results[results.length - 1]) + 1);
-			// A prompt after Stop opens a new turn. Steering travels with the results.
-			const newTurn = after.some(
-				(message) => humanMessage(message) && !batch.steering.has(entryIdOf(message) ?? ""),
-			);
-			if (!batch.closed && !newTurn && !results.every((result) => batch.terminated.has(result.toolCallId))) {
-				return toolRequestEdits(request.slice(request.indexOf(results[0])), entryIdOf, batch);
-			}
-			messages = after;
-		}
-		// A session can start with shell output before its first wake. That output did not open the request.
-		const shell = messages.findLastIndex((message) => message.role === "bashExecution");
-		if (shell >= 0 && messages[shell + 1]?.role === "custom" && !messages.slice(0, shell).some(isExchangeMessage)) {
-			messages = messages.slice(shell + 1);
-		}
-	}
-	const start = turnsOf(messages).at(-1)?.start ?? 0;
-	const input = messages[start];
-	const edits = refusedExchangeEdits(messages, entryIdOf);
-	// The transcript gives each user message a turn. A single provider request can carry several of them.
-	if (batch && batch.inputs.size > 1) {
-		const group = messages.flatMap((message) => {
-			if (message.role !== "user" && message.role !== "custom") return [];
-			const id = entryIdOf(message);
-			return id && batch.inputs.has(id) ? [{ id, message }] : [];
-		});
-		if (group.length > 1) {
-			const omitted = new Set(edits.map((edit) => edit.targetId));
-			for (const { id } of group) {
-				if (!omitted.has(id)) edits.push({ type: "context_edit", targetId: id, replacement: null });
-			}
-			return {
-				edits,
-				input: JSON.stringify(group.map(({ message }) => newestTurnInput([message]))),
-				removed: group
-					.map(
-						({ id, message }) =>
-							(humanMessage(message) ? "user message" : "automatic message") + " (entry " + id + ")",
-					)
-					.join(", "),
-			};
-		}
-	}
-	// A directive can open the turn a person's held input runs in. Name the person's message then.
-	const named = messages.slice(start).find(humanMessage) ?? input;
-	const id = named && entryIdOf(named);
-	const kind = humanMessage(named) ? "the latest user message" : "the latest automatic message";
-	const omitted = new Set(edits.map((edit) => edit.targetId));
-	const names = input?.role === "assistant" ? [] : [`${kind}${id ? ` (entry ${id})` : ""}`];
-	// Deliveries and earlier inputs can leave with it: a person has to see every one.
-	for (const message of batch ? messages : []) {
-		const other = entryIdOf(message);
-		if (other === undefined || other === id || !omitted.has(other)) continue;
-		if (humanMessage(message)) names.push(`user message (entry ${other})`);
-		else if (message.role === "custom" && message.display) names.push(`automatic message (entry ${other})`);
-	}
-	return { edits, input: newestTurnInput(messages), removed: names.join(", ") };
+	return { edits, input: refusal.id, removed: removed.join(", "), again, tools };
 }

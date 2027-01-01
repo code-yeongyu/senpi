@@ -1,2 +1,2 @@
-/** The transcript's record of a declined request: what left the context, and what waits for its one further request. */
+/** The transcript records which entries the refusal removed from model context. */
 export const POLICY_REFUSAL_ENTRY = "policy-refusal";
