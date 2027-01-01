@@ -501,6 +501,52 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 	}
 });
 
+it("rebuilds a checkpoint from the one before it and the newest exchanges", async () => {
+	const h = await createHarness({
+		persistSession: true,
+		settings: { retry: { policyRefusalRecovery: true, enabled: false }, compaction: { keepRecentTokens: 1 } },
+		tools: [
+			{
+				name: "look",
+				label: "Look",
+				description: "Look",
+				parameters: Type.Object({}),
+				execute: async () => ({ content: [{ type: "text", text: "seen" }], details: {} }),
+			},
+		],
+		extensionFactories: [
+			(pi) => {
+				pi.on("turn_end", (event) =>
+					event.toolResults.length
+						? {
+								entries: [
+									{ type: "compaction", summary: "copied FLAG", firstKeptEntryId: event.messageEntryId },
+								],
+							}
+						: undefined,
+				);
+			},
+		],
+	});
+	try {
+		h.setResponses([reply("done"), ...Array.from({ length: 3 }, () => reply("the goal and its decisions"))]);
+		await h.session.prompt("start " + "w".repeat(9000));
+		await h.session.compact();
+		h.setResponses(Array.from({ length: 3 }, () => reply("finished")));
+		for (const name of ["first", "second", "third"]) await h.session.prompt(name + " exchange " + "x".repeat(9000));
+		h.setResponses([assistantCalls(fauxToolCall("look", {})), refusal, refusal]);
+		await h.session.prompt("FLAG");
+		await h.session.waitForIdle();
+		const text = JSON.stringify(convertToLlm((await h.sessionManager.buildSessionContext()).messages));
+		expect(text).toContain("the goal and its decisions");
+		expect(text).toContain("third exchange");
+		expect(text).toMatch(/[23] earlier exchanges left out, see \/tree/);
+		expect(text).not.toMatch(/second exchange|FLAG/);
+	} finally {
+		h.cleanup();
+	}
+});
+
 // senpi#10102. File lists are written after the summary model has returned.
 it.each([
 	"split turn",

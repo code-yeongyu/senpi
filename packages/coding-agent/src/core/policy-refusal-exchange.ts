@@ -530,15 +530,17 @@ function refusedRequest(
 	return { edits, removedEntryIds, input: refusal.id, removed: removed.join(", "), again, tools, plan, rebuild };
 }
 
-/** A checkpoint written inside this turn may have quoted any part of it. Rebuild
- * a bounded text recap from the preceding checkpoint and finished exchanges only. */
+/** The most text of finished exchanges a rebuilt recap carries. The checkpoint before them always stays whole. */
+const RECAP_EXCHANGE_CHARACTERS = 16_384;
+
+/** A checkpoint written inside this turn may have quoted any part of it. Rebuild a text recap from the preceding
+ * checkpoint, whole, and the newest finished exchanges that fit. */
 function finishedRecap(prefix: SessionEntry[], recorded: ReadonlySet<string>, omitted: ReadonlySet<string>): string {
 	const previous = prefix.findLast((e) => e.type === "compaction" && !recorded.has(e.id));
-	const lines: string[] = [];
+	const exchanges: string[][] = [];
 	const edited = new Set(prefix.flatMap((entry) => (entry.type === "context_edit" ? [entry.targetId] : [])));
 	let start = 0;
 	if (previous?.type === "compaction") {
-		lines.push(previous.summary);
 		start = Math.max(
 			0,
 			prefix.findIndex((e) => e.id === previous.firstKeptEntryId),
@@ -565,7 +567,23 @@ function finishedRecap(prefix: SessionEntry[], recorded: ReadonlySet<string>, om
 		)
 			continue;
 		const text = contentText(message.content ?? [], "");
-		if (text) lines.push(message.role + ": " + text);
+		if (!text) continue;
+		if (message.role === "user" || !exchanges.length) exchanges.push([]);
+		exchanges.at(-1)?.push(message.role + ": " + text);
 	}
-	return "Earlier conversation before the removed turn.\n" + lines.join("\n").slice(-16384);
+	const kept: string[] = [];
+	let room = RECAP_EXCHANGE_CHARACTERS;
+	for (const exchange of exchanges.toReversed()) {
+		const text = exchange.join("\n");
+		if (text.length > room) break;
+		room -= text.length;
+		kept.unshift(text);
+	}
+	const left = exchanges.length - kept.length;
+	return [
+		"Earlier conversation before the removed turn.",
+		...(previous?.type === "compaction" ? [previous.summary] : []),
+		...(left ? [`${left} earlier ${left === 1 ? "exchange" : "exchanges"} left out, see /tree.`] : []),
+		...kept,
+	].join("\n");
 }
