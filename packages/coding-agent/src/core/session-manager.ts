@@ -1630,9 +1630,9 @@ export class SessionManager {
 	}
 
 	/** The entry that `id` really follows. The trim cuts this link for the first entry it keeps. */
-	parentOf(id: string): string | null {
-		this._loadFullMirrorFor(id);
-		return this.byId.get(id)?.parentId ?? null;
+	async parentOf(id: string): Promise<string | null> {
+		if (!this.mirrorTrimmed || this._holdsBranch(id)) return this.byId.get(id)?.parentId ?? null;
+		return (await this.getFullBranch(id, { withoutImages: true })).at(-2)?.id ?? null;
 	}
 
 	/** Switch to a different session file (used for resume and branching) */
