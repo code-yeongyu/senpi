@@ -38,7 +38,12 @@ import {
 } from "../types.ts";
 import { OutputCapture } from "../utils/output-capture.ts";
 import { type BundledShellLocator, getShellConfig, getShellEnv } from "./shell-config.ts";
-import { listWindowsProcessRowsSync, type WindowsProcessRow, windowsTreeKillArgs } from "./windows-process-tree.ts";
+import {
+	endWindowsProcessTree,
+	listWindowsProcessRowsSync,
+	type WindowsProcessRow,
+	windowsTreeKillArgs,
+} from "./windows-process-tree.ts";
 import { shellInvocation, wslLauncherFailed } from "./windows-bash.ts";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
@@ -157,7 +162,7 @@ async function runCommand(
 			return;
 		}
 		const timeout = setTimeout(() => {
-			if (child.pid) killProcessTree(child.pid);
+			endCommand(child);
 		}, timeoutMs);
 		child.stdout?.setEncoding("utf8");
 		child.stdout?.on("data", (chunk: string) => {
@@ -276,6 +281,16 @@ function killProcessTree(pid: number): void {
 			// Process already dead.
 		}
 	}
+}
+
+/**
+ * Ends a command and what it started. On Windows that needs a process list, which is read beside this thread: a
+ * synchronous one held every session for up to 5 s (senpi#9483). Only a teardown, which cannot wait, lists that way.
+ */
+function endCommand(child: ChildProcess): void {
+	if (child.pid === undefined) return;
+	if (process.platform !== "win32") killProcessTree(child.pid);
+	else endWindowsProcessTree(child.pid, TASKKILL_TIMEOUT_MS).catch(() => child.kill("SIGKILL"));
 }
 
 function waitForChildProcess(
@@ -501,7 +516,7 @@ export class NodeExecutionEnv implements ExecutionEnv {
 			let spillBackpressured = false;
 
 			const onAbort = () => {
-				if (child?.pid) killProcessTree(child.pid);
+				if (child !== undefined) endCommand(child);
 			};
 			const failCallback = (error: unknown) => {
 				if (callbackError !== undefined) return;
