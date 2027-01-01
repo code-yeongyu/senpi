@@ -29,9 +29,7 @@ it("continues after a refused tool result and reports a second refusal through t
 		node: true,
 		sessionRuntime: "in-process",
 		waitForReady: true,
-		preload: `import { writeFileSync } from "node:fs";
-			import { join } from "node:path";
-			writeFileSync(join(process.env.SENPI_CODING_AGENT_DIR, "settings.json"), JSON.stringify({ retry: { policyRefusalRecovery: true } }));`,
+		settings: { retry: { policyRefusalRecovery: true } },
 	});
 	try {
 		const opened = await host.request({ type: "open_session", provider: "refusal-test", modelId: "faux-1" });

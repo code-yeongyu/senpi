@@ -35,8 +35,8 @@
 		"node": ">=22.19.0"
 	},
 	"dependencies": {
-		"@earendil-works/pi-ai": "^2027.1.1-2",
-		"@earendil-works/pi-agent-core": "^2027.1.1-2"
+		"@earendil-works/pi-ai": "^2027.1.1-3",
+		"@earendil-works/pi-agent-core": "^2027.1.1-3"
 	},
 	"devDependencies": {
 		"@vitest/coverage-v8": "5.1.2",

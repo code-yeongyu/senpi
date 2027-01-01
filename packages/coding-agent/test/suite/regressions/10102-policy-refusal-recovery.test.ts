@@ -730,3 +730,32 @@ it("does not restart a tool that its deadline stopped when the steering behind i
 		vi.useRealTimers();
 	}
 });
+
+it("sends nothing by itself after a refused tool result by default", async () => {
+	let executions = 0;
+	const h = await createHarness({
+		persistSession: true,
+		tools: [
+			{
+				name: "append",
+				label: "Append",
+				description: "Append an item",
+				parameters: Type.Object({}),
+				execute: async () => {
+					executions++;
+					return { content: [{ type: "text", text: marker }], details: {} };
+				},
+			},
+		],
+	});
+	harnesses.push(h);
+	h.setResponses([fauxAssistantMessage(fauxToolCall("append", {}), { stopReason: "toolUse" }), classify, answered]);
+	await h.session.prompt("append one item");
+	await h.session.waitForIdle();
+	expect(calls(h)).toHaveLength(2);
+	expect(executions).toBe(1);
+	expect(notices(h)).toBe("");
+	await h.session.prompt("what now");
+	expect(calls(h)[2].text).toBe("what now");
+	expect(executions).toBe(1);
+});

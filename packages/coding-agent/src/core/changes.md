@@ -1,3 +1,21 @@
+## 2027-01-01 - Going on after a policy refusal is opt-in (#10218)
+
+### What changed
+
+- `packages/coding-agent/src/core/settings-manager.ts`, `packages/coding-agent/src/core/retry-fallback/settings.ts`: `retry.policyRefusalRecovery` is off unless the person sets it to `true`.
+
+### Why
+
+- The automatic continuation of senpi#10192 has open cases (senpi#10102). Until they are fixed a person chooses it.
+
+### Why an extension could not handle it
+
+- The session decides at the end of a run, before any extension hook, whether work goes on.
+
+### Expected merge conflict zones
+
+- LOW: one line in `settings-manager.ts`.
+
 ## 2026-12-31 - Continue remaining work after a policy refusal (senpi#10102)
 
 ### What changed
