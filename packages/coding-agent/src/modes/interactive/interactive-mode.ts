@@ -3094,8 +3094,19 @@ export class InteractiveMode {
 				this.loadedResourcesContainer.addChild(new Spacer(1));
 			};
 
+			const agentsFileDiagnostics = this.session.resourceLoader.getAgentsFiles().diagnostics ?? [];
+			const refusedDiagnostics = agentsFileDiagnostics.filter(
+				(diagnostic) => diagnostic.category === "context-refused",
+			);
+			if (refusedDiagnostics.length > 0) {
+				addDiagnosticNotice(
+					"Instruction files not loaded",
+					refusedDiagnostics,
+					"Instruction files are read only from inside their project.",
+				);
+			}
 			const contextDiagnostics = [
-				...(this.session.resourceLoader.getAgentsFiles().diagnostics ?? []),
+				...agentsFileDiagnostics.filter((diagnostic) => diagnostic.category !== "context-refused"),
 				...skillsResult.diagnostics.filter((diagnostic) => diagnostic.category === "size-limit"),
 			];
 			if (contextDiagnostics.length > 0) {
