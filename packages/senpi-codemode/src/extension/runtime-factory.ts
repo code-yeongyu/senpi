@@ -107,7 +107,14 @@ export async function createRuntime(
 					py: { enabled: true, detected: await detector.detectExplicit(settings.languages.pyInterpreter) },
 				}
 			: peeked;
-	const pyReason = availability.py.detected.ok ? undefined : availability.py.detected.reason;
+	const pyReason = availability.py.detected.ok ? availability.py.detected.notice : availability.py.detected.reason;
+	// The Python 3.10 notice (senpi#9929) is shown once per session, whichever path resolves Python first.
+	let pyNoticeShown = availability.py.detected.ok && availability.py.detected.notice !== undefined;
+	const showPyNotice = (notice: string | undefined): void => {
+		if (notice === undefined || pyNoticeShown) return;
+		pyNoticeShown = true;
+		reportSettingsProblems(ctx, [notice]);
+	};
 	// An untrusted project's codemode file is never read; when one exists the user is told it was ignored.
 	const ignoredProjectFile = projectTrusted ? undefined : await untrustedProjectCodemodeFile(ctx.cwd);
 	reportSettingsProblems(ctx, [
@@ -173,6 +180,7 @@ export async function createRuntime(
 										);
 									}
 									runtimes.py = runtimeInfoFromDetected("py", resolved);
+									showPyNotice(resolved.notice);
 									return resolved.path;
 								},
 					settings,
@@ -193,6 +201,7 @@ export async function createRuntime(
 		detector,
 		onInterpreterResolved: (language, detected) => {
 			runtimes[language] = runtimeInfoFromDetected(language, detected);
+			if (language === "py") showPyNotice(detected.notice);
 		},
 		artifactsDir: artifacts.dir,
 		executeTool,

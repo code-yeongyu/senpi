@@ -206,6 +206,8 @@ request succeeds and the same run continues through tools or queued input, later
 the Agent's configured `timeoutMs` and `streamStartTimeoutMs`. `continueWithQueuedMessages(options)`
 keeps compaction recovery queue-first; the selected queued message becomes the continuation input, so
 `deferQueuedMessages` cannot defer that message, while the first-request timeout overrides still apply.
+Its optional `queuedInputFilter` restricts just the opening batch. With no matching input the agent
+stays idle. Other inputs keep their place for later tool boundaries or turns.
 
 ### Event Types
 

@@ -126,6 +126,7 @@ jobs:
       - name: Install and upgrade with npm, bun and pnpm
         env:
           PACKED_FROM: ${{ needs.pack.outputs.commit }}
+          SHELL_PUBLISHED: ${{ needs.pack.outputs.published }}
         run: |
           Write-Host "PACKED version=$((Get-Content packed/manifest.json | ConvertFrom-Json).version) commit=$env:PACKED_FROM test=$env:GITHUB_SHA"
           node scripts/shell-install-matrix.mjs --packed packed --logs shell-install-logs
