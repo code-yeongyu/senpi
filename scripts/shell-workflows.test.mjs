@@ -200,6 +200,7 @@ test("the install matrix runs on both Windows architectures after a merge, and o
 	};
 	assert.deepEqual([checkoutRef(jobs.pack, "release"), checkoutRef(jobs.pack, "")], ["release", "started"]);
 	assert.equal(checkoutRef(matrix, "release"), undefined);
+	assert.equal(matrix.steps[measure].env.SHELL_PUBLISHED, "${{ needs.pack.outputs.published }}", "the shell of the packed commit");
 });
 
 test("pin-verify runs for every change that chooses the shell an install gets, and ends with the staged tree", () => {

@@ -1,3 +1,21 @@
+## 2027-01-01 - Check that instruction and rule files lie inside the project
+
+### What changed
+
+- `packages/coding-agent/src/main.ts`: print, json and rpc name an instruction file that was left out on stderr.
+
+### Why
+
+- These files belong to the project they lie in.
+
+### Why an extension could not handle it
+
+- Reading them is internal to this code; an extension can't change it.
+
+### Expected merge conflict zones
+
+- LOW: the list of startup warnings.
+
 ## 2026-12-31 - A client's abort says that the session goes on (senpi#9479)
 
 ### What changed

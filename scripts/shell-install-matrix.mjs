@@ -229,7 +229,8 @@ function pack({ published, dir }) {
 function main() {
 	const { values } = parseArgs({ options: { pack: { type: "string" }, packed: { type: "string" }, logs: { type: "string" } } });
 	if (!values.pack === !values.packed) throw new Error("usage: node scripts/shell-install-matrix.mjs --pack <dir> | --packed <dir> [--logs <dir>]");
-	const { published } = readShellPin();
+	// The shell that the packed senpi names, when that comes from another commit than this script.
+	const published = process.env.SHELL_PUBLISHED ? JSON.parse(process.env.SHELL_PUBLISHED) : readShellPin().published;
 	if (!published) return console.log("native/shell/pin.json publishes no shell yet: no install to measure");
 	if (values.pack) return pack({ published, dir: resolve(values.pack) });
 	if (process.platform !== "win32") throw new Error("--packed measures Windows installs; run it on Windows");

@@ -1,3 +1,39 @@
+## 2026-12-31 - Start a fresh subscription transcript after a refused tool result (senpi#10102)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-stream.ts` starts the next request from the edited transcript when the current tool results include a refusal receipt.
+
+### Why
+
+A resident SDK checkpoint may still contain the refused result.
+
+### Why an extension could not handle it
+
+Only the subscription provider owns the resident SDK process and checkpoint selection.
+
+### Expected merge conflict zones
+
+The native continuity decision in `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-stream.ts` may change with SDK replay support.
+
+## 2027-01-01 - Check that instruction and rule files lie inside the project
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/preset-append.ts`: the same for the appended `AGENTS.md`.
+
+### Why
+
+- These files belong to the project they lie in.
+
+### Why an extension could not handle it
+
+- Reading them is internal to this code; an extension can't change it.
+
+### Expected merge conflict zones
+
+- LOW: `extractAgentsAppend`.
+
 ## 2026-12-30 - An engine with a home of its own signs in to Claude with the login keychain
 
 ### What changed

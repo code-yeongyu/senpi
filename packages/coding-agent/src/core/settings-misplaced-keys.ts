@@ -14,6 +14,7 @@ const RETRY_KEY_HINTS = {
 	maxSameModelWaitMs: true,
 	provider: false,
 	providers: false,
+	policyRefusalRecovery: true,
 	modelFallback: true,
 	fallbackChains: true,
 	fallbackRevertPolicy: true,

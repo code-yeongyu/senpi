@@ -1,3 +1,21 @@
+## 2026-12-31 - Preserve work after a refusal in branch summaries (senpi#10102)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/branch-summarization.ts` applies only the removals named in refusal notices before looking for older refused turns.
+
+### Why
+
+A recorded refusal could hide the successful continuation and its file operations.
+
+### Why an extension could not handle it
+
+The built-in branch reader selects messages and files from raw entries.
+
+### Expected merge conflict zones
+
+The single pass over branch entries in `packages/coding-agent/src/core/compaction/branch-summarization.ts` collects refusal notices alongside messages and file history.
+
 ## 2026-12-25 - Token estimates are read once per message (senpi#9886)
 
 ### What changed
