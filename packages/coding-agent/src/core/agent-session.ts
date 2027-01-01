@@ -4644,8 +4644,7 @@ export class AgentSession {
 		if (
 			event.type === "message_end" &&
 			event.message.role === "assistant" &&
-			event.message.stopReason === "toolUse" &&
-			event.message.content.some((part) => part.type === "toolCall")
+			isToolStep(event.message)
 		) {
 			this._toolBatchOpen = true;
 			this._toolOutcomes.clear();

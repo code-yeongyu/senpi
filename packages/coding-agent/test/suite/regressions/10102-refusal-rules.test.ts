@@ -844,6 +844,43 @@ it.each([
 });
 
 // senpi#10102. The loop returns a synthetic result for a clipped call and keeps going.
+it("does not say that a clipped call ran when it reuses the id of one that did", async () => {
+	const ran: string[] = [];
+	const tool = (name: string) => ({
+		name,
+		label: name,
+		description: name,
+		parameters: Type.Object({}),
+		execute: async () => {
+			ran.push(name);
+			return { content: [{ type: "text" as const, text: "done" }], details: {} };
+		},
+	});
+	const h = await createHarness({
+		settings: { retry: { policyRefusalRecovery: true } },
+		tools: [tool("inspect"), tool("write")],
+	});
+	try {
+		const call = (name: string) => ({ ...fauxToolCall(name, {}), id: "call_0" });
+		h.setResponses([
+			assistantCalls(call("inspect")),
+			reply([call("write")], { stopReason: "length" }),
+			refusal,
+			refusal,
+			reply("clean"),
+		]);
+		await h.session.prompt("inspect, then write");
+		if (!h.session.blockedByHistory) await h.session.prompt("go on");
+		await h.session.prompt("fresh");
+		expect(ran).toEqual(["inspect"]);
+		expect(h.session.messages.map(getMessageText)).toContain(
+			"1 tool call of this turn ran: inspect. Check before repeating them.",
+		);
+	} finally {
+		h.cleanup();
+	}
+});
+
 it("a clipped call does not finish the answered part of a turn", async () => {
 	let executions = 0;
 	const h = await createHarness({
