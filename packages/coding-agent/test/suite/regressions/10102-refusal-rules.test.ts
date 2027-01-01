@@ -333,7 +333,6 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 			await step("finished answer", () => h.session.prompt("finish earlier work"));
 			late = mark;
 		}
-		const beforeTurn = h.session.messages.length;
 		if (source === "ask") action = "ask";
 		if (source === "result" || source === "late") {
 			result = source === "result" ? mark : "ok";
@@ -385,10 +384,13 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 				expect(request.text).toContain("signed-reasoning");
 				expect(request.text).toContain('"' + (copy === "arguments" ? "path" : copy) + '":"' + mark);
 			}
-			expect(h.session.messages.slice(beforeTurn).map(getMessageText)).toEqual([
+			// Rebuilt from the file, the list holds failed attempts of earlier turns again: find the turn, don't count.
+			const finished = h.session.messages.findLastIndex((m) => getMessageText(m) === "finish earlier work") + 2;
+			expect(getMessageText(h.session.messages[finished - 1])).toBe("answered");
+			expect(h.session.messages.slice(finished).map(getMessageText)).toEqual([
 				"2 tool calls of this turn ran: look. Check before repeating them.",
 			]);
-			expect(JSON.stringify(h.session.messages.slice(beforeTurn))).not.toMatch(/private|signed|web_search|copied/);
+			expect(JSON.stringify(h.session.messages.slice(finished))).not.toMatch(/private|signed|web_search|copied/);
 		}
 		if (source === "one-at-a-time")
 			expect(sent.at(-1)).toMatchObject({ outcome: "answer", text: expect.stringContaining("companion") });
