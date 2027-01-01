@@ -2,7 +2,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { prepareBranchEntries } from "../../../src/core/compaction/branch-summarization.ts";
 import { DEFAULT_COMPACTION_SETTINGS, prepareCompaction } from "../../../src/core/compaction/index.ts";
 import askUserExtension from "../../../src/core/extensions/builtin/ask-user/index.ts";
@@ -13,6 +13,7 @@ import {
 	type SpeculativeCompactionContext,
 } from "../../../src/core/extensions/builtin/compaction/speculative.ts";
 import { convertToLlm } from "../../../src/core/messages.ts";
+import { serializeSessionBranch } from "../../../src/core/session-export.ts";
 import { type FileEntry, SessionManager } from "../../../src/core/session-manager.ts";
 import { registerFallbackModels } from "../fallback-provider-fixture.ts";
 import { createHarness, createTestUiContext, getMessageText, type Harness } from "../harness.ts";
@@ -511,6 +512,11 @@ it.each([
 	"cancelled",
 	"background",
 	"slow background",
+	"answered during preview",
+	"disk full",
+	"stop at commit",
+	"checkpoint only",
+	"copied checkpoint",
 	"split before refusal",
 ])("compacts only surviving reads after a refusal (%s)", async (route) => {
 	const h = await createHarness({
@@ -528,12 +534,16 @@ it.each([
 		extensionFactories: [
 			(pi) => {
 				if (route === "cancelled") pi.on("session_before_compact", () => ({ cancel: true }));
-				if (route === "split before refusal")
+				if (route === "split before refusal" || route === "copied checkpoint")
 					pi.on("turn_end", (event) => {
 						if (event.toolResults[0]?.toolName === "relay")
 							return {
 								entries: [
-									{ type: "compaction", summary: "work in progress", firstKeptEntryId: event.messageEntryId },
+									{
+										type: "compaction",
+										summary: route === "copied checkpoint" ? "copied FLAG-direct.txt" : "work in progress",
+										firstKeptEntryId: event.messageEntryId,
+									},
 								],
 							};
 					});
@@ -576,8 +586,15 @@ it.each([
 			await h.session.prompt("run the relay");
 			await h.session.prompt("later " + "z".repeat(6000));
 		} else {
-			const failure = route === "timeout" || route === "outage";
-			if (!failure && route !== "slow background" && route !== "split before refusal") {
+			const failure = [
+				"timeout",
+				"outage",
+				"answered during preview",
+				"disk full",
+				"stop at commit",
+				"checkpoint only",
+			].includes(route);
+			if (!failure && !["slow background", "split before refusal", "copied checkpoint"].includes(route)) {
 				h.setResponses([refusal]);
 				await h.session.prompt("earlier refusal");
 			}
@@ -623,6 +640,54 @@ it.each([
 			expect(await warm).toEqual({ applied: false, reason: "stale" });
 			return;
 		}
+		const warning = "3 tool calls of this turn ran: read, relay. Check before repeating them.";
+		if (route === "copied checkpoint") {
+			const history = await h.sessionManager.getFullBranch();
+			expect(history.some((e) => e.type === "compaction" && e.summary.includes("FLAG"))).toBe(true);
+			expect(JSON.stringify(prepareBranchEntries(history).messages)).not.toContain("FLAG");
+			const file = h.sessionManager.getSessionFile();
+			if (!file) throw new Error("no session");
+			h.session.dispose();
+			const reopened = SessionManager.open(file);
+			try {
+				const text = JSON.stringify(convertToLlm((await reopened.buildSessionContext()).messages));
+				expect(text).not.toContain("FLAG");
+				expect(text).toContain(warning);
+				expect(text).toContain("old context");
+			} finally {
+				reopened.dispose();
+			}
+			return;
+		}
+		if (route === "answered during preview") {
+			h.session.recordBashResult("after", {
+				exitCode: 0,
+				cancelled: false,
+				truncated: false,
+				output: "z".repeat(6000),
+			});
+			const snapshot = await createSpeculativeCompactionSnapshot(context, { generation: 3 });
+			if (!snapshot) throw new Error("no preview");
+			const prep = snapshot.preparation;
+			const summary = JSON.stringify([prep.messagesToSummarize, prep.turnPrefixMessages]);
+			expect(summary).not.toContain("FLAG");
+			const pending = applySpeculativeCompaction(
+				context,
+				snapshot,
+				() => 3,
+				async () => {
+					await finish.promise;
+					return { summary, firstKeptEntryId: prep.firstKeptEntryId, tokensBefore: prep.tokensBefore };
+				},
+			);
+			h.setResponses([reply("finished task")]);
+			await h.session.prompt("continue");
+			finish.resolve();
+			expect(await pending).toEqual({ applied: false, reason: "stale" });
+			expect(JSON.stringify(h.session.messages)).toContain("FLAG-direct.txt");
+			expect(h.session.messages.map(getMessageText)).toContain("x".repeat(5000));
+			return;
+		}
 		const raw = await h.sessionManager.getBranch();
 		expect(
 			raw.some(
@@ -645,7 +710,6 @@ it.each([
 					: reply("plain summary");
 			}),
 		);
-		const warning = "3 tool calls of this turn ran: read, relay. Check before repeating them.";
 		if (route === "failed" || route === "cancelled") {
 			const changes = (entries: FileEntry[]) =>
 				entries.filter((e) => e.type === "context_edit" || e.type === "compaction" || e.type === "custom_message");
@@ -674,7 +738,44 @@ it.each([
 			expect(JSON.stringify(h.session.messages)).not.toContain("FLAG");
 			return;
 		}
+		if (route === "disk full") {
+			vi.spyOn(h.sessionManager, "appendContextEdit").mockImplementation(() => {
+				throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+			});
+		}
+		let interrupted = false;
+		if (route === "stop at commit")
+			h.session.subscribe((event) => {
+				if (
+					!interrupted &&
+					((event.type === "entry_appended" && event.entry.type === "context_edit") ||
+						(event.type === "message_start" &&
+							event.message.role === "custom" &&
+							event.message.customType === "policy-refusal"))
+				) {
+					interrupted = true;
+					h.session.abortCompaction();
+				}
+			});
 		const compacted = await h.session.compact();
+		if (route === "stop at commit") expect(interrupted).toBe(true);
+		if (["disk full", "stop at commit", "checkpoint only"].includes(route)) {
+			// Reopen the exported path ending exactly at the checkpoint, with no later writes.
+			const lines = (await serializeSessionBranch(h.sessionManager)).trimEnd().split("\n");
+			const last = lines.findLastIndex((line) => JSON.parse(line).type === "compaction");
+			expect(last).toBeGreaterThan(0);
+			const file = h.tempDir + "/checkpoint.jsonl";
+			await writeFile(file, lines.slice(0, last + 1).join("\n") + "\n");
+			const reopened = SessionManager.open(file);
+			try {
+				const text = JSON.stringify(convertToLlm((await reopened.buildSessionContext()).messages));
+				expect(text).not.toContain("FLAG");
+				expect(text).toContain(warning);
+				expect(JSON.stringify(prepareBranchEntries(await reopened.getFullBranch()).messages)).not.toContain("FLAG");
+			} finally {
+				reopened.dispose();
+			}
+		}
 		expect(summaries.length).toBeGreaterThan(0);
 		expect(summaries.join(" ")).not.toContain("FLAG");
 		expect(compacted.details).toMatchObject({ readFiles: ["keep.txt"] });
@@ -686,6 +787,50 @@ it.each([
 		h.setResponses([(ctx) => (JSON.stringify(ctx.messages).includes("FLAG") ? refusal : reply("clean"))]);
 		await h.session.prompt("fresh");
 		expect(getMessageText(h.session.messages.at(-1))).toBe("clean");
+	} finally {
+		h.cleanup();
+	}
+});
+
+// senpi#10102. The loop returns a synthetic result for a clipped call and keeps going.
+it("a clipped call does not finish the answered part of a turn", async () => {
+	let executions = 0;
+	const h = await createHarness({
+		settings: { retry: { policyRefusalRecovery: true } },
+		tools: [
+			{
+				name: "inspect",
+				label: "Inspect",
+				description: "Inspect",
+				parameters: Type.Object({ path: Type.String() }),
+				execute: async () => {
+					executions++;
+					return { content: [{ type: "text", text: "done" }], details: {} };
+				},
+			},
+		],
+	});
+	try {
+		type Step = Parameters<Harness["setResponses"]>[0][number];
+		const check: Step = (ctx) => (/FLAG|check now/.test(JSON.stringify(ctx.messages)) ? refusal : reply("clean"));
+		h.setResponses([
+			assistantCalls(fauxToolCall("inspect", { path: "ordinary" })),
+			reply([fauxToolCall("inspect", { path: "FLAG" })], { stopReason: "length" }),
+			check,
+			check,
+			check,
+			check,
+		]);
+		await h.session.prompt("inspect files");
+		if (!h.session.blockedByHistory) await h.session.prompt("check now");
+		expect(executions).toBe(1);
+		expect(h.session.blockedByHistory).toBeDefined();
+		expect(JSON.stringify(prepareBranchEntries(await h.sessionManager.getBranch()).messages)).not.toContain("FLAG");
+		await h.session.prompt("fresh");
+		expect(getMessageText(h.session.messages.at(-1))).toBe("clean");
+		expect(h.session.messages.map(getMessageText)).toContain(
+			"1 tool call of this turn ran: inspect. Check before repeating them.",
+		);
 	} finally {
 		h.cleanup();
 	}

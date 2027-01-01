@@ -281,6 +281,10 @@ it.each(["direct", "batch", "held"])("keeps the task_output IDs from a %s child 
 		],
 	});
 	if (!api) throw new Error("Extension API was not loaded");
+	h.setResponses([answer]);
+	await h.session.prompt("anchor");
+	const anchor = h.sessionManager.getLeafId();
+	if (!anchor) throw new Error("no anchor");
 	const items = ["st_deadbeef", "st_0a1b2c3d"].map((task_id, index) => {
 		const runRef = { kind: "task", id: task_id } as const;
 		const detail = {
@@ -327,7 +331,7 @@ it.each(["direct", "batch", "held"])("keeps the task_output IDs from a %s child 
 	await h.session.waitForIdle();
 	await h.session.prompt("what finished?");
 	await h.session.waitForIdle();
-	const sent = requests(h);
+	const sent = requests(h).slice(1);
 	expect(sent).toHaveLength(2);
 	expect(sent[0]).toContain("flagged result");
 	for (const item of items) {
@@ -335,6 +339,13 @@ it.each(["direct", "batch", "held"])("keeps the task_output IDs from a %s child 
 		expect(notices(h)).toContain(item.runRef.id);
 	}
 	expect(sent[1]).not.toMatch(/flagged|private-title/);
+	h.setResponses([answer]);
+	await h.session.navigateTree(anchor, { summarize: true });
+	const tree = requests(h).at(-1);
+	expect(requests(h)).toHaveLength(4);
+	for (const item of items) expect(tree).toContain(item.runRef.id);
+	expect(tree).toContain("task_output");
+	expect(tree).not.toMatch(/flagged|private-title/);
 });
 
 it.each(["monitor", "shell", "terminal", "codemode", "engine", "peer", "child", "command_line", "external"])(
