@@ -24,6 +24,7 @@ const LOOP_EVENTS = [
 	"session_abort",
 	"session_shutdown",
 	"session_start",
+	"session_stop",
 	"session_tree",
 ];
 
