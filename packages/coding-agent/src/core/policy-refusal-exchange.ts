@@ -112,26 +112,39 @@ export function refusedTurn(
 	return { edits, input, removed: "", again: false, tools: false };
 }
 
-/** Use only routing fields. The payload, sender's display name and task title can all carry declined text. */
-function deliveryReceipt(entry: Pick<CustomMessageEntry, "customType" | "details">): string | undefined {
+/** Routing fields are sender-controlled too. Fall back to the local entry, never a name or title. */
+function deliveryReceipt(
+	entry: Pick<CustomMessageEntry, "customType" | "details">,
+	entryId: string,
+): string | undefined {
+	const local = `(entry ${entryId})`;
+	const reference = (value: unknown): string => {
+		if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return String(value);
+		if (typeof value !== "string" || value.length > 80) return local;
+		if (/^(?:[0-9]+|st_[A-Za-z0-9][A-Za-z0-9_.:-]*)$/.test(value)) return value;
+		return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value) ? value : local;
+	};
 	const { details, customType } = entry;
 	const ids = deliveryIdsIn(entry);
 	if (ids.length) {
 		const sender = isSessionControlDeliveryDetails(details) ? details.sender : undefined;
-		const from = sender?.kind === "agent" ? "session " + sender.session_id : "another session";
-		return `Delivery ${ids.join(", ")} from ${from} was removed. Ask the sender for an update.`;
+		const from = sender?.kind === "agent" ? "session " + reference(sender.session_id) : "another session";
+		const deliveries = [...new Set(ids.map(reference))].join(", ");
+		return `Delivery ${deliveries} from ${from} was removed. Ask the sender for an update.`;
 	}
 	if (details && typeof details === "object") {
 		const task = "taskId" in details ? details.taskId : "task_id" in details ? details.task_id : undefined;
-		if (typeof task === "string") return `Child task ${task} sent an update. Check task_output for its status.`;
+		if (task !== undefined) return `Child task ${reference(task)} sent an update. Check task_output for its status.`;
 		if ("monitors" in details && Array.isArray(details.monitors)) {
-			const monitors = details.monitors.flatMap((m: unknown) =>
-				m && typeof m === "object" && "id" in m && typeof m.id === "string" ? [m.id] : [],
+			const monitors = details.monitors.map((m: unknown) =>
+				m && typeof m === "object" && "id" in m ? reference(m.id) : local,
 			);
-			if (monitors.length) return `Monitor ${monitors.join(", ")} sent an update. Check bash_output for its status.`;
+			if (monitors.length)
+				return `Monitor ${[...new Set(monitors)].join(", ")} sent an update. Check bash_output for its status.`;
 		}
 	}
-	if (customType.startsWith("senpi-monitor:")) return "A monitor sent an update. Check bash_output for its status.";
+	if (customType.startsWith("senpi-monitor:"))
+		return `Monitor ${local} sent an update. Check bash_output for its status.`;
 	return undefined;
 }
 
@@ -148,11 +161,17 @@ export function refusedRequest(path: readonly SessionEntry[]) {
 	let lastResult = 0;
 	let terminated = true;
 	const omitted = new Set<string>();
+	const references = new Set<string>();
 	for (let i = end - 1; i >= 0; i--) {
 		const entry = path[i];
 		if (entry.type === "context_edit") {
 			const content = entry.replacement?.content;
-			if (!entry.replacement || isRefusedReceipt(content)) omitted.add(entry.targetId);
+			// A second decline can be caused by the reference itself. Tool receipts still pair with their calls.
+			if (!entry.replacement) omitted.add(entry.targetId);
+			else if (isRefusedReceipt(content)) {
+				if (typeof content === "string") references.add(entry.targetId);
+				else omitted.add(entry.targetId);
+			}
 		}
 		if (entry.type !== "message") continue;
 		const message = entry.message;
@@ -189,7 +208,8 @@ export function refusedRequest(path: readonly SessionEntry[]) {
 		if (omitted.has(targetId) || (i < kept && targetId !== summary?.firstUserMessage?.entryId)) continue;
 		let kind: string;
 		let content: string | undefined;
-		if (entry.type === "custom_message") {
+		if (entry.type === "custom_message" && references.has(targetId)) kind = "delivery reference";
+		else if (entry.type === "custom_message") {
 			const type = entry.customType;
 			if (type === ENVIRONMENT_CONTEXT_MESSAGE_TYPE || type === MODEL_SWITCH_MARKER_TYPE) continue;
 			const person = type === HELD_INPUT_ENTRY || (type === STOP_RESUME_CUSTOM_TYPE && entry.display);
@@ -209,11 +229,11 @@ export function refusedRequest(path: readonly SessionEntry[]) {
 							() => undefined,
 						)
 							.messages()
-							.map(({ message }) => deliveryReceipt(message))
+							.map(({ message }) => deliveryReceipt(message, targetId))
 							.filter(Boolean)
 							.join(" ")
 					: undefined;
-			const receipt = receipts || (!person && deliveryReceipt(entry));
+			const receipt = receipts || (!person && deliveryReceipt(entry, targetId));
 			if (receipt) content = REFUSED_DELIVERY + receipt;
 		} else if (entry.type === "message") {
 			const message = entry.message;
