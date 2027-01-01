@@ -23,7 +23,7 @@ import { STOP_RESUME_CUSTOM_TYPE } from "./stop-resume-directive.ts";
 import { projectTodoResult } from "./todo-model-result.ts";
 import { appendToolResultUserWords } from "./tool-result-user-words.ts";
 import { insertReplyLanguageNotes, replyLanguageNote } from "./user-language.ts";
-import { noteUserStoppedTurns } from "./user-stopped-turn.ts";
+import { noteUserStoppedTurns, USER_STOPPED_TURN_TYPE } from "./user-stopped-turn.ts";
 
 export const COMPACTION_SUMMARY_PREFIX = `The conversation history before this point was compacted into the following summary:
 
@@ -208,6 +208,7 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 	// previous request verbatim to keep the provider's cache prefix valid.
 	const environmentMessages = new Set<Message>();
 	const resumeMessages = new Set<Message>();
+	const stopMessages = new Set<Message>();
 	// omo#11527: a reply-language note follows long stretches of tool output.
 	const converted = insertReplyLanguageNotes(messages)
 		.map((m): Message | undefined => {
@@ -237,6 +238,7 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 					});
 					if (m.customType === ENVIRONMENT_CONTEXT_MESSAGE_TYPE) environmentMessages.add(converted);
 					if (m.customType === STOP_RESUME_CUSTOM_TYPE) resumeMessages.add(converted);
+					if (m.customType === USER_STOPPED_TURN_TYPE) stopMessages.add(converted);
 					return converted;
 				}
 				case "branchSummary":
@@ -297,7 +299,11 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 	// senpi#2920: words a user typed into a tool's answer follow that batch's tool
 	// results as a user turn, rebuilt here from the persisted result on every request.
 	// senpi#10247: a turn the user stopped is named in the next user message while the stopped answer is still visible.
-	const noted = noteUserStoppedTurns(omitProviderRejectedImages(converted), environmentMessages, resumeMessages);
+	const noted = noteUserStoppedTurns(omitProviderRejectedImages(converted), {
+		stops: stopMessages,
+		transparent: environmentMessages,
+		resumes: resumeMessages,
+	});
 	return foldEnvironmentContextIntoNextUserMessage(
 		appendToolResultUserWords(dropFailedAssistantTurns(noted)),
 		environmentMessages,

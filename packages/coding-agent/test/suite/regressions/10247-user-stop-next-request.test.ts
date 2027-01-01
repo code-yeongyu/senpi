@@ -136,6 +136,127 @@ describe("the request after a user stop", () => {
 	});
 });
 
+describe("the request after a stop that came while a tool was running", () => {
+	/** A tool that runs until its call is aborted, then fails or, as some tools do, answers normally. */
+	const runningTool = (onAbort: "fails" | "answers") => {
+		const started = Promise.withResolvers<void>();
+		const tool: AgentTool = {
+			name: "wait",
+			label: "wait",
+			description: "wait",
+			parameters: Type.Object({}),
+			execute: async (_id, _args, signal) => {
+				const aborted = new Promise<void>((resolve) =>
+					signal?.addEventListener("abort", () => resolve(), { once: true }),
+				);
+				started.resolve();
+				await aborted;
+				if (onAbort === "fails") throw new Error("aborted");
+				return { content: [{ type: "text", text: "partial output" }], details: undefined };
+			},
+		};
+		return { tool, started: started.promise };
+	};
+
+	it.each(["fails", "answers"] as const)("names the stopped turn once when the tool %s", async (onAbort) => {
+		const { tool, started } = runningTool(onAbort);
+		const harness = await open({ tools: [tool], initialActiveToolNames: ["wait"] });
+		const requests: Message[][] = [];
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("wait", {}, { id: "call-1" }), { stopReason: "toolUse" }),
+			answering(requests),
+			answering(requests),
+		]);
+		const stopped = harness.session.prompt("wait for it");
+		await started;
+		await harness.session.abort({ goesOn: true });
+		await stopped.catch(() => undefined);
+		await harness.session.prompt("what is 19 times 7?");
+		await harness.session.prompt("one more");
+
+		const [second, third] = requests;
+		expect(second?.map((message) => message.role)).toEqual(["user", "assistant", "toolResult", "user"]);
+		expect(textsOf(second?.at(-1))).toEqual([expect.stringMatching(STOPPED), "what is 19 times 7?"]);
+		expect(third?.slice(0, second?.length)).toEqual(second);
+		expect(textsOf(third?.at(-1))).toEqual(["one more"]);
+	});
+
+	it("names it in front of the input that was queued behind the stopped run", async () => {
+		const { tool, started } = runningTool("fails");
+		const harness = await open({ tools: [tool], initialActiveToolNames: ["wait"] });
+		const requests: Message[][] = [];
+		const answered = Promise.withResolvers<void>();
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("wait", {}, { id: "call-1" }), { stopReason: "toolUse" }),
+			(context) => {
+				requests.push(conversationOf(context.messages));
+				answered.resolve();
+				return fauxAssistantMessage("answer");
+			},
+		]);
+		const stopped = harness.session.prompt("wait for it");
+		await started;
+		await harness.session.followUp("queued question");
+		await harness.session.abort({ goesOn: true, keepQueued: true });
+		await stopped.catch(() => undefined);
+		await answered.promise;
+		await harness.session.waitForIdle();
+		expect(requests[0]?.map((message) => message.role)).toEqual(["user", "assistant", "toolResult", "user"]);
+		expect(textsOf(requests[0]?.at(-1))).toEqual([expect.stringMatching(STOPPED), "queued question"]);
+	});
+
+	it("names a stop that came between the tool's result and the next request, also after a reopen", async () => {
+		const tool: AgentTool = {
+			name: "look",
+			label: "look",
+			description: "look",
+			parameters: Type.Object({}),
+			execute: async () => ({ content: [{ type: "text", text: "seen" }], details: undefined }),
+		};
+		const preparing = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const harness = await open({
+			persistSession: true,
+			tools: [tool],
+			initialActiveToolNames: ["look"],
+			prepareNextTurnWithContext: async () => {
+				preparing.resolve();
+				await release.promise;
+				return undefined;
+			},
+		});
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("look", {}, { id: "call-1" }), { stopReason: "toolUse" }),
+		]);
+		const stopped = harness.session.prompt("look around");
+		await preparing.promise;
+		const aborting = harness.session.abort({ goesOn: true });
+		release.resolve();
+		await aborting;
+		await stopped.catch(() => undefined);
+
+		const { messages } = await harness.sessionManager.buildSessionContext();
+		const request = convertToLlm([...messages, { role: "user", content: "later", timestamp: Date.now() }]);
+		expect(request.map((message) => message.role)).toEqual(["user", "assistant", "toolResult", "user"]);
+		expect(textsOf(request.at(-1))).toEqual([expect.stringMatching(STOPPED), "later"]);
+	});
+
+	it("says nothing when the host shut down while the tool ran", async () => {
+		const { tool, started } = runningTool("fails");
+		const harness = await open({ tools: [tool], initialActiveToolNames: ["wait"] });
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("wait", {}, { id: "call-1" }), { stopReason: "toolUse" }),
+		]);
+		const ended = harness.session.prompt("wait for it");
+		await started;
+		await harness.session.abort({ cause: { kind: "host_shutdown" } });
+		await ended.catch(() => undefined);
+		const { messages } = await harness.sessionManager.buildSessionContext();
+		const request = convertToLlm([...messages, { role: "user", content: "later", timestamp: Date.now() }]);
+		expect(textsOf(request.at(-1))).toEqual(["later"]);
+	});
+});
+
 describe("a turn no person stopped is sent as before", () => {
 	it.each([
 		["the host shut down", { cause: { kind: "host_shutdown" } }],

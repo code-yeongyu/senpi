@@ -643,6 +643,7 @@ import {
 	type VirtualModelStateData,
 } from "./virtual-models.ts";
 import { CustodyViolation, DeliveryTicketRefused, ENGINE_DELIVERY_KEY_PREFIX } from "./work-obligations.ts";
+import { userStoppedTurnMessage } from "./user-stopped-turn.ts";
 import { projectHooksFallbackPath } from "./trust-gated-content.ts";
 import { registerSessionProjectTrust } from "./session-project-trust.ts";
 import { registerSessionSettingsManager } from "./session-settings-registry.ts";
@@ -2162,6 +2163,8 @@ export class AgentSession {
 	private readonly _abortProvenance = new AgentAbortProvenance();
 	/** A person stopped the running turn, unlike an abort that closes, releases or replaces the session (senpi#10247). */
 	private _userStoppedRun = false;
+	/** Ends of runs the user stopped after their last answer was complete, so no answer carries the stop. */
+	private readonly _stoppedAfterAnswer = new WeakSet<AgentEvent>();
 	private _deadlineTracker!: AgentDeadlineTracker;
 	private readonly _agentSettledDelivery = new AgentSettledDelivery();
 	/** Itemized sends the settle window deferred. One left after the window was dropped by a stop and still owes an answer. */
@@ -4651,6 +4654,8 @@ export class AgentSession {
 			event.message.stopReason === "aborted"
 		)
 			event.message.abortSource ??= "user";
+		if (this._userStoppedRun && event.type === "agent_end" && event.messages.at(-1)?.role === "toolResult")
+			this._stoppedAfterAnswer.add(event);
 		// Retry and compaction can start a new run with the same results. Only new calls replace the batch.
 		if (
 			event.type === "message_end" &&
@@ -5247,6 +5252,14 @@ export class AgentSession {
 				}
 			}
 			await this._queuedInputDispositions.delivered(event.message);
+		}
+
+		if (this._stoppedAfterAnswer.has(event)) {
+			const stop = userStoppedTurnMessage();
+			this.agent.state.messages.push(stop);
+			this._persistMessageEnd({ type: "message_end", message: stop }, undefined);
+			const entryId = this._entryIdsByMessage.get(stop);
+			if (entryId !== undefined) this._emitEntryAppended(entryId);
 		}
 
 		const agentEndWillRetry = event.type === "agent_end" && this._willRetryAfterAgentEnd(event.messages);
