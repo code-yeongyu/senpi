@@ -1,3 +1,39 @@
+## 2026-12-31 - Forward the answer surface's decision (senpi#7395)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/tool.ts` carries the host's decision when sending a framed answer as a user message.
+
+### Why
+
+An extension can supply a response that looks like a local answer. The frame and labels are generated even for genuine answers.
+
+### Why an extension could not handle it
+
+Only the built-in question tool has the submitted response when it constructs the answer frame.
+
+### Expected merge conflict zones
+
+The options passed to `sendUserMessage` in `deliverAnswer`.
+
+## 2026-12-31 - A `trim` remediation in rule-activation records (senpi#10148)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/rule-activation/types.ts`, `packages/coding-agent/src/core/extensions/builtin/rule-activation/renderer.ts`: `trim` means the reply was kept without its tail and nothing was sent to the model.
+
+### Why
+
+- The notice said a nudge was queued for every rule that is not a provider error.
+
+### Why an extension could not handle it
+
+- The entry type and its renderer live here.
+
+### Expected merge conflict zones
+
+- LOW: the remediation union.
+
 ## 2026-12-31 - The echoed-tag rule of #10151 is taken back
 
 ### What changed

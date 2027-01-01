@@ -135,7 +135,7 @@ export async function createBlockingRemoteCompactionEvent(
 		willRetry: false,
 		requestId: randomUUID(),
 		preparation: snapshot.preparation,
-		branchEntries: await ctx.sessionManager.getBranch(),
+		branchEntries: snapshot.branchEntries ?? (await ctx.sessionManager.getBranch()),
 		customInstructions,
 		signal,
 	};

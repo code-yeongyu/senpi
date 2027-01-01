@@ -60,6 +60,7 @@ export function createLocalShellOperations(
 		},
 		checkCwd: (cwd) => fsAccess(cwd, constants.F_OK),
 		envMode: "exact",
+		encode: (text) => Buffer.from(text),
 		defaultEnv: getShellEnv,
 		signalNumber: (signal) => osConstants.signals[signal as NodeJS.Signals],
 		// Tracked as a process group: whatever the shell backgrounds keeps running in it, and ownership

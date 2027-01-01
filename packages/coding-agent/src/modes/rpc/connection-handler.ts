@@ -1,3 +1,4 @@
+import { INPUT_SENDER, type InputSenderProof, inputSenderOfSurface } from "../../core/client-message-identity.ts";
 import { projectCwdMismatch } from "./project-expected-cwd.ts";
 import { AnswererPresence } from "./answerer-presence.ts";
 import {
@@ -104,7 +105,12 @@ import { DURABLE_CLIENT_MESSAGE_ID_CAPABILITY } from "./client-admission-record.
 import { ClientAdmissions } from "./client-admissions.ts";
 import { admitInputChain } from "./chain-admission.ts";
 import { handleClientInput } from "./client-input-handler.ts";
-import { ConnectionQuestionBridge, degradeQuestion, sessionQuestionBridges } from "./connection-question-bridge.ts";
+import {
+	ConnectionQuestionBridge,
+	DIALOG_SENDER,
+	degradeQuestion,
+	sessionQuestionBridges,
+} from "./connection-question-bridge.ts";
 import { refusePromptAtMovedLeaf } from "./prompt-expected-leaf.ts";
 import { SessionHeldError, switchToUnheldSession } from "../../core/foreign-session-holders.ts";
 import { heldBy } from "./session-held.ts";
@@ -481,6 +487,7 @@ export function createRpcConnectionHandler(
 	const connectionRoles = options.connectionRoles ?? new ConnectionRoles();
 	const currentConnectionId = (): string => roleConnection(options.clientInfo?.connectionId());
 	const hasRole = (role: string): boolean => connectionRoles.has(currentConnectionId(), role);
+	const inputSender = (): InputSenderProof => (hasRole(INTERACTIVE_USER_CAPABILITY) ? "interactive_user" : "agent");
 	const connectionOrigin = (): ConnectionOrigin =>
 		connectionRoles.isDelegated(currentConnectionId()) ? "delegated" : "local";
 	// senpi#6342: a turn follows this machine's own setting; only a device the forwarder did not state is the same account
@@ -777,6 +784,8 @@ export function createRpcConnectionHandler(
 				frame: { type: "extension_ui_request", id, ...raised } as RpcExtensionUIRequest,
 				resolve: (response: RpcExtensionUIResponse) => {
 					cleanup();
+					if (opts && DIALOG_SENDER in opts && typeof opts[DIALOG_SENDER] === "function")
+						opts[DIALOG_SENDER](inputSenderOfSurface(response));
 					resolve(parseResponse(response));
 				},
 				reject,
@@ -1569,6 +1578,7 @@ export function createRpcConnectionHandler(
 			// =================================================================
 
 			case "prompt": {
+				const sender = inputSender();
 				const person = personInput(command.origin, hasRole);
 				if (person === undefined) return error(id, "prompt", ORIGIN_NOT_PERMITTED, ORIGIN_NOT_PERMITTED_CODE);
 				// senpi#6922: a prompt decided at one leaf never runs from another; nothing is appended or sent.
@@ -1591,7 +1601,7 @@ export function createRpcConnectionHandler(
 					session,
 					command,
 					{ output, promptCalls, preflights },
-					{ interactiveUser: person, connectionOrigin: turnOrigin() },
+					{ interactiveUser: person, sender, connectionOrigin: turnOrigin() },
 				);
 				promptCalls.add(admission);
 				void admission.finally(() => promptCalls.delete(admission));
@@ -1628,6 +1638,7 @@ export function createRpcConnectionHandler(
 			case "resume_session": {
 				turnRequested = true;
 				const { answer, settled } = await session.beginResume({
+					[INPUT_SENDER]: inputSender(),
 					expectedSeq: command.expectedSeq,
 					mode: command.mode,
 					message: command.message,
@@ -1664,6 +1675,7 @@ export function createRpcConnectionHandler(
 
 			case "steer":
 			case "follow_up": {
+				const sender = inputSender();
 				const person = personInput(command.origin, hasRole);
 				if (person === undefined) return error(id, command.type, ORIGIN_NOT_PERMITTED, ORIGIN_NOT_PERMITTED_CODE);
 				const chain = admitInputChain(command.chainCount, session.settingsManager);
@@ -1676,7 +1688,7 @@ export function createRpcConnectionHandler(
 					session,
 					command,
 					{ output, promptCalls, preflights },
-					{ interactiveUser: person, connectionOrigin: turnOrigin() },
+					{ interactiveUser: person, sender, connectionOrigin: turnOrigin() },
 				);
 				return undefined;
 			}
@@ -2941,7 +2953,7 @@ export function createRpcConnectionHandler(
 			"type" in parsed &&
 			parsed.type === "extension_ui_response"
 		) {
-			const response = parsed as RpcExtensionUIResponse;
+			const response = { ...(parsed as RpcExtensionUIResponse), [INPUT_SENDER]: inputSender() };
 			const requestId = answeredUiRequestId(response);
 			const owner =
 				(requestId === undefined ? undefined : sessionDialogRequests.get(session)?.find(requestId)) ??

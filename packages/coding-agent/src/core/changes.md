@@ -1,3 +1,228 @@
+## 2027-01-01 - Match queued input by message identity (senpi#10217)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` removes a delivered input from both queue views by message identity, with client ID matching for reconstructed messages.
+
+### Why
+
+- Comparing text could leave a delivered message waiting or remove a different message with the same words.
+
+### Why an extension could not handle it
+
+- Only the session owns both the waiting list and the messages handed to the agent.
+
+### Expected merge conflict zones
+
+- LOW: user message delivery in `packages/coding-agent/src/core/agent-session.ts`.
+
+## 2027-01-01 - Record the text as typed
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`, `packages/coding-agent/src/core/client-message-identity.ts`: a message is marked unchanged only when the delivered text matches what the person typed.
+
+### Why
+
+- Reading back the original should preserve whitespace.
+
+### Why an extension could not handle it
+
+- The session owns the record of the original input.
+
+### Expected merge conflict zones
+
+- LOW: session input handling.
+
+## 2027-01-01 - Enforce policy refusal boundaries (senpi#10102)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` puts queued human input first and checks for another hold between deliveries. It records execution outcomes through `packages/coding-agent/src/core/session-manager.ts`, which applies edits to pinned prompts and strips details, nested calls and added tool names from receipts. It commits pending removals and the tool warning in one checkpoint. `packages/coding-agent/src/core/session-entry-skeleton.ts` retains the plan for projection on reopen. Shell output included in a request can be omitted by a context edit.
+- `packages/coding-agent/src/core/policy-refusal-exchange.ts` uses the accepted tool step and the finished answer on the current path. It recognizes old tool turns followed by a prompt or wake and lists senders and child tasks in a batch. Requests and summaries share one path reader. A second consecutive refusal or a successful compaction after a refusal removes the whole unfinished turn and leaves one warning if tools ran. The count includes recorded executions before a cut. A further refusal keeps the warning. Output-limited calls remain steps. A checkpoint inside the removed turn is rebuilt from earlier safe text. Branch summaries keep surviving child references. `packages/coding-agent/src/core/refused-tool-result.ts` identifies tool and delivery receipts. `packages/coding-agent/src/core/policy-refusal-entry.ts`, `packages/coding-agent/src/core/session-entry-skeleton.ts` and `packages/coding-agent/src/core/turn-origin.ts` no longer track inputs awaiting another attempt.
+- `packages/coding-agent/src/core/settings-manager.ts` and `packages/coding-agent/src/core/retry-fallback/settings.ts` keep recovery off unless enabled.
+
+### Why
+
+Retrying part of a refused batch could expose it again after a reopen, fork or compaction. The active path also shows when a terminating tool finished the turn.
+
+### Why an extension could not handle it
+
+The session owns provider requests, queued input, transcript projection and history holds.
+
+### Expected merge conflict zones
+
+Tool outcomes, context edits and the continuation decision at agent end.
+
+## 2027-01-01 - A command comes back while its background program keeps printing (senpi#10202)
+
+### What changed
+
+- `packages/coding-agent/src/core/exec.ts`: imports `waitForChildProcess` from machine-ops.
+
+### Why
+
+- The second copy of the wait in `utils/child-process.ts` is gone.
+
+### Why an extension could not handle it
+
+- It is an import inside the core.
+
+### Expected merge conflict zones
+
+- LOW: the import lines.
+
+## 2027-01-01 - Going on after a policy refusal is opt-in (#10218)
+
+### What changed
+
+- `packages/coding-agent/src/core/settings-manager.ts`, `packages/coding-agent/src/core/retry-fallback/settings.ts`: `retry.policyRefusalRecovery` is off unless the person sets it to `true`.
+
+### Why
+
+- The automatic continuation of senpi#10192 has open cases (senpi#10102). Until they are fixed a person chooses it.
+
+### Why an extension could not handle it
+
+- The session decides at the end of a run, before any extension hook, whether work goes on.
+
+### Expected merge conflict zones
+
+- LOW: one line in `settings-manager.ts`.
+
+## 2026-12-31 - Continue remaining work after a policy refusal (senpi#10102)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` allows one automatic continuation for unanswered work. A queued human prompt lets the queue drain normally through a history hold without spending the automatic allowance. Edits keep the input’s turn origin. Tool execution records survive retries, fallback switches and compaction. Earlier failed attempts stay out of the request that carries the receipt. A new refusal leaves stopped and completed work alone. It checks for disposal and keeps a blocked hold across automatic fallback reverts.
+- `packages/coding-agent/src/core/policy-refusal-exchange.ts` finds the refused results in the transcript, keeps calls and preflight denials, replaces refused output according to execution evidence and identifies held human input. `packages/coding-agent/src/core/turn-origin.ts` distinguishes steering that joined those results from a later prompt. `packages/coding-agent/src/core/policy-refusal-streak.ts` blocks another refusal after continuation even on identical input.
+- `packages/coding-agent/src/core/retry-fallback/settings.ts`, `packages/coding-agent/src/core/settings-manager.ts` and `packages/coding-agent/src/core/settings-misplaced-keys.ts` support `retry.policyRefusalRecovery`, enabled by default.
+
+### Why
+
+Removing the latest input could leave a session idle with work waiting. Repeated refusals could loop on a wake. Removing an executed call could lead to duplicate work.
+
+### Why an extension could not handle it
+
+The session owns context edits, queue admission and the history hold. It must decide whether to continue after applying those edits and before announcing settlement.
+
+### Expected merge conflict zones
+
+The agent end and continuation decisions in `packages/coding-agent/src/core/agent-session.ts` and retry getters in `packages/coding-agent/src/core/settings-manager.ts` may change upstream.
+
+## 2027-01-01 - The refusal hold stays while something waits behind it (senpi#10102)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_clearBlockedByHistory` ends the refusal streak as before, but keeps its hold while it is the last one and a notice waits.
+
+### Why
+
+- A model switch deleted the hold and handed nothing over. Input and Resume look for waiting notices only while there is a hold, so these were never delivered and kept counting towards the limit of held deliveries.
+
+### Why an extension could not handle it
+
+- Holds and notices are in the core.
+
+### Expected merge conflict zones
+
+- LOW: `_clearBlockedByHistory`.
+
+## 2027-01-01 - Check that instruction and rule files lie inside the project
+
+### What changed
+
+- `packages/coding-agent/src/core/context-files.ts`, `packages/coding-agent/src/core/owned-text-file.ts`, `packages/coding-agent/src/core/diagnostics.ts`: instruction files are checked to lie inside the project before they are used; a file that fails the check is left out with a note, for a session without a window on stderr. In a project that isn't a Git repository, each of these files has to lie in the folder it is for; to share one file between folders, run `git init` in the project's root folder.
+
+### Why
+
+- These files belong to the project they lie in.
+
+### Why an extension could not handle it
+
+- Reading them is internal to this code; an extension can't change it.
+
+### Expected merge conflict zones
+
+- LOW: `loadContextFileFromDir`.
+
+## 2026-12-31 - Preserve a person's original input on session entries (senpi#7395)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` requires proof from the submitting surface and compares the original with the delivered text. It keeps the original when they differ and marks equal text with `inputUnchanged`.
+- `packages/coding-agent/src/core/client-message-identity.ts`, `packages/coding-agent/src/core/pending-input.ts`, `packages/coding-agent/src/core/pending-input-session.ts` and `packages/coding-agent/src/core/held-inputs.ts` carry the host decision through waiting and restart. A missing decision stays unknown even when legacy attribution says `user`. `packages/coding-agent/src/core/pending-input-mutations.ts` drops the original on edit.
+- `packages/coding-agent/src/core/session-manager.ts` checks the proof again when writing message and custom message entries, including a single held input delivered on resume. Combined inputs have no original.
+
+### Why
+
+A memory reader needs to distinguish a person's words from instructions added by the engine or an extension.
+
+### Why an extension could not handle it
+
+The session owns input before the first hook, queued and held input recovery and the entry write. Extensions only see messages after some of these steps.
+
+### Expected merge conflict zones
+
+Prompt preparation, pending and held input replay, resume delivery and the session message append methods.
+
+## 2026-12-31 - The repeat of an unanswered delivery is taken out (senpi#10150)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`, `packages/coding-agent/src/core/unanswered-delivery.ts` (removed): #10153 is reverted.
+
+### Why
+
+- The repeat ran outside the retry budget and after a Stop. #10152 cures the cause it was a net for.
+
+### Why an extension could not handle it
+
+- The turn's recovery is in the core.
+
+### Expected merge conflict zones
+
+- NONE: the lines are as they were before #10153.
+
+## 2026-12-31 - Kept prompts are taken anew for every release (senpi#9479)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_dropReleaseExtras` drops what rode a release that delivered nothing; the kept inputs stay in custody and are captured again.
+- `packages/coding-agent/src/core/engine-turn-input.ts`: `admitted` tells whether an input took the release with it.
+
+### Why
+
+- The captured list outlived the prompt that captured it, so a later prompt sent it again or missed what was kept since.
+
+### Why an extension could not handle it
+
+- Custody and release of a person's input are in the core.
+
+### Expected merge conflict zones
+
+- LOW: `_settleInputRelease` and the end of `prompt()`.
+
+## 2026-12-31 - Extensions can end one response (senpi#10148)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: remembers which response each queued `message_update` came from, so a late verdict cannot end a later response; backs `ctx.endResponse()`.
+- `packages/coding-agent/src/core/echoed-context-tags.ts`: finds and trims loops of echoed engine context tags.
+- `packages/coding-agent/src/core/code-fence.ts`: follows Markdown code fences, inside quotes and lists too.
+
+### Why
+
+- Extension events are delivered from a queue and can lag behind the stream.
+
+### Why an extension could not handle it
+
+- The session owns the event queue and the agent.
+
+### Expected merge conflict zones
+
+- LOW: `_handleAgentEvent` and the extension context actions.
+
 ## 2026-12-31 - The echoed-tag rule of #10151 is taken back
 
 ### What changed

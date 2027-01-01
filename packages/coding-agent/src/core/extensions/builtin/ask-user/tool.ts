@@ -1,3 +1,4 @@
+import { inputSenderOfSurface, markInputSurface } from "../../../client-message-identity.ts";
 import { releaseQuestionInput } from "../../../question-input.ts";
 import type { ExtensionAPI, ExtensionContext, QuestionCancelOrigin, ToolDefinition } from "../../types.ts";
 import {
@@ -116,7 +117,7 @@ export function deliverAnswer(
 		details: askUserAnswerDetails(request.requestId),
 	};
 	if (response.status === "answered" || response.status === "comment-submitted") releaseQuestionInput(ctx);
-	pi.sendUserMessage(content, options);
+	pi.sendUserMessage(content, markInputSurface(options, inputSenderOfSurface(response)));
 	if (response.status === "cancelled") return;
 	void emitAskUserNotification(pi, ctx, request, response, variant);
 }

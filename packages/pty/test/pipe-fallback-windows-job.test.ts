@@ -143,6 +143,7 @@ function installHarness(
 		readonly args?: readonly string[];
 		readonly cwd?: string;
 		readonly env?: Record<string, string | undefined>;
+		readonly drainWhileWriting?: boolean;
 		readonly openControl?: (
 			pipeName: string,
 			secret: string,
@@ -172,6 +173,7 @@ function installHarness(
 		args: options.args ?? ["-c", "echo hi"],
 		cwd: options.cwd ?? "C:\\work",
 		env: options.env ?? {},
+		drainWhileWriting: options.drainWhileWriting,
 		windowsJobSupervisor:
 			options.supervisor === undefined ? { kind: "bun", path: supervisorPath } : options.supervisor,
 		openWindowsJobControl:
@@ -284,7 +286,37 @@ describe("pipe fallback with the Windows job supervisor", () => {
 			await settle();
 			expect(isSettled).toBe(true);
 			expect(await session.waitExit()).toMatchObject({ exitCode: 3, signal: null });
+			expect(session.outputCut).toBe(false);
 			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("settles within a second beside a program that never stops printing, and knows when that has ended (senpi#10202)", async () => {
+		const { session, child, control } = installHarness({ drainWhileWriting: true });
+		await settle();
+		control.send({ event: "started", pid: 100 });
+		await settle();
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"] });
+		try {
+			control.send({ event: "exit", code: 7 });
+			await settle();
+			setInterval(() => child.stdout.emit("data", Buffer.from("tick")), 50);
+			vi.advanceTimersByTime(1_000);
+			await settle();
+			await settle();
+			expect(session.leftoverAlive()).toBe(true);
+			expect(await session.waitExit()).toMatchObject({ exitCode: 7 });
+			expect(session.outputCut).toBe(true);
+			let isGone = false;
+			void session.whenProgramsGone().then(() => (isGone = true));
+			await settle();
+			expect(isGone).toBe(false);
+			control.send({ event: "emptied" });
+			await settle();
+			await settle();
+			expect(isGone).toBe(true);
 		} finally {
 			vi.useRealTimers();
 		}

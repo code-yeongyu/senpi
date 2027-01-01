@@ -1,3 +1,40 @@
+## 2026-12-31 - A login asks the session that runs it (senpi#10204)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/provider-login-start.ts`: `joinSessionLogins()` records a runner under the provider scope it is built in; the login wrapper emits `provider_login_start` to the first running runner of the scope the login runs in, and to the registering runtime only outside any scope.
+- `packages/coding-agent/src/core/extensions/runner.ts`: a runner joins on construction and leaves in `invalidate()`. On a reload the new runner takes the place before the one that shut down.
+
+### Why
+
+- The sessions of a host share one ModelRuntime, where the last registration of a provider replaces the others. After a `warm`, whose load has no runner, no handler ran, and a Claude sign-in failed for want of the binary the handler fetches.
+
+### Why an extension could not handle it
+
+- The extension's handler is what was never called.
+
+### Expected merge conflict zones
+
+- LOW: `provider-login-start.ts` (fork-only file) and the constructor and `invalidate()` in `runner.ts`.
+
+## 2026-12-31 - `ctx.endResponse()` (senpi#10148)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`, `packages/coding-agent/src/core/extensions/runner.ts`: optional `endResponse()` on the extension context, false when nothing was ended.
+
+### Why
+
+- `ctx.abort()` was the only way to stop a stream, and it stops the run.
+
+### Why an extension could not handle it
+
+- It is the extension API itself.
+
+### Expected merge conflict zones
+
+- LOW: beside `abort` in both files.
+
 ## 2026-12-31 - The echoed-tag rule of #10151 is taken back
 
 ### What changed

@@ -1,5 +1,23 @@
 # changes
 
+## 2027-01-01 - A command comes back while its background program keeps printing (senpi#10202)
+
+### What changed
+
+- `packages/coding-agent/src/utils/child-process.ts`: the second copy of `waitForChildProcess` is gone. Its callers take the one of machine-ops.
+
+### Why
+
+- Every chunk after the exit started the wait anew, without an end. A server left with `&` that prints held its command until the time limit.
+
+### Why an extension could not handle it
+
+- The wait is inside the process helper, below every tool.
+
+### Expected merge conflict zones
+
+- MEDIUM: upstream keeps `waitForChildProcess` in this file. A change there belongs into `packages/machine-ops/src/process/wait-child.ts`.
+
 ## 2026-12-31 - What a command leaves with & runs on in the bundled shell (senpi#10133)
 
 ### What changed

@@ -1,3 +1,24 @@
+## 2026-12-31 - Preserve the host's original input decision over RPC (senpi#7395)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/client-admission-record.ts` keeps proof alongside the recorded original and `packages/coding-agent/src/modes/rpc/client-admissions.ts` drops them on replacement.
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts` checks the sending connection for prompts, steers, follow-ups, resume text and answers. `packages/coding-agent/src/modes/rpc/client-input-handler.ts` forwards that decision and excludes attached startup prompts.
+- `packages/coding-agent/src/modes/rpc/connection-question-bridge.ts` checks the answering peer, including every fallback dialog. `packages/coding-agent/src/modes/rpc/held-input-commands.ts` distinguishes interactive input from a task parent's guidance.
+- `packages/coding-agent/src/modes/rpc/session-entry-schema.ts` validates the two forms and `packages/coding-agent/src/modes/rpc/rpc-input-validation.ts` refuses client claims on raw entries and replay records.
+
+### Why
+
+A different client can edit or restore an input. Only the original admission can identify the text the person sent.
+
+### Why an extension could not handle it
+
+The RPC host validates writes and restores prepared input before any extension sees it.
+
+### Expected merge conflict zones
+
+RPC entry validation, resume dispatch and queued admission replay.
+
 ## 2026-12-30 - Explain why a host stop was refused (senpi#10021)
 
 ### What changed

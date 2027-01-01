@@ -1,3 +1,57 @@
+## 2027-01-01 - Print mode reports a declined request (senpi#10238)
+
+### What changed
+
+- `packages/coding-agent/src/modes/print-mode.ts`: the last declined reply of the run is remembered from its event and decides the exit code and the message, unless another reply followed it.
+
+### Why
+
+- A declined reply leaves the session's messages. Print mode found no failed reply there and ended with 0, or took the answer of an earlier run for the new one.
+
+### Why an extension could not handle it
+
+- The exit code and the output of print mode are decided after the session has settled, outside the reach of extensions.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/print-mode.ts`: the event subscription and the choice of the last reply.
+
+## 2027-01-01 - A command comes back while its background program keeps printing (senpi#10202)
+
+### What changed
+
+- `packages/coding-agent/src/package-manager-cli.ts`, `packages/coding-agent/src/beta/omo-local-update.ts`, `packages/coding-agent/src/core/extensions/builtin/hooks/command-runner.ts`: imports `waitForChildProcess` from machine-ops.
+
+### Why
+
+- The second copy of the wait in `utils/child-process.ts` is gone.
+
+### Why an extension could not handle it
+
+- It is an import inside the core.
+
+### Expected merge conflict zones
+
+- LOW: the import lines.
+
+## 2027-01-01 - Check that instruction and rule files lie inside the project
+
+### What changed
+
+- `packages/coding-agent/src/main.ts`: print, json and rpc name an instruction file that was left out on stderr.
+
+### Why
+
+- These files belong to the project they lie in.
+
+### Why an extension could not handle it
+
+- Reading them is internal to this code; an extension can't change it.
+
+### Expected merge conflict zones
+
+- LOW: the list of startup warnings.
+
 ## 2026-12-31 - A client's abort says that the session goes on (senpi#9479)
 
 ### What changed

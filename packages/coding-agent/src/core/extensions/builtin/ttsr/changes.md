@@ -1,3 +1,23 @@
+## 2026-12-31 - Long line cycles and echoed context tags (senpi#10148)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/ttsr/detectors/collapse-lines.ts`, `packages/coding-agent/src/core/extensions/builtin/ttsr/detectors/collapse.ts`: text and thinking are also watched for line cycles of up to 64 non-blank lines outside code fences, from 10 cycles and 20,000 repeated characters on. The rule for cycles of up to 4 lines is unchanged.
+- `packages/coding-agent/src/core/extensions/builtin/ttsr/echoed-tags-lane.ts`, `packages/coding-agent/src/core/extensions/builtin/ttsr/index.ts`: new builtin rule `echoed-context-tag` for the affected model family. A response ends after 1,500 characters of nothing but the same tags and filler, or when another rule finds a loop in such a tail. The answer before it is kept and no corrective turn is sent; a reply with no answer gets the usual correction. A shorter tail is never touched, because an answer may show these tags.
+- `packages/coding-agent/src/core/extensions/builtin/ttsr/types.ts`, `packages/coding-agent/src/core/extensions/builtin/ttsr/prompts.ts`, `packages/coding-agent/src/core/extensions/builtin/ttsr/commands.ts`: the rule's name, owner and `/ttsr` row.
+
+### Why
+
+- Seven recorded replies repeated a 31-line cycle of context tags and filler up to the output limit; the old limits were 4 lines, reset by any blank line, and paragraphs of 64 characters or more.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns stream rules.
+
+### Expected merge conflict zones
+
+- MEDIUM: `message_update` and `message_end` in `index.ts`; LOW: the line-cycle state.
+
 ## 2026-12-31 - The echoed-tag rule of #10151 is taken back
 
 ### What changed

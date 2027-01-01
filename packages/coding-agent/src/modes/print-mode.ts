@@ -7,9 +7,11 @@
  */
 
 import {
+	type AssistantMessage,
 	describeProviderFailureForUser,
 	describeTransportFailureForUser,
 	type ImageContent,
+	isClassifierRefusal,
 	providerErrorDetail,
 	providerTransportReason,
 } from "@earendil-works/pi-ai";
@@ -55,6 +57,8 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 	let session = runtimeHost.session;
 	let unsubscribe: (() => void) | undefined;
 	let unsubscribeBackpressure: (() => void) | undefined;
+	// A declined reply leaves the session's messages, so it is remembered here until another reply follows it.
+	let declined: AssistantMessage | undefined;
 	let disposed = false;
 	const signalCleanupHandlers: Array<() => void> = [];
 
@@ -146,7 +150,9 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 		unsubscribe?.();
 		unsubscribeBackpressure?.();
 		unsubscribe = session.subscribe((event) => {
-			if (event.type === "retry_fallback_applied") {
+			if (event.type === "message_end" && event.message.role === "assistant") {
+				declined = isClassifierRefusal(event.message) ? event.message : undefined;
+			} else if (event.type === "retry_fallback_applied") {
 				console.error(
 					`Model fallback: ${event.from} -> ${event.to} (${usageLimitCause(event.from, event.limit) ?? event.reason}${event.scope === "turn" ? ", this turn only" : ""})`,
 				);
@@ -208,7 +214,7 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 
 		await session.waitForSettledSessionWork();
 
-		const lastMessage = session.state.messages.findLast((message) => message.role === "assistant");
+		const lastMessage = declined ?? session.state.messages.findLast((message) => message.role === "assistant");
 		const failed =
 			lastMessage?.role === "assistant" &&
 			(lastMessage.stopReason === "error" || lastMessage.stopReason === "aborted");

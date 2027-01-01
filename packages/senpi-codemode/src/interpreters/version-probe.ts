@@ -88,7 +88,22 @@ export async function runVersionProbe(
 
 // senpi#8868: the Python kernel's permission layer relies on 3.10+ stdlib internals (importlib.readers, and pathlib
 // calling os functions directly; 3.9's pathlib goes through an accessor that bypasses the interposed os functions).
-const minimumPython = [3, 10] as const;
+export const minimumPython = [3, 10] as const;
+
+// senpi#9929: Python 3.10 stays supported, but it gets no upstream updates since October 2026; a Python 3.10 that is
+// used carries a one-line notice.
+const newestEndOfLifePython = [3, 10] as const;
+
+/** Only for versions at or above {@link minimumPython}; older ones are refused before this runs. */
+export function pythonEndOfLifeNotice(label: string, version: string, advice: string): string | undefined {
+	const [major = 0, minor = 0] = version.split(".").map(Number);
+	if (belowPythonMinimum(version)) return undefined;
+	if (major !== newestEndOfLifePython[0] || minor > newestEndOfLifePython[1]) return undefined;
+	return `${label} is Python ${version}, which no longer gets upstream updates; ${advice}`;
+}
+
+export const detectedPythonAdvice = "install Python 3.11 or newer, or set languages.pyInterpreter";
+export const configuredPythonAdvice = "point languages.pyInterpreter at Python 3.11 or newer";
 
 function belowPythonMinimum(version: string): boolean {
 	const [major = 0, minor = 0] = version.split(".").map(Number);
