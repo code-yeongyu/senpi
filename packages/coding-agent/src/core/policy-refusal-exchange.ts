@@ -127,7 +127,12 @@ function deliveryReceipt(
 		if (/^(?:[0-9]+|st_[0-9a-f]{8}|(?:bash|watch)_[0-9]+|mon_[0-9A-HJKMNP-TV-Z]{16})$/.test(value)) return value;
 		return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value) ? value : local;
 	};
-	const { details, customType } = entry;
+	const { customType } = entry;
+	// The session stores a list of details beside its ticket.
+	const details =
+		entry.details && typeof entry.details === "object" && "producerDetails" in entry.details
+			? entry.details.producerDetails
+			: entry.details;
 	if (customType === "rpc-automatic-input")
 		return receipt(`An automatic message ${local}`, "was removed. Ask the user about it.");
 	const ids = deliveryIdsIn(entry);
