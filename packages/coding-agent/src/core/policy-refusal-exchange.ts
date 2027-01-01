@@ -240,6 +240,7 @@ export function refusedRequest(path: readonly SessionEntry[]) {
 	let start = 0;
 	let again = false;
 	let lastResult = 0;
+	let laterPrompt = false;
 	let terminated = true;
 	const omitted = new Set<string>();
 	const references = new Set<string>();
@@ -258,7 +259,11 @@ export function refusedRequest(path: readonly SessionEntry[]) {
 		}
 		if (entry.type !== "message") continue;
 		const message = entry.message;
+		if (message.role === "user" && entry.inputAttribution !== "agent") laterPrompt = true;
 		if (message.role === "toolResult") {
+			// Results written with recovery off lack outcomes. A later prompt protects the older task,
+			// but an unknown outcome cannot reset the refusal limit.
+			if (laterPrompt && !entry.toolOutcome && !omitted.has(entry.id)) start ||= i + 1;
 			lastResult ||= i + 1;
 			terminated &&= entry.toolOutcome === "terminated";
 		}
