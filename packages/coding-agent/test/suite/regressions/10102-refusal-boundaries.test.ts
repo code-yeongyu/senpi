@@ -330,11 +330,14 @@ it.each(["direct", "batch", "held"])("keeps the task_output IDs from a %s child 
 	const sent = requests(h);
 	expect(sent).toHaveLength(2);
 	expect(sent[0]).toContain("flagged result");
-	for (const item of items) expect(sent[1]).toContain(`task_output({task_id: "${item.runRef.id}"})`);
+	for (const item of items) {
+		expect(sent[1]).toContain(`task_output({task_id: "${item.runRef.id}"})`);
+		expect(notices(h)).toContain(item.runRef.id);
+	}
 	expect(sent[1]).not.toMatch(/flagged|private-title/);
 });
 
-it.each(["monitor", "engine", "peer", "child"])(
+it.each(["monitor", "shell", "terminal", "codemode", "engine", "peer", "child"])(
 	"removes a held %s payload on the first refusal and keeps only routing information",
 	async (source) => {
 		const h = await createBoundLifecycleHarness({
@@ -343,17 +346,25 @@ it.each(["monitor", "engine", "peer", "child"])(
 		});
 		harnesses.push(h);
 		h.setResponses(Array.from({ length: 12 }, () => declines(/flagged|bad/)));
-		await h.session.prompt("bad one");
-		await h.session.prompt("bad two");
+		await h.session.stop();
 		const held = nextSessionEvent(h, (e) => e.type === "session_notice" && e.disposition === "notice_persisted");
 		if (source === "engine") h.session.noteAutomaticInput("flagged");
-		else if (source === "monitor" || source === "child")
+		else if (source === "codemode" || source === "terminal")
+			await h.session.sendCustomMessage(
+				{ customType: "senpi-" + source + ":notification", content: "flagged", display: false },
+				{ triggerTurn: true },
+			);
+		else if (source === "monitor" || source === "shell" || source === "child")
 			await h.session.sendCustomMessage(
 				{
-					customType: source === "monitor" ? "senpi-monitor:notification" : "task-notification",
+					customType: source !== "child" ? "senpi-monitor:notification" : "task-notification",
 					details:
-						source === "monitor"
-							? { monitors: [{ id: "watch_42", description: "private title", kinds: [] }] }
+						source !== "child"
+							? {
+									monitors: [
+										{ id: source === "shell" ? "sh_1" : "watch_42", description: "private title", kinds: [] },
+									],
+								}
 							: { task_id: "st_0a1b2c3d", title: "private title" },
 					content: "flagged",
 					display: true,
@@ -379,7 +390,15 @@ it.each(["monitor", "engine", "peer", "child"])(
 		const sent = requests(h);
 		expect(sent.filter((text) => text.includes("flagged"))).toHaveLength(1);
 		if (source === "peer") expect(sent.at(-1)).toMatch(/654321.*01954fc3-10e1-7812-b24e-3cb29ed605bf.*ask/i);
-		if (source === "monitor") expect(sent.at(-1)).toMatch(/watch_42.*bash_output/);
+		if (source === "monitor") {
+			expect(sent.at(-1)).toMatch(/watch_42.*Ask the user/);
+			expect(sent.at(-1)).not.toContain("bash_output");
+		}
+		if (source === "shell") expect(sent.at(-1)).toMatch(/sh_1.*bash_output/);
+		if (source === "terminal" || source === "codemode") {
+			expect(sent.at(-1)).toContain(entry.id);
+			expect(sent.at(-1)).toContain("Ask the user about it.");
+		}
 		if (source === "child") expect(sent.at(-1)).toMatch(/st_0a1b2c3d.*task_output/);
 		expect(sent.at(-1)).not.toContain("private title");
 		expect(sent.at(-1)).toContain("sixth");

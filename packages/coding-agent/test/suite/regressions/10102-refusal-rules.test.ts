@@ -17,8 +17,8 @@ const refusal = reply("", { stopReason: "error", stopDetails: { type: "refusal" 
 // This looks like a machine ID and can legitimately reach the model in the first reference.
 const declinedId = "712348012970163219";
 const sources = [
-	"prompt",
-	"steer",
+	"late",
+	"legacy",
 	"one-at-a-time",
 	"all",
 	"monitor",
@@ -28,15 +28,17 @@ const sources = [
 	"resume",
 	"ask",
 	"result",
-	"late",
+	"prompt",
 	"large",
 	"shell",
-	"legacy",
+	"steer",
 ];
 const moves = ["reopen", "fork", "tree", "switch", "compact"];
 const seeds = Number(process.env.SENPI_REFUSAL_SEEDS ?? 40);
 
 it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session path %i", async (seed) => {
+	const variant = Math.floor(seed / sources.length) % 3;
+	const copy = ["arguments", "text", "thinking"][variant];
 	let state = Math.imul(seed + 1, 7919);
 	const pick = (items: string[]) => items[((state = Math.imul(state, 1664525) + 1013904223) >>> 8) % items.length];
 	const trace: string[] = [];
@@ -134,8 +136,22 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 					const path = getMessageText(ctx.messages.findLast((m) => m.role === "user"));
 					return reply(
 						[
-							{ type: "thinking", thinking: "inspect", thinkingSignature: "signed-reasoning" },
-							{ ...fauxToolCall("look", { path }, { id: "copied" }), thoughtSignature: "signed-call" },
+							{
+								type: "thinking",
+								thinking: copy === "thinking" ? path : "private reasoning",
+								thinkingSignature: "signed-reasoning",
+							},
+							{ type: "text", text: copy === "text" ? path : "private assistant text" },
+							{
+								...fauxToolCall("look", copy === "arguments" ? { path } : {}, { id: "copied" }),
+								thoughtSignature: "signed-call",
+							},
+							fauxToolCall("look", {}, { id: "second" }),
+							{
+								type: "providerNative",
+								subtype: "server_tool_use",
+								raw: { type: "server_tool_use", id: "server1", name: "web_search", input: { query: path } },
+							},
 						],
 						{ stopReason: "toolUse" },
 					);
@@ -187,16 +203,8 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 			{ ...DEFAULT_COMPACTION_SETTINGS, keepRecentTokens: 1 },
 			true,
 		);
-		if (prep) {
-			for (const input of [
-				prep.messagesToSummarize,
-				prep.turnPrefixMessages,
-				prep.sourceMessages,
-				prep.turnPrefixSourceMessages,
-			])
-				expect((input ?? []).map(getMessageText).join(" ")).not.toContain(
-					"Delivery withheld under the provider's policy",
-				);
+		if (name === "compact" && sent.length) {
+			for (const call of sent) expect(call.text).not.toContain("Delivery withheld under the provider's policy");
 		}
 		const views = [
 			(await h.sessionManager.buildSessionContext()).messages,
@@ -321,17 +329,41 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 				}
 			});
 		}
-		if (source === "late") late = mark;
+		if (source === "late") {
+			await step("finished answer", () => h.session.prompt("finish earlier work"));
+			late = mark;
+		}
+		const beforeTurn = h.session.messages.length;
 		if (source === "ask") action = "ask";
 		if (source === "result" || source === "late") {
 			result = source === "result" ? mark : "ok";
 			action = "tool";
 		}
 		if (["steer", "one-at-a-time", "all"].includes(source)) queue = source;
-		const sent = await step(source === "resume" ? "Resume" : "prompt with " + source, () =>
-			source === "resume"
-				? h.session.resumeSession()
-				: h.session.prompt(source === "prompt" || source === "legacy" || source === "late" ? mark : "go"),
+		const wake = ["monitor", "child", "Resume"][variant];
+		const sent = await step(
+			source === "legacy" ? "wake by " + wake : source === "late" ? "copy into " + copy : source,
+			async () => {
+				if (source === "legacy") {
+					if (wake === "Resume") {
+						await h.session.stop();
+						h.session.holdInput({ inputId: "resume-old", revision: 1, text: mark });
+						return h.session.resumeSession();
+					}
+					return h.session.sendCustomMessage(
+						{
+							customType: wake === "monitor" ? "senpi-monitor:notification" : "senpi-task.completion",
+							details: wake === "monitor" ? { monitors: [{ id: "sh_1" }] } : [{ task_id: "st_deadbeef" }],
+							display: false,
+							content: mark,
+						},
+						{ triggerTurn: true },
+					);
+				}
+				return source === "resume"
+					? h.session.resumeSession()
+					: h.session.prompt(source === "prompt" || source === "late" ? mark : "go");
+			},
 		);
 		expect(sent.filter((c) => c.outcome === "declined")).toHaveLength(source === "late" ? 2 : 1);
 		if (source === "shell") {
@@ -348,22 +380,15 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 			expect(h.session.blockedByHistory).toBeUndefined();
 		}
 		if (source === "late") {
-			for (const request of sent.slice(1)) expect(request.text).toContain('"path":"' + mark);
-			const pair = h.session.messages.filter((m) =>
-				m.role === "assistant"
-					? m.content.some((p) => p.type === "toolCall" && p.id === "copied")
-					: m.role === "toolResult" && m.toolCallId === "copied",
-			);
-			expect(pair).toMatchObject([
-				{ role: "assistant", content: [{ type: "toolCall", name: "look", id: "copied" }] },
-				{ role: "toolResult", toolCallId: "copied" },
+			for (const request of sent.slice(1)) {
+				expect(request.text).toContain("web_search");
+				expect(request.text).toContain("signed-reasoning");
+				expect(request.text).toContain('"' + (copy === "arguments" ? "path" : copy) + '":"' + mark);
+			}
+			expect(h.session.messages.slice(beforeTurn).map(getMessageText)).toEqual([
+				"2 tool calls of this turn ran: look. Check before repeating them.",
 			]);
-			if (pair[0]?.role !== "assistant") throw new Error("Missing call");
-			const call = pair[0].content[0];
-			if (call.type !== "toolCall") throw new Error("Missing tool call");
-			expect(call.arguments).toEqual({});
-			expect(call.thoughtSignature).toBeUndefined();
-			expect(notices).toContain("tool arguments");
+			expect(JSON.stringify(h.session.messages.slice(beforeTurn))).not.toMatch(/private|signed|web_search|copied/);
 		}
 		if (source === "one-at-a-time")
 			expect(sent.at(-1)).toMatchObject({ outcome: "answer", text: expect.stringContaining("companion") });
@@ -380,6 +405,10 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 				.map(getMessageText)
 				.find((text) => text.includes(rejectReference ? declinedId : entry.id));
 			expect(line).toBeDefined();
+			if (source === "peer") {
+				expect(notices).toContain("456789");
+				expect(notices).toContain("987654");
+			}
 			if (source === "engine")
 				expect(line).toContain("An automatic message (entry " + entry.id + ") was removed. Ask the user about it.");
 			if (source === "resume") {
@@ -454,3 +483,92 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 		while (harnesses.length) harnesses.pop()?.cleanup();
 	}
 });
+
+// senpi#10102. File lists are written after the summary model has returned.
+it.each(["split turn", "answered continuation"])(
+	"compacts only surviving reads after a refusal (%s)",
+	async (route) => {
+		const h = await createHarness({
+			persistSession: true,
+			settings: { retry: { policyRefusalRecovery: true }, compaction: { keepRecentTokens: 128 } },
+			tools: [
+				{
+					name: "read",
+					label: "Read",
+					description: "Read",
+					parameters: Type.Object({ path: Type.String() }),
+					execute: async () => ({ content: [{ type: "text", text: "x".repeat(5000) }], details: {} }),
+				},
+			],
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool({
+						name: "relay",
+						label: "Relay",
+						description: "Read a fixed file",
+						parameters: Type.Object({}),
+						execute: async (_id, _params, _signal, _update, ctx) => {
+							const nested = await ctx.executeTool("read", { path: "FLAG-nested.txt" });
+							return { content: nested.result.content, details: {} };
+						},
+					});
+				},
+			],
+		});
+		try {
+			await h.session.bindExtensions({ uiContext: createTestUiContext(), mode: "tui" });
+			const read = (path: string) => assistantCalls(fauxToolCall("read", { path }));
+			h.setResponses([read("keep.txt"), reply("done"), reply("finished")]);
+			await h.session.prompt("finished read");
+			await h.session.prompt("old context " + "y".repeat(6000));
+			const relay = assistantCalls(fauxToolCall("relay", {}));
+			if (route === "split turn") {
+				// An earlier refusal uses the automatic allowance. The tool steps then succeed.
+				h.setResponses([refusal, read("FLAG-direct.txt"), relay, read("FLAG-last.txt"), refusal]);
+				await h.session.prompt("earlier refusal");
+				await h.session.prompt("unfinished FLAG request");
+			} else {
+				h.setResponses([relay, refusal, reply("answered"), reply("later")]);
+				await h.session.prompt("run the relay");
+				await h.session.prompt("later " + "z".repeat(6000));
+			}
+			await h.session.waitForIdle();
+			const raw = await h.sessionManager.getBranch();
+			expect(
+				raw.some(
+					(e) =>
+						e.type === "message" &&
+						e.message.role === "toolResult" &&
+						e.message.nestedCalls?.calls.some((c) => c.arguments?.path === "FLAG-nested.txt"),
+				),
+			).toBe(true);
+			if (route === "split turn") {
+				const before = prepareCompaction(raw, { ...DEFAULT_COMPACTION_SETTINGS, keepRecentTokens: 128 });
+				expect(before?.isSplitTurn).toBe(true);
+				expect(h.session.messages.map(getMessageText)).toContain("unfinished FLAG request");
+			}
+			const summaries: string[] = [];
+			type Step = Parameters<Harness["setResponses"]>[0][number];
+			h.setResponses(
+				Array.from({ length: 6 }, (): Step => (ctx) => {
+					summaries.push(JSON.stringify(ctx.messages));
+					return reply("plain summary");
+				}),
+			);
+			const compacted = await h.session.compact();
+			expect(summaries.length).toBeGreaterThan(0);
+			expect(summaries.join(" ")).not.toContain("FLAG");
+			expect(compacted.details).toMatchObject({ readFiles: ["keep.txt"] });
+			expect(compacted.summary).not.toContain("FLAG");
+			if (route === "split turn")
+				expect(h.session.messages.map(getMessageText).join(" ") + summaries.join(" ")).toContain(
+					"3 tool calls of this turn ran: read, relay. Check before repeating them.",
+				);
+			h.setResponses([(ctx) => (JSON.stringify(ctx.messages).includes("FLAG") ? refusal : reply("clean"))]);
+			await h.session.prompt("fresh");
+			expect(getMessageText(h.session.messages.at(-1))).toBe("clean");
+		} finally {
+			h.cleanup();
+		}
+	},
+);
