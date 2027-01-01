@@ -85,7 +85,7 @@ describe("issue #5303 bash output truncation past exit", () => {
 		expect(output).toBe(answered);
 	});
 
-	it("keeps the pipes of the last 128 waits open, and lets the oldest go beyond that", async () => {
+	it("keeps the last 128 pipes open, and closes the oldest beyond that", async () => {
 		const children = Array.from({ length: 70 }, createChild);
 		const waits = children.map((child) => waitForChildProcess(child));
 		for (const child of children) child.emit("exit", 0, null);

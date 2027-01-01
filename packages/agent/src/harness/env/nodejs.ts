@@ -262,6 +262,29 @@ export function killWindowsProcessTree(
 	killProcessDirectly(pid);
 }
 
+/** Pipes of programs that were left running. Each takes a handle of this process until its program ends. */
+const keptPipes = new Set<Readable>();
+const MAX_KEPT_PIPES = 128;
+
+/**
+ * Closing a pipe ends the program that was left running on it at its next line, so it is read on and thrown away. Beyond
+ * {@link MAX_KEPT_PIPES} the oldest is closed.
+ */
+function readOn(stream: Readable & { unref?: () => void }): void {
+	if (stream.destroyed || stream.readableEnded) return;
+	stream.removeAllListeners("data");
+	stream.on("error", () => {});
+	stream.resume();
+	stream.unref?.();
+	keptPipes.add(stream);
+	stream.once("close", () => keptPipes.delete(stream));
+	const [oldest] = keptPipes;
+	if (keptPipes.size > MAX_KEPT_PIPES && oldest !== undefined) {
+		keptPipes.delete(oldest);
+		oldest.destroy();
+	}
+}
+
 function killProcessTree(pid: number): void {
 	if (process.platform === "win32") {
 		killWindowsProcessTree(pid);
@@ -282,6 +305,7 @@ function killProcessTree(pid: number): void {
 function waitForChildProcess(
 	child: ChildProcess,
 	spillIsDraining: () => boolean,
+	isStopped: () => boolean,
 ): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
 	return new Promise((resolvePromise, reject) => {
 		let settled = false;
@@ -307,13 +331,11 @@ function waitForChildProcess(
 			if (settled) return;
 			settled = true;
 			cleanup();
-			// Closing a pipe ends the program that was left running on it at its next line, so it is read on and thrown away.
+			// What survived a stop may not write on.
 			for (const stream of [child.stdout, child.stderr]) {
-				if (stream === null || stream.destroyed || stream.readableEnded) continue;
-				stream.removeAllListeners("data");
-				stream.on("error", () => {});
-				stream.resume();
-				(stream as Readable & { unref?: () => void }).unref?.();
+				if (stream === null) continue;
+				if (isStopped()) stream.destroy();
+				else readOn(stream);
 			}
 			resolvePromise({ code: exitCode, signal: exitSignal });
 		};
@@ -679,6 +701,7 @@ export class NodeExecutionEnv implements ExecutionEnv {
 					spillError === undefined &&
 					spillStart !== undefined &&
 					(spillStream === undefined || spillBackpressured),
+				() => timedOut || signal?.aborted === true || callbackError !== undefined,
 			).then(
 				async ({ code, signal: exitSignal }) => {
 					await finishSpill();
