@@ -1843,6 +1843,7 @@ export class AgentSession {
 	private _policyContinuations = 0;
 	private readonly _refusalTools: RefusalToolBatch = {
 		closed: false,
+		inputs: new Set(),
 		executed: new Set(),
 		skipped: new Set(),
 		terminated: new Set(),
@@ -4326,6 +4327,7 @@ export class AgentSession {
 		// Input that arrived during the wait above has no other reader: the core is done with its queue (senpi#9618).
 		if (!interrupted && queueMayContinue?.()) return true;
 		this._isAgentRunActive = false;
+		this._refusalTools.inputs.clear();
 		// No later tool boundary writes a message this run accepted after its last one.
 		try {
 			this._flushPendingCustomMessages();
@@ -5330,6 +5332,7 @@ export class AgentSession {
 					assistantMsg.stopReason !== "error" &&
 					assistantMsg.stopReason !== "aborted" &&
 					!isClassifierRefusal(assistantMsg);
+				if (succeeded || assistantMsg.stopReason === "aborted") this._refusalTools.inputs.clear();
 				if (succeeded) {
 					// A queued turn can start before agent_end. Only an answer restores automatic recovery.
 					if (assistantMsg.stopReason !== "toolUse" && this.settingsManager.getPolicyRefusalRecovery()) {
@@ -5845,6 +5848,9 @@ export class AgentSession {
 		}
 		if (entryId) {
 			this._entryIdsByMessage.set(event.message, entryId);
+			// Record inputs as they enter the request. An outage retry can have no new messages of its own.
+			if (event.message.role === "user" || (event.message.role === "custom" && hasInputTurnMark(event.message)))
+				this._refusalTools.inputs.add(entryId);
 			// A projection after compaction keeps entry IDs but can replace the marked message objects.
 			if (event.message.role === "user" && inputJoinsTurn(event.message)) this._refusalTools.steering.add(entryId);
 		}
@@ -10761,6 +10767,7 @@ export class AgentSession {
 			(item) => this._entryIdsByMessage.get(item) ?? (recover ? getSessionContextEntryId(item) : undefined),
 			recover ? this._refusalTools : undefined,
 		);
+		this._refusalTools.inputs.clear();
 		this._policyRefusals.refused(
 			{ model, input, at: new Date().toISOString() },
 			recover && this._policyContinuations > 0,

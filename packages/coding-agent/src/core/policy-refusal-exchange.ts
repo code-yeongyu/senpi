@@ -112,6 +112,7 @@ export const UNCERTAIN_TOOL_RESULT =
 
 export interface RefusalToolBatch {
 	closed: boolean;
+	readonly inputs: Set<string>;
 	readonly executed: Set<string>;
 	readonly skipped: Set<string>;
 	readonly terminated: Set<string>;
@@ -208,6 +209,30 @@ export function policyRefusalRemoval(
 	const start = turnsOf(messages).at(-1)?.start ?? 0;
 	const input = messages[start];
 	const edits = refusedExchangeEdits(messages, entryIdOf);
+	// The transcript gives each user message a turn. A single provider request can carry several of them.
+	if (batch && batch.inputs.size > 1) {
+		const group = messages.flatMap((message) => {
+			if (message.role !== "user" && message.role !== "custom") return [];
+			const id = entryIdOf(message);
+			return id && batch.inputs.has(id) ? [{ id, message }] : [];
+		});
+		if (group.length > 1) {
+			const omitted = new Set(edits.map((edit) => edit.targetId));
+			for (const { id } of group) {
+				if (!omitted.has(id)) edits.push({ type: "context_edit", targetId: id, replacement: null });
+			}
+			return {
+				edits,
+				input: JSON.stringify(group.map(({ message }) => newestTurnInput([message]))),
+				removed: group
+					.map(
+						({ id, message }) =>
+							(humanMessage(message) ? "user message" : "automatic message") + " (entry " + id + ")",
+					)
+					.join(", "),
+			};
+		}
+	}
 	// A directive can open the turn a person's held input runs in. Name the person's message then.
 	const named = messages.slice(start).find(humanMessage) ?? input;
 	const id = named && entryIdOf(named);
