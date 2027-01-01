@@ -3413,7 +3413,8 @@ export class SessionManager {
 			(target?.type === "message" &&
 				(target.message.role === "user" ||
 					target.message.role === "assistant" ||
-					target.message.role === "toolResult"));
+					target.message.role === "toolResult" ||
+					(target.message.role === "bashExecution" && !target.message.excludeFromContext && replacement === null)));
 		if (!editable) throw new Error(`Entry ${targetId} does not contribute editable model content`);
 		const targetRole = target?.type === "message" ? target.message.role : "custom";
 		const normalizedReplacement =

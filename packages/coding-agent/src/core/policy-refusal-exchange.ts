@@ -247,6 +247,7 @@ export function refusedRequest(path: readonly SessionEntry[]) {
 				continue;
 			}
 			if (message.role === "user") kind = "user message";
+			else if (message.role === "bashExecution" && !message.excludeFromContext) kind = "shell output";
 			else if (message.role === "toolResult") {
 				if (entry.toolOutcome === "skipped" || entry.toolOutcome === "interrupted") continue;
 				content =
