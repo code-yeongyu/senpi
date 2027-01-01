@@ -407,6 +407,8 @@ export interface UsageEntry extends SessionEntryBase {
 }
 
 export interface CompactionEntry<T = unknown> extends SessionEntryBase {
+	/** The checkpoint and its omissions take effect at the same path entry (senpi#10102). */
+	refusalPlan?: { removedEntryIds: string[]; warning?: string };
 	type: "compaction";
 	summary: string;
 	firstKeptEntryId: string;
@@ -970,6 +972,14 @@ export function sessionEntryToContextMessages(entry: SessionEntry): AgentMessage
 			...(entry.systemMessage ? [withContextEntryId(entry.id, entry.systemMessage)] : []),
 			...(entry.firstUserMessage ? [withContextEntryId(entry.id, entry.firstUserMessage.message)] : []),
 			summary,
+			...(entry.refusalPlan?.warning
+				? [
+						withContextEntryId(
+							entry.id,
+							createCustomMessage("policy-refusal-tools", entry.refusalPlan.warning, false, undefined, entry.timestamp),
+						),
+					]
+				: []),
 		];
 	}
 	return [];
@@ -1023,7 +1033,15 @@ function contextEntriesOfPath(path: SessionEntry[]): SessionEntry[] {
 	for (let i = compactionIdx + 1; i < path.length; i++) {
 		contextEntries[next++] = path[i];
 	}
-	return contextEntries;
+	// Apply the recorded decision after locating the cut. Its first entry may itself
+	// be omitted. Older checkpoints inside the kept range still own their edits.
+	let removed: Set<string> | undefined;
+	for (const entry of path) {
+		if (entry.type !== "compaction" || !Array.isArray(entry.refusalPlan?.removedEntryIds)) continue;
+		removed ??= new Set();
+		for (const id of entry.refusalPlan.removedEntryIds) removed.add(id);
+	}
+	return removed ? contextEntries.filter((entry) => !removed.has(entry.id)) : contextEntries;
 }
 
 function projectContextEntry(
@@ -3135,10 +3153,12 @@ export class SessionManager {
 		replyLanguage?: CompactionReplyLanguageFields,
 		source?: SessionEntry[],
 		modelEntries?: SessionEntry[],
+		refusalPlan?: CompactionEntry["refusalPlan"],
 	): string {
 		const timestamp = new Date().toISOString();
 		const current =
 			source && this.compactionRevisions.get(source) === this.mutationCount ? modelEntries ?? source : undefined;
+		if (refusalPlan && !current) throw new Error("The session changed before the refusal checkpoint was saved");
 		const from = current
 			? projectSession(current, this.leafId, undefined, current).projection
 			: this._structuralProjection();
@@ -3155,6 +3175,7 @@ export class SessionManager {
 			timestamp,
 			summary,
 			firstKeptEntryId: firstKeptEntryId ?? id,
+			...(refusalPlan ? { refusalPlan } : {}),
 			tokensBefore,
 			details,
 			usage,
@@ -3164,7 +3185,10 @@ export class SessionManager {
 			...(firstUserMessage ? { firstUserMessage } : {}),
 		};
 		this._appendEntry(entry, undefined, undefined, () =>
-			compactionFlow(from.entries, this._structuralProjection().entries),
+			compactionFlow(
+				modelEntries && source ? buildSessionProjection(source).entries : from.entries,
+				this._structuralProjection().entries,
+			),
 		);
 		this._trimMirrorAfterCompaction(entry);
 		return entry.id;

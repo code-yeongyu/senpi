@@ -432,7 +432,7 @@ import {
 	selectedModelOf,
 } from "./provider-failure.ts";
 import { POLICY_REFUSAL_ENTRY } from "./policy-refusal-entry.ts";
-import { modelPath, refusedTurn, summaryModelPath } from "./policy-refusal-exchange.ts";
+import { isToolStep, readModelPath, refusedTurn } from "./policy-refusal-exchange.ts";
 import { type BlockedByHistory, BLOCKED_BY_HISTORY_HOLD_KEY, PolicyRefusalStreak } from "./policy-refusal-streak.ts";
 import { rejectedImageSources } from "./provider-rejected-images.ts";
 import { createProviderTimeoutRetryPlan, runBoundedRetryContinuation } from "./provider-timeout-retry.ts";
@@ -5332,7 +5332,7 @@ export class AgentSession {
 					!isClassifierRefusal(assistantMsg);
 				if (succeeded) {
 					// A queued turn can start before agent_end. Only an answer restores automatic recovery.
-					if (assistantMsg.stopReason !== "toolUse" && this.settingsManager.getPolicyRefusalRecovery()) {
+					if (!isToolStep(assistantMsg) && this.settingsManager.getPolicyRefusalRecovery()) {
 						this._clearBlockedByHistory();
 					}
 					this._poolFailoverRetry = undefined;
@@ -10727,15 +10727,16 @@ export class AgentSession {
 	/** Remove the refused input before the session decides whether any other work can run (senpi#10102). */
 	private async _handlePolicyRefusal(
 		message: AssistantMessage | undefined,
-		compacted?: ReturnType<typeof modelPath>["exchange"],
+		compacted?: Awaited<ReturnType<typeof readModelPath>>["exchange"],
 	): Promise<"continue" | "tools" | "person-only" | "blocked" | "legacy"> {
 		const recover = this.settingsManager.getPolicyRefusalRecovery();
 		const model = message ? `${message.provider}/${message.model}` : "unknown";
 		let exchange = compacted;
+		let view: Awaited<ReturnType<typeof readModelPath>> | undefined;
 		try {
 			if (!exchange && recover) {
-				const path = await this.sessionManager.getFullBranch(undefined, { withoutImages: true });
-				exchange = modelPath(path, "request", this._toolRegistry).exchange;
+				view = await readModelPath(this.sessionManager, "request", this._toolRegistry);
+				exchange = view.exchange;
 			}
 		} catch (error) {
 			this._sessionLogger.warn("refused_turn_read_failed", { error: String(error) });
@@ -10747,15 +10748,31 @@ export class AgentSession {
 			this._policyRefusals.refused({ model, input, at: new Date().toISOString() }, again);
 		}
 		const blocked = this.blockedByHistory;
-		if (blocked && !compacted)
-			this._engineTurnHold.addHold("blocked_by_history", { key: BLOCKED_BY_HISTORY_HOLD_KEY, data: blocked });
-
-		let edited = false;
+		let edited = compacted !== undefined;
 		try {
-			await this._commitBoundaryDrafts(edits);
-			edited = edits.length > 0 || compacted !== undefined;
+			let id: string | undefined;
+			try {
+				if (view && exchange?.rebuild) {
+					const { summary, firstKeptEntryId, tokensBefore } = exchange.rebuild;
+					id = this.sessionManager.appendCompaction(
+						summary, firstKeptEntryId, tokensBefore, undefined, undefined, undefined, undefined,
+						view.source, view.entries, exchange.plan,
+					);
+					this._emitEntryAppended(id);
+				}
+			} finally {
+				// A hold appends to the path. Install it after using the snapshot, even on write failure.
+				if (blocked && !compacted)
+					this._engineTurnHold.addHold("blocked_by_history", { key: BLOCKED_BY_HISTORY_HOLD_KEY, data: blocked });
+			}
+			if (id) {
+				await this._refreshFinalizedContext();
+				edited = true;
+			} else if (!compacted) {
+				await this._commitBoundaryDrafts(edits);
+				edited = edits.length > 0;
+			}
 		} catch (error) {
-			if (compacted) throw error;
 			this._sessionLogger.warn("refused_turn_edit_failed", { error: String(error) });
 		}
 		if (!recover) return "legacy";
@@ -10767,6 +10784,7 @@ export class AgentSession {
 		const content =
 			`Policy refusal. ${removal}` +
 			(edited && tools ? " The tool calls remain in context." : "") +
+			(edited && exchange?.rebuild ? " Replaced the affected summary with a short text recap of earlier answers. The full conversation is in /tree." : "") +
 			` The selected model is ${selected}.` +
 			(blocked ? ` Blocked by history. ${blocked.action}` : "");
 		// A display event and a metadata entry keep the notice out of requests, summaries and future turns.
@@ -10777,16 +10795,18 @@ export class AgentSession {
 			display: true,
 			timestamp: Date.now(),
 		};
-		try {
-			// Branch summaries read raw entries. Identify only removals committed by this recovery.
-			this._emitEntryAppended(
-				this.sessionManager.appendCustomEntry(notice.customType, {
-					content,
-					removedEntryIds: edited ? removedEntryIds : [],
-				}),
-			);
-		} catch (error) {
-			this._sessionLogger.warn("refusal_notice_write_failed", { error: String(error) });
+		if (!compacted && !exchange?.rebuild) {
+			try {
+				// Branch summaries read raw entries. Identify only removals committed by this recovery.
+				this._emitEntryAppended(
+					this.sessionManager.appendCustomEntry(notice.customType, {
+						content,
+						removedEntryIds: edited ? removedEntryIds : [],
+					}),
+				);
+			} catch (error) {
+				this._sessionLogger.warn("refusal_notice_write_failed", { error: String(error) });
+			}
 		}
 		this._emit({ type: "message_start", message: notice });
 		this._emit({ type: "message_end", message: notice });
@@ -13881,7 +13901,7 @@ export class AgentSession {
 			if (signal.aborted) {
 				throw new CompactionCancelledError();
 			}
-			const view = await summaryModelPath(this.sessionManager, this._toolRegistry, signal);
+			const view = await readModelPath(this.sessionManager, "summary", this._toolRegistry, signal);
 			const pathEntries = view.entries;
 			// An abort that landed while the branch was read cancels before any handler sees an aborted signal.
 			if (signal.aborted) {
@@ -14053,7 +14073,7 @@ export class AgentSession {
 				(entry) => entry.type === "configuration_update",
 			)?.reasoning.effort;
 			// The reply language is read here, off the awaited branch, so the append reads no history (omo#11527).
-			const preview = view.exchange?.edits.length ? pathEntries : undefined;
+			const preview = view.exchange?.plan ? pathEntries : undefined;
 			const replyLanguage = compactionReplyLanguageFields(buildSessionProjection(preview ?? source).messages);
 			const compactionEntryId = this.sessionManager.appendCompaction(
 				compactionResult.summary,
@@ -14065,16 +14085,9 @@ export class AgentSession {
 				replyLanguage,
 				source,
 				preview,
+				view.exchange?.plan,
 			);
-			// Only the committed checkpoint owns these edits. Its discarded prefix can
-			// no longer be edited, but its IDs still belong in the branch notice.
-			if (view.exchange?.edits.length) {
-				const { firstKeptEntryId } = compactionResult;
-				const cut = pathEntries.findIndex((entry) => entry.id === firstKeptEntryId);
-				const retained = new Set(cut < 0 ? [] : pathEntries.slice(cut).map((entry) => entry.id));
-				const edits = view.exchange.edits.filter((edit) => edit.type !== "context_edit" || retained.has(edit.targetId));
-				await this._handlePolicyRefusal(undefined, { ...view.exchange, edits });
-			}
+			if (view.exchange?.plan) this._compactionLifecycle.markCommitted(operationId);
 			const savedEntry = await this.sessionManager.getEntry(compactionEntryId);
 			if (savedEntry?.type !== "compaction") {
 				throw new Error("Compaction entry was not saved");
@@ -14130,6 +14143,9 @@ export class AgentSession {
 				this._compactionAbortController = undefined;
 			}
 
+			// The checkpoint already owns the removals. A Stop from the notice cannot
+			// cancel a decision that has finished.
+			if (view.exchange?.plan) await this._handlePolicyRefusal(undefined, view.exchange);
 			this._emit({
 				type: "compaction_end",
 				reason: request.reason,

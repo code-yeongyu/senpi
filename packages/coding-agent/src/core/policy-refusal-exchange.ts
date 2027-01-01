@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { type AssistantMessage, isClassifierRefusal, type TextContent } from "@earendil-works/pi-ai";
+import { type AssistantMessage, contentText, isClassifierRefusal, type TextContent } from "@earendil-works/pi-ai";
 import { deliveryIdsIn } from "./delivery-ids.ts";
 import { EngineTurnHoldNotices } from "./engine-turn-hold-notices.ts";
 import { ENVIRONMENT_CONTEXT_MESSAGE_TYPE } from "./environment-context.ts";
@@ -236,17 +236,35 @@ function resumeItems(before: SessionEntry[], entry: CustomMessageEntry) {
 	return { labels, receipts };
 }
 
+/** The loop emits synthetic failures for clipped calls, then asks for the next step. */
+export function isToolStep(message: AssistantMessage): boolean {
+	return (
+		message.stopReason === "toolUse" ||
+		(message.stopReason === "length" &&
+			Array.isArray(message.content) &&
+			message.content.some((part) => part.type === "toolCall"))
+	);
+}
+
 type ToolNames = { has(name: string): boolean };
 
 /** A split turn can begin outside the resident window. Read that history only to
  * decide what left and count executions. Keep the actual window for the model. */
-export async function summaryModelPath(session: ReadonlySessionManager, registered?: ToolNames, signal?: AbortSignal) {
-	const entries = await session.getBranch();
+export async function readModelPath(
+	session: ReadonlySessionManager,
+	purpose: "request" | "summary",
+	registered?: ToolNames,
+	signal?: AbortSignal,
+) {
+	const entries =
+		purpose === "request" ? await session.getBranch(undefined, { forCompaction: true }) : await session.getBranch();
 	const cut = entries.findLastIndex((e) => e.type === "compaction");
 	const split =
-		cut >= 0 && entries.slice(cut + 1).some((e) => e.type === "custom" && e.customType === POLICY_REFUSAL_ENTRY);
+		cut >= 0 &&
+		(purpose === "request" ||
+			entries.slice(cut + 1).some((e) => e.type === "custom" && e.customType === POLICY_REFUSAL_ENTRY));
 	const history = split ? await session.getFullBranch(entries.at(-1)?.id, { withoutImages: true, signal }) : entries;
-	return modelPath(history, "summary", registered, entries);
+	return { ...modelPath(history, purpose, registered, entries), source: entries };
 }
 
 /** Requests use the last accepted step. Summaries must also leave out the unfinished turn
@@ -275,13 +293,17 @@ export function modelPath(
 			if (!entry.replacement) omitted.add(entry.targetId);
 			else if (isRefusedReceipt(entry.replacement.content)) receipts.set(entry.targetId, entry.replacement.content);
 		}
-		if (entry.type !== "custom" || entry.customType !== POLICY_REFUSAL_ENTRY) continue;
-		const data = entry.data;
+		const data =
+			entry.type === "compaction"
+				? entry.refusalPlan
+				: entry.type === "custom" && entry.customType === POLICY_REFUSAL_ENTRY
+					? entry.data
+					: undefined;
 		if (data && typeof data === "object" && "removedEntryIds" in data && Array.isArray(data.removedEntryIds)) {
 			for (const id of data.removedEntryIds) {
 				if (typeof id !== "string") continue;
 				// A second removal retires the receipt, even if a checkpoint trimmed its target.
-				if (recorded.has(id)) receipts.delete(id);
+				if (entry.type === "compaction" || recorded.has(id)) receipts.delete(id);
 				recorded.add(id);
 			}
 		}
@@ -291,7 +313,7 @@ export function modelPath(
 		last && last.id === refusals.at(-1) && (purpose === "request" || recorded.has(last.id))
 			? refusedRequest(path, end, purpose !== "request", recorded, omitted, receipts, registered)
 			: undefined;
-	if (purpose === "request") return { entries: path, exchange };
+	if (purpose === "request" && !exchange?.rebuild) return { entries: window, exchange };
 	const hidden = new Set(recorded);
 	for (const id of exchange?.removedEntryIds ?? []) {
 		hidden.add(id);
@@ -299,7 +321,7 @@ export function modelPath(
 	}
 	// A branch crosses checkpoints and can include older turns from before recovery
 	// recorded edits. Apply the legacy rule only to what remains visible.
-	if (purpose !== "summary" && refusals.some((id) => !hidden.has(id))) {
+	if (typeof purpose === "object" && refusals.some((id) => !hidden.has(id))) {
 		const visible = path.flatMap((entry) => {
 			const message = !hidden.has(entry.id) && purpose.branchMessage(entry);
 			return message ? [{ id: entry.id, message }] : [];
@@ -315,18 +337,48 @@ export function modelPath(
 				hidden.has(e.id) &&
 				e.type === "message" &&
 				e.message.role === "assistant" &&
-				e.message.stopReason === "toolUse" &&
+				isToolStep(e.message) &&
 				!recorded.has(e.id),
 		);
 	const entries = window.map((entry): SessionEntry => {
-		if (entry.type === "compaction" && entry.firstUserMessage && hidden.has(entry.firstUserMessage.entryId)) {
-			const { firstUserMessage: _brief, ...rest } = entry;
-			return rest;
+		if (entry.type === "compaction") {
+			if (entry.id === exchange?.rebuild?.id) {
+				// Retain the actual window and system state, never provider replay data or file lists.
+				const { id, parentId, timestamp, firstKeptEntryId, systemMessage, tokensBefore } = entry;
+				const firstUserMessage =
+					entry.firstUserMessage && !hidden.has(entry.firstUserMessage.entryId)
+						? entry.firstUserMessage
+						: undefined;
+				return {
+					type: "compaction",
+					id,
+					parentId,
+					timestamp,
+					firstKeptEntryId,
+					systemMessage,
+					tokensBefore,
+					firstUserMessage,
+					summary: exchange.rebuild.summary,
+				};
+			}
+			if (!hidden.has(entry.id)) {
+				const plan = entry.refusalPlan;
+				const dropBrief = entry.firstUserMessage && hidden.has(entry.firstUserMessage.entryId);
+				if (!plan?.warning && !dropBrief) return entry;
+				return {
+					...entry,
+					...(dropBrief && { firstUserMessage: undefined }),
+					...(plan?.warning && {
+						summary: entry.summary + "\n\n" + plan.warning,
+						refusalPlan: { ...plan, warning: undefined },
+					}),
+				};
+			}
 		}
 		if (!hidden.has(entry.id)) return entry;
 		const { id, parentId, timestamp } = entry;
 		// Some summary hooks consume entries directly, before context projection.
-		const receipt = purpose === "summary" && !omitted.has(id) ? receipts.get(id) : undefined;
+		const receipt = !omitted.has(id) ? receipts.get(id) : undefined;
 		if (receipt && entry.type === "message" && entry.message.role === "toolResult" && Array.isArray(receipt))
 			return { ...entry, message: toolReceipt(entry.message, receipt) };
 		if (typeof receipt === "string" && entry.type === "custom_message")
@@ -372,11 +424,11 @@ function refusedRequest(
 		if (isClassifierRefusal(message)) {
 			again = true;
 			if (!start) whole = true;
-		} else if (message.stopReason === "stop" || message.stopReason === "length") {
+		} else if (message.stopReason === "stop" || (message.stopReason === "length" && !isToolStep(message))) {
 			start ||= i + 1;
 			break;
-		} else if (message.stopReason === "toolUse") {
-			if (lastResult && terminated) {
+		} else if (isToolStep(message)) {
+			if (message.stopReason === "toolUse" && lastResult && terminated) {
 				start ||= lastResult;
 				break;
 			}
@@ -393,16 +445,41 @@ function refusedRequest(
 	const kept = summary ? path.findIndex((entry) => entry.id === summary.firstKeptEntryId) : 0;
 	const removed: string[] = [];
 	const names = new Set<string>();
+	let rebuild: { id: string; summary: string; firstKeptEntryId: string; tokensBefore: number } | undefined;
+	let began = false;
 	let ran = 0;
 	let tools = false;
 	for (let i = start; i <= end; i++) {
 		const entry = path[i];
 		const targetId = entry.id;
+		if (
+			(entry.type === "custom_message" && entry.customType !== "policy-refusal-tools") ||
+			(entry.type === "message" &&
+				(entry.message.role === "user" ||
+					(entry.message.role === "bashExecution" && !entry.message.excludeFromContext) ||
+					entry.message.role === "toolResult" ||
+					(entry.message.role === "assistant" && isToolStep(entry.message))))
+		)
+			began = true;
 		if (omitted.has(targetId) || (recorded.has(targetId) && !priorReceipts.has(targetId))) continue;
 		const retained = i >= kept || targetId === summary?.firstUserMessage?.entryId;
 		if (!retained && !whole) continue;
 		let kind: string | undefined;
 		let content: string | undefined;
+		if (entry.type === "compaction" && whole && began && !entry.refusalPlan) {
+			removedEntryIds.push(targetId);
+			removed.push("summary (entry " + targetId + ")");
+			if (entry === summary) {
+				const prefix = path.slice(0, Math.max(0, Math.min(start, kept)));
+				rebuild = {
+					id: targetId,
+					summary: finishedRecap(prefix, recorded, omitted),
+					firstKeptEntryId: entry.firstKeptEntryId === targetId ? path[i + 1].id : entry.firstKeptEntryId,
+					tokensBefore: entry.tokensBefore,
+				};
+			}
+			continue;
+		}
 		if (entry.type === "custom_message" && priorReceipts.has(targetId)) kind = "delivery reference";
 		else if (entry.type === "custom_message") {
 			const type = entry.customType;
@@ -424,7 +501,7 @@ function refusedRequest(
 		} else if (entry.type === "message") {
 			const message = entry.message;
 			if (message.role === "assistant") {
-				if (message.stopReason === "toolUse" && entry !== refusal) kind = "tool step";
+				if (isToolStep(message) && entry !== refusal) kind = "tool step";
 			} else if (message.role === "user") kind = "user message";
 			else if (message.role === "bashExecution" && !message.excludeFromContext) kind = "shell output";
 			else if (message.role === "toolResult") {
@@ -444,12 +521,51 @@ function refusedRequest(
 		if (retained) edits.push({ type: "context_edit", targetId, replacement: !whole && content ? { content } : null });
 		if (kind) removed.push(kind.includes(`(entry ${targetId})`) ? kind : `${kind} (entry ${targetId})`);
 	}
-	if (ran)
-		edits.push({
-			type: "custom_message",
-			customType: "policy-refusal-tools",
-			display: false,
-			content: `${ran} tool ${ran === 1 ? "call" : "calls"} of this turn ran: ${[...names].join(", ")}. Check before repeating them.`,
-		});
-	return { edits, removedEntryIds, input: refusal.id, removed: removed.join(", "), again, tools };
+	const warning = ran
+		? `${ran} tool ${ran === 1 ? "call" : "calls"} of this turn ran: ${[...names].join(", ")}. Check before repeating them.`
+		: undefined;
+	if (warning)
+		edits.push({ type: "custom_message", customType: "policy-refusal-tools", display: false, content: warning });
+	const plan = whole && removedEntryIds.length ? { removedEntryIds, warning } : undefined;
+	return { edits, removedEntryIds, input: refusal.id, removed: removed.join(", "), again, tools, plan, rebuild };
+}
+
+/** A checkpoint written inside this turn may have quoted any part of it. Rebuild
+ * a bounded text recap from the preceding checkpoint and finished exchanges only. */
+function finishedRecap(prefix: SessionEntry[], recorded: ReadonlySet<string>, omitted: ReadonlySet<string>): string {
+	const previous = prefix.findLast((e) => e.type === "compaction" && !recorded.has(e.id));
+	const lines: string[] = [];
+	const edited = new Set(prefix.flatMap((entry) => (entry.type === "context_edit" ? [entry.targetId] : [])));
+	let start = 0;
+	if (previous?.type === "compaction") {
+		lines.push(previous.summary);
+		start = Math.max(
+			0,
+			prefix.findIndex((e) => e.id === previous.firstKeptEntryId),
+		);
+	}
+	const messages = prefix
+		.slice(start)
+		.flatMap((entry) =>
+			entry.type === "message" && !recorded.has(entry.id) && !omitted.has(entry.id) && !edited.has(entry.id)
+				? [entry.message]
+				: [],
+		);
+	// Older files can contain refusals without recorded edits.
+	const legacy = refusedTurnIndexes(messages);
+	for (const [index, message] of messages.entries()) {
+		if (legacy.has(index)) continue;
+		if (
+			message.role !== "user" &&
+			!(
+				message.role === "assistant" &&
+				!isToolStep(message) &&
+				(message.stopReason === "stop" || message.stopReason === "length")
+			)
+		)
+			continue;
+		const text = contentText(message.content ?? [], "");
+		if (text) lines.push(message.role + ": " + text);
+	}
+	return "Earlier conversation before the removed turn.\n" + lines.join("\n").slice(-16384);
 }
