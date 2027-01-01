@@ -337,7 +337,7 @@ it.each(["direct", "batch", "held"])("keeps the task_output IDs from a %s child 
 	expect(sent[1]).not.toMatch(/flagged|private-title/);
 });
 
-it.each(["monitor", "shell", "terminal", "codemode", "engine", "peer", "child"])(
+it.each(["monitor", "shell", "terminal", "codemode", "engine", "peer", "child", "command_line", "external"])(
 	"removes a held %s payload on the first refusal and keeps only routing information",
 	async (source) => {
 		const h = await createBoundLifecycleHarness({
@@ -374,7 +374,12 @@ it.each(["monitor", "shell", "terminal", "codemode", "engine", "peer", "child"])
 		else
 			h.session.externalAdmission.admit({
 				delivery_id: "654321",
-				sender: { kind: "agent", session_id: "01954fc3-10e1-7812-b24e-3cb29ed605bf", name: "private title" },
+				sender:
+					source === "command_line"
+						? { kind: "command_line" }
+						: source === "external"
+							? { kind: "external", platform: "private title" }
+							: { kind: "agent", session_id: "01954fc3-10e1-7812-b24e-3cb29ed605bf", name: "private title" },
 				deliverAs: "followUp",
 				text: "flagged",
 			});
@@ -389,6 +394,11 @@ it.each(["monitor", "shell", "terminal", "codemode", "engine", "peer", "child"])
 		await h.session.waitForIdle();
 		const sent = requests(h);
 		expect(sent.filter((text) => text.includes("flagged"))).toHaveLength(1);
+		if (source === "external" || source === "command_line") {
+			const label = source === "external" ? "an external chat" : "the command line";
+			expect(sent.at(-1)).toContain(label);
+			expect(notices(h)).toContain(label);
+		}
 		if (source === "peer") expect(sent.at(-1)).toMatch(/654321.*01954fc3-10e1-7812-b24e-3cb29ed605bf.*ask/i);
 		if (source === "monitor") {
 			expect(sent.at(-1)).toMatch(/watch_42.*Ask the user/);

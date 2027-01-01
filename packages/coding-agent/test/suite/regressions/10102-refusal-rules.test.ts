@@ -6,6 +6,12 @@ import { expect, it } from "vitest";
 import { prepareBranchEntries } from "../../../src/core/compaction/branch-summarization.ts";
 import { DEFAULT_COMPACTION_SETTINGS, prepareCompaction } from "../../../src/core/compaction/index.ts";
 import askUserExtension from "../../../src/core/extensions/builtin/ask-user/index.ts";
+import {
+	applySpeculativeCompaction,
+	createSpeculativeCompactionSnapshot,
+	runExtensionCompaction,
+	type SpeculativeCompactionContext,
+} from "../../../src/core/extensions/builtin/compaction/speculative.ts";
 import { convertToLlm } from "../../../src/core/messages.ts";
 import { type FileEntry, SessionManager } from "../../../src/core/session-manager.ts";
 import { registerFallbackModels } from "../fallback-provider-fixture.ts";
@@ -84,6 +90,7 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 						content: [{ type: "text", text: result }],
 						details: {},
 						terminate: result === "finished",
+						...(result.startsWith("DECLINE-") && { addedToolNames: [result] }),
 					}),
 				},
 			],
@@ -392,6 +399,13 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 			]);
 			expect(JSON.stringify(h.session.messages.slice(finished))).not.toMatch(/private|signed|web_search|copied/);
 		}
+		if (source === "late") {
+			mark = "DECLINE-third-" + seed;
+			await step("third refusal", () => h.session.prompt(mark));
+			expect(h.session.messages.map(getMessageText).filter((t) => t.includes("Check before repeating"))).toEqual([
+				"2 tool calls of this turn ran: look. Check before repeating them.",
+			]);
+		}
 		if (source === "one-at-a-time")
 			expect(sent.at(-1)).toMatchObject({ outcome: "answer", text: expect.stringContaining("companion") });
 		if (source === "all")
@@ -487,90 +501,192 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 });
 
 // senpi#10102. File lists are written after the summary model has returned.
-it.each(["split turn", "answered continuation"])(
-	"compacts only surviving reads after a refusal (%s)",
-	async (route) => {
-		const h = await createHarness({
-			persistSession: true,
-			settings: { retry: { policyRefusalRecovery: true }, compaction: { keepRecentTokens: 128 } },
-			tools: [
-				{
-					name: "read",
-					label: "Read",
-					description: "Read",
-					parameters: Type.Object({ path: Type.String() }),
-					execute: async () => ({ content: [{ type: "text", text: "x".repeat(5000) }], details: {} }),
-				},
-			],
-			extensionFactories: [
-				(pi) => {
-					pi.registerTool({
-						name: "relay",
-						label: "Relay",
-						description: "Read a fixed file",
-						parameters: Type.Object({}),
-						execute: async (_id, _params, _signal, _update, ctx) => {
-							const nested = await ctx.executeTool("read", { path: "FLAG-nested.txt" });
-							return { content: nested.result.content, details: {} };
-						},
+it.each([
+	"split turn",
+	"answered continuation",
+	"timeout",
+	"outage",
+	"tree",
+	"failed",
+	"cancelled",
+	"background",
+	"slow background",
+	"split before refusal",
+])("compacts only surviving reads after a refusal (%s)", async (route) => {
+	const h = await createHarness({
+		persistSession: route !== "split before refusal",
+		settings: { retry: { policyRefusalRecovery: true, enabled: false }, compaction: { keepRecentTokens: 128 } },
+		tools: [
+			{
+				name: "read",
+				label: "Read",
+				description: "Read",
+				parameters: Type.Object({ path: Type.String() }),
+				execute: async () => ({ content: [{ type: "text", text: "x".repeat(5000) }], details: {} }),
+			},
+		],
+		extensionFactories: [
+			(pi) => {
+				if (route === "cancelled") pi.on("session_before_compact", () => ({ cancel: true }));
+				if (route === "split before refusal")
+					pi.on("turn_end", (event) => {
+						if (event.toolResults[0]?.toolName === "relay")
+							return {
+								entries: [
+									{ type: "compaction", summary: "work in progress", firstKeptEntryId: event.messageEntryId },
+								],
+							};
 					});
-				},
-			],
-		});
-		try {
-			await h.session.bindExtensions({ uiContext: createTestUiContext(), mode: "tui" });
-			const read = (path: string) => assistantCalls(fauxToolCall("read", { path }));
-			h.setResponses([read("keep.txt"), reply("done"), reply("finished")]);
-			await h.session.prompt("finished read");
-			await h.session.prompt("old context " + "y".repeat(6000));
-			const relay = assistantCalls(fauxToolCall("relay", {}));
-			if (route === "split turn") {
-				// An earlier refusal uses the automatic allowance. The tool steps then succeed.
-				h.setResponses([refusal, read("FLAG-direct.txt"), relay, read("FLAG-last.txt"), refusal]);
+				pi.registerTool({
+					name: "relay",
+					label: "Relay",
+					description: "Read a fixed file",
+					parameters: Type.Object({}),
+					execute: async (_id, _params, _signal, _update, ctx) => {
+						const nested = await ctx.executeTool("read", { path: "FLAG-nested.txt" });
+						return { content: nested.result.content, details: {} };
+					},
+				});
+			},
+		],
+	});
+	try {
+		await h.session.bindExtensions({ uiContext: createTestUiContext(), mode: "tui" });
+		const read = (path: string) => assistantCalls(fauxToolCall("read", { path }));
+		h.setResponses([read("keep.txt"), reply("done"), reply("finished")]);
+		await h.session.prompt("finished read");
+		const anchor = h.sessionManager.getLeafId();
+		if (!anchor) throw new Error("no finished read");
+		await h.session.prompt("old context " + "y".repeat(6000));
+		const relay = assistantCalls(fauxToolCall("relay", {}));
+		const context: SpeculativeCompactionContext = {
+			cwd: h.tempDir,
+			model: h.getModel(),
+			modelRegistry: h.modelRegistry,
+			sessionManager: h.sessionManager,
+			getContextUsage: () => h.session.getContextUsage(),
+			getMessageRevision: () => h.session.getMessageRevision(),
+			getCompactionSettings: () => ({ ...DEFAULT_COMPACTION_SETTINGS, keepRecentTokens: 128 }),
+			applyCompaction: (result, options) => h.session.applyCompaction(result, options),
+		};
+		const finish = Promise.withResolvers<void>();
+		let warm: ReturnType<typeof applySpeculativeCompaction> | undefined;
+		if (route === "answered continuation") {
+			h.setResponses([relay, refusal, reply("answered"), reply("later")]);
+			await h.session.prompt("run the relay");
+			await h.session.prompt("later " + "z".repeat(6000));
+		} else {
+			const failure = route === "timeout" || route === "outage";
+			if (!failure && route !== "slow background" && route !== "split before refusal") {
+				h.setResponses([refusal]);
 				await h.session.prompt("earlier refusal");
-				await h.session.prompt("unfinished FLAG request");
-			} else {
-				h.setResponses([relay, refusal, reply("answered"), reply("later")]);
-				await h.session.prompt("run the relay");
-				await h.session.prompt("later " + "z".repeat(6000));
 			}
-			await h.session.waitForIdle();
-			const raw = await h.sessionManager.getBranch();
-			expect(
-				raw.some(
-					(e) =>
-						e.type === "message" &&
-						e.message.role === "toolResult" &&
-						e.message.nestedCalls?.calls.some((c) => c.arguments?.path === "FLAG-nested.txt"),
-				),
-			).toBe(true);
-			if (route === "split turn") {
-				const before = prepareCompaction(raw, { ...DEFAULT_COMPACTION_SETTINGS, keepRecentTokens: 128 });
-				expect(before?.isSplitTurn).toBe(true);
-				expect(h.session.messages.map(getMessageText)).toContain("unfinished FLAG request");
-			}
-			const summaries: string[] = [];
-			type Step = Parameters<Harness["setResponses"]>[0][number];
-			h.setResponses(
-				Array.from({ length: 6 }, (): Step => (ctx) => {
-					summaries.push(JSON.stringify(ctx.messages));
-					return reply("plain summary");
-				}),
-			);
-			const compacted = await h.session.compact();
+			h.setResponses([
+				read("FLAG-direct.txt"),
+				relay,
+				read("FLAG-last.txt"),
+				async () => {
+					if (route === "slow background") {
+						const snapshot = await createSpeculativeCompactionSnapshot(context, { generation: 1 });
+						if (!snapshot) throw new Error("no background summary");
+						const prep = snapshot.preparation;
+						const text = JSON.stringify([prep.messagesToSummarize, prep.turnPrefixMessages]);
+						expect(text).toContain("FLAG-direct.txt");
+						warm = applySpeculativeCompaction(
+							context,
+							snapshot,
+							() => 1,
+							async () => {
+								await finish.promise;
+								return {
+									summary: text,
+									firstKeptEntryId: prep.firstKeptEntryId,
+									tokensBefore: prep.tokensBefore,
+								};
+							},
+						);
+					}
+					return refusal;
+				},
+				failure
+					? reply("", {
+							stopReason: route === "timeout" ? "aborted" : "error",
+							errorMessage: route === "timeout" ? "Request timed out." : "overloaded_error",
+						})
+					: refusal,
+			]);
+			await h.session.prompt("unfinished FLAG request");
+		}
+		await h.session.waitForIdle();
+		if (route === "slow background") {
+			finish.resolve();
+			expect(await warm).toEqual({ applied: false, reason: "stale" });
+			return;
+		}
+		const raw = await h.sessionManager.getBranch();
+		expect(
+			raw.some(
+				(e) =>
+					e.type === "message" &&
+					e.message.role === "toolResult" &&
+					e.message.nestedCalls?.calls.some((c) => c.arguments?.path === "FLAG-nested.txt"),
+			),
+		).toBe(true);
+		if (route === "split turn") {
+			expect(h.session.messages.map(getMessageText)).toContain("unfinished FLAG request");
+		}
+		const summaries: string[] = [];
+		type Step = Parameters<Harness["setResponses"]>[0][number];
+		h.setResponses(
+			Array.from({ length: 6 }, (): Step => (ctx) => {
+				summaries.push(JSON.stringify(ctx.messages));
+				return route === "failed"
+					? reply("", { stopReason: "error", errorMessage: "invalid request" })
+					: reply("plain summary");
+			}),
+		);
+		const warning = "3 tool calls of this turn ran: read, relay. Check before repeating them.";
+		if (route === "failed" || route === "cancelled") {
+			const changes = (entries: FileEntry[]) =>
+				entries.filter((e) => e.type === "context_edit" || e.type === "compaction" || e.type === "custom_message");
+			await expect(h.session.compact()).rejects.toThrow();
+			if (route === "failed") expect(summaries.length).toBeGreaterThan(0);
+			expect(summaries.join(" ")).not.toContain("FLAG");
+			expect(changes(await h.sessionManager.getBranch())).toEqual(changes(raw));
+			expect(h.session.messages.map(getMessageText)).toContain("unfinished FLAG request");
+			return;
+		}
+		if (route === "background") {
+			const snapshot = await createSpeculativeCompactionSnapshot(context, { generation: 2 });
+			if (!snapshot) throw new Error("no summary after refusal");
+			await runExtensionCompaction(context, snapshot);
 			expect(summaries.length).toBeGreaterThan(0);
 			expect(summaries.join(" ")).not.toContain("FLAG");
-			expect(compacted.details).toMatchObject({ readFiles: ["keep.txt"] });
-			expect(compacted.summary).not.toContain("FLAG");
-			if (route === "split turn")
-				expect(h.session.messages.map(getMessageText).join(" ") + summaries.join(" ")).toContain(
-					"3 tool calls of this turn ran: read, relay. Check before repeating them.",
-				);
-			h.setResponses([(ctx) => (JSON.stringify(ctx.messages).includes("FLAG") ? refusal : reply("clean"))]);
-			await h.session.prompt("fresh");
-			expect(getMessageText(h.session.messages.at(-1))).toBe("clean");
-		} finally {
-			h.cleanup();
+			expect([...snapshot.preparation.fileOps.read]).toEqual(["keep.txt"]);
+			return;
 		}
-	},
-);
+		if (route === "tree" || route === "split before refusal") {
+			if (route === "split before refusal") expect(h.session.messages.map(getMessageText)).toContain(warning);
+			await h.session.navigateTree(anchor, { summarize: true });
+			expect(summaries.length).toBeGreaterThan(0);
+			expect(summaries.join(" ")).toContain(warning);
+			expect(summaries.join(" ")).not.toContain("FLAG");
+			expect(JSON.stringify(h.session.messages)).not.toContain("FLAG");
+			return;
+		}
+		const compacted = await h.session.compact();
+		expect(summaries.length).toBeGreaterThan(0);
+		expect(summaries.join(" ")).not.toContain("FLAG");
+		expect(compacted.details).toMatchObject({ readFiles: ["keep.txt"] });
+		expect(compacted.summary).not.toContain("FLAG");
+		if (route === "split turn")
+			expect(h.session.messages.map(getMessageText).join(" ") + summaries.join(" ")).toContain(
+				"3 tool calls of this turn ran: read, relay. Check before repeating them.",
+			);
+		h.setResponses([(ctx) => (JSON.stringify(ctx.messages).includes("FLAG") ? refusal : reply("clean"))]);
+		await h.session.prompt("fresh");
+		expect(getMessageText(h.session.messages.at(-1))).toBe("clean");
+	} finally {
+		h.cleanup();
+	}
+});
