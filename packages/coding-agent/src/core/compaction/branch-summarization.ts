@@ -222,26 +222,19 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 	const turnMessages: { readonly entry: SessionEntry; readonly message: AgentMessage }[] = [];
 	let totalTokens = 0;
 
-	// A raw branch walk crosses compactions. Respect the recovery cut even when the
-	// original entries are still available for /tree and /fork.
-	const recovery = entries.findLast(
-		(entry) =>
-			entry.type === "compaction" &&
-			(entry.details as { schema?: string } | undefined)?.schema === POLICY_REFUSAL_CHECKPOINT,
-	);
-	if (recovery?.type === "compaction") {
-		const start = entries.findIndex((entry) => entry.id === recovery.firstKeptEntryId);
-		// A mid-tool compaction can occur *after* the first kept call. Its summary
-		// is superseded even when the branch starts inside the kept window.
-		const cut = entries.indexOf(recovery);
-		entries = entries.filter((entry, index) => index >= cut || (index >= start && entry.type !== "compaction"));
-	}
-
-	// Refusal notices and file history can both fall outside the selected suffix.
+	// Read the raw branch once. The checkpoint and Stop boundaries index the
+	// messages collected so far, not the raw entries interspersed with them.
+	let recovery: { firstKeptEntryId: string; index: number } | undefined;
+	let stoppedBefore = 0;
 	const omitted = new Set<string>();
-	const lastStop = entries.findLastIndex(stopsPolicyWork);
-	for (const [index, entry] of entries.entries()) {
-		if (index < lastStop && entry.type === "custom_message" && entry.customType === POLICY_REFUSAL_WORK) continue;
+	for (const entry of entries) {
+		if (stopsPolicyWork(entry)) stoppedBefore = turnMessages.length;
+		if (
+			entry.type === "compaction" &&
+			(entry.details as { schema?: string } | undefined)?.schema === POLICY_REFUSAL_CHECKPOINT
+		) {
+			recovery = { firstKeptEntryId: entry.firstKeptEntryId, index: turnMessages.length };
+		}
 		if (entry.type === "custom" && entry.customType === "policy-refusal") {
 			const data = entry.data;
 			if (data && typeof data === "object" && "removedEntryIds" in data && Array.isArray(data.removedEntryIds)) {
@@ -266,7 +259,18 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 	}
 
 	// Remove recorded refusals before the legacy turn filter so it keeps successful continuations.
-	const visible = omitted.size ? turnMessages.filter(({ entry }) => !omitted.has(entry.id)) : turnMessages;
+	const firstKept = recovery ? turnMessages.findIndex(({ entry }) => entry.id === recovery.firstKeptEntryId) : 0;
+	const visible =
+		omitted.size || recovery || stoppedBefore
+			? turnMessages.filter(({ entry }, index) => {
+					// A mid-tool compaction can follow the retained call. Only the replacement summary survives.
+					if (recovery && index < recovery.index && (index < firstKept || entry.type === "compaction"))
+						return false;
+					if (index < stoppedBefore && entry.type === "custom_message" && entry.customType === POLICY_REFUSAL_WORK)
+						return false;
+					return !omitted.has(entry.id);
+				})
+			: turnMessages;
 	const refusedIndexes = refusedTurnIndexes(visible.map(({ message }) => message));
 
 	for (let i = visible.length - 1; i >= 0; i--) {
