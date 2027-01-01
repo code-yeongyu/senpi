@@ -1,19 +1,24 @@
 // senpi#10251. A full stop ends what the session had planned: nothing starts it again, now or after a reopen.
 import { type FauxResponseStep, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/compat";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import goalExtension from "../../../src/core/extensions/builtin/goal/index.ts";
 import { TERMINAL_MONITOR_ENDED_EVENT } from "../../../src/core/extensions/builtin/monitor-state-event.ts";
 import stopExtension from "../../../src/core/extensions/builtin/stop/index.ts";
 import registerTerminalExtension from "../../../src/core/extensions/builtin/terminal/index.ts";
+import { TerminalManager } from "../../../src/core/extensions/builtin/terminal/manager.ts";
 import todotoolsExtension, {
 	getLatestPhasesFromBranchEntries,
 } from "../../../src/core/extensions/builtin/todotools/index.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
+import { FULL_STOP_ENTRY } from "../../../src/core/stop-resume-directive.ts";
 import { createHarness, createTestUiContext, getMessageText, type Harness, type HarnessOptions } from "../harness.ts";
 
 const harnesses: Harness[] = [];
 const watchEnded = { current: Promise.withResolvers<void>() };
 afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
 	while (harnesses.length) harnesses.pop()?.cleanup();
 });
 
@@ -165,6 +170,43 @@ it("holds as well when it comes before the running answer is cut", async () => {
 	const sent = requests(h).slice(before);
 	expect(sent).toHaveLength(1);
 	expect(sent[0]).toContain("for good");
+});
+
+it("wakes nobody while a program is slow to end", async () => {
+	const { h } = await open();
+	await h.session.executeTool("monitor", { description: "a file watch", path: join(h.tempDir, "later.txt") });
+	await h.session.executeTool("bash", { command: "sleep 300", run_in_background: true });
+	const teardown = TerminalManager.prototype.teardown;
+	vi.spyOn(TerminalManager.prototype, "teardown").mockImplementationOnce(async function (
+		this: TerminalManager,
+		options,
+	) {
+		// Longer than the window in which a watch's notices are gathered (2 s).
+		await vi.advanceTimersByTimeAsync(2_500);
+		vi.useRealTimers();
+		return teardown.call(this, options);
+	});
+	h.setResponses([fauxAssistantMessage("it went on by itself")]);
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	const report = await fullStop(h);
+	await h.session.waitForIdle();
+	expect(report.owners.flatMap((owner) => owner.stopped)).toHaveLength(2);
+	expect(requests(h)).toEqual([]);
+});
+
+it("stops everything when the stop itself can't be saved", async () => {
+	const { h } = await stoppedInTheMiddle();
+	const append = h.sessionManager.appendCustomEntry;
+	vi.spyOn(h.sessionManager, "appendCustomEntry").mockImplementation(function (this: SessionManager, type, ...rest) {
+		if (type === FULL_STOP_ENTRY) throw new Error("no space left on device");
+		return append.call(this, type, ...rest);
+	});
+	const report = await fullStop(h);
+	expect(report.owners.flatMap((owner) => owner.stopped)).toHaveLength(2);
+	h.setResponses([fauxAssistantMessage("15")]);
+	await h.session.prompt("what is 7+8?");
+	await h.session.waitForIdle();
+	expect(requests(h).at(-1)).toContain("for good");
 });
 
 it("keeps the tasks closed when the model updates the list and stops in one message", async () => {

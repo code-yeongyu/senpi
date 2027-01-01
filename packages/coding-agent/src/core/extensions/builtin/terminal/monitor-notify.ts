@@ -70,6 +70,7 @@ export class MonitorNotifier {
 	#events: MonitorEvent[] = [];
 	#lastInjectionAt = new Map<string, number>();
 	#lastInjectedBatch = new Map<string, string>();
+	#fullStops = 0;
 	#timer: unknown;
 	#scheduledAt: number | undefined;
 
@@ -81,6 +82,7 @@ export class MonitorNotifier {
 	}
 
 	notifyEvent(event: MonitorEvent): void {
+		if (this.#fullStops > 0 && !(event.type === "summary" && event.endedByFullStop === true)) return;
 		if (event.type === "summary") {
 			this.#lastInjectionAt.delete(event.id);
 			this.#lastInjectedBatch.delete(event.id);
@@ -129,8 +131,22 @@ export class MonitorNotifier {
 		this.#scheduleNext(pendingIds, this.#scheduler.now(), resolveSettings(this.#deps.getSettings()));
 	}
 
-	/** Hands over everything that waits, for the next turn a person starts, without starting one. */
-	holdPending(): void {
+	/**
+	 * Runs a full stop. What waited before it goes along with the next turn a person starts. What the stop itself ends is
+	 * in its report, so until it is done, however long that takes, no wake is queued (senpi#10251).
+	 */
+	async duringFullStop<T>(stop: () => Promise<T>): Promise<T> {
+		this.#holdPending();
+		this.#fullStops += 1;
+		try {
+			return await stop();
+		} finally {
+			this.#fullStops -= 1;
+			this.dispose();
+		}
+	}
+
+	#holdPending(): void {
 		const delivery = getTerminalNotificationDelivery(this.#deps, MONITOR_NOTIFICATION_CUSTOM_TYPE);
 		if (!delivery) return;
 		const settings = resolveSettings(this.#deps.getSettings());

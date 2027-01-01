@@ -189,13 +189,10 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 	pi.on("session_stop", async () => {
 		await state.restoreInFlight;
 		const described = new Map(state.bundle?.backgroundSnapshot().map((entry) => [entry.id, entry.description]));
-		// What a watch said before the stop goes along with the person's next message. What the stop itself ends is in its
-		// report, so neither starts a turn (senpi#10251).
-		state.monitorNotifier?.holdPending();
-		const work = await stopAllTerminalWork(toolCtx, { fullStop: true });
-		state.monitorNotifier?.dispose();
 		state.bundle?.unseenAgeIds.clear();
 		clearTimeout(state.lostWakeTimer);
+		const stop = () => stopAllTerminalWork(toolCtx, { fullStop: true });
+		const work = await (state.monitorNotifier?.duringFullStop(stop) ?? stop());
 		await state.manifestWriter?.recordClosed();
 		const items = work.items.map(({ item, outcome }) => ({
 			item: { ...item, label: described.get(item.id) ?? item.label },

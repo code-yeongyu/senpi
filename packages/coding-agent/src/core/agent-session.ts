@@ -10596,8 +10596,13 @@ export class AgentSession {
 	}
 
 	private _recordFullStop(active: boolean): void {
-		this._emitEntryAppended(this.sessionManager.appendCustomEntry(active ? FULL_STOP_ENTRY : FULL_STOP_OVER_ENTRY));
 		this._fullStopActive = active;
+		try {
+			this._emitEntryAppended(this.sessionManager.appendCustomEntry(active ? FULL_STOP_ENTRY : FULL_STOP_OVER_ENTRY));
+		} catch (error) {
+			// A stop that can't be written down still stops everything. Only a reopened session won't know of it.
+			this._sessionLogger.warn("full_stop_record_write_failed", { active, error: String(error) });
+		}
 	}
 
 	private _stopHoldLive(): boolean {
