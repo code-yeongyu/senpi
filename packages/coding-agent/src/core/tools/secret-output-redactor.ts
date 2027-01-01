@@ -12,16 +12,25 @@ const SECRET_PREFIXES = [
 	"github_pat_",
 	"xoxa-",
 	"xoxb-",
+	"xoxc-",
+	"xoxd-",
+	"xoxe-",
 	"xoxp-",
 	"xoxo-",
 	"xoxr-",
 	"xoxs-",
+	"xapp-",
 	"sk-ant-",
 	"sk-proj-",
 	"sk-",
 ];
-const PREFIX = new RegExp(`(?:^|[^A-Za-z0-9])(?:${SECRET_PREFIXES.join("|")})[A-Za-z0-9_./+~=-]+`);
+// These also begin ordinary names (npm_config_cache): only a long plain run after them counts.
+const LONG_PREFIX = "(?:npm_|cfat_|cfut_|cfk_|phx_|whsec_)";
+const PREFIX = new RegExp(
+	`(?:^|[^A-Za-z0-9])(?:(?:${SECRET_PREFIXES.join("|")})[A-Za-z0-9_./+~=-]+|${LONG_PREFIX}[A-Za-z0-9]{20,})`,
+);
 const STARTED_PREFIX = new RegExp(`(?:^|[^A-Za-z0-9])(?:${SECRET_PREFIXES.join("|")}|AKIA|AIza|eyJ)`);
+const STARTED_LONG_PREFIX = new RegExp(`(?:^|[^A-Za-z0-9])${LONG_PREFIX}[A-Za-z0-9]*$`);
 const CLOUD_KEY = /(?:^|[^A-Za-z0-9])(?:AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35})/;
 const BEARER_VALUE = /^(?=.{8,}$)(?=.*[0-9_./+~=-])[A-Za-z0-9_./+~=-]+$/;
 const JWT = /^([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*\.?$/;
@@ -215,7 +224,7 @@ export class SecretOutputRedactor {
 		// A PEM opener has spaces: keep parsing it rather than suppressing only its
 		// first word and accidentally releasing the following private-key body.
 		if (token.length > 0 && "-----BEGIN".startsWith(token)) return "";
-		if (this.startedPrefix() !== undefined || this.isSecret(token)) return "";
+		if (this.startedPrefix() !== undefined || STARTED_LONG_PREFIX.test(token) || this.isSecret(token)) return "";
 		const output = this.rawToken;
 		this.rawToken = "";
 		this.controls = "";

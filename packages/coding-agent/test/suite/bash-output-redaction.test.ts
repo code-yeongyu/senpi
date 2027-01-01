@@ -107,6 +107,19 @@ describe("opt-in bash output redaction", () => {
 			"diagnostic\n<redacted>",
 		);
 	});
+	it("keeps names that only begin like a token", async () => {
+		const ordinary = "npm_lifecycle_event=test npm_config_cache=/tmp/npm cfk_table phx_server";
+		const tool = createBashTool(process.cwd(), {
+			redactSecretsInOutput: true,
+			operations: {
+				async exec(_command, _cwd, { onData }) {
+					for (const character of ordinary) onData(Buffer.from(character), "stdout");
+					return { exitCode: 0 };
+				},
+			},
+		});
+		expect(getMessageText(await tool.execute("names", { command: "synthetic" }))).toBe(ordinary);
+	});
 	for (const fixture of secretOutputCases()) {
 		it.each(["stdout", "stderr"] as const)(
 			`redacts ${fixture.name} across every %s chunk boundary`,

@@ -64,6 +64,8 @@ export const COOKIE_ATTRIBUTES = new Set([
 
 const isUpperOrDigit = (c: number): boolean => isDigit(c) || isUpper(c);
 const isSlackChar = (c: number): boolean => isAlnum(c) || c === 45;
+/** Base64 as a cookie carries it, percent-encoded or not. */
+const isCookieChar = (c: number): boolean => isBase64Url(c) || c === 37 || c === 43 || c === 47 || c === 61;
 const isPatChar = (c: number): boolean => isAlnum(c) || c === 95;
 const isWordChar = (c: number): boolean => isAlnum(c) || c === 95;
 
@@ -152,7 +154,13 @@ const PREFIX_RULES: readonly PrefixRule[] = [
 	{ prefixes: ["sk-"], min: 8, chars: isBase64Url },
 	{ prefixes: ["sk_live_", "sk_test_", "rk_live_", "rk_test_"], min: 16, chars: isAlnum },
 	{ prefixes: ["gsk_", "xai-", "hf_"], min: 20, chars: isAlnum },
-	{ prefixes: ["xoxa-", "xoxb-", "xoxo-", "xoxp-", "xoxr-", "xoxs-"], min: 10, chars: isSlackChar },
+	{
+		prefixes: ["xoxa-", "xoxb-", "xoxc-", "xoxe-", "xoxo-", "xoxp-", "xoxr-", "xoxs-", "xapp-"],
+		min: 10,
+		chars: isSlackChar,
+	},
+	{ prefixes: ["xoxd-"], min: 10, chars: isCookieChar },
+	{ prefixes: ["npm_", "cfat_", "cfut_", "cfk_", "phx_", "whsec_"], min: 20, chars: isAlnum },
 	{ prefixes: ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"], min: 20, chars: isAlnum },
 	{ prefixes: ["github_pat_"], min: 20, chars: isPatChar },
 	{ prefixes: ["AKIA", "ASIA"], min: 16, chars: isUpperOrDigit, exact: true },
