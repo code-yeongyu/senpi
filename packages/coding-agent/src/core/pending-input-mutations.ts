@@ -59,8 +59,9 @@ function applyMutation(
 	switch (event.type) {
 		case "edit": {
 			const revision = current.revision + 1;
+			const { inputProof: _proof, inputText: _original, inputUnchanged: _unchanged, ...previous } = current;
 			const next: PendingInput = {
-				...current,
+				...previous,
 				revision,
 				hasEdits: true,
 				text: event.text,

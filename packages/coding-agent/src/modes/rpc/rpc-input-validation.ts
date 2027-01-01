@@ -1,6 +1,7 @@
 import { isBrowserEngine } from "../../core/browser-engine.ts";
 import { clientMessageIdentitySchema } from "../../core/client-message-identity.ts";
 import { SESSION_CONTROL_DELIVERY_TYPE } from "../../core/extensions/session-control-types.ts";
+import { HELD_INPUT_ENTRY } from "../../core/held-inputs.ts";
 import { PENDING_INPUT_TRANSITION } from "../../core/pending-input-store.ts";
 import { isTelemetryConsent } from "../../core/telemetry-consent.ts";
 import { MAX_TOOL_BARRIER_ID_LENGTH, toolBarrierSpecError } from "../../core/tool-barrier.ts";
@@ -61,7 +62,15 @@ function claimsDeliveryAuthor(value: unknown): boolean {
 }
 
 function claimsInputMetadata(value: unknown): boolean {
-	return typeof value === "object" && value !== null && ("inputAttribution" in value || "inputSender" in value);
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		("inputAttribution" in value ||
+			"inputSender" in value ||
+			"inputProof" in value ||
+			"inputText" in value ||
+			"inputUnchanged" in value)
+	);
 }
 
 function carriesDeliveryAuthor(record: unknown): boolean {
@@ -78,6 +87,7 @@ function claimsStoredInputMetadata(customType: string, data: unknown): boolean {
 			("notices" in data && Array.isArray(data.notices) && data.notices.some(carriesDeliveryAuthor))
 		);
 	}
+	if (customType === HELD_INPUT_ENTRY) return claimsInputMetadata(data);
 	if (customType === CLIENT_ADMISSION_ENTRY) return "prepared" in data && claimsInputMetadata(data.prepared);
 	if (customType !== PENDING_INPUT_TRANSITION) return false;
 	return (

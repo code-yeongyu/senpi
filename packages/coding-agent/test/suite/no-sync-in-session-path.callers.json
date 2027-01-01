@@ -579,7 +579,7 @@
 		"src/core/agent-session.ts _incrementMessageRevision <- src/core/agent-session.ts _handleRetryableError": 1,
 		"src/core/agent-session.ts _incrementMessageRevision <- src/core/agent-session.ts _invalidateCompactionForModelSelection": 1,
 		"src/core/agent-session.ts _incrementMessageRevision <- src/core/agent-session.ts _navigateTree": 2,
-		"src/core/agent-session.ts _incrementMessageRevision <- src/core/agent-session.ts _persistMessageEnd": 2,
+		"src/core/agent-session.ts _incrementMessageRevision <- src/core/agent-session.ts _persistMessageEnd": 1,
 		"src/core/agent-session.ts _incrementMessageRevision <- src/core/agent-session.ts _promptAgent": 1,
 		"src/core/agent-session.ts _incrementMessageRevision <- src/core/agent-session.ts _refreshFinalizedContext": 1,
 		"src/core/agent-session.ts _incrementMessageRevision <- src/core/agent-session.ts _retireFailedRetryAssistant": 1,

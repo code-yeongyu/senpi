@@ -1,4 +1,4 @@
-import { constants, promises as fsPromises } from "node:fs";
+import { promises as fsPromises } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { type InstructionScope, instructionWalkStep } from "../../../../instruction-scope.ts";
 import { DEFAULT_FILE_NAMES } from "./types.ts";
@@ -22,13 +22,10 @@ export async function findAgentsMdUp(input: FindAgentsMdUpInput): Promise<string
 		const step = walkStep?.(current) ?? "continue";
 		if (step === "stop") break;
 		if (!isRoot) {
-			for (const name of fileNames) {
+			// Every name, last first, because the list is reversed: the reader takes the first one it can use per folder.
+			for (const name of [...fileNames].reverse()) {
 				const candidate = join(current, name);
-				const exists = await fileExists(candidate);
-				if (exists) {
-					collected.push(candidate);
-					break;
-				}
+				if (await fileExists(candidate)) collected.push(candidate);
 			}
 		}
 		if (isRoot || step === "last") break;
@@ -48,7 +45,8 @@ function isWithinRoot(rootDir: string, candidate: string): boolean {
 
 async function fileExists(path: string): Promise<boolean> {
 	try {
-		await fsPromises.access(path, constants.F_OK);
+		// lstat: a link is not followed here; the reader decides whether its target may be looked at.
+		await fsPromises.lstat(path);
 		return true;
 	} catch {
 		return false;
