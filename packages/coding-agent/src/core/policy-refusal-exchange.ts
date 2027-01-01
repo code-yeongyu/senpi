@@ -5,7 +5,8 @@ import { EngineTurnHoldNotices } from "./engine-turn-hold-notices.ts";
 import { ENVIRONMENT_CONTEXT_MESSAGE_TYPE } from "./environment-context.ts";
 import { isSessionControlDeliveryDetails } from "./extensions/session-control-types.ts";
 import type { ContextEditEntryDraft } from "./extensions/types.ts";
-import { HELD_INPUT_ENTRY } from "./held-inputs.ts";
+import { HELD_INPUT_ENTRY, HeldInputs } from "./held-inputs.ts";
+import { isManualContinueSubmission } from "./manual-continue.ts";
 import { MODEL_SWITCH_MARKER_TYPE } from "./model-switch-marker.ts";
 import {
 	isRefusedReceipt,
@@ -116,7 +117,8 @@ export function refusedTurn(
 function deliveryReceipt(
 	entry: Pick<CustomMessageEntry, "customType" | "details">,
 	entryId: string,
-): string | undefined {
+): { label: string; text: string } | undefined {
+	const receipt = (label: string, action: string) => ({ label, text: label + " " + action });
 	const local = `(entry ${entryId})`;
 	const reference = (value: unknown): string => {
 		if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return String(value);
@@ -131,24 +133,76 @@ function deliveryReceipt(
 		const sender = isSessionControlDeliveryDetails(details) ? details.sender : undefined;
 		const from = sender?.kind === "agent" ? "session " + reference(sender.session_id) : "another session";
 		const deliveries = [...new Set(ids.map(reference))].join(", ");
-		return `Delivery ${deliveries} from ${from} was removed. Ask the sender for an update.`;
+		return receipt(`Delivery ${deliveries} from ${from}`, "was removed. Ask the sender for an update.");
 	}
 	if (details && typeof details === "object") {
 		const task = "taskId" in details ? details.taskId : "task_id" in details ? details.task_id : undefined;
 		if (task !== undefined) {
 			const id = reference(task);
-			return `Child task ${id} sent an update. ${id === local ? "Ask the user about it." : "Check task_output for its status."}`;
+			return receipt(
+				`Child task ${id}`,
+				id === local
+					? "sent an update. Ask the user about it."
+					: "sent an update. Check task_output for its status.",
+			);
 		}
 		if ("monitors" in details && Array.isArray(details.monitors)) {
 			const monitors = details.monitors.map((m: unknown) =>
 				m && typeof m === "object" && "id" in m ? reference(m.id) : local,
 			);
 			if (monitors.length)
-				return `Monitor ${[...new Set(monitors)].join(", ")} sent an update. ${monitors.includes(local) ? "Ask the user about it." : "Check bash_output for its status."}`;
+				return receipt(
+					`Monitor ${[...new Set(monitors)].join(", ")}`,
+					monitors.includes(local)
+						? "sent an update. Ask the user about it."
+						: "sent an update. Check bash_output for its status.",
+				);
 		}
 	}
-	if (customType.startsWith("senpi-monitor:")) return `Monitor ${local} sent an update. Ask the user about it.`;
+	if (customType.startsWith("senpi-monitor:"))
+		return receipt(`Monitor ${local}`, "sent an update. Ask the user about it.");
 	return undefined;
+}
+
+/** Resume writes a single entry. Only the person sees the IDs of the held human messages. */
+function resumeItems(before: SessionEntry[], entry: CustomMessageEntry) {
+	const labels: string[] = [];
+	const receipts: string[] = [];
+	if (entry.display) {
+		const inputs = new HeldInputs(before, () => "").pending();
+		for (const input of inputs) {
+			const hasImages = Boolean(input.images?.length || input.content?.length);
+			if (input.prepare && isManualContinueSubmission({ text: input.text, hasMessages: true, hasImages })) continue;
+			labels.push(`user message ${JSON.stringify(input.inputId)} (entry ${input.entryId})`);
+		}
+		// A fork can start with the Resume entry itself.
+		const details = entry.details;
+		if (
+			!labels.length &&
+			details &&
+			typeof details === "object" &&
+			"held_input_details" in details &&
+			Array.isArray(details.held_input_details)
+		) {
+			for (const input of details.held_input_details)
+				if (typeof input?.inputId === "string") labels.push(`user message ${JSON.stringify(input.inputId)}`);
+		}
+		if (!labels.length) labels.push("user message");
+	}
+	const wakes = new EngineTurnHoldNotices(
+		before,
+		() => undefined,
+		() => undefined,
+	).messages();
+	const messages = wakes.length ? wakes.map((wake) => wake.message) : [entry];
+	for (const [index, message] of messages.entries()) {
+		const receipt = deliveryReceipt(message, entry.id);
+		if (receipt) {
+			labels.push(receipt.label);
+			receipts.push(receipt.text);
+		} else if (wakes.length) labels.push(`automatic message ${index + 1}`);
+	}
+	return { labels, receipts };
 }
 
 /** Keep the call IDs paired. Reasoning and replay signatures belong to the original step. */
@@ -247,21 +301,14 @@ export function refusedRequest(path: readonly SessionEntry[]) {
 					: type.startsWith("senpi-monitor:")
 						? "monitor notice"
 						: "automatic message";
-			// Resume folds the held wakes and the person's input into a single entry.
-			const receipts =
-				type === STOP_RESUME_CUSTOM_TYPE && Array.isArray(entry.content)
-					? new EngineTurnHoldNotices(
-							path.slice(0, i),
-							() => undefined,
-							() => undefined,
-						)
-							.messages()
-							.map(({ message }) => deliveryReceipt(message, targetId))
-							.filter(Boolean)
-							.join(" ")
-					: undefined;
-			const receipt = receipts || (!person && deliveryReceipt(entry, targetId));
-			if (receipt) content = REFUSED_DELIVERY + receipt;
+			if (type === STOP_RESUME_CUSTOM_TYPE && Array.isArray(entry.content)) {
+				const { labels, receipts } = resumeItems(path.slice(0, i), entry);
+				if (labels.length) kind = labels.join(", ") + " in Resume";
+				if (receipts.length) content = REFUSED_DELIVERY + receipts.join(" ");
+			} else if (!person) {
+				const receipt = deliveryReceipt(entry, targetId);
+				if (receipt) content = REFUSED_DELIVERY + receipt.text;
+			}
 		} else if (entry.type === "message") {
 			const message = entry.message;
 			if (message.role === "assistant") {
