@@ -1618,12 +1618,21 @@ export class SessionManager {
 	/** Brings the branch ending at `id` back into the mirror by reloading the whole file when a part of it was trimmed. */
 	private _loadFullMirrorFor(id: string): void {
 		if (!this.sessionFile || (this.byId.has(id) && (!this.mirrorTrimmed || this._holdsBranch(id)))) return;
+		// A reload puts the leaf on the file's last entry. Reading a branch must not move it.
+		const leafId = this.leafId;
 		this.loadingFullMirror = true;
 		try {
 			this.reloadFromDisk();
 		} finally {
 			this.loadingFullMirror = false;
 		}
+		this.leafId = leafId;
+	}
+
+	/** The entry that `id` really follows. The trim cuts this link for the first entry it keeps. */
+	parentOf(id: string): string | null {
+		this._loadFullMirrorFor(id);
+		return this.byId.get(id)?.parentId ?? null;
 	}
 
 	/** Switch to a different session file (used for resume and branching) */
