@@ -52,8 +52,8 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 			persistSession: true,
 			...(file && { sessionManager: SessionManager.open(file), restoreSessionContext: true }),
 			models: [
-				{ id: "faux-1", contextWindow },
-				{ id: "faux-2", contextWindow },
+				{ id: "faux-1", contextWindow, maxTokens: 2048 },
+				{ id: "faux-2", contextWindow, maxTokens: 2048 },
 			],
 			extensionFactories: [{ factory: askUserExtension }],
 			settings: {
@@ -133,33 +133,34 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 		await h.session.waitForIdle();
 		const sent = calls.slice(start);
 		const branch = await h.sessionManager.getFullBranch();
-		const edits = new Set<string>();
+		const pending = new Set<string>();
 		for (const entry of branch) {
+			if (entry.type === "custom_message" || (entry.type === "message" && entry.message.role === "user"))
+				pending.add(entry.id);
+			if (entry.type === "message" && entry.message.role === "assistant" && entry.message.stopReason === "stop") {
+				for (const id of pending) answered.add(id);
+				pending.clear();
+			}
 			if (entry.type !== "context_edit") continue;
+			pending.delete(entry.targetId);
 			const target = branch.find((item) => item.id === entry.targetId);
 			if (target?.type !== "custom_message" && (target?.type !== "message" || target.message.role === "assistant"))
 				continue;
 			expect(notices).toContain(entry.targetId);
 			expect(answered.has(entry.targetId), entry.targetId).toBe(false);
-			edits.add(entry.targetId);
 		}
 		let declined = 0;
 		for (const call of sent) {
 			for (const word of retired) expect(call.text).not.toContain(word);
+			// A third request before an answer would have escaped the automatic limit.
+			expect(declined).toBeLessThan(2);
 			if (call.outcome === "answer") declined = 0;
 			if (call.outcome !== "declined") continue;
-			expect(++declined).toBeLessThanOrEqual(2);
+			declined++;
 			// Only a mark accepted at a tool step can still be present on the second request.
 			if (mark && call.text.includes(mark) && (mark !== late || declined === 2)) retired.add(mark);
 		}
-		if (sent.at(-1)?.outcome === "answer" || name === "terminate") {
-			for (const e of branch)
-				if (
-					!edits.has(e.id) &&
-					(e.type === "custom_message" || (e.type === "message" && e.message.role === "user"))
-				)
-					answered.add(e.id);
-		}
+		if (name === "terminate") for (const id of pending) answered.add(id);
 		const prep = prepareCompaction(
 			await h.sessionManager.getBranch(),
 			{ ...DEFAULT_COMPACTION_SETTINGS, keepRecentTokens: 1 },
@@ -185,6 +186,10 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 		result = failure === "terminate" ? "finished" : "ok";
 		action = failure === "terminate" ? "tool" : failure;
 		await step(failure, () => h.session.prompt("prior " + (move === "compact" ? "x".repeat(18000) : seed)));
+		if (failure === "outage") expect(h.faux.getCallLog().some((call) => call.modelId === "faux-2")).toBe(true);
+		if (source === "large") {
+			for (let i = 0; i < 3; i++) await step("long turn " + i, () => h.session.prompt("x".repeat(8000)));
+		}
 		for (let i = 0, n = Number(pick(["0", "1", "2"])); i < n; i++) {
 			const operation = pick(["tool", "terminate", "prompt"]);
 			result = operation === "terminate" ? "finished" : "ok";
@@ -233,6 +238,12 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 				: h.session.prompt(source === "prompt" || source === "late" ? mark : "go"),
 		);
 		expect(sent.filter((c) => c.outcome === "declined")).toHaveLength(source === "late" ? 2 : 1);
+		if (source === "one-at-a-time")
+			expect(sent.at(-1)).toMatchObject({ outcome: "answer", text: expect.stringContaining("companion") });
+		if (source === "all")
+			expect(sent.at(-1)).toMatchObject({ outcome: "declined", text: expect.stringContaining("companion") });
+		// Selecting the release prompt in /tree discards its edits. The new path still has the held notice.
+		const rewind = move === "tree" && ["engine", "monitor", "kept"].includes(source);
 		await step(move, async () => {
 			if (move === "compact") return h.session.compact();
 			if (move === "switch") {
@@ -241,6 +252,14 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 				return h.session.setModel(model);
 			}
 			if (!anchor) throw new Error("Missing prior turn");
+			if (rewind) {
+				const go = (await h.sessionManager.getBranch()).findLast(
+					(e) => e.type === "message" && e.message.role === "user" && getMessageText(e.message) === "go",
+				);
+				if (!go) throw new Error("Missing release prompt");
+				retired.delete(mark);
+				return h.session.navigateTree(go.id, { summarize: false });
+			}
 			if (move === "tree") return h.session.navigateTree(anchor, { summarize: false });
 			const leaf = h.sessionManager.getLeafId();
 			if (!leaf) throw new Error("Missing leaf");
@@ -248,8 +267,12 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 				move === "fork" ? await h.sessionManager.createBranchedSession(leaf) : h.sessionManager.getSessionFile();
 			if (!file) throw new Error("Missing file");
 			h.session.dispose();
-			await open(file, source === "large" ? 8192 : undefined);
+			await open(file, source === "large" ? 16000 : undefined);
 		});
+		if (rewind) {
+			const replacement = await step("replacement", () => h.session.prompt("replacement"));
+			expect(replacement.map((call) => call.outcome)).toEqual(["declined"]);
+		}
 		for (const prompt of ["fresh", "last"]) {
 			const requests = await step(prompt, () => h.session.prompt(prompt));
 			expect(requests.slice(0, 2).some((c) => c.outcome === "answer" && c.text.includes(prompt))).toBe(true);
