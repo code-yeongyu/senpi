@@ -103,6 +103,14 @@ import {
 	detectCacheMiss,
 } from "../../core/cache-stats.ts";
 import { resolveChangelogSource } from "../../core/changelog-source.ts";
+import {
+	INPUT_SENDER,
+	type InputSurface,
+	inputSenderOptions,
+	type InputSenderProof,
+	inputSenderOfSurface,
+	markInputSurface,
+} from "../../core/client-message-identity.ts";
 import { collectEntriesForBranchSummary } from "../../core/compaction/branch-summarization.ts";
 import { findExtensionStackMatches } from "../../core/crash-log.ts";
 import { AssistantEditError, assistantTextEquals } from "../../core/edited-assistant-message.ts";
@@ -1022,6 +1030,15 @@ export class OptimisticUserEchoController {
 		record.handle.replace(message);
 		return true;
 	}
+}
+
+// Only the editor and local question controls witness a submit. Echoes, commands and queue drains do not.
+const TERMINAL_SENDER = "terminal";
+
+function localQuestionResponse(response: QuestionResponse): QuestionResponse {
+	return response.status === "answered" || response.status === "comment-submitted"
+		? markInputSurface(response, TERMINAL_SENDER)
+		: response;
 }
 
 /** One submission's options; the id makes the engine record it as a pending input when it has to wait (senpi#3549). */
@@ -2331,7 +2348,7 @@ export class InteractiveMode {
 		void this.maybeWarnAboutAnthropicSubscriptionAuth();
 		maybeShowRuntimeNotice((spec) => this.showNoticeBox(spec));
 
-		// Process initial messages
+		// Command-line and file inputs can come from automation, even in an interactive session.
 		if (initialMessage) {
 			try {
 				await this.session.prompt(initialMessage, {
@@ -3077,8 +3094,19 @@ export class InteractiveMode {
 				this.loadedResourcesContainer.addChild(new Spacer(1));
 			};
 
+			const agentsFileDiagnostics = this.session.resourceLoader.getAgentsFiles().diagnostics ?? [];
+			const refusedDiagnostics = agentsFileDiagnostics.filter(
+				(diagnostic) => diagnostic.category === "context-refused",
+			);
+			if (refusedDiagnostics.length > 0) {
+				addDiagnosticNotice(
+					"Instruction files not loaded",
+					refusedDiagnostics,
+					"Instruction files are read only from inside their project.",
+				);
+			}
 			const contextDiagnostics = [
-				...(this.session.resourceLoader.getAgentsFiles().diagnostics ?? []),
+				...agentsFileDiagnostics.filter((diagnostic) => diagnostic.category !== "context-refused"),
 				...skillsResult.diagnostics.filter((diagnostic) => diagnostic.category === "size-limit"),
 			];
 			if (contextDiagnostics.length > 0) {
@@ -4486,13 +4514,17 @@ export class InteractiveMode {
 			if (this.settingsManager.getAskUserSettings().bell) this.ui.terminal.write("\x07");
 			this.workingMessage = "Waiting for your answer";
 			this.updateWorkingIndicatorMessage();
-			this.askUserQuestion = new AskUserQuestionComponent(request, (response) => finish(response), {
-				tui: this.ui,
-				timeoutMs: opts?.timeout ?? request.timeoutMs,
-				getDeadlineAtMs: opts?.getDeadlineAtMs,
-				initialDraft: opts?.initialDraft,
-				onProgress: opts?.onProgress,
-			});
+			this.askUserQuestion = new AskUserQuestionComponent(
+				request,
+				(response) => finish(localQuestionResponse(response)),
+				{
+					tui: this.ui,
+					timeoutMs: opts?.timeout ?? request.timeoutMs,
+					getDeadlineAtMs: opts?.getDeadlineAtMs,
+					initialDraft: opts?.initialDraft,
+					onProgress: opts?.onProgress,
+				},
+			);
 			this.disposeActiveSelector();
 			this.editorContainer.clear();
 			this.editorContainer.addChild(this.askUserQuestion);
@@ -4648,7 +4680,7 @@ export class InteractiveMode {
 		const index = state.request.questions.findIndex((question) => question.id === unanswered[0]);
 		// Nothing left to answer: the click submits the draft instead of re-answering a question.
 		if (index < 0) {
-			state.finish(buildAnsweredResponse(state.request, state.draft));
+			state.finish(localQuestionResponse(buildAnsweredResponse(state.request, state.draft)));
 			return;
 		}
 		if (!this.expandPendingQuestion(state.request.requestId, index)) return;
@@ -4802,7 +4834,7 @@ export class InteractiveMode {
 			(response) => {
 				if (this.pendingQuestions.get(state.request.requestId) !== state) return;
 				if (response.status !== "cancelled") {
-					state.finish(response);
+					state.finish(localQuestionResponse(response));
 					return;
 				}
 				// Esc collapses back to the widget; the question stays pending.
@@ -4845,7 +4877,7 @@ export class InteractiveMode {
 		this.setComposerReply();
 		this.editor.addToHistory?.(text);
 		this.editor.setText("");
-		state.finish(buildCommentResponse(state.request, state.draft, text));
+		state.finish(localQuestionResponse(buildCommentResponse(state.request, state.draft, text)));
 		return true;
 	}
 
@@ -5607,7 +5639,7 @@ export class InteractiveMode {
 						this.editor.setText("");
 						await this.session.prompt(text);
 					} else {
-						this.queueCompactionSubmission(text, "steer", unknownCommandAsText);
+						this.queueCompactionSubmission(text, "steer", unknownCommandAsText, TERMINAL_SENDER);
 					}
 					return;
 				}
@@ -5628,6 +5660,7 @@ export class InteractiveMode {
 					const echoOptions = submissionOptions(this.optimisticUserEchoes, pendingEchoId, this.session);
 					try {
 						await this.session.prompt(text, {
+							[INPUT_SENDER]: TERMINAL_SENDER,
 							streamingBehavior: "steer",
 							...(images.length > 0 ? { images } : {}),
 							...(unknownCommandAsText ? { unknownCommandAsText } : {}),
@@ -5662,8 +5695,10 @@ export class InteractiveMode {
 					...(unknownCommandAsText ? { unknownCommandAsText } : {}),
 					...(ticket ? { ticket } : {}),
 				};
+				markInputSurface(submission, TERMINAL_SENDER);
 				if (this.onInputCallback) {
-					this.onInputCallback({ ...submission, pendingEchoId: this.beginUserEcho(text, images) });
+					submission.pendingEchoId = this.beginUserEcho(text, images);
+					this.onInputCallback(submission);
 				} else {
 					// The main loop is still inside the previous prompt (its turn ended but settle runs, senpi#6425): the
 					// input waits in the pending region and gets its echo when the loop takes it for the next turn.
@@ -7633,7 +7668,8 @@ export class InteractiveMode {
 		if (queuedInput !== undefined) {
 			this.updatePendingMessagesDisplay();
 			// Buffered input is painted as sent only now, as the loop hands it to the session (senpi#6425).
-			return { ...queuedInput, pendingEchoId: this.beginUserEcho(queuedInput.text, queuedInput.images) };
+			queuedInput.pendingEchoId = this.beginUserEcho(queuedInput.text, queuedInput.images);
+			return queuedInput;
 		}
 
 		return new Promise((resolve) => {
@@ -7649,7 +7685,7 @@ export class InteractiveMode {
 	// extension with action "handled" clears the retained working dock, but only once
 	// agent_idle has fired (the agentIdle latch) so a settlement-deferred continuation
 	// still in admission keeps its dock.
-	private buildMainLoopPromptOptions(userInput: InteractiveUserInput): {
+	private buildMainLoopPromptOptions(userInput: InteractiveUserInput): InputSurface & {
 		streamingBehavior: "steer";
 		clientMessageId: string;
 		images?: InteractiveUserInput["images"];
@@ -7659,6 +7695,7 @@ export class InteractiveMode {
 	} {
 		const echoOptions = submissionOptions(this.optimisticUserEchoes, userInput.pendingEchoId, this.session);
 		return {
+			...inputSenderOptions(inputSenderOfSurface(userInput)),
 			streamingBehavior: "steer",
 			clientMessageId: echoOptions.clientMessageId,
 			...(userInput.images ? { images: userInput.images } : {}),
@@ -8068,6 +8105,7 @@ export class InteractiveMode {
 					text,
 					"followUp",
 					InteractiveMode.confirmsRefusedUnknownCommand(this, text) || unknownCommandAsText,
+					TERMINAL_SENDER,
 				);
 			}
 			return;
@@ -8096,6 +8134,7 @@ export class InteractiveMode {
 			const followUpAsText = InteractiveMode.confirmsRefusedUnknownCommand(this, text) || unknownCommandAsText;
 			try {
 				await this.session.prompt(text, {
+					[INPUT_SENDER]: TERMINAL_SENDER,
 					streamingBehavior: "followUp",
 					...(images.length > 0 ? { images } : {}),
 					...(followUpAsText ? { unknownCommandAsText: true } : {}),
@@ -8556,17 +8595,19 @@ export class InteractiveMode {
 	private queueCompactionMessage(
 		text: string,
 		mode: "steer" | "followUp",
-		droppedImageCount = 0,
-		unknownCommandAsText = false,
+		droppedImageCount: number,
+		unknownCommandAsText: boolean,
+		sender: InputSenderProof,
 	): void {
 		// No optimistic echo here: compaction-queued input is waiting state and must
 		// render only in the pending-messages display until it is actually delivered.
-		this.compactionQueuedMessages.push({
+		const message: CompactionQueuedMessage = {
 			text,
 			mode,
 			enqueueOrder: this.session.reserveQueuedInputOrder(),
 			...(unknownCommandAsText ? { unknownCommandAsText } : {}),
-		});
+		};
+		this.compactionQueuedMessages.push(markInputSurface(message, sender));
 		this.getSessionLogger().debug("compaction_queue_enqueue", {
 			mode,
 			count: this.compactionQueuedMessages.length,
@@ -8589,15 +8630,21 @@ export class InteractiveMode {
 	 * literal marker has no payload behind it and would ship an unreadable
 	 * `[Image #N]` string to the model once the queue drains.
 	 */
-	private queueCompactionSubmission(text: string, mode: "steer" | "followUp", unknownCommandAsText = false): void {
+	private queueCompactionSubmission(
+		text: string,
+		mode: "steer" | "followUp",
+		unknownCommandAsText: boolean,
+		sender: InputSenderProof,
+	): void {
 		const images = this.takeSubmissionImages(text);
 		if (images.length === 0) {
-			this.queueCompactionMessage(text, mode, 0, unknownCommandAsText);
+			this.queueCompactionMessage(text, mode, 0, unknownCommandAsText, sender);
 			return;
 		}
 		const queued = text.replace(IMAGE_MARKER_PATTERN, "").trim();
 		if (queued) {
-			this.queueCompactionMessage(queued, mode, images.length, unknownCommandAsText);
+			// Stripping attachment markers changed the text the person submitted.
+			this.queueCompactionMessage(queued, mode, images.length, unknownCommandAsText, undefined);
 			return;
 		}
 		this.showStatus(
@@ -8697,6 +8744,7 @@ export class InteractiveMode {
 									? submissionOptions(this.optimisticUserEchoes, message.pendingEchoId, session)
 									: undefined;
 								return session.prompt(message.text, {
+									...inputSenderOptions(inputSenderOfSurface(message)),
 									streamingBehavior: message.mode,
 									...(message.unknownCommandAsText ? { unknownCommandAsText: true } : {}),
 									preflightResult: (success) => {
@@ -8726,16 +8774,18 @@ export class InteractiveMode {
 							throw error;
 						}),
 					deliverQueued: (message) => {
-						if (message.enqueueOrder === undefined) {
+						const sender = inputSenderOfSurface(message);
+						const { enqueueOrder } = message;
+						if (sender === undefined && enqueueOrder === undefined) {
 							return message.mode === "followUp" ? session.followUp(message.text) : session.steer(message.text);
 						}
+						const options = {
+							...inputSenderOptions(sender),
+							...(enqueueOrder === undefined ? {} : { enqueueOrder }),
+						};
 						return message.mode === "followUp"
-							? session.followUp(message.text, undefined, {
-									enqueueOrder: message.enqueueOrder,
-								})
-							: session.steer(message.text, undefined, {
-									enqueueOrder: message.enqueueOrder,
-								});
+							? session.followUp(message.text, undefined, options)
+							: session.steer(message.text, undefined, options);
 					},
 					reportFailure: (error, undeliveredCount) => {
 						this.showError(

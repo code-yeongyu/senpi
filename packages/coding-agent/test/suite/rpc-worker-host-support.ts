@@ -63,6 +63,8 @@ export async function startWorkerHost(
 		 * starts (senpi#7075); true also gives `open_session` the worker-open allowance, false skips the exchange.
 		 */
 		waitForReady?: boolean;
+		/** The person's own settings.json. */
+		settings?: Readonly<Record<string, unknown>>;
 		/** Extra host environment, e.g. a rollout flag the host reads at startup. */
 		env?: Readonly<Record<string, string>>;
 	} = {},
@@ -81,6 +83,7 @@ export async function startWorkerHost(
 	if (extensionSource) await writeFile(extension, extensionSource);
 	const preload = join(scratch, "observe-transport.mjs");
 	if (options.preload) await writeFile(preload, options.preload);
+	if (options.settings) await writeFile(join(agentDir, "settings.json"), JSON.stringify(options.settings));
 	const bin = join(scratch, "bin");
 	await mkdir(bin);
 	const bun = options.node ? undefined : process.env.SENPI_RPC_TEST_BUN;

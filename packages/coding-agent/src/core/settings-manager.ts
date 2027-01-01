@@ -2208,6 +2208,10 @@ export class SettingsManager {
 		return this.settings.branchSummary?.skipPrompt ?? false;
 	}
 
+	getPolicyRefusalRecovery(): boolean {
+		return this.settings.retry?.policyRefusalRecovery === true;
+	}
+
 	getRetryEnabled(): boolean {
 		return this.settings.retry?.enabled ?? true;
 	}

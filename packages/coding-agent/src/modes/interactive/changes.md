@@ -1,3 +1,40 @@
+## 2027-01-01 - Check that instruction and rule files lie inside the project
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the window lists instruction files that were left out under a heading of their own.
+
+### Why
+
+- These files belong to the project they lie in.
+
+### Why an extension could not handle it
+
+- Reading them is internal to this code; an extension can't change it.
+
+### Expected merge conflict zones
+
+- LOW: the startup notices.
+
+## 2026-12-31 - Record terminal input at submission (senpi#7395)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` marks editor submissions, steers, follow-ups and locally submitted question answers. Buffered and compaction-queued text carries its existing decision. Startup, command dispatch and automatic resume supply none.
+- `packages/coding-agent/src/modes/interactive/attach-startup.ts` identifies command-line prompts on an attached terminal so they receive no editor proof.
+
+### Why
+
+A script can start an interactive terminal. Only the original submit distinguishes a person's words from startup text or generated messages.
+
+### Why an extension could not handle it
+
+The terminal owns the editor, question controls, local queues and attached startup.
+
+### Expected merge conflict zones
+
+Editor submit and follow-up handlers, question completion callbacks, compaction transfer and attached prompt construction.
+
 ## 2026-12-31 - Tool image previews are decoded in parallel (senpi#10147)
 
 ### What changed

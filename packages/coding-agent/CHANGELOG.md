@@ -12,6 +12,40 @@
 
 ### Removed
 
+## [2027.1.1-3] - 2027-01-01
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- After a policy refusal the session waits for your next message. Set `retry.policyRefusalRecovery` to `true` to let it go on by itself with the work that is left ([#10102](https://github.com/code-yeongyu/senpi/issues/10102))
+
+### Fixed
+
+### Removed
+
+## [2027.1.1-2] - 2027-01-01
+
+### Breaking Changes
+
+### Added
+
+- Session entries record original text only for confirmed terminal or interactive RPC input, including question answers. Read `inputText` for changed text or `inputUnchanged: true` for an exact match. Startup prompts and generated messages leave both fields absent. Typed text is masked in every stored copy ([#7395](https://github.com/code-yeongyu/senpi/issues/7395)).
+
+### Changed
+
+- senpi now checks that a project's `AGENTS.md`, `CLAUDE.md` and rules-folder files lie inside the project, and leaves out files that fail the check. The session you are working in shows a note when that happens. If you miss a file, put a copy into the project, or use your own global file. In a project that isn't a Git repository, each of these files has to lie in the folder it is for; to share one file between folders, run `git init` in the project's root folder. ([#10185](https://github.com/code-yeongyu/senpi/issues/10185))
+
+### Fixed
+
+- Messages from other sessions that waited behind repeated policy refusals are no longer lost to a model switch: the next message or `/resume` hands them over, and they stop filling the limit of 64 ([#10191](https://github.com/code-yeongyu/senpi/pull/10191))
+- After a policy refusal, sessions leave stopped work alone, replace refused tool output even after retries or fallback switches and honor steering during queued work ([#10192](https://github.com/code-yeongyu/senpi/pull/10192)).
+- A sign-in on a host with several sessions runs the `provider_login_start` handlers of its own session, so "Sign in with Claude" fetches Claude Code again when it is missing ([#10205](https://github.com/code-yeongyu/senpi/pull/10205))
+
+### Removed
+
 ## [2026.12.31-6] - 2026-12-31
 
 ### Breaking Changes
