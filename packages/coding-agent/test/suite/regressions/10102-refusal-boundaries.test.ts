@@ -166,6 +166,59 @@ it("removes and identifies every follow-up in a refused all-mode batch while lat
 	for (const entry of batch) expect(notices(h)).toContain(entry.id);
 });
 
+it.each([
+	["notice", "person"],
+	["person", "notice"],
+])("removes a refused notice and the message that steered with it (%s first)", async (first) => {
+	const h = await setup();
+	h.session.setSteeringMode("all");
+	const notice = () =>
+		h.session.sendCustomMessage(
+			{ customType: "monitor-test", content: "flagged", display: true },
+			{ deliverAs: "steer", triggerTurn: true },
+		);
+	h.setResponses([
+		async () => {
+			if (first === "notice") await notice();
+			await h.session.steer("clean");
+			if (first === "person") await notice();
+			return answer;
+		},
+		refused,
+		answer,
+		answer,
+	]);
+	await h.session.prompt("start");
+	await h.session.waitForIdle();
+	expect(requests(h)[1]).toMatch(/flagged/);
+	expect(requests(h)[1]).toMatch(/clean/);
+	await h.session.prompt("next");
+	await h.session.waitForIdle();
+	for (const text of requests(h).slice(2)) expect(text).not.toMatch(/flagged|clean/);
+	expect(requests(h).at(-1)).toContain("next");
+});
+
+it("marks the input that was sent as delivered when another one waits with the same text", async () => {
+	const h = await setup();
+	h.setResponses([
+		async () => {
+			await h.session.followUp("same", undefined, { source: "extension" });
+			await h.session.followUp("same", [{ type: "image", data: "aGk=", mimeType: "image/png" }]);
+			return refused;
+		},
+		refused,
+	]);
+	const waiting = () => h.session.getQueuedInputs().map((input) => input.queuedId);
+	let both: string[] = [];
+	h.session.subscribe((event) => {
+		if (event.type === "message_end" && event.message.role === "custom" && both.length === 0) both = waiting();
+	});
+	await h.session.prompt("bad");
+	await h.session.waitForIdle();
+	expect(both).toHaveLength(2);
+	expect(waiting()).toEqual([both[0]]);
+});
+
 it("tells the model not to repeat a tool whose result was refused, and repeats nothing itself", async () => {
 	const writes: string[] = [];
 	const h = await setup({

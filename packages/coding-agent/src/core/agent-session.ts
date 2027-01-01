@@ -2387,6 +2387,11 @@ export class AgentSession {
 					for (const message of messages) {
 						if (message.role === "custom" && !hasInputTurnMark(message)) markInputTurnOrigin(message, "engine");
 					}
+				} else {
+					// A notice steers the running request like a person's message: a refusal of that request covers both.
+					for (const message of messages) {
+						if (message.role === "custom" && !hasInputTurnMark(message)) markInputTurnOrigin(message, "join");
+					}
 				}
 				return queuedInputPort.commitConsumption(queue, messages);
 			},
@@ -5223,14 +5228,15 @@ export class AgentSession {
 			this._forcedToolChoiceRecovery.reset();
 			this._poolFailoverRetry = undefined;
 			const messageText = userMessageText(event.message.content);
-			// Image-only input has no text to match: find it by the message the queue handed to the agent (#3592).
-			const imageOnlyQueued = messageText
-				? undefined
-				: this._queuedInputOrder.find((input) => this._queuedMessages.get(input.queuedId) === event.message);
-			if (messageText || imageOnlyQueued !== undefined) {
+			// The message the queue handed to the agent names its input: image-only input has no text (#3592), and two
+			// waiting inputs can have the same text.
+			const handedOver = this._queuedInputOrder.find(
+				(input) => this._queuedMessages.get(input.queuedId) === event.message,
+			);
+			if (messageText || handedOver !== undefined) {
 				const { clientMessageId } = readClientMessageIdentity(event.message);
 				const queued =
-					imageOnlyQueued ??
+					handedOver ??
 					(clientMessageId === undefined
 						? undefined
 						: this._queuedInputOrder.find((input) => input.clientMessageId === clientMessageId));

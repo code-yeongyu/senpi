@@ -825,18 +825,17 @@ export class Agent {
 			generation = pendingQueue.getClearGeneration();
 			return pendingQueue.drain(filter);
 		});
-		// A durable port can also return inputs retained after a failed transaction.
-		if (filter) {
-			const other = messages.filter((message) => !filter(message));
-			if (other.length) {
+		try {
+			// A durable port can also return inputs retained after a failed transaction.
+			const other = filter ? messages.filter((message) => !filter(message)) : [];
+			if (filter && other.length) {
 				await port.release(queue, other, this.giveBack(queue, other, generation));
 				messages = messages.filter(filter);
 			}
-		}
-		if (!messages.length) return messages;
-		try {
+			if (!messages.length) return messages;
 			await port.commitConsumption(queue, messages);
 		} catch (error) {
+			// Still the whole claim when the release above failed.
 			await port.release(queue, messages, this.giveBack(queue, messages, generation));
 			throw error;
 		}
