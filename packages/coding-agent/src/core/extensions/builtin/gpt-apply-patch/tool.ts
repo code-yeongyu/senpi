@@ -169,7 +169,12 @@ export function createApplyPatchTool(variant: "freeform" | "json" = "freeform"):
 		},
 		renderCall(args, theme, context: ToolRenderContext<ApplyPatchRenderState, { input: string }>) {
 			if (!context.executionStarted) {
-				const streaming = renderStreamingPatchCall(normalizeApplyPatchArguments(args), theme, context.state);
+				const streaming = renderStreamingPatchCall(
+					normalizeApplyPatchArguments(args),
+					theme,
+					context.state,
+					context.lastComponent,
+				);
 				if (streaming) return streaming;
 			}
 			if (!context.argsComplete) return new Text(theme.fg("toolTitle", theme.bold("apply_patch: Patching")), 0, 0);

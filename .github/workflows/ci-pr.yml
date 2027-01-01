@@ -1,0 +1,15 @@
+name: CI (pull request)
+
+# Keep the required check named `ci / Check and test`. The called workflow selects the full matrix for
+# workflow, CI scope, lockfile and install-input edits, and adds package-specific checks to ordinary pull requests.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml

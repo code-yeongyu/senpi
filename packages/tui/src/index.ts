@@ -4,6 +4,7 @@ import type { CellDimensions, ImageDimensions } from "./terminal-image.ts";
 import { calculateImageCellSize } from "./terminal-image.ts";
 
 export { Marked, type Token, type Tokens } from "marked";
+export { writeClipboardOsc52 } from "./clipboard.ts";
 // Fullscreen transcript search
 export {
 	AltScreenSearchComponent,
@@ -20,6 +21,13 @@ export {
 	CombinedAutocompleteProvider,
 	type SlashCommand,
 } from "./autocomplete.ts";
+// Byte-bounded caches under one shared process budget
+export {
+	BoundedCache,
+	type BoundedCacheOptions,
+	type BoundedCacheTotals,
+	boundedCacheTotals,
+} from "./bounded-cache.ts";
 // Colors and styling
 export {
 	backgroundAnsi,
@@ -57,7 +65,7 @@ export {
 	type EditorTheme,
 } from "./components/editor.ts";
 export { HStack } from "./components/h-stack.ts";
-export { Image, type ImageOptions, type ImageTheme } from "./components/image.ts";
+export { Image, type ImageOptions, type ImageTheme, imageRows } from "./components/image.ts";
 export { Input } from "./components/input.ts";
 export { Loader, type LoaderIndicatorOptions } from "./components/loader.ts";
 export {
@@ -160,6 +168,8 @@ export {
 	type CursorPosition,
 	isAppleTerminalSession,
 	isWarpWslSession,
+	isWindowsTerminalNativeSession,
+	isWindowsTerminalWslSession,
 	ProcessTerminal,
 	type ProcessTerminalOptions,
 	type Terminal,
@@ -199,10 +209,14 @@ export {
 	hyperlink,
 	type ImageDimensions,
 	type ImageProtocol,
+	IMAGE_LOADING_LABEL,
 	type ImageRenderOptions,
 	imageFallback,
+	imagesStayOff,
+	isImageLine,
 	KITTY_PLACEHOLDER_MAX,
 	outerKittyGraphicsMode,
+	payloadFingerprint,
 	renderImage,
 	resetCapabilitiesCache,
 	setCapabilities,
@@ -213,13 +227,15 @@ export {
 	wrapTmuxPassthrough,
 } from "./terminal-image.ts";
 export { sanitizeTerminalLabel, shortenImagePath } from "./terminal-text.ts";
-export { copyLineSources } from "./selection-source.ts";
+export { steadyInterval, TICKER_GRID_MS, type Ticker, tickerClock } from "./ticker-clock.ts";
+export { copyLineSources, deferLineSources } from "./selection-source.ts";
 export {
 	encodeProgramStatus,
 	type ProgramStatus,
 	type ProgramStatusKind,
 	type ProgramStatusState,
 } from "./program-status.ts";
+export { encodeProgramResume, isProgramResumeToken, type ProgramResumeReport } from "./program-resume.ts";
 export {
 	type Component,
 	CompositeRevision,
@@ -237,6 +253,7 @@ export {
 	isFocusable,
 	isViewportTUI,
 	joinLineArrays,
+	MAX_HISTORY_LINES,
 	mainScreenHistoryLines,
 	nextRenderRevision,
 	type OverlayAnchor,
@@ -245,12 +262,14 @@ export {
 	type OverlayMargin,
 	type OverlayOptions,
 	type OverlayUnfocusOptions,
+	publishStableRows,
 	renderAtFrameRow,
 	resetMainScreenHistoryLines,
 	type SizeValue,
 	TUI,
 	type TuiInputListener,
 	type TuiInputListenerResult,
+	TRANSCRIPT_RENDER,
 	type TuiMode,
 	type TuiMouseButton,
 	type TuiMouseDispatchResult,
@@ -267,6 +286,7 @@ export {
 	getGraphemeSegmenter,
 	getOsc8LinkAtColumn,
 	getWordSegmenter,
+	graphemeSegments,
 	sliceByColumn,
 	stripTerminalSequences,
 	truncateToWidth,

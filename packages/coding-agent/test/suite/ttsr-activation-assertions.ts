@@ -9,7 +9,7 @@ interface PersistedEntry {
 interface ExpectedActivation {
 	readonly owner: string;
 	readonly rules: readonly string[];
-	readonly remediation: "nudge" | "provider-error";
+	readonly remediation: "nudge" | "provider-error" | "trim";
 }
 
 export function expectTtsrActivation(entries: readonly PersistedEntry[], expected: ExpectedActivation): void {
@@ -17,10 +17,10 @@ export function expectTtsrActivation(entries: readonly PersistedEntry[], expecte
 		expect.objectContaining({
 			type: "custom",
 			customType: "rule-activation",
-			data: {
+			data: expect.objectContaining({
 				kind: "ttsr",
 				...expected,
-			},
+			}),
 		}),
 	);
 }

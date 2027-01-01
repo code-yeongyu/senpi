@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { bunReleaseExternalFlags } from "./bun-release-externals.mjs";
 import { rmSyncRetry } from "./rm-sync-retry.mjs";
 
 const client = resolve(import.meta.dir, "../packages/coding-agent/src/modes/rpc/session-worker-client.ts");
@@ -84,7 +85,7 @@ try {
 			const filename = process.platform === "win32" ? "senpi.exe" : "senpi";
 			const binary = join(scratch, filename);
 			const built = spawnSync(process.execPath, [
-				"build", "--compile", ...flags, "--minify", "--keep-names", entry, worker, `--root=${root}`,
+				"build", "--compile", ...bunReleaseExternalFlags, ...flags, "--minify", "--keep-names", entry, worker, `--root=${root}`,
 				'--define=SENPI_RPC_SESSION_WORKER_ENTRY="./session-worker.js"', "--outfile", binary,
 			], { cwd: root, encoding: "utf8", timeout: 30_000 });
 			expect(built.status, built.stderr).toBe(0);

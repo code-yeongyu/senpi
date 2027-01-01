@@ -5,9 +5,15 @@
  * source is only read.
  */
 import { readdir } from "node:fs/promises";
-import { loadEntriesFromFileAsync, type SessionHeader, SessionManager, sessionFileNameId } from "../session-manager.ts";
+import {
+	type FileEntry,
+	loadEntriesFromFileAsync,
+	type SessionHeader,
+	SessionManager,
+	sessionFileNameId,
+} from "../session-manager.ts";
 import { serializeByKey } from "../session-sidecar-store.ts";
-import { headerSessionId } from "./ownership.ts";
+import { headerSessionId, ownershipSessionIds } from "./ownership.ts";
 
 export interface CopySessionOptions {
 	readonly sourceFile: string;
@@ -34,17 +40,29 @@ async function idTaken(dir: string, sessionId: string): Promise<boolean> {
 	return names.some((name) => sessionFileNameId(name) === sessionId);
 }
 
+/** Refuses an id under which a copy of these entries would stay read-only. */
+export function assertNewSessionId(entries: readonly FileEntry[], sessionId: string): void {
+	if (headerSessionId(entries) === sessionId)
+		throw new SessionCopyRefusal(
+			"invalid_move_request",
+			"The copy needs a new session id: under the source's own id it would stay read-only.",
+		);
+	// The source may itself be a copy: its inherited ownership entries name older ids, and a copy under one of
+	// those ids would make them apply again, so the copy would refuse every write (senpi#5930).
+	if (ownershipSessionIds(entries).has(sessionId))
+		throw new SessionCopyRefusal(
+			"invalid_move_request",
+			"The copy needs a new session id: that id is named by an ownership entry the source inherited, so the copy would stay read-only under it.",
+		);
+}
+
 export async function copySessionAs(
 	options: CopySessionOptions,
 ): Promise<{ readonly session_id: string; readonly session_path: string }> {
 	const entries = await loadEntriesFromFileAsync(options.sourceFile);
 	const cwd = entries.find((entry): entry is SessionHeader => entry.type === "session")?.cwd;
 	if (!cwd) throw new Error(`The session at ${options.sourceFile} has no working directory in its header.`);
-	if (headerSessionId(entries) === options.sessionId)
-		throw new SessionCopyRefusal(
-			"invalid_move_request",
-			"The copy needs a new session id: under the source's own id it would stay read-only.",
-		);
+	assertNewSessionId(entries, options.sessionId);
 	const dir = options.sessionDir(cwd);
 	return serializeByKey(`session-copy:${dir}:${options.sessionId}`, async () => {
 		if (await idTaken(dir, options.sessionId))

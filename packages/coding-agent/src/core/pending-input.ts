@@ -1,3 +1,4 @@
+import { preparedInputText } from "./client-message-identity.ts";
 import { answer, reduceMutation } from "./pending-input-mutations.ts";
 import type {
 	DeliveryToken,
@@ -45,6 +46,9 @@ function submit(current: PendingInput | undefined, event: SubmitEvent): PendingI
 		text: event.text,
 		attachments: event.attachments,
 		requestedMode: event.requestedMode,
+		...(event.source === undefined ? {} : { source: event.source }),
+		...(event.inputAttribution === undefined ? {} : { inputAttribution: event.inputAttribution }),
+		...preparedInputText(event.inputProof, event),
 		phase: "queued",
 		attemptCount: 0,
 		superseded: [],
@@ -58,7 +62,9 @@ type LifecycleEvent = Exclude<PendingInputEvent, { readonly type: "submit" | "ed
 function reduceLifecycle(current: PendingInput, event: LifecycleEvent): PendingInputDecision {
 	switch (event.type) {
 		case "reject_before_dispatch":
-			return current.phase === "queued" ? persist(fail(current, "not_delivered", event.reason)) : unchanged(current);
+			return current.phase === "queued"
+				? persist(fail(current, "not_delivered", event.reason, event.code))
+				: unchanged(current);
 		case "reserve": {
 			if (current.phase !== "queued" || !tokenFitsInput(current, event.token)) return unchanged(current);
 			const next: PendingInput = {
@@ -162,13 +168,23 @@ function deliver(input: PendingInput, deliveredBy: PendingInput["deliveredBy"]):
 	return settled({ ...input, phase: "delivered", ...(deliveredBy === undefined ? {} : { deliveredBy }) });
 }
 
-function fail(input: PendingInput, delivery: PendingInputFailure["delivery"], reason: string): PendingInput {
+function fail(
+	input: PendingInput,
+	delivery: PendingInputFailure["delivery"],
+	reason: string,
+	code?: PendingInputFailure["code"],
+): PendingInput {
 	const { attempt, ...rest } = input;
 	const failedAttempt = attempt ?? input.failure?.attempt;
 	return {
 		...rest,
 		phase: "failed",
-		failure: { delivery, reason, ...(failedAttempt === undefined ? {} : { attempt: failedAttempt }) },
+		failure: {
+			delivery,
+			reason,
+			...(code === undefined ? {} : { code }),
+			...(failedAttempt === undefined ? {} : { attempt: failedAttempt }),
+		},
 	};
 }
 

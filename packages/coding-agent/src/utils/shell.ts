@@ -1,13 +1,20 @@
 import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import {
+	type CommandTransport,
+	chooseBashMatch,
 	listWindowsProcessRowsSync,
+	shellLookupEnv,
+	SYSTEM_SHELL,
 	type WindowsProcessRow,
 	windowsTreeKillArgs,
 } from "@earendil-works/pi-agent-core/node";
 import { spawnSync } from "child_process";
 import { getBinDir } from "../config.ts";
+import { withCredentialProxy } from "../core/credential-proxy/runtime.ts";
+import { agentChildEnvironmentOf } from "../core/engine-only-env.ts";
 import { withKillGuardRuntime } from "../core/kill-guard/runtime.ts";
+import { getBashShellConfig, resolveWindowsBashShell } from "./windows-bash-shell.ts";
 import { withBundledBunCommands } from "./bundled-bun.ts";
 
 /** Family of a resolved shell executable, used to pick invocation arguments. */
@@ -16,21 +23,20 @@ export type ShellKind = "bash" | "sh" | "cmd" | "powershell";
 export interface ShellConfig {
 	shell: string;
 	args: string[];
-	commandTransport?: "argv" | "stdin";
+	commandTransport?: CommandTransport;
+	/** What this shell needs in its environment. */
+	env?: Record<string, string>;
 	/** Detected shell family. Lets PTY callers pass the right command transport per shell. */
 	kind?: ShellKind;
+	/** The way out named when this WSL launcher fails, beside a usable bundled shell. */
+	failureHint?: string;
 }
+
+/** Who asks for a shell: a `!` config command never moves to the bundled Windows shell on its own. */
+export type ShellCaller = "tool" | "config";
 
 /** Environment variable that overrides shell resolution with an explicit bash path (Windows-first). */
 export const GIT_BASH_PATH_ENV = "SENPI_GIT_BASH_PATH";
-
-/**
- * Find bash executable on PATH (cross-platform)
- */
-function isLegacyWslBashPath(path: string): boolean {
-	const normalized = path.replace(/\//g, "\\").toLowerCase();
-	return /^[a-z]:\\windows\\(?:system32|sysnative)\\bash\.exe$/.test(normalized);
-}
 
 /** Classify a shell executable by its basename so non-bash shells get correct args. */
 export function resolveShellKind(shellPath: string): ShellKind {
@@ -46,12 +52,6 @@ export function resolveShellKind(shellPath: string): ShellKind {
 	return "bash";
 }
 
-function getBashShellConfig(shell: string): ShellConfig {
-	return isLegacyWslBashPath(shell)
-		? { shell, args: ["-s"], commandTransport: "stdin", kind: "bash" }
-		: { shell, args: ["-c"], kind: "bash" };
-}
-
 /**
  * Build a ShellConfig for an explicit shell path, honoring the shell KIND so
  * cmd.exe uses `/c`, PowerShell uses `-NoProfile -Command`, and bash/sh use
@@ -65,7 +65,7 @@ function getShellConfigForPath(shellPath: string): ShellConfig {
 		case "powershell":
 			return { shell: shellPath, args: ["-NoProfile", "-Command"], kind };
 		case "sh":
-			return { shell: shellPath, args: ["-c"], kind };
+			return { ...getBashShellConfig(shellPath), kind };
 		default:
 			return getBashShellConfig(shellPath);
 	}
@@ -81,10 +81,11 @@ function findExecutableOnPath(executable: string): string | null {
 				windowsHide: true,
 			});
 			if (result.status === 0 && result.stdout) {
-				const firstMatch = result.stdout.trim().split(/\r?\n/)[0];
-				if (firstMatch && existsSync(firstMatch)) {
-					return firstMatch;
-				}
+				const existing = result.stdout
+					.split(/\r?\n/)
+					.map((line) => line.trim())
+					.filter((match) => match.length > 0 && existsSync(match));
+				return chooseBashMatch(existing);
 			}
 		} catch {
 			// Ignore errors
@@ -110,58 +111,35 @@ function findExecutableOnPath(executable: string): string | null {
 /**
  * Resolve shell configuration based on platform and an optional explicit shell path.
  * Resolution order:
- * 1. User-specified shellPath
- * 2. On Windows: Git Bash in known locations, then bash on PATH
+ * 1. User-specified shellPath; `system` puts the machine's own shell before the bundled one instead
+ * 2. On Windows: the bundled shell, else Git Bash in known locations, bash on PATH. SENPI_WINDOWS_SHELL=installed puts
+ *    the bundled shell last, =bundled allows no other
  * 3. On Unix: /bin/bash, then bash on PATH, then fallback to sh
  */
-export function getShellConfig(customShellPath?: string): ShellConfig {
+export async function getShellConfig(
+	customShellPath?: string,
+	options: { caller?: ShellCaller } = {},
+): Promise<ShellConfig> {
 	// 1. Check user-specified shell path
-	if (customShellPath) {
-		if (existsSync(customShellPath)) {
-			return getShellConfigForPath(customShellPath);
-		}
+	if (customShellPath && customShellPath !== SYSTEM_SHELL) {
+		if (existsSync(customShellPath)) return getShellConfigForPath(customShellPath);
 		throw new Error(`Custom shell path not found: ${customShellPath}`);
 	}
 
 	// 2. SENPI_GIT_BASH_PATH override wins over platform probing.
 	const gitBashOverride = process.env[GIT_BASH_PATH_ENV];
 	if (gitBashOverride) {
-		if (existsSync(gitBashOverride)) {
-			return getShellConfigForPath(gitBashOverride);
-		}
+		if (existsSync(gitBashOverride)) return getShellConfigForPath(gitBashOverride);
 		throw new Error(`${GIT_BASH_PATH_ENV} points to a missing shell: ${gitBashOverride}`);
 	}
 
 	if (process.platform === "win32") {
-		// 3. Try Git Bash in known locations
-		const paths: string[] = [];
-		const programFiles = process.env.ProgramFiles;
-		if (programFiles) {
-			paths.push(`${programFiles}\\Git\\bin\\bash.exe`);
-		}
-		const programFilesX86 = process.env["ProgramFiles(x86)"];
-		if (programFilesX86) {
-			paths.push(`${programFilesX86}\\Git\\bin\\bash.exe`);
-		}
-
-		for (const path of paths) {
-			if (existsSync(path)) {
-				return getBashShellConfig(path);
-			}
-		}
-
-		// 3. Fallback: search bash.exe on PATH (Cygwin, MSYS2, WSL, etc.)
-		const bashOnPath = findExecutableOnPath("bash.exe");
-		if (bashOnPath) {
-			return getBashShellConfig(bashOnPath);
-		}
-
-		throw new Error(
-			`No bash shell found. Options:\n` +
-				`  1. Install Git for Windows: https://git-scm.com/download/win\n` +
-				`  2. Add your bash to PATH (Cygwin, MSYS2, etc.)\n` +
-				"  3. Set shellPath in settings.json\n\n" +
-				`Searched Git Bash in:\n${paths.map((p) => `  ${p}`).join("\n")}`,
+		// Inline callbacks keep both calls attributed to getShellConfig in the session-path audit.
+		return resolveWindowsBashShell(
+			shellLookupEnv(customShellPath, process.env),
+			(path) => existsSync(path),
+			(name) => findExecutableOnPath(name),
+			options.caller ?? "tool",
 		);
 	}
 
@@ -194,10 +172,13 @@ export function getPowerShellConfig(): ShellConfig {
 	return { shell, args: [...POWERSHELL_ARGS] };
 }
 
-/** The environment agent-spawned shells get: the user's shell environment plus the kill guard's runtime layer. */
+/**
+ * The environment agent-spawned shells get: the user's shell environment with declared credentials withheld
+ * (senpi#6820), plus the kill guard's runtime layer.
+ */
 export function getShellEnv(): NodeJS.ProcessEnv {
 	// The kill guard's runtime shims go first on PATH while the host has them active (senpi#5349).
-	return withKillGuardRuntime(getUserShellEnv());
+	return withKillGuardRuntime(withCredentialProxy(getUserShellEnv()));
 }
 
 /**
@@ -212,8 +193,10 @@ export function getUserShellEnv(): NodeJS.ProcessEnv {
 	const hasBinDir = pathEntries.includes(binDir);
 	const updatedPath = hasBinDir ? currentPath : [binDir, currentPath].filter(Boolean).join(delimiter);
 
+	// An RPC host's supervisor hand-off stays in the host; the shell gets the origin attribution instead (senpi#5635).
+	// The launch's engine-only names stay in the engine too.
 	return withBundledBunCommands({
-		...process.env,
+		...agentChildEnvironmentOf(process.env),
 		[pathKey]: updatedPath,
 	});
 }
@@ -257,6 +240,8 @@ interface TrackedDetachedChildState {
 	readonly pid: number;
 	readonly pgid: number;
 	leaderExited: boolean;
+	/** Ends the Windows job that holds the command, without a look-up. */
+	readonly endTree?: () => void;
 }
 
 /**
@@ -271,8 +256,8 @@ interface TrackedDetachedChildState {
  */
 const trackedDetachedChildren = new Map<number, TrackedDetachedChildState>();
 
-export function trackDetachedChildPid(pid: number): void {
-	trackedDetachedChildren.set(pid, { pid, pgid: pid, leaderExited: false });
+export function trackDetachedChildPid(pid: number, endTree?: () => void): void {
+	trackedDetachedChildren.set(pid, { pid, pgid: pid, leaderExited: false, endTree });
 }
 
 export function untrackDetachedChildPid(pid: number): void {
@@ -281,7 +266,9 @@ export function untrackDetachedChildPid(pid: number): void {
 
 /** Read-only snapshot of the tracked groups (diagnostics and tests; never module state). */
 export function listTrackedDetachedChildren(): readonly TrackedDetachedChild[] {
-	return Array.from(trackedDetachedChildren.values(), (entry) => Object.freeze({ ...entry }));
+	return Array.from(trackedDetachedChildren.values(), ({ pid, pgid, leaderExited }) =>
+		Object.freeze({ pid, pgid, leaderExited }),
+	);
 }
 
 /**
@@ -330,6 +317,13 @@ function trackedDetachedChildIsGone(entry: TrackedDetachedChildState): boolean {
 
 export function killTrackedDetachedChildren(): void {
 	pruneTrackedDetachedChildren();
+	if (trackedDetachedChildren.size === 0) return;
+	// The jobs go first: a listing starts PowerShell and can hold a quit for seconds (senpi#9483).
+	for (const { pid, endTree } of trackedDetachedChildren.values()) {
+		if (endTree === undefined) continue;
+		endTree();
+		trackedDetachedChildren.delete(pid);
+	}
 	if (trackedDetachedChildren.size === 0) return;
 	// One listing for the whole batch: each tree kill would otherwise list every process again.
 	const rows = process.platform === "win32" ? listWindowsProcesses() : undefined;

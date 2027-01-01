@@ -1,4 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { access } from "node:fs/promises";
+import { join } from "node:path";
 
 const WINDOWS_FILETIME_EPOCH = 116444736000000000n;
 export const PROCESS_START_TOLERANCE_MS = 3_000;
@@ -59,6 +62,8 @@ export interface DaemonPidFile {
 	 * may signal it on that record.
 	 */
 	readonly processStartTime: string | null;
+	/** The start as the kernel stamps it (`process-start-identity.ts`); absent on Windows and in records of older builds. */
+	readonly exactStart?: string;
 }
 
 export function parseDaemonPidFile(text: string): DaemonPidFile | undefined {
@@ -80,7 +85,11 @@ export function parseDaemonPidFile(text: string): DaemonPidFile | undefined {
 	if (!Number.isInteger(parsed.pid) || parsed.pid <= 0) return undefined;
 	if (unguarded) return { pid: parsed.pid, processStartTime: null };
 	if (typeof parsed.processStartTime !== "string" || parsed.processStartTime.trim() === "") return undefined;
-	return { pid: parsed.pid, processStartTime: parsed.processStartTime };
+	return {
+		pid: parsed.pid,
+		processStartTime: parsed.processStartTime,
+		...(typeof parsed.exactStart === "string" && { exactStart: parsed.exactStart }),
+	};
 }
 
 export type ProcessIdentityResult =
@@ -154,39 +163,93 @@ export async function processMatchesPidFile(
 	throw new ProcessIdentityUnreadableError(pidFile.pid, attempts, lastError);
 }
 
+/**
+ * The bound on one POSIX `ps` read when the caller names none (senpi#7823). Unbounded, a `ps` that never returns held
+ * whatever awaited it - an ensure's start, a key publication - forever; a read that runs out is an observation
+ * failure (`kind: "error"`), which every caller already treats as an unknown identity.
+ */
+export const POSIX_IDENTITY_READ_TIMEOUT_MS = 5_000;
+
+// The Windows look-ups ask PowerShell without a cmdlet from any module (senpi#3070): inside a daemon host its search for a
+// cmdlet's module did not come back, so even `Write-Output 1` ran into its timeout. .NET classes, `[wmi]` and the core's
+// own `ForEach-Object` need no such search.
+export const WINDOWS_PROCESS_ABSENT = "__SENPI_ABSENT__";
+const PRINT = "[Console]::Out.WriteLine";
+const CREATED = "[Management.ManagementDateTimeConverter]::ToDateTime";
+
+/**
+ * PowerShell by its full path, because PATH may lack its directory (senpi#9446); its bare name when that file does not
+ * exist. The engine's `windowsSystemTool` is out of reach here: the host supervisor loads this file and stays small.
+ */
+export async function windowsPowerShell(): Promise<string> {
+	for (const root of [process.env.SystemRoot, process.env.SYSTEMROOT, process.env.windir]) {
+		if (!root) continue;
+		const file = join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+		const found = await access(file).then(
+			() => true,
+			() => false,
+		);
+		if (found) return file;
+	}
+	return "powershell.exe";
+}
+
+/**
+ * Prints the start of `pid` as a FILETIME, or the absent marker. WMI answers where Windows refuses .NET the process.
+ * Cut to WMI's microseconds, so both answers and the records of an older build are the same text.
+ */
+export function windowsProcessStartCommand(pid: number): string {
+	return `$ErrorActionPreference = 'Stop'; try { $process = [Diagnostics.Process]::GetProcessById(${pid}) } catch [ArgumentException] { ${PRINT}('${WINDOWS_PROCESS_ABSENT}'); exit 0 }; try { $start = $process.StartTime } catch { $start = ${CREATED}(([wmi]'Win32_Process.Handle=${pid}').CreationDate) }; $ticks = $start.ToFileTimeUtc(); ${PRINT}(($ticks - $ticks % 10).ToString([Globalization.CultureInfo]::InvariantCulture))`;
+}
+
+/** Prints `<FILETIME>|<command line>` of `pid`; it fails when there is no such process. */
+export function windowsProcessCommandLineCommand(pid: number): string {
+	return `$ErrorActionPreference = 'Stop'; $process = [wmi]'Win32_Process.Handle=${pid}'; ${PRINT}(${CREATED}($process.CreationDate).ToFileTimeUtc().ToString([Globalization.CultureInfo]::InvariantCulture) + '|' + $process.CommandLine)`;
+}
+
+/** Prints `<pid> <FILETIME>` for every process whose start Windows names. */
+export function windowsProcessStartsCommand(): string {
+	return `$ErrorActionPreference = 'Stop'; ([wmisearcher]'SELECT ProcessId, CreationDate FROM Win32_Process').Get() | ForEach-Object { if ($null -ne $_.CreationDate) { ${PRINT}(('{0} {1}' -f $_.ProcessId, ${CREATED}($_.CreationDate).ToFileTimeUtc())) } }`;
+}
+
 export async function readProcessIdentity(
 	pid: number,
 	platform: NodeJS.Platform = process.platform,
 	timeoutMs?: number,
 	isLive: (pid: number) => boolean = processIsLive,
-	/** Owner records cross launch environments; legacy pidfiles keep their existing local-time format. */
-	timeZone?: "UTC",
+	/**
+	 * Always UTC: a local rendering names two instants in a daylight-saving fall-back hour (omo#12108). Records an older
+	 * build wrote in local time are still read as local time by `processStartTimeMs`.
+	 */
+	timeZone: "UTC" = "UTC",
 ): Promise<ProcessIdentityResult> {
+	if (platform === "darwin" && process.versions.bun) {
+		const info = readDarwinProcess(pid);
+		if (info === undefined) {
+			return isLive(pid)
+				? { kind: "error", error: new Error(`cannot read process identity for live pid ${pid}`) }
+				: { kind: "absent" };
+		}
+		return info.zombie ? { kind: "absent" } : { kind: "present", identity: `${info.osStart} ${timeZone}` };
+	}
 	const command =
 		platform === "win32"
 			? {
-					executable: "powershell.exe",
-					args: [
-						"-NoProfile",
-						"-NonInteractive",
-						"-Command",
-						`$process = Get-CimInstance Win32_Process -Filter "ProcessId=${String(pid)}" -ErrorAction Stop; if ($null -eq $process) { Write-Output '__SENPI_ABSENT__'; exit 0 }; $process.CreationDate.ToFileTimeUtc().ToString("D", [Globalization.CultureInfo]::InvariantCulture)`,
-					],
+					executable: await windowsPowerShell(),
+					args: ["-NoProfile", "-NonInteractive", "-Command", windowsProcessStartCommand(pid)],
 				}
 			: // State and start time from ONE snapshot: an exited, unreaped process (state Z) keeps its start
 				// time but runs nothing, so it has no identity to match (senpi#4119).
 				{ executable: "ps", args: ["-o", "stat=,lstart=", "-p", String(pid)] };
 	return new Promise((resolve) => {
-		const effectiveTimeoutMs = timeoutMs ?? (platform === "win32" ? 1_000 : undefined);
+		const effectiveTimeoutMs = timeoutMs ?? (platform === "win32" ? 1_000 : POSIX_IDENTITY_READ_TIMEOUT_MS);
 		execFile(
 			command.executable,
 			command.args,
 			{
 				windowsHide: true,
 				...(effectiveTimeoutMs === undefined ? {} : { timeout: effectiveTimeoutMs }),
-				...(platform === "win32" && timeZone === undefined
-					? {}
-					: { env: { ...process.env, LC_ALL: "C", LANG: "C", ...(timeZone ? { TZ: timeZone } : {}) } }),
+				env: { ...process.env, LC_ALL: "C", LANG: "C", TZ: timeZone },
 			},
 			(error, stdout) => {
 				if (error) {
@@ -202,13 +265,13 @@ export async function readProcessIdentity(
 					return;
 				}
 				const snapshot = stdout.trim();
-				if (snapshot === "__SENPI_ABSENT__") return resolve({ kind: "absent" });
+				if (snapshot === WINDOWS_PROCESS_ABSENT) return resolve({ kind: "absent" });
 				const state = platform === "win32" ? "" : (snapshot.split(/\s+/, 1)[0] ?? "");
 				if (state.startsWith("Z")) return resolve({ kind: "absent" });
 				const output = platform === "win32" ? snapshot : snapshot.slice(state.length).trim();
 				if (!output || (platform === "win32" && !/^\d+$/.test(output)))
 					return resolve({ kind: "error", error: new Error("invalid process identity output") });
-				resolve({ kind: "present", identity: timeZone && platform !== "win32" ? `${output} UTC` : output });
+				resolve({ kind: "present", identity: platform === "win32" ? output : `${output} ${timeZone}` });
 			},
 		).once("error", (error) => resolve({ kind: "error", error }));
 	});
@@ -234,12 +297,21 @@ export async function waitForGone(pidFile: DaemonPidFile, timeoutMs: number): Pr
 	return !(await processMatchesPidFile(pidFile));
 }
 
+/**
+ * The live start time of `pid` as one string, or undefined when the process is gone.
+ * Throws when the probe fails against a live pid.
+ *
+ * Probes read in UTC by default: a local-form start time is ambiguous in a DST fall-back
+ * hour, so a UTC-tagged record compared against a local probe can read one hour off and a
+ * live child stops counting as a holder (senpi#3067 L1). Legacy local-format records are
+ * still parsed as local time by `processStartTimeMs`.
+ */
 export async function readProcessStartTime(
 	pid: number,
 	platform: NodeJS.Platform = process.platform,
 	timeoutMs?: number,
 ): Promise<string | undefined> {
-	return readProcessIdentity(pid, platform, timeoutMs).then((result) => {
+	return readProcessIdentity(pid, platform, timeoutMs, undefined, "UTC").then((result) => {
 		if (result.kind === "error") throw result.error;
 		return result.kind === "present" ? result.identity : undefined;
 	});
@@ -248,12 +320,15 @@ export async function readProcessStartTime(
 /**
  * `processIsLive` minus processes that have exited but are not reaped yet (state Z): a SIGKILLed host
  * stays a zombie until its parent's loop, or init, waits on it, and `kill(pid, 0)` still succeeds for it
- * (senpi#4119). One `ps` snapshot decides; a probe that fails any other way reads as running, so a
+ * (senpi#4119). One kernel snapshot decides; a probe that fails any other way reads as running, so a
  * starved probe on a live process is never taken for a dead one (#1609).
  */
 export function processIsRunning(pid: number): boolean {
 	if (!processIsLive(pid)) return false;
 	if (process.platform === "win32") return true;
+	const zombie = kernelZombieState(pid);
+	if (zombie !== undefined) return !zombie;
+	if (process.platform === "darwin" && process.versions.bun) return true;
 	try {
 		const state = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 });
 		return !state.trim().startsWith("Z");
@@ -261,6 +336,155 @@ export function processIsRunning(pid: number): boolean {
 		if (error instanceof Error && "status" in error && error.status === 1) return false;
 		return true;
 	}
+}
+
+type BunFfi = typeof import("bun:ffi");
+interface DarwinProcess {
+	readonly ppid: number;
+	readonly zombie: boolean;
+	readonly osStart: string;
+}
+type DarwinReader = (pid: number) => DarwinProcess | undefined;
+
+/** struct proc_bsdinfo on 64-bit Darwin. Read all fields from one snapshot, including pbi_start_tvsec. */
+const PROC_PIDTBSDINFO = 3;
+const PROC_BSDINFO_BYTES = 136;
+const PBI_STATUS_OFFSET = 4;
+const PBI_PID_OFFSET = 12;
+const PBI_PPID_OFFSET = 16;
+const PBI_START_TVSEC_OFFSET = 120;
+const SRUN = 2;
+const SZOMB = 5;
+
+let darwinReader: DarwinReader | null | undefined;
+
+function kernelZombieState(pid: number): boolean | undefined {
+	if (process.platform === "linux") {
+		try {
+			const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+			const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+			// A killed process whose main thread has ended reads Z at once. Its other threads (field 20 counts them all)
+			// can hold its sockets some milliseconds longer, so it has ended only with the last of them.
+			return fields[0] === "Z" && Number(fields[17]) <= 1;
+		} catch {
+			return undefined;
+		}
+	}
+	return process.platform === "darwin" ? readDarwinProcess(pid)?.zombie : undefined;
+}
+
+/** Seatbelt refuses the setuid ps binary. A failed kernel read cannot prove ownership or death. */
+export function readDarwinProcess(pid: number): DarwinProcess | undefined {
+	if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return undefined;
+	if (darwinReader === undefined) darwinReader = loadDarwinReader();
+	return darwinReader?.(pid);
+}
+
+/** Keep the existing host status clock: C-locale lstart in UTC with single spaces. */
+function osStartUtc(date: Date): string {
+	const [weekday, day, month, year, time] = date.toUTCString().split(" ");
+	return `${weekday?.slice(0, 3)} ${month} ${Number(day)} ${time} ${year}`;
+}
+
+function loadDarwinReader(): DarwinReader | null {
+	const ffi = process.getBuiltinModule("bun:ffi") as BunFfi | undefined;
+	if (ffi === undefined) return null;
+	try {
+		const library = ffi.dlopen("libSystem.B.dylib", {
+			proc_pidinfo: {
+				args: [ffi.FFIType.i32, ffi.FFIType.i32, ffi.FFIType.u64, ffi.FFIType.ptr, ffi.FFIType.i32],
+				returns: ffi.FFIType.i32,
+			},
+		});
+		const info = new Uint8Array(PROC_BSDINFO_BYTES);
+		const view = new DataView(info.buffer);
+		const read: DarwinReader = (pid) => {
+			const filled = library.symbols.proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, ffi.ptr(info), info.byteLength);
+			if (filled !== PROC_BSDINFO_BYTES || view.getUint32(PBI_PID_OFFSET, true) !== pid) return undefined;
+			const start = new Date(Number(view.getBigUint64(PBI_START_TVSEC_OFFSET, true)) * 1000);
+			if (!(start.getTime() > 0)) return undefined;
+			return {
+				ppid: view.getUint32(PBI_PPID_OFFSET, true),
+				zombie: view.getUint32(PBI_STATUS_OFFSET, true) === SZOMB,
+				osStart: osStartUtc(start),
+			};
+		};
+		const self = read(process.pid);
+		if (self?.ppid !== process.ppid || view.getUint32(PBI_STATUS_OFFSET, true) !== SRUN) return null;
+		// Seatbelt permits proc_pidinfo for self but can deny it for a child after exec.
+		// Ask the kernel for just that PID, retaining the same parent, state and UTC start checks.
+		const other = createDarwinSysctlReader(ffi);
+		return (pid) => {
+			if (pid === process.pid) return read(pid);
+			const row = other?.(pid);
+			return row && { ppid: row.ppid, zombie: row.zombie, osStart: osStartUtc(new Date(row.startedAtMs)) };
+		};
+	} catch {
+		return null;
+	}
+}
+
+/** `struct kinfo_proc` (darwin, 64-bit): its size, `p_starttime` (`tv_sec`, `tv_usec`), `p_stat` and `e_ppid`. */
+const KINFO_PROC_BYTES = 648;
+const KINFO_STARTTIME_SEC_OFFSET = 0;
+const KINFO_STARTTIME_USEC_OFFSET = 8;
+const KINFO_STAT_OFFSET = 36;
+const KINFO_PID_OFFSET = 40;
+const KINFO_PPID_OFFSET = 560;
+
+type SysctlReader = (pid: number) =>
+	| {
+			readonly ppid: number;
+			readonly startedAtMs: number;
+			/** The kernel's start stamp with its microseconds, `<seconds>.<microseconds>`. */
+			readonly startStamp: string;
+			readonly bootId: undefined;
+			readonly zombie: boolean;
+	  }
+	| undefined;
+
+export function createDarwinSysctlReader(ffi: BunFfi): SysctlReader | undefined {
+	let read: SysctlReader;
+	try {
+		read = darwinSysctlReader(ffi);
+	} catch {
+		return undefined;
+	}
+	// The offsets are pinned by layout, not by a header: a build whose layout moved fails this self-check and reads
+	// nothing, rather than a plausible wrong parent.
+	const self = read(process.pid);
+	return self !== undefined && self.ppid === process.ppid && !self.zombie ? read : undefined;
+}
+
+function darwinSysctlReader({ dlopen, FFIType, ptr }: BunFfi): SysctlReader {
+	const library = dlopen("libSystem.B.dylib", {
+		sysctl: {
+			args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.i32],
+			returns: FFIType.i32,
+		},
+	});
+	const row = new Uint8Array(KINFO_PROC_BYTES);
+	const view = new DataView(row.buffer);
+	const length = new Uint32Array(2);
+	const none = new Uint8Array(1);
+	return (pid) => {
+		const mib = new Int32Array([1, 14, 1, pid]); // CTL_KERN, KERN_PROC, KERN_PROC_PID
+		row.fill(0);
+		length[0] = row.byteLength;
+		length[1] = 0;
+		if (library.symbols.sysctl(ptr(mib), mib.length, ptr(row), ptr(length), ptr(none), 0) !== 0) return undefined;
+		// No such process: the kernel answers success with an empty buffer.
+		if (length[0] !== KINFO_PROC_BYTES || view.getInt32(KINFO_PID_OFFSET, true) !== pid) return undefined;
+		const startedAtMs = Number(view.getBigInt64(KINFO_STARTTIME_SEC_OFFSET, true)) * 1000;
+		if (!(startedAtMs > 0) || !Number.isFinite(new Date(startedAtMs).getTime())) return undefined;
+		return {
+			ppid: view.getInt32(KINFO_PPID_OFFSET, true),
+			startedAtMs,
+			startStamp: `${startedAtMs / 1000}.${String(view.getInt32(KINFO_STARTTIME_USEC_OFFSET, true)).padStart(6, "0")}`,
+			bootId: undefined,
+			zombie: row[KINFO_STAT_OFFSET] === SZOMB,
+		};
+	};
 }
 
 export function processIsLive(pid: number): boolean {

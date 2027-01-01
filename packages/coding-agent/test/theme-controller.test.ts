@@ -6,6 +6,7 @@ import { getAgentDir } from "../src/config.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { readTerminalThemeHint } from "../src/modes/interactive/theme/terminal-theme-cache.ts";
 import {
+	getThemeByName,
 	initTheme,
 	setTerminalColorScheme,
 	setTerminalColors,
@@ -33,6 +34,7 @@ function createUi() {
 	const ui = {
 		invalidate: vi.fn(),
 		requestRender: vi.fn(),
+		requestThemeRepaint: vi.fn(),
 		setTerminalColorSchemeNotifications,
 		onTerminalColorSchemeChange: vi.fn((listener: (terminalTheme: TerminalTheme) => void) => {
 			terminalColorSchemeListener = listener;
@@ -59,6 +61,9 @@ function createController(ui: TUI, getSettingsManager: () => SettingsManager, in
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+const fullRedraws = (ui: TUI) => vi.mocked(ui.requestRender).mock.calls.filter(([force]) => force === true).length;
+const themeRepaints = (ui: TUI) => vi.mocked(ui.requestThemeRepaint).mock.calls.length;
 
 afterEach(() => {
 	setTerminalColors({});
@@ -165,6 +170,121 @@ describe("InteractiveThemeController", () => {
 		await query({});
 		await query(structuredClone(DARK));
 		expect(ui.requestRender).toHaveBeenCalledOnce();
+	});
+
+	it("routes committed theme changes through the theme repaint path, but keeps previews differential", async () => {
+		const { ui, queryTerminalColors } = createUi();
+		queryTerminalColors.mockResolvedValue(DARK);
+		const controller = createController(ui, () => SettingsManager.inMemory({ theme: "dark" }));
+		controller.applyFromSettings();
+		await flush();
+		// The first color report only colors the startup frame.
+		expect(fullRedraws(ui)).toBe(0);
+		expect(themeRepaints(ui)).toBe(0);
+
+		controller.preview("light");
+		expect(themeRepaints(ui)).toBe(0);
+		expect(fullRedraws(ui)).toBe(0);
+
+		controller.setThemeSetting("light");
+		await flush();
+		expect(theme.name).toBe("light");
+		expect(themeRepaints(ui)).toBe(1);
+		expect(fullRedraws(ui)).toBe(0);
+
+		controller.setThemeName("dark");
+		expect(themeRepaints(ui)).toBe(2);
+		expect(fullRedraws(ui)).toBe(0);
+
+		const instance = getThemeByName("dark");
+		if (!instance) throw new Error("missing dark theme");
+		controller.setThemeInstance(instance);
+		expect(themeRepaints(ui)).toBe(3);
+		expect(fullRedraws(ui)).toBe(0);
+	});
+
+	it("requests a theme repaint when the terminal switches light/dark under a fixed theme", async () => {
+		const { ui, queryTerminalColors, setTerminalColorSchemeNotifications, emitTerminalColorScheme } = createUi();
+		queryTerminalColors.mockResolvedValue(DARK);
+		const controller = createController(ui, () => SettingsManager.inMemory({ theme: "dark" }));
+		controller.applyFromSettings();
+		await flush();
+		expect(setTerminalColorSchemeNotifications).toHaveBeenCalledWith(true);
+
+		queryTerminalColors.mockResolvedValue(LIGHT);
+		emitTerminalColorScheme("light");
+		await flush();
+
+		expect(theme.name).toBe("dark");
+		expect(themeRepaints(ui)).toBe(1);
+		expect(fullRedraws(ui)).toBe(0);
+	});
+
+	it("requests one theme repaint on a light/dark switch from a terminal that reports no colors", async () => {
+		vi.stubEnv("COLORFGBG", "");
+		const { ui, emitTerminalColorScheme } = createUi();
+		const controller = createController(ui, () => SettingsManager.inMemory({ theme: "dark" }));
+		controller.applyFromSettings();
+		await flush();
+		expect(themeRepaints(ui)).toBe(0);
+
+		emitTerminalColorScheme("light");
+		await flush();
+
+		expect(theme.name).toBe("dark");
+		expect(themeRepaints(ui)).toBe(1);
+		expect(fullRedraws(ui)).toBe(0);
+	});
+
+	it("writes nothing when a fixed theme report answers with the same full colors", async () => {
+		const { ui, queryTerminalColors, emitTerminalColorScheme } = createUi();
+		const fullColors: TerminalColors = {
+			...DARK,
+			palette: Array.from({ length: 16 }, (_, index) => ({ r: index, g: index, b: index })),
+		};
+		queryTerminalColors.mockResolvedValue(fullColors);
+		const controller = createController(ui, () => SettingsManager.inMemory({ theme: "dark" }));
+		controller.applyFromSettings();
+		await flush();
+		const renders = vi.mocked(ui.requestRender).mock.calls.length;
+		const invalidations = vi.mocked(ui.invalidate).mock.calls.length;
+
+		emitTerminalColorScheme("light");
+		await flush();
+
+		expect(themeRepaints(ui)).toBe(0);
+		expect(vi.mocked(ui.requestRender).mock.calls.length).toBe(renders);
+		expect(vi.mocked(ui.invalidate).mock.calls.length).toBe(invalidations);
+	});
+
+	it("still repaints when a report answers only some colors", async () => {
+		const { ui, queryTerminalColors, emitTerminalColorScheme } = createUi();
+		queryTerminalColors.mockResolvedValue(DARK);
+		const controller = createController(ui, () => SettingsManager.inMemory({ theme: "dark" }));
+		controller.applyFromSettings();
+		await flush();
+
+		emitTerminalColorScheme("light");
+		await flush();
+
+		expect(themeRepaints(ui)).toBe(1);
+	});
+
+	it("repaints for a light/dark report under an auto theme even when the colors match", async () => {
+		const { ui, queryTerminalColors, emitTerminalColorScheme } = createUi();
+		const fullColors: TerminalColors = {
+			...DARK,
+			palette: Array.from({ length: 16 }, (_, index) => ({ r: index, g: index, b: index })),
+		};
+		queryTerminalColors.mockResolvedValue(fullColors);
+		const controller = createController(ui, () => SettingsManager.inMemory({ theme: "light/dark" }));
+		controller.applyFromSettings();
+		await flush();
+
+		emitTerminalColorScheme("light");
+		await flush();
+
+		expect(themeRepaints(ui)).toBe(1);
 	});
 
 	it("disables terminal appearance updates when disposed", async () => {

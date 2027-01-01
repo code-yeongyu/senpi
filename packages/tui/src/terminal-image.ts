@@ -10,6 +10,8 @@ import {
 	type TerminalCapabilities,
 } from "./terminal-capabilities.ts";
 import { sanitizeTerminalLabel, shortenImagePath } from "./terminal-text.ts";
+import { decideTmuxImageCapability, isRexTermName, parseTmuxKittyTerminalOverride } from "./tmux-image-capability.ts";
+import { probeTmuxImageState } from "./tmux-image-probe.ts";
 import { isOldWindowsWezTerm, WEZTERM_WINDOWS_IMAGES_HINT } from "./wezterm-windows-images.ts";
 
 export type { ImageProtocol, TerminalCapabilities } from "./terminal-capabilities.ts";
@@ -40,9 +42,27 @@ export interface ImageRenderOptions {
 	imageId?: number;
 	/** Whether Kitty should apply its default cursor movement after placement. */
 	moveCursor?: boolean;
+	/**
+	 * The pixels the image is laid out for, when they are not its own: a preview is given the cells of the picture it
+	 * was made from. The image's own pixels still say what a terminal decodes and where a crop cuts it.
+	 */
+	layoutDimensions?: ImageDimensions;
 }
 
-let cachedCapabilities: TerminalCapabilities | null = null;
+const cachedCapabilities: {
+	regularScreens: number;
+	detected?: TerminalCapabilities;
+	explicit?: TerminalCapabilities;
+} = { regularScreens: 0 };
+
+/** Tool renderers also consult capabilities outside a frame, while building their image components. */
+export function activateRegularImages(): () => void {
+	if (++cachedCapabilities.regularScreens === 1) cachedCapabilities.detected = undefined;
+	return () => {
+		if (--cachedCapabilities.regularScreens === 0) cachedCapabilities.detected = undefined;
+	};
+}
+
 let capabilityOverrides: Partial<TerminalCapabilities> = {};
 // Answer of the TUI's Kitty graphics probe, recorded once per process. It
 // outlives cachedCapabilities because focus events reset that cache and
@@ -76,7 +96,10 @@ function probeTmuxHyperlinks(): boolean {
 	}
 }
 
-function detectCapabilitiesFromEnvironment(tmuxForwardsHyperlink: () => boolean): TerminalCapabilities {
+function detectCapabilitiesFromEnvironment(
+	tmuxForwardsHyperlink: () => boolean,
+	allowPlaceholders: boolean,
+): TerminalCapabilities {
 	const termProgram = process.env.TERM_PROGRAM?.toLowerCase() || "";
 	const terminalEmulator = process.env.TERMINAL_EMULATOR?.toLowerCase() || "";
 	const term = process.env.TERM?.toLowerCase() || "";
@@ -84,9 +107,26 @@ function detectCapabilitiesFromEnvironment(tmuxForwardsHyperlink: () => boolean)
 	const hasTrueColorHint = colorTerm === "truecolor" || colorTerm === "24bit" || term.endsWith("-direct");
 	const isWindowsConsole = process.platform === "win32";
 
-	// Emit OSC 8 hyperlinks only when tmux confirms it forwards.
-	// Image protocols are unreliable under tmux, so leave `images: null`.
+	// Placeholder IDs are encoded in 24-bit foreground colors; a quantizing client loses the image.
 	if (process.env.TMUX || term.startsWith("tmux")) {
+		if (allowPlaceholders && process.env.TMUX) {
+			const state = probeTmuxImageState();
+			const decision = decideTmuxImageCapability(
+				state,
+				parseTmuxKittyTerminalOverride(process.env.PI_TUI_TMUX_KITTY_TERMINAL),
+			);
+			if (decision.enabled && decision.terminal === "kitty" && state.rgb) {
+				if (state.cellDimensions) setCellDimensions(state.cellDimensions);
+				return {
+					images: "kitty",
+					trueColor: hasTrueColorHint,
+					hyperlinks: state.hyperlinks,
+					tmuxPassthrough: true,
+					kittyUnicodePlaceholders: true,
+				};
+			}
+			return { images: null, trueColor: hasTrueColorHint, hyperlinks: state.hyperlinks };
+		}
 		return { images: null, trueColor: hasTrueColorHint, hyperlinks: tmuxForwardsHyperlink() };
 	}
 
@@ -96,10 +136,20 @@ function detectCapabilitiesFromEnvironment(tmuxForwardsHyperlink: () => boolean)
 	}
 
 	if (process.env.KITTY_WINDOW_ID || termProgram === "kitty") {
+		// Kitty added Unicode placeholders in 0.28. Most native sessions omit the version.
+		const version = /^0\.(\d+)/.exec(process.env.TERM_PROGRAM_VERSION ?? "");
+		const native = termProgram === "kitty" || (!termProgram && term === "xterm-kitty");
+		if (allowPlaceholders && native && (!version || Number(version[1]) >= 28)) {
+			return { images: "kitty", trueColor: true, hyperlinks: true, kittyUnicodePlaceholders: true };
+		}
 		return { images: "kitty", trueColor: true, hyperlinks: true };
 	}
 
 	if (termProgram === "ghostty" || term.includes("ghostty") || process.env.GHOSTTY_RESOURCES_DIR) {
+		return { images: "kitty", trueColor: true, hyperlinks: true };
+	}
+
+	if (termProgram === "rex" || isRexTermName(term)) {
 		return { images: "kitty", trueColor: true, hyperlinks: true };
 	}
 
@@ -169,7 +219,7 @@ function parseBooleanCapabilityOverride(value: string | undefined): boolean | un
 export function setProbedImageProtocol(protocol: ImageProtocol | undefined): void {
 	if (probedImageProtocol === protocol) return;
 	probedImageProtocol = protocol;
-	cachedCapabilities = null;
+	resetCapabilitiesCache();
 }
 
 // The hint explains why detection turned images off; an explicit image choice makes it wrong. The
@@ -179,22 +229,50 @@ function withoutImageHint<T extends TerminalCapabilities>(caps: T): Omit<T, "ima
 	return rest;
 }
 
+/** What PI_IMAGE_PROTOCOL asks for: a protocol, null for none, undefined when it says nothing. */
+function imagesAskedForByEnvironment(): ImageProtocol | null | undefined {
+	const imageProtocol = process.env.PI_IMAGE_PROTOCOL?.toLowerCase();
+	return imageProtocol === "kitty" || imageProtocol === "iterm2"
+		? imageProtocol
+		: imageProtocol === "none" || imageProtocol === "0"
+			? null
+			: undefined;
+}
+
+/**
+ * True when this terminal draws no images for the rest of the run, so nothing has to be kept for a picture: images
+ * are turned off by a setting or the environment, or the terminal has no image protocol. False while they are off
+ * only for now: set aside by a fullscreen renderer (`setCapabilities`), or inside tmux or herdr, where what a pane
+ * can show changes with the screen in use, the pane's visibility and the answer to a probe.
+ */
+export function imagesStayOff(): boolean {
+	if (getCapabilities().images) return false;
+	const asked = capabilityOverrides.images !== undefined ? capabilityOverrides.images : imagesAskedForByEnvironment();
+	if (asked !== undefined) return asked === null;
+	const termProgram = process.env.TERM_PROGRAM?.toLowerCase();
+	if (process.env.TMUX || process.env.TERM?.toLowerCase().startsWith("tmux")) return false;
+	if (termProgram === "herdr" || process.env.HERDR_ENV === "1") return false;
+	return detectCapabilitiesFromEnvironment(() => false, false).images === null;
+}
+
 export function detectCapabilities(
 	tmuxForwardsHyperlink?: () => boolean,
 	tmuxPassthroughState?: () => TmuxPassthroughState,
 ): DetectedTerminalCapabilities {
 	if (!tmuxForwardsHyperlink || !tmuxPassthroughState) {
 		const hyperlinks = parseBooleanCapabilityOverride(process.env.PI_HYPERLINKS);
+		const images = imagesAskedForByEnvironment();
+		const requested = capabilityOverrides.images === undefined ? images : capabilityOverrides.images;
+		const allowPlaceholders =
+			cachedCapabilities.regularScreens > 0 &&
+			(requested === undefined || requested === "kitty") &&
+			!process.env.HERDR_ENV &&
+			!process.env.STY &&
+			!process.env.ZELLIJ;
 		const detected = detectCapabilitiesFromEnvironment(
 			hyperlinks === undefined ? probeTmuxHyperlinks : () => hyperlinks,
+			allowPlaceholders,
 		);
-		const imageProtocol = process.env.PI_IMAGE_PROTOCOL?.toLowerCase();
-		const images =
-			imageProtocol === "kitty" || imageProtocol === "iterm2"
-				? imageProtocol
-				: imageProtocol === "none" || imageProtocol === "0"
-					? null
-					: undefined;
 		const trueColor = parseBooleanCapabilityOverride(process.env.PI_TRUE_COLOR);
 		return {
 			...(images !== undefined ? withoutImageHint(detected) : detected),
@@ -228,15 +306,16 @@ export function detectCapabilities(
 }
 
 export function getCapabilities(): TerminalCapabilities {
-	if (!cachedCapabilities) {
+	if (cachedCapabilities.explicit) return cachedCapabilities.explicit;
+	if (!cachedCapabilities.detected) {
 		const hyperlinks = capabilityOverrides.hyperlinks;
 		const detected = detectCapabilities(hyperlinks === undefined ? undefined : () => hyperlinks);
-		cachedCapabilities = {
+		cachedCapabilities.detected = {
 			...(capabilityOverrides.images !== undefined ? withoutImageHint(detected) : detected),
 			...capabilityOverrides,
 		};
 	}
-	return cachedCapabilities;
+	return cachedCapabilities.detected;
 }
 
 export function getTerminalColorMode(capabilities: TerminalCapabilities = getCapabilities()): TerminalColorMode {
@@ -244,7 +323,8 @@ export function getTerminalColorMode(capabilities: TerminalCapabilities = getCap
 }
 
 export function resetCapabilitiesCache(): void {
-	cachedCapabilities = null;
+	cachedCapabilities.detected = undefined;
+	cachedCapabilities.explicit = undefined;
 }
 
 /** Override selected auto-detected capabilities. */
@@ -258,12 +338,12 @@ export function setCapabilityOverrides(overrides: Partial<TerminalCapabilities>)
 		return;
 	}
 	capabilityOverrides = { ...overrides };
-	cachedCapabilities = null;
+	resetCapabilitiesCache();
 }
 
 /** Override the cached capabilities. Useful in tests to exercise both code paths. */
 export function setCapabilities(caps: TerminalCapabilities): void {
-	cachedCapabilities = caps;
+	cachedCapabilities.explicit = caps;
 }
 
 const KITTY_PREFIX = "\x1b_G";
@@ -293,8 +373,8 @@ export function isImageLine(line: string): boolean {
  * (e.g., main app vs extensions).
  */
 export function allocateImageId(): number {
-	// Use random ID in range [1, 0xffffffff] to avoid collisions
-	return Math.floor(Math.random() * 0xfffffffe) + 1;
+	// Konsole parses Kitty IDs as signed 32-bit integers and treats overflow as zero.
+	return Math.floor(Math.random() * 0x7fffffff) + 1;
 }
 
 export function encodeKitty(
@@ -430,6 +510,14 @@ export function deleteKittyImage(imageId: number): string {
 }
 
 /**
+ * Delete visible Kitty placements for an image ID while retaining uploaded image data in the terminal.
+ */
+export function deleteKittyImagePlacement(imageId: number): string {
+	const sequence = `\x1b_Ga=d,d=i,i=${imageId},q=2\x1b\\`;
+	return getCapabilities().tmuxPassthrough ? wrapTmuxPassthrough(sequence) : sequence;
+}
+
+/**
  * Delete all visible Kitty graphics images.
  * Uses uppercase 'A' to also free the image data.
  */
@@ -440,7 +528,8 @@ export function deleteAllKittyImages(): string {
 
 /** Delete all visible Kitty placements while retaining their uploaded image data. */
 export function deleteAllKittyPlacements(): string {
-	return "\x1b_Ga=d,d=a,q=2\x1b\\";
+	const sequence = "\x1b_Ga=d,d=a,q=2\x1b\\";
+	return getCapabilities().tmuxPassthrough ? wrapTmuxPassthrough(sequence) : sequence;
 }
 
 export function encodeITerm2(
@@ -480,6 +569,8 @@ export interface KittyImageMetadata extends ImageCellSize {
 	imageId: number;
 	widthPx: number;
 	heightPx: number;
+	/** Names the transmitted data (`payloadFingerprint`). The same data under the same id is the same transmission. */
+	content?: string;
 }
 
 interface RegisteredKittyImageMetadata extends KittyImageMetadata {
@@ -493,15 +584,43 @@ export interface KittyImagePlacement {
 	estimatedDecodedBytes: number;
 	sequence: string;
 	replacementLine: string;
+	/** Where the transmission sits in the line. */
+	transfer: readonly [start: number, end: number];
 }
 
 const kittyImageMetadata = new Map<number, RegisteredKittyImageMetadata>();
 let kittyTransmissionGeneration = 0;
 
+const FINGERPRINT_SAMPLE = 64;
+
+/**
+ * Tells one payload from another without reading all of it: its length and a hash of five samples. Not the samples
+ * themselves, because a slice of a string keeps the whole string in memory.
+ */
+export function payloadFingerprint(data: string): string {
+	let hash = 0x811c9dc5;
+	for (const at of [0, 0.25, 0.5, 0.75, 1]) {
+		const start = Math.floor(Math.max(0, data.length - FINGERPRINT_SAMPLE) * at);
+		const end = Math.min(data.length, start + FINGERPRINT_SAMPLE);
+		for (let index = start; index < end; index++) hash = Math.imul(hash ^ data.charCodeAt(index), 0x01000193);
+	}
+	return `${data.length}:${(hash >>> 0).toString(36)}`;
+}
+
 export function registerKittyImageMetadata(metadata: KittyImageMetadata): void {
-	kittyTransmissionGeneration += 1;
+	const known = kittyImageMetadata.get(metadata.imageId);
+	// A component that renders the same image again (a card released and painted again) has not sent anything new: a
+	// terminal that holds the image is asked to place it, not sent megabytes it already has.
+	const same =
+		known !== undefined &&
+		metadata.content !== undefined &&
+		known.content === metadata.content &&
+		known.widthPx === metadata.widthPx &&
+		known.heightPx === metadata.heightPx;
+	if (!same) kittyTransmissionGeneration += 1;
+	const transmissionGeneration = same ? known.transmissionGeneration : kittyTransmissionGeneration;
 	kittyImageMetadata.delete(metadata.imageId);
-	kittyImageMetadata.set(metadata.imageId, { ...metadata, transmissionGeneration: kittyTransmissionGeneration });
+	kittyImageMetadata.set(metadata.imageId, { ...metadata, transmissionGeneration });
 	if (kittyImageMetadata.size > 1000) {
 		const oldestImageId = kittyImageMetadata.keys().next().value;
 		if (oldestImageId !== undefined) kittyImageMetadata.delete(oldestImageId);
@@ -547,38 +666,47 @@ const KITTY_PLACEMENT_CONTROL_KEYS = new Set([
 	"V",
 ]);
 
+/** A transfer can span several APCs, each in its own tmux passthrough envelope. */
+export function getKittyTransmission(line: string) {
+	const match = /(\x1bPtmux;\x1b)?\x1b_G([^;\x1b]*);/.exec(line);
+	if (!match) return undefined;
+	const wrapped = Boolean(match[1]);
+	const prefix = (match[1] ?? "") + KITTY_PREFIX;
+	const terminator = wrapped ? "\x1b\x1b\\\x1b\\" : "\x1b\\";
+	let controls = match[2];
+	let offset = match.index + match[0].length;
+	while (true) {
+		const stop = line.indexOf(terminator, offset);
+		if (stop === -1) return undefined;
+		const end = stop + terminator.length;
+		if (!/(?:^|,)m=1(?:,|$)/.test(controls)) return { start: match.index, end, controls: match[2], wrapped };
+		if (!line.startsWith(prefix, end)) return undefined;
+		const controlsEnd = line.indexOf(";", end + prefix.length);
+		if (controlsEnd === -1) return undefined;
+		controls = line.slice(end + prefix.length, controlsEnd);
+		offset = controlsEnd + 1;
+	}
+}
+
 /** Build a placement-only command for an image line emitted by {@link renderImage}. */
 export function getKittyImagePlacement(line: string): KittyImagePlacement | undefined {
-	const match = /\x1b_G([^;]*);/.exec(line);
 	const metadata = getRegisteredKittyImageMetadata(line);
-	if (!match || !metadata) return undefined;
-
-	let commandStart = match.index;
-	let commandControls = match[1];
-	let transmissionEnd: number;
-	while (true) {
-		const terminator = line.indexOf("\x1b\\", commandStart + KITTY_PREFIX.length);
-		if (terminator === -1) return undefined;
-		transmissionEnd = terminator + 2;
-		if (!/(?:^|,)m=1(?:,|$)/.test(commandControls)) break;
-		commandStart = transmissionEnd;
-		if (!line.startsWith(KITTY_PREFIX, commandStart)) return undefined;
-		const controlsEnd = line.indexOf(";", commandStart + KITTY_PREFIX.length);
-		if (controlsEnd === -1) return undefined;
-		commandControls = line.slice(commandStart + KITTY_PREFIX.length, controlsEnd);
-	}
-
-	const controls = match[1]
+	if (!metadata) return undefined;
+	const transfer = getKittyTransmission(line);
+	if (!transfer) return undefined;
+	const controls = transfer.controls
 		.split(",")
 		.filter((control) => KITTY_PLACEMENT_CONTROL_KEYS.has(control.split("=", 1)[0] ?? ""));
-	const sequence = `\x1b_Ga=p,q=2,${controls.join(",")}\x1b\\`;
+	const command = `\x1b_Ga=p,q=2,${controls.join(",")}\x1b\\`;
+	const sequence = transfer.wrapped ? wrapTmuxPassthrough(command) : command;
 	return {
 		imageId: metadata.imageId,
 		transmissionGeneration: metadata.transmissionGeneration,
-		transmissionBytes: transmissionEnd - match.index,
+		transmissionBytes: transfer.end - transfer.start,
 		estimatedDecodedBytes: metadata.widthPx * metadata.heightPx * 4,
 		sequence,
-		replacementLine: `${line.slice(0, match.index)}${sequence}${line.slice(transmissionEnd)}`,
+		replacementLine: `${line.slice(0, transfer.start)}${sequence}${line.slice(transfer.end)}`,
+		transfer: [transfer.start, transfer.end],
 	};
 }
 
@@ -645,9 +773,12 @@ export function calculateImageCellSize(
 	return { columns, rows };
 }
 
+/** Enough base64 for the PNG signature and the IHDR size; decoding a whole picture for them cost its size again. */
+const PNG_HEADER_CHARS = 64;
+
 export function getPngDimensions(base64Data: string): ImageDimensions | null {
 	try {
-		const buffer = Buffer.from(base64Data, "base64");
+		const buffer = Buffer.from(base64Data.slice(0, PNG_HEADER_CHARS), "base64");
 
 		if (buffer.length < 24) {
 			return null;
@@ -786,6 +917,24 @@ export function getImageDimensions(base64Data: string, mimeType: string): ImageD
 	return null;
 }
 
+/** The cells `renderImage` gives an image of these dimensions on a terminal with `caps`. */
+export function renderedImageCellSize(
+	imageDimensions: ImageDimensions,
+	options: ImageRenderOptions = {},
+	caps: TerminalCapabilities = getCapabilities(),
+): ImageCellSize {
+	// Reduce Kitty's cell-aligned distortion without shrinking iTerm2 reservations.
+	const size = calculateImageCellSize(
+		imageDimensions,
+		options.maxWidthCells ?? 80,
+		options.maxHeightCells,
+		getCellDimensions(),
+		caps.images === "kitty",
+	);
+	if (caps.images !== "kitty" || !caps.kittyUnicodePlaceholders) return size;
+	return { columns: Math.min(size.columns, KITTY_PLACEHOLDER_MAX), rows: Math.min(size.rows, KITTY_PLACEHOLDER_MAX) };
+}
+
 export function renderImage(
 	base64Data: string,
 	imageDimensions: ImageDimensions,
@@ -797,23 +946,14 @@ export function renderImage(
 		return null;
 	}
 
-	const maxWidth = options.maxWidthCells ?? 80;
-	// Reduce Kitty's cell-aligned distortion without shrinking iTerm2 reservations.
-	const size = calculateImageCellSize(
-		imageDimensions,
-		maxWidth,
-		options.maxHeightCells,
-		getCellDimensions(),
-		caps.images === "kitty",
-	);
+	const size = renderedImageCellSize(options.layoutDimensions ?? imageDimensions, options, caps);
 
 	if (caps.images === "kitty" && caps.kittyUnicodePlaceholders) {
 		// Virtual placement: transmit once, then show the image with plain-text
 		// placeholder cells. Under tmux the placeholder cells move/clip with the
 		// pane, so split layouts render correctly.
 		const imageId = options.imageId ?? allocateImageId();
-		const columns = Math.min(size.columns, KITTY_PLACEHOLDER_MAX);
-		const rows = Math.min(size.rows, KITTY_PLACEHOLDER_MAX);
+		const { columns, rows } = size;
 		const sequence = encodeKitty(base64Data, { columns, rows, imageId, virtual: true });
 		const lines: string[] = [];
 		for (let row = 0; row < rows; row++) {
@@ -831,6 +971,7 @@ export function renderImage(
 				rows: size.rows,
 				widthPx: imageDimensions.widthPx,
 				heightPx: imageDimensions.heightPx,
+				content: payloadFingerprint(base64Data),
 			});
 		}
 		const sequence = encodeKitty(base64Data, {
@@ -862,11 +1003,14 @@ export function renderImage(
  * and only the plain text is displayed.
  *
  * @param text - The visible text to display
- * @param url - The URL to link to
+ * @param url - Oversized targets stay unlinked because wrapping repeats the URL on every row.
  */
 export function hyperlink(text: string, url: string): string {
-	return `\x1b]8;;${url}\x1b\\${text}\x1b]8;;\x1b\\`;
+	return url.length > 8192 ? text : `\x1b]8;;${url}\x1b\\${text}\x1b]8;;\x1b\\`;
 }
+
+/** Shown in an image's first row while its data is not on the terminal yet; the image's other rows stay blank. */
+export const IMAGE_LOADING_LABEL = "[Image Loading...]";
 
 export function imageFallback(mimeType: string, dimensions?: ImageDimensions, filename?: string): string {
 	const parts: string[] = [];

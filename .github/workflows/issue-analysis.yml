@@ -45,9 +45,7 @@ on:
   issue_comment:
     types: [created]
 
-permissions:
-  contents: read
-  issues: write
+permissions: {}
 
 concurrency:
   group: issue-analysis-${{ github.event.issue.number }}
@@ -55,7 +53,17 @@ concurrency:
 
 jobs:
   authorize:
+    # The same checks the script below repeats, made before a runner is taken: without them every issue and pull request
+    # comment queued a hosted job on the account's shared pool only to exit (senpi#7904).
+    if: >-
+      (github.event_name == 'issues' && github.event.label.name == 'pi-analyze') ||
+      (github.event_name == 'issue_comment' && !github.event.issue.pull_request && contains(github.event.comment.body, '@issuron'))
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    # Reads the event and one collaborator permission; no recent run worked longer than a few seconds.
+    timeout-minutes: 5
     outputs:
       should_run: ${{ steps.verify.outputs.should_run }}
       extra_instructions: ${{ steps.verify.outputs.extra_instructions }}
@@ -189,6 +197,9 @@ jobs:
     needs: authorize
     if: needs.authorize.outputs.should_run == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     environment: pi-analyze
     timeout-minutes: 45
     env:
@@ -206,7 +217,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm

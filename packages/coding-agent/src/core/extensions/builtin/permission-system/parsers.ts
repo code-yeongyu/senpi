@@ -1,6 +1,6 @@
-import { statSync } from "node:fs";
+import { UNMOUNTED_AUTOMOUNT } from "@code-yeongyu/senpi-machine-ops";
 import { dirname, resolve } from "node:path";
-import { realpathWithoutOpen } from "../../../../utils/paths.ts";
+import { realpathWithoutOpenWith } from "../../../../utils/realpath-without-open.ts";
 import { resolveToCwd } from "../../../tools/path-utils.ts";
 import type { ToolInfo } from "../../types.ts";
 import { extractPatchedPaths } from "../gpt-apply-patch/index.ts";
@@ -14,9 +14,12 @@ import {
 	resolveExternalPath,
 	toParentDirectoryPattern,
 } from "../permission-system/external-dir.ts";
+import { PATH_PERMISSIONS } from "./identity-decision.ts";
+import { INTERNAL_PERMISSION_TOOLS } from "./internal-tools.ts";
 import type { Request } from "../permission-system/types.ts";
 import { setApprovedMonitorParent } from "../terminal/monitor-permission.ts";
 import { urlOriginAlias, widerAlwaysScope } from "./always-scope.ts";
+import { currentPathFacts, type PathFacts, withPathFacts } from "./path-facts.ts";
 import { parseReadPermission } from "./read-permission.ts";
 
 /** Simplified permission request without ID/session metadata */
@@ -29,6 +32,8 @@ export type PermissionRequest = Pick<
 	readonly ruleAliases?: readonly string[];
 	/** The strings the tool opens for its path-class request, matched literally and by file identity (design 6.2). */
 	readonly executed?: readonly string[];
+	/** The path class this own-name request was copied from, when the tool's parser reported one. */
+	readonly pathClass?: string;
 };
 
 /** Parser function that extracts permission requests from tool input */
@@ -125,9 +130,11 @@ const unknownToolTarget: TargetResolver = (rawPath, cwd) => [rawPath, resolveToC
 /** Match grep's pathStat: only ENOENT permits selector fallback; other I/O errors block the call. */
 function grepPathStat(path: string) {
 	try {
-		return statSync(path);
+		return currentPathFacts().stat(path);
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		const code = (error as NodeJS.ErrnoException).code;
+		// A path under an unmounted automount names nothing on this machine, like a missing one (senpi#4565).
+		if (code === "ENOENT" || code === UNMOUNTED_AUTOMOUNT) return undefined;
 		throw error;
 	}
 }
@@ -177,7 +184,11 @@ function withExternalDirectoryRequests(
 		{
 			permission: "external_directory",
 			patterns: externalPaths.map(({ target }) => target),
-			always: externalPaths.map(({ inputPath, target }) => toParentDirectoryPattern(target, scope, inputPath)),
+			// A folder whose own name holds a `*` or `?` would be remembered for its neighbours too.
+			always: externalPaths
+				.map(({ inputPath, target }) => toParentDirectoryPattern(target, scope, inputPath))
+				.filter((pattern, at) => pattern !== externalPaths[at]?.target || !/[*?]/.test(pattern))
+				.filter((pattern) => !/[*?]/.test(pattern.replace(/[\\/]\*$/, ""))),
 			...(ruleAliases.length ? { ruleAliases } : {}),
 			...(externalPaths.some(({ inputPath, target }) => inputPath !== target)
 				? { originalPaths: externalPaths.map(({ inputPath }) => inputPath) }
@@ -205,7 +216,7 @@ export const UNPARSED_BASH_PREFIX = "(unparsed) ";
  * target only a `*` rule (a preset, a blanket setting) can decide, so no grant for one command can
  * allow it; its plain words are still checked against deny rules.
  */
-function bashCommandRequests(command: string): PermissionRequest[] {
+export function bashCommandRequests(command: string): PermissionRequest[] {
 	const analysis = analyzeBashCommand(command);
 	if (analysis.kind === "unparsed") {
 		const target = `${UNPARSED_BASH_PREFIX}${command}`;
@@ -241,7 +252,7 @@ function bashPermissionRequests(command: string, cwd: string): PermissionRequest
 }
 
 /** The `eval` class a cell carries on its own, used when its tool-owned parser names anything narrower. */
-export function fallbackEvalPermissionRequest(): PermissionRequest {
+function fallbackEvalPermissionRequest(): PermissionRequest {
 	return { permission: "eval", patterns: ["*"], always: ["*"] };
 }
 
@@ -257,14 +268,41 @@ export function permissionRequestsFor(
 	toolName: string,
 	input: Record<string, unknown>,
 	cwd: string,
+	facts: PathFacts,
+	hasToolNameRule?: (toolName: string) => boolean,
 ): PermissionRequest[] {
-	const requests = registry.has(toolName)
-		? registry.parse(toolName, input, cwd)
-		: (toolOwnedPermissionRequests(getTools(), toolName, input, cwd) ?? registry.parse(toolName, input, cwd));
+	// Path probes in the parsers read the call's facts, never the filesystem (senpi#4565).
+	const requests = withPathFacts(facts, () =>
+		registry.has(toolName)
+			? registry.parse(toolName, input, cwd)
+			: (toolOwnedPermissionRequests(getTools(), toolName, input, cwd) ?? registry.parse(toolName, input, cwd)),
+	);
+	let allRequests = requests;
 	if (toolName === "eval" && !requests.some((request) => request.permission === "eval")) {
-		return [...requests, fallbackEvalPermissionRequest()];
+		allRequests = [...requests, fallbackEvalPermissionRequest()];
 	}
-	return requests;
+	// A rule written under the tool's own name asks for this tool too, at every call site; a call that names no
+	// permission of its own (todo, bash_output) is asked about as a whole.
+	// Only a rule that names the tool counts there: the preset has decided about the call already, or asks nothing for a
+	// state tool.
+	if (hasToolNameRule?.(toolName) === true && INTERNAL_PERMISSION_TOOLS.has(toolName)) {
+		allRequests = allRequests.map((request) =>
+			request.permission === toolName ? { ...request, autoApproveAsk: true as const } : request,
+		);
+	}
+	if (hasToolNameRule?.(toolName) === true && !allRequests.some((request) => request.permission === toolName)) {
+		const named = allRequests.length > 0 ? allRequests : [{ permission: toolName, patterns: ["*"], always: ["*"] }];
+		allRequests = [
+			...allRequests,
+			...named.map((request) => ({
+				...request,
+				permission: toolName,
+				autoApproveAsk: true as const,
+				...(PATH_PERMISSIONS.has(request.permission) ? { pathClass: request.permission } : {}),
+			})),
+		];
+	}
+	return allRequests;
 }
 
 /** The requests a tool's own `permissionParser` derives from this call, or undefined when the tool declares none. */
@@ -334,7 +372,10 @@ export function createBuiltinParserRegistry(): ParserRegistry {
 			// This runs on the host main thread: the parent identity must be derived without open(2)
 			// (realpath opens directories and blocks forever on a wedged autofs trigger). Registration
 			// performs the authoritative access check and re-derives the parent the same way.
-			setApprovedMonitorParent(input, realpathWithoutOpen(dirname(resolve(cwd, path))));
+			setApprovedMonitorParent(
+				input,
+				realpathWithoutOpenWith(dirname(resolve(cwd, path)), currentPathFacts().walkIo),
+			);
 			return withExternalDirectoryRequests(
 				[{ permission: "read", patterns: [path], always: [path], executed: [resolve(cwd, path)] }],
 				[path],

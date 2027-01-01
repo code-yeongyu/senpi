@@ -1,3 +1,4 @@
+import { transportErrorText } from "@earendil-works/pi-ai/utils/provider-failure-description";
 import { isKeyRelease, matchesKey } from "@earendil-works/pi-tui";
 import { convertToLlm, filterContextExcludedMessages } from "../../../messages.ts";
 import { buildSessionContext } from "../../../session-manager.ts";
@@ -64,7 +65,7 @@ export default function btwExtension(pi: ExtensionAPI) {
 				return;
 			}
 
-			const snapshot = buildSessionContext(ctx.sessionManager.getEntries(), ctx.sessionManager.getLeafId());
+			const snapshot = buildSessionContext(await ctx.sessionManager.getEntries(), ctx.sessionManager.getLeafId());
 			const history = convertToLlm(filterContextExcludedMessages(snapshot.messages));
 			const systemPrompt = ctx.getSystemPrompt();
 			const systemPromptStablePrefix = ctx.getSystemPromptStablePrefix?.();
@@ -104,6 +105,7 @@ export default function btwExtension(pi: ExtensionAPI) {
 			}
 
 			try {
+				const providerRequest = await ctx.prepareProviderRequest?.([]);
 				const context = buildSideQueryContext({
 					systemPrompt,
 					...(systemPromptStablePrefix === undefined ? {} : { systemPromptStablePrefix }),
@@ -127,6 +129,13 @@ export default function btwExtension(pi: ExtensionAPI) {
 							ctx.modelRegistry.modelRuntime.streamSimple(streamModel, streamContext, {
 								...options,
 								cwd: ctx.cwd,
+								// A side question passes `before_provider_request` like the session's own requests (senpi#8465).
+								...(providerRequest === undefined
+									? {}
+									: {
+											onPayload: async (payload, model) =>
+												await providerRequest.transformPayload(payload, model),
+										}),
 							}),
 					},
 					context,
@@ -147,7 +156,7 @@ export default function btwExtension(pi: ExtensionAPI) {
 			} catch (error) {
 				if (active !== entry) return;
 				entry.settled = true;
-				const message = error instanceof Error ? error.message : String(error);
+				const message = transportErrorText(error instanceof Error ? error.message : String(error));
 				if (controller.signal.aborted) {
 					entry.panel?.markAborted();
 					return;

@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
+import { workerCompileCacheOptions } from "../../compile-cache.ts";
 import { isBunBinary } from "../../config.ts";
 import { ownProcessStartedAtMs } from "../../core/extensions/builtin/terminal/process-identity.ts";
 import type { createWebViewBroker } from "../../core/webview/webview-broker.ts";
@@ -23,6 +24,7 @@ export function startSessionWorker(webviewBroker: ReturnType<typeof createWebVie
 							import.meta.url,
 						),
 				{
+					...workerCompileCacheOptions(),
 					workerData: {
 						hostProcessStartedAtMs: ownProcessStartedAtMs(),
 						extensionData: issued.extensionData,

@@ -1,22 +1,41 @@
+import type { RepeatableText } from "../../../repeated-text.ts";
+import { hasGpt6AstraSignal } from "../prompt-preset/matchers.ts";
 import type { Goal } from "./types.ts";
 
-// The GPT-6 Astra ids whose continuation prompt drops the audits. Sol and Luna share Astra's
-// preset but not the over-verification the audits amplify, so they keep the full prompt.
-const GPT6_ASTRA_RECEIVER_IDS: ReadonlySet<string> = new Set(["gpt-6-astra", "gpt-6-astra-fast"]);
+// The continuation prompt drops the audits for the Astra tier of any GPT-6 point release (the
+// matchers own the id grammar). Sol and Luna share Astra's preset but not the over-verification
+// the audits amplify, so they keep the full prompt.
 
 export interface ContinuationPromptOptions {
 	/** `ctx.model?.id` of the session that receives the prompt; a provider prefix is tolerated. */
 	readonly modelId?: string;
 }
 
-export function isGpt6AstraReceiver(modelId: string | undefined): boolean {
-	if (modelId === undefined) return false;
-	const bare = modelId.slice(modelId.lastIndexOf("/") + 1).toLowerCase();
-	return GPT6_ASTRA_RECEIVER_IDS.has(bare);
+function isGpt6AstraReceiver(modelId: string | undefined): boolean {
+	return modelId !== undefined && hasGpt6AstraSignal(modelId);
 }
 
 export function buildContinuationPrompt(goal: Goal, options: ContinuationPromptOptions = {}): string {
 	if (isGpt6AstraReceiver(options.modelId)) return buildGpt6AstraContinuationPrompt(goal);
+	return [continuationObjective(goal), continuationUsage(goal), continuationRules()].join("\n\n");
+}
+
+/**
+ * Where `content`, a prompt `buildContinuationPrompt` ends, holds the text every continuation of the goal repeats: all
+ * but the usage lines. A short prompt (GPT-6 Astra, truncation recovery) declares nothing.
+ */
+export function repeatableContinuationText(content: string, goal: Goal, source: string): RepeatableText[] {
+	const objective = continuationObjective(goal);
+	const rules = continuationRules();
+	const prompt = [objective, continuationUsage(goal), rules].join("\n\n");
+	if (!content.endsWith(prompt)) return [];
+	return [
+		{ source, start: content.length - prompt.length, length: objective.length },
+		{ source, start: content.length - rules.length, length: rules.length },
+	];
+}
+
+function continuationObjective(goal: Goal): string {
 	return [
 		"Continue working toward the active thread goal.",
 		"",
@@ -25,15 +44,24 @@ export function buildContinuationPrompt(goal: Goal, options: ContinuationPromptO
 		"<untrusted_objective>",
 		escapeXmlText(goal.objective),
 		"</untrusted_objective>",
-		"",
+	].join("\n");
+}
+
+function continuationUsage(goal: Goal): string {
+	return [
 		"Usage so far:",
 		`- Time spent pursuing goal: ${goal.timeUsedSeconds} seconds`,
 		`- Tokens used: ${goal.tokensUsed}`,
-		"",
+	].join("\n");
+}
+
+function continuationRules(): string {
+	return [
 		"Continuation behavior:",
 		"- This goal persists across turns. Keep the full objective intact; if it cannot be finished now, make concrete progress toward the requested end state and leave the goal active. Do not redefine success around a smaller or easier task.",
 		"- Avoid repeating work that is already done. Use the current worktree and external state as authoritative; inspect the current state instead of relying on memory of earlier work.",
 		"- If the todo list has open tasks, they are remaining goal work: re-read the list and pick the next open task instead of narrowing to only the newest instruction.",
+		'- When the user asked to stop after a step ("do this, then stop", "and stop"), finish that step, then call stop_session: it clears this goal and ends every monitor (persistent ones included), background shell and child task, so nothing is left armed to resume the work. Do not leave watches running in that case.',
 		'- Every goal turn must end in exactly one of five ways: a concrete action that moves the objective forward, update_goal with status "complete" backed by the completion audit, update_goal with status "blocked" backed by the blocked audit, or asking the user through the question tool (request_user_input / ask_user_question) - either paused on the answer, or continuing with the question left pending - when a decision or fact only the user can supply blocks the next step, or ending the turn while a live resumption channel (an active monitor, scheduled continuation, or background child whose completion wakes this session) is on duty for what the objective is waiting on. Waiting on a live resumption channel is progress, not a status report, and never grounds a blocked status. Ending a turn with only a status report or a done-claim is a defect: if nothing is left to do, run the completion audit instead of narrating.',
 		"",
 		"Completion audit - run this before deciding the goal is achieved:",
@@ -42,6 +70,7 @@ export function buildContinuationPrompt(goal: Goal, options: ContinuationPromptO
 		"- Match the verification scope to the requirement's scope: a narrow check never supports a broad claim, and a manifest, verifier, test suite, or green status counts only where it covers the requirement.",
 		"- Verify every todo task is completed or dropped; update_goal rejects completion while todo tasks remain open.",
 		"- The audit has to prove completion; failing to find remaining work is not proof. Missing, incomplete, weakly verified, or uncovered requirements - and uncertainty - mean not achieved: gather stronger evidence or continue the work.",
+		"- A part a permission denial, a refusal by the user, or a permission rule refused is a user-owned exclusion, not a missing requirement: say it was left out and why, and audit the rest.",
 		'The audit is decisive in both directions: if any requirement fails it, keep working; if every requirement passes it, call update_goal with status "complete" in this same turn, then report the final elapsed time to the user.',
 		"",
 		"No-progress check - run this whenever a turn ended without moving the objective:",
@@ -74,9 +103,10 @@ function buildGpt6AstraContinuationPrompt(goal: Goal): string {
 		"</untrusted_objective>",
 		"",
 		"Open todo tasks are the remaining goal work. Evidence already captured for the current state stands; rerun a check only when its input changed or it failed.",
+		'When the user asked to stop after a step ("then stop"), finish that step, then call stop_session so no goal, monitor, background shell or child task is left armed.',
 		'End this turn one of four ways: a concrete action toward the objective; update_goal with status "complete" once every requested deliverable is observably done and no todo task is open, then report the final elapsed time; a question through the question tool (request_user_input / ask_user_question) when only the user can supply the next decision or fact; or ending the turn while a live resumption channel (an active monitor, scheduled continuation, or background child) is on duty for what the objective waits on - let it wake the goal.',
 		'update_goal with status "blocked" only when no live channel can still deliver, you asked the user and they did not answer within the wait, and the same blocker survived three goal turns since the goal became active or the user last spoke. Hard, slow, or uncertain work is not a reason to block.',
-		"A permission denial or a refusal by the user is final for what that call was meant to do: never reach that result with another tool, command, path or host; ask the user or leave that part out.",
+		"A permission denial, a refusal by the user, or a call a permission rule blocked is final for what that call was meant to do: never reach that result with another tool, command, path or host; ask the user or leave that part out.",
 	].join("\n");
 }
 
@@ -88,6 +118,27 @@ export function buildTruncationRecoveryPrompt(): string {
 		"- Do not restart, restate, or re-plan the work; the earlier content is already in the conversation.",
 		"- Do not repeat completed sections; produce only the missing remainder.",
 		"- Keep the continuation focused so this response fits within the limit.",
+	].join("\n");
+}
+
+/** What changed about the channels a goal waited for; the continuation prompt follows it. */
+export function buildGoalWaitNotice(notices: readonly string[]): string {
+	return [
+		"<goal_wait_notice>",
+		"This wait was checked early because of the channels it depends on:",
+		...notices.map((notice) => `- ${escapeXmlText(notice)}`),
+		"Do not go on waiting for a channel that cannot deliver: re-arm it, replace it, or continue without it.",
+		"</goal_wait_notice>",
+	].join("\n");
+}
+
+/** Asks for the one row a timed look at a wait may add when nothing happened (senpi#3877). */
+export function buildGoalWaitLookNotice(): string {
+	return [
+		"<goal_wait_look>",
+		"This is a timed look at a wait; no channel has reported anything since the last turn.",
+		'If nothing changed, reply with exactly one short line, "Still waiting: <what for>", in the language of the conversation, and end the turn. No summary, no plan, no blocker you have already reported.',
+		"</goal_wait_look>",
 	].join("\n");
 }
 

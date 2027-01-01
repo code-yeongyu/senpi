@@ -97,6 +97,12 @@ describe("findBunBinary", () => {
 		expect(findBunBinary(options({ env: { PATH: "/usr/bin" } }))).toBeUndefined();
 	});
 
+	it("skips relative PATH entries", () => {
+		const env = { PATH: "bin:./tools:node_modules/.bin" };
+		expect(findBunBinary(options({ env, exists: () => true, homedir: "/none" }))).toBe("/none/.bun/bin/bun");
+		expect(findBunBinary(options({ env, files: ["bin/bun", "tools/bun", "node_modules/.bin/bun"] }))).toBeUndefined();
+	});
+
 	it("discovers bun.exe through PATHEXT on win32", () => {
 		const opts = options({
 			platform: "win32",

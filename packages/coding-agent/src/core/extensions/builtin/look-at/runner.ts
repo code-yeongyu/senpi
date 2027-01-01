@@ -10,6 +10,7 @@ import type {
 	TextContent,
 	UserMessage,
 } from "@earendil-works/pi-ai";
+import { transportErrorText } from "@earendil-works/pi-ai/utils/provider-failure-description";
 import type { ExtensionContext } from "../../types.ts";
 import type { NormalizedLookAtArgs } from "./arguments.ts";
 import { loadLookAtInputs } from "./image-input.ts";
@@ -83,6 +84,8 @@ export async function runLookAt(
 			dependencies.streamRunner ??
 			((model, context, options) => ctx.modelRegistry.modelRuntime.streamSimple(model, context, options));
 		const reasoning = toStreamReasoning(resolved.thinkingLevel);
+		// The request passes `before_provider_request` like any session request, so a policy can refuse it (senpi#8465).
+		const providerRequest = await ctx.prepareProviderRequest?.([userMessage]);
 		const response = await streamRunner(
 			resolved.model,
 			{ systemPrompt: LOOK_AT_SYSTEM_PROMPT, messages: [userMessage] },
@@ -91,6 +94,9 @@ export async function runLookAt(
 				...(reasoning === undefined ? {} : { reasoning }),
 				maxTokens: 4096,
 				signal: request.signal,
+				...(providerRequest === undefined
+					? {}
+					: { onPayload: async (payload, model) => await providerRequest.transformPayload(payload, model) }),
 			},
 		).result();
 
@@ -123,7 +129,7 @@ function toImageBlock(input: { data: string; mimeType: string }): ImageContent {
 function responseText(response: AssistantMessage, signal: AbortSignal): string {
 	if (response.stopReason === "error") {
 		const providerMessage = response.errorMessage ?? "The vision provider returned an unspecified error.";
-		throw new Error(`Vision model failed to analyze the supplied media: ${providerMessage}`);
+		throw new Error(`Vision model failed to analyze the supplied media: ${transportErrorText(providerMessage)}`);
 	}
 	if (response.stopReason === "aborted" || signal.aborted) {
 		throw new Error("look_at analysis was aborted.");

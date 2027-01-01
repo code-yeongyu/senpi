@@ -23,6 +23,9 @@ import { hashContent, matchRule } from "./matcher.ts";
 import { sortCandidates } from "./ordering.ts";
 import { parseRule } from "./parser.ts";
 import { widenToRepositoryRoot } from "./project-root.ts";
+import { contextFileOwner } from "../../../../context-files.ts";
+import { defaultInstructionScope, type InstructionScope } from "../../../../instruction-scope.ts";
+import { readOwnedTextFile } from "../../../../owned-text-file.ts";
 import type { LoadedRule, MatchReason, PiRulesConfig, RuleCandidate, RuleDiagnostic, SessionState } from "./types.ts";
 
 interface LoadedRuleContent {
@@ -32,16 +35,10 @@ interface LoadedRuleContent {
 	diagnostic?: string;
 }
 
-interface LoadCandidateCaches {
-	readonly loadedRuleContent?: Map<string, LoadedRuleContent | null>;
-	readonly projectMembership?: CandidateProjectMembership;
-	readonly realPathCache?: RealPathCache;
-}
-
-type CandidateProjectMembership = Map<string, boolean>;
+/** What was read in one load, by `contentKey`; null for a file that was left out. */
+type RuleContents = Map<string, LoadedRuleContent | null>;
 type CandidateDiscoveryCache = Map<string, RuleCandidate[]>;
 type DynamicMatchCache = Map<string, MatchReason | null>;
-type RealPathCache = Map<string, string>;
 
 const MAX_DYNAMIC_MATCH_CACHE_ENTRIES = 4096;
 
@@ -54,8 +51,9 @@ export interface EngineDeps {
 		skipUserHome?: boolean;
 		cache?: RuleDiscoveryCache;
 	}) => RuleCandidate[];
+	/** Reads a rule of the user's own; project rules are read only where they belong (`readOwnedTextFile`). */
 	readFile: (path: string) => string | null;
-	findProjectRoot: (startPath: string) => string | null;
+	findProjectRoot: (startPath: string, options?: { scope?: InstructionScope }) => string | null;
 	extractToolPaths: (event: ToolResultEvent, cwd: string) => string[];
 	matchRule?: typeof matchRule;
 	/**
@@ -120,6 +118,16 @@ export function defaultConfig(): PiRulesConfig {
 export function createEngine(config: PiRulesConfig, deps: EngineDeps): Engine {
 	const state = createSessionState();
 	const dynamicMatchCache: DynamicMatchCache = new Map();
+	// omo#15455: every project-root walk and every discovery honour the session's instruction scope.
+	const findProjectRoot = (startPath: string): string | null =>
+		config.instructionScope === undefined
+			? deps.findProjectRoot(startPath)
+			: deps.findProjectRoot(startPath, { scope: config.instructionScope });
+	const widen = (projectRoot: string | null): string | null =>
+		widenToRepositoryRoot(projectRoot, config.instructionScope);
+	const instructionScope = (): InstructionScope => config.instructionScope ?? defaultInstructionScope();
+	const userHomeOption = (): { skipUserHome?: true } =>
+		config.instructionScope?.agentDirOnly === true ? { skipUserHome: true } : {};
 
 	function loadStaticRules(cwd: string): { rules: LoadedRule[]; diagnostics: RuleDiagnostic[] } {
 		state.cwd = cwd;
@@ -127,15 +135,15 @@ export function createEngine(config: PiRulesConfig, deps: EngineDeps): Engine {
 			return emptyLoadResult(state);
 		}
 
-		const projectRoot = deps.findProjectRoot(cwd);
+		const projectRoot = findProjectRoot(cwd);
 		const disabledSources = disabledSourcesFor(config);
 		const candidates = deps.findCandidates({
 			projectRoot,
 			targetFile: null,
 			...(disabledSources === undefined ? {} : { disabledSources }),
+			...userHomeOption(),
 		});
-		const realPathCache: RealPathCache = new Map();
-		const result = loadStaticCandidates(candidates, deps, projectRoot, realPathCache);
+		const result = loadStaticCandidates(candidates, deps, instructionScope());
 		storeLastLoad(state, result.rules, result.diagnostics);
 		return result;
 	}
@@ -154,13 +162,12 @@ export function createEngine(config: PiRulesConfig, deps: EngineDeps): Engine {
 		const rules: LoadedRule[] = [];
 		const diagnostics: RuleDiagnostic[] = [];
 		const seenRules = new Set<string>();
-		const loadedRuleContent = new Map<string, LoadedRuleContent | null>();
-		const projectMembership = new Map<string, boolean>();
+		const contents: RuleContents = new Map();
+		const scope = instructionScope();
 		const disabledSources = disabledSourcesFor(config);
 		const discoveryCache = shouldCacheLookups ? createRuleDiscoveryCache() : undefined;
 		const candidateDiscoveryCache: CandidateDiscoveryCache = new Map();
 		const projectRootCache = new Map<string, string | null>();
-		const realPathCache: RealPathCache = new Map();
 		const rootSingleFileSelections = new Set<string>();
 		for (const targetFile of targetFiles) {
 			// Cargo/pnpm workspaces nest project markers (e.g. a per-member Cargo.toml), so the
@@ -170,16 +177,17 @@ export function createEngine(config: PiRulesConfig, deps: EngineDeps): Engine {
 			// Canonicalize so macOS /var vs /private/var (and other symlink roots) still sit
 			// inside the realpathed project root used by findProjectRoot.
 			const discoveryTarget = canonicalizePath(targetFile);
-			const projectRoot = widenToRepositoryRoot(
+			const projectRoot = widen(
 				shouldCacheLookups
-					? findProjectRootCached(projectRootCache, discoveryTarget, deps.findProjectRoot)
-					: deps.findProjectRoot(discoveryTarget),
+					? findProjectRootCached(projectRootCache, discoveryTarget, findProjectRoot)
+					: findProjectRoot(discoveryTarget),
 			);
 			const findOptions: Parameters<EngineDeps["findCandidates"]>[0] = {
 				projectRoot,
 				targetFile: discoveryTarget,
 				...(discoveryCache === undefined ? {} : { cache: discoveryCache }),
 				...(disabledSources === undefined ? {} : { disabledSources }),
+				...userHomeOption(),
 			};
 			const candidates = shouldCacheLookups
 				? findSortedCandidatesCached(candidateDiscoveryCache, deps.findCandidates, findOptions)
@@ -191,11 +199,7 @@ export function createEngine(config: PiRulesConfig, deps: EngineDeps): Engine {
 					continue;
 				}
 
-				const loadedRule = loadCandidate(candidate, deps, diagnostics, projectRoot, {
-					loadedRuleContent,
-					projectMembership,
-					realPathCache,
-				});
+				const loadedRule = loadCandidate(candidate, deps, diagnostics, scope, contents);
 				if (loadedRule === null) {
 					continue;
 				}
@@ -228,8 +232,9 @@ export function createEngine(config: PiRulesConfig, deps: EngineDeps): Engine {
 		}
 
 		const sortedRules = sortCandidates(rules);
-		storeLastLoad(state, sortedRules, diagnostics);
-		return { rules: sortedRules, diagnostics };
+		const problems = withoutLoadedGlobals(diagnostics, contents);
+		storeLastLoad(state, sortedRules, problems);
+		return { rules: sortedRules, diagnostics: problems };
 	}
 
 	function fingerprintDynamicTargets(cwd: string, targetPaths: ReadonlyArray<string>): DynamicTargetFingerprint[] {
@@ -241,21 +246,22 @@ export function createEngine(config: PiRulesConfig, deps: EngineDeps): Engine {
 		const fingerprintFn = deps.fileFingerprint ?? fileStatFingerprint;
 		const disabledSources = disabledSourcesFor(config);
 		const discoveryCache = createRuleDiscoveryCache();
-		const cwdProjectRoot = deps.findProjectRoot(cwd);
+		const cwdProjectRoot = findProjectRoot(cwd);
 		const fingerprints: DynamicTargetFingerprint[] = [];
 
 		for (const targetFile of uniqueStrings(targetPaths)) {
 			const discoveryTarget = canonicalizePath(targetFile);
-			const projectRoot = widenToRepositoryRoot(
+			const projectRoot = widen(
 				cwdProjectRoot !== null && isSameOrChildPath(discoveryTarget, cwdProjectRoot)
 					? cwdProjectRoot
-					: deps.findProjectRoot(discoveryTarget),
+					: findProjectRoot(discoveryTarget),
 			);
 			const findOptions: Parameters<EngineDeps["findCandidates"]>[0] = {
 				projectRoot,
 				targetFile: discoveryTarget,
 				cache: discoveryCache,
 				...(disabledSources === undefined ? {} : { disabledSources }),
+				...userHomeOption(),
 			};
 			const candidates = sortCandidates(deps.findCandidates(findOptions));
 			const cacheKey = dynamicTargetCacheKey(targetFile);
@@ -368,12 +374,8 @@ function dynamicMatchCacheKey(
 	].join("\0");
 }
 
-function loadStaticCandidates(
-	candidates: ReadonlyArray<RuleCandidate>,
-	deps: EngineDeps,
-	projectRoot: string | null,
-	realPathCache: RealPathCache,
-) {
+function loadStaticCandidates(candidates: ReadonlyArray<RuleCandidate>, deps: EngineDeps, scope: InstructionScope) {
+	const contents: RuleContents = new Map();
 	const rules: LoadedRule[] = [];
 	const diagnostics: RuleDiagnostic[] = [];
 	let rootSingleFileSelected = false;
@@ -383,7 +385,7 @@ function loadStaticCandidates(
 			continue;
 		}
 
-		const loadedRule = loadCandidate(candidate, deps, diagnostics, projectRoot, { realPathCache });
+		const loadedRule = loadCandidate(candidate, deps, diagnostics, scope, contents);
 		if (loadedRule === null) {
 			continue;
 		}
@@ -400,58 +402,76 @@ function loadStaticCandidates(
 		rules.push({ ...loadedRule, matchReason });
 	}
 
-	return { rules: sortCandidates(rules), diagnostics };
+	return { rules: sortCandidates(rules), diagnostics: withoutLoadedGlobals(diagnostics, contents) };
 }
 
 function loadCandidate(
 	candidate: RuleCandidate,
 	deps: EngineDeps,
 	diagnostics: RuleDiagnostic[],
-	projectRoot: string | null,
-	caches: LoadCandidateCaches,
+	scope: InstructionScope,
+	contents: RuleContents,
 ): (LoadedRule & { matchReason: MatchReason }) | null {
-	if (!isCandidateWithinProjectCached(candidate, projectRoot, caches.projectMembership, caches.realPathCache)) {
-		diagnostics.push({
-			severity: "warning",
-			source: candidate.path,
-			message: "Rule file resolves outside project root",
-		});
-		return null;
-	}
+	const { overriddenBy } = candidate;
+	if (overriddenBy !== undefined && contents.get(contentKey(false, overriddenBy)) !== null) return null;
 
-	const cachedContent = caches.loadedRuleContent?.get(candidate.realPath);
-	if (cachedContent !== undefined) {
-		return loadedRuleFromContent(candidate, cachedContent, diagnostics);
+	const key = contentKey(candidate.isGlobal, candidate.path);
+	let content = contents.get(key);
+	if (content === undefined) {
+		const read = readRule(candidate, deps, scope);
+		content = typeof read === "string" ? ruleContent(read) : null;
+		if (typeof read !== "string") diagnostics.push(read);
+		contents.set(key, content);
 	}
+	return content === null ? null : loadedRuleFromContent(candidate, content, diagnostics);
+}
 
-	const content = deps.readFile(candidate.path);
-	if (content === null) {
-		caches.loadedRuleContent?.set(candidate.realPath, null);
-		diagnostics.push({ severity: "warning", source: candidate.path, message: "Unable to read rule file" });
-		return null;
+/** A global rule may be a link to anywhere, so its answer never stands for a project rule at the same path. */
+function contentKey(isGlobal: boolean, path: string): string {
+	return `${isGlobal ? "global" : "project"}\0${path}`;
+}
+
+function readRule(candidate: RuleCandidate, deps: EngineDeps, scope: InstructionScope): string | RuleDiagnostic {
+	const { directory, path } = candidate;
+	if (directory !== undefined) {
+		const file = readOwnedTextFile(path, contextFileOwner(directory, scope));
+		if (file.kind === "text") return file.text;
+		if (file.kind === "refused") {
+			return {
+				severity: "warning",
+				category: "context-refused",
+				source: path,
+				message: `Rule file was not loaded: ${file.reason}.`,
+			};
+		}
 	}
+	const text = candidate.isGlobal ? deps.readFile(path) : null;
+	return text ?? { severity: "warning", source: path, message: "Unable to read rule file" };
+}
 
-	const parsed = parseRule(content);
-	const loadedContent: LoadedRuleContent = {
+function ruleContent(text: string): LoadedRuleContent {
+	const parsed = parseRule(text);
+	const content: LoadedRuleContent = {
 		frontmatter: parsed.frontmatter,
 		body: parsed.body,
-		contentHash: hashContent(content),
+		contentHash: hashContent(text),
 	};
-	if (parsed.diagnostic !== undefined) loadedContent.diagnostic = parsed.diagnostic;
-	caches.loadedRuleContent?.set(candidate.realPath, loadedContent);
-	return loadedRuleFromContent(candidate, loadedContent, diagnostics);
+	if (parsed.diagnostic !== undefined) content.diagnostic = parsed.diagnostic;
+	return content;
+}
+
+/** Below a home directory that is the project root, a global rule is found twice; loaded as global, it is not missing. */
+function withoutLoadedGlobals(diagnostics: RuleDiagnostic[], contents: RuleContents): RuleDiagnostic[] {
+	return diagnostics.filter(
+		({ category, source }) => category === undefined || !contents.get(contentKey(true, source)),
+	);
 }
 
 function loadedRuleFromContent(
 	candidate: RuleCandidate,
-	content: LoadedRuleContent | null,
+	content: LoadedRuleContent,
 	diagnostics: RuleDiagnostic[],
-): (LoadedRule & { matchReason: MatchReason }) | null {
-	if (content === null) {
-		diagnostics.push({ severity: "warning", source: candidate.path, message: "Unable to read rule file" });
-		return null;
-	}
-
+): LoadedRule & { matchReason: MatchReason } {
 	if (content.diagnostic !== undefined) {
 		diagnostics.push({ severity: "warning", source: candidate.path, message: content.diagnostic });
 	}
@@ -467,61 +487,6 @@ function loadedRuleFromContent(
 
 function ruleDedupKey(rule: LoadedRule): string {
 	return `${rule.realPath}::${rule.contentHash}`;
-}
-
-function isCandidateWithinProject(
-	candidate: RuleCandidate,
-	projectRoot: string | null,
-	realPathCache: RealPathCache | undefined,
-): boolean {
-	if (candidate.isGlobal) {
-		return true;
-	}
-
-	if (projectRoot === null) {
-		return false;
-	}
-
-	const relativeRealPath = relative(realPathOrResolved(projectRoot, realPathCache), resolve(candidate.realPath));
-	return relativeRealPath === "" || (!relativeRealPath.startsWith("..") && !isAbsolute(relativeRealPath));
-}
-
-function realPathOrResolved(path: string, cache: RealPathCache | undefined): string {
-	const cached = cache?.get(path);
-	if (cached !== undefined) {
-		return cached;
-	}
-
-	try {
-		const realPath = realpathSync.native(path);
-		cache?.set(path, realPath);
-		return realPath;
-	} catch {
-		const resolvedPath = resolve(path);
-		cache?.set(path, resolvedPath);
-		return resolvedPath;
-	}
-}
-
-function isCandidateWithinProjectCached(
-	candidate: RuleCandidate,
-	projectRoot: string | null,
-	projectMembership: CandidateProjectMembership | undefined,
-	realPathCache: RealPathCache | undefined,
-): boolean {
-	if (projectMembership === undefined) {
-		return isCandidateWithinProject(candidate, projectRoot, realPathCache);
-	}
-
-	const cacheKey = `${projectRoot ?? ""}\0${candidate.realPath}`;
-	const cached = projectMembership.get(cacheKey);
-	if (cached !== undefined) {
-		return cached;
-	}
-
-	const isWithinProject = isCandidateWithinProject(candidate, projectRoot, realPathCache);
-	projectMembership.set(cacheKey, isWithinProject);
-	return isWithinProject;
 }
 
 function findSortedCandidatesCached(
@@ -545,6 +510,7 @@ function candidateDiscoveryCacheKey(options: Parameters<EngineDeps["findCandidat
 		options.projectRoot ?? "",
 		options.targetFile === null ? "" : dirname(resolve(options.targetFile)),
 		...[...(options.disabledSources ?? [])].sort(),
+		options.skipUserHome === true ? "skip-user-home" : "",
 	].join("\0");
 }
 

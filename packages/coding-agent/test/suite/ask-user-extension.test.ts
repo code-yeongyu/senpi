@@ -254,7 +254,14 @@ describe("ask-user builtin", () => {
 		ctx.ui.question = vi.fn(() => new Promise<QuestionResponse>(() => {}));
 		const first = required(tool).execute("timeout", args, undefined, undefined, ctx as ExtensionToolContext);
 		await vi.advanceTimersByTimeAsync(1_800_000);
-		expect((await first).details).toMatchObject({ status: "timed_out" });
+		const timedOut = await first;
+		expect(timedOut.details).toMatchObject({ status: "timed_out" });
+		expect(timedOut.content).toEqual([
+			{
+				type: "text",
+				text: "The user did not answer within 30 minutes.\nContinue the work to completion on your best judgment; do not ask this question again this turn.",
+			},
+		]);
 		expect(
 			(await required(tool).execute("again", args, undefined, undefined, ctx as ExtensionToolContext)).details,
 		).toMatchObject({
@@ -275,7 +282,7 @@ describe("ask-user builtin", () => {
 		vi.useFakeTimers();
 		const { tool, ctx } = await setup();
 		ctx.ui.question = vi.fn(() => new Promise<QuestionResponse>(() => {}));
-		const gated = { ...args, required: true };
+		const gated = { ...args, answerRequired: true };
 
 		// when it times out, and a second required question is asked in the same turn
 		const first = required(tool).execute("gate", gated, undefined, undefined, ctx as ExtensionToolContext);
@@ -290,6 +297,12 @@ describe("ask-user builtin", () => {
 		);
 
 		// then neither tool result invites the model to proceed
+		expect(timedOut.content).toEqual([
+			{
+				type: "text",
+				text: "The user did not answer within 30 minutes.\nNo answer: do not take the action it gates. Keep that action pending and end the turn.",
+			},
+		]);
 		for (const outcome of [timedOut, reask]) {
 			const text = outcome.content.map((block) => (block.type === "text" ? block.text : "")).join("\n");
 			expect(text).toContain("do not take the action it gates");
@@ -308,7 +321,7 @@ describe("ask-user builtin", () => {
 		// when the blocking call settles
 		const outcome = await required(tool).execute(
 			"gate-ui",
-			{ ...args, required: true },
+			{ ...args, answerRequired: true },
 			undefined,
 			undefined,
 			ctx as ExtensionToolContext,
@@ -337,7 +350,7 @@ describe("ask-user builtin", () => {
 		// when the blocking call settles
 		const outcome = await required(tool).execute(
 			"gate-draft",
-			{ ...args, required: true },
+			{ ...args, answerRequired: true },
 			undefined,
 			undefined,
 			ctx as ExtensionToolContext,

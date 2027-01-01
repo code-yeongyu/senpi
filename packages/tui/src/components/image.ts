@@ -1,3 +1,4 @@
+import { BoundedCache } from "../bounded-cache.ts";
 import {
 	allocateImageId,
 	getCapabilities,
@@ -5,10 +6,27 @@ import {
 	getImageDimensions,
 	type ImageDimensions,
 	imageFallback,
+	renderedImageCellSize,
 	renderImage,
+	type TerminalCapabilities,
 } from "../terminal-image.ts";
 import type { Component } from "../tui.ts";
 import { truncateToWidth } from "../utils.ts";
+
+interface CachedImageRender {
+	readonly lines: string[];
+	readonly width: number;
+	readonly capabilities: TerminalCapabilities;
+}
+
+const renderedImages = new BoundedCache<number, CachedImageRender>({
+	name: "image.rendered-lines",
+	maxEntries: 16,
+	maxBytes: 8 * 1024 * 1024,
+	maxEntryBytes: 4 * 1024 * 1024,
+	sizeOf: (_key, entry) => entry.lines.reduce((sum, line) => sum + line.length * 2, 0),
+});
+let nextImageCacheKey = 1;
 
 export interface ImageTheme {
 	fallbackColor: (str: string) => string;
@@ -20,6 +38,21 @@ export interface ImageOptions {
 	filename?: string;
 	/** Kitty image ID. If provided, reuses this ID (for animations/updates). */
 	imageId?: number;
+	/** The pixels the image is laid out for, when they are not its own (`ImageRenderOptions.layoutDimensions`). */
+	layoutDimensions?: ImageDimensions;
+}
+
+/** The cell box an `Image` fits its picture in at a render width. */
+function imageBox(width: number, options: ImageOptions): { maxWidthCells: number; maxHeightCells: number } {
+	const maxWidthCells = Math.max(1, Math.min(width - 2, options.maxWidthCells ?? 60));
+	const cell = getCellDimensions();
+	const defaultMaxHeight = Math.max(1, Math.ceil((maxWidthCells * cell.widthPx) / cell.heightPx));
+	return { maxWidthCells, maxHeightCells: options.maxHeightCells ?? defaultMaxHeight };
+}
+
+/** Rows an `Image` of these dimensions takes at `width`: what holds its place while its data is not there yet. */
+export function imageRows(dimensions: ImageDimensions, width: number, options: ImageOptions = {}): number {
+	return getCapabilities().images ? renderedImageCellSize(dimensions, imageBox(width, options)).rows : 1;
 }
 
 export class Image implements Component {
@@ -30,8 +63,7 @@ export class Image implements Component {
 	private options: ImageOptions;
 	private imageId?: number;
 
-	private cachedLines?: string[];
-	private cachedWidth?: number;
+	private readonly cacheKey = nextImageCacheKey++;
 
 	constructor(
 		base64Data: string,
@@ -54,21 +86,23 @@ export class Image implements Component {
 	}
 
 	invalidate(): void {
-		this.cachedLines = undefined;
-		this.cachedWidth = undefined;
+		renderedImages.delete(this.cacheKey);
+	}
+
+	dispose(): void {
+		renderedImages.delete(this.cacheKey);
+		this.base64Data = "";
 	}
 
 	render(width: number): string[] {
-		if (this.cachedLines && this.cachedWidth === width) {
-			return this.cachedLines;
+		const caps = getCapabilities();
+		const cached = renderedImages.get(this.cacheKey);
+		if (cached && cached.width === width && cached.capabilities === caps) {
+			return cached.lines;
 		}
 
-		const maxWidth = Math.max(1, Math.min(width - 2, this.options.maxWidthCells ?? 60));
-		const cellDimensions = getCellDimensions();
-		const defaultMaxHeight = Math.max(1, Math.ceil((maxWidth * cellDimensions.widthPx) / cellDimensions.heightPx));
-		const maxHeight = this.options.maxHeightCells ?? defaultMaxHeight;
+		const box = imageBox(width, this.options);
 
-		const caps = getCapabilities();
 		let lines: string[];
 
 		if (caps.images) {
@@ -76,10 +110,10 @@ export class Image implements Component {
 				this.imageId = allocateImageId();
 			}
 			const result = renderImage(this.base64Data, this.dimensions, {
-				maxWidthCells: maxWidth,
-				maxHeightCells: maxHeight,
+				...box,
 				imageId: this.imageId,
 				moveCursor: false,
+				layoutDimensions: this.options.layoutDimensions,
 			});
 
 			if (result) {
@@ -89,7 +123,7 @@ export class Image implements Component {
 				}
 
 				if (caps.images === "kitty" && result.lines) {
-					// Unicode placeholder placement (tmux passthrough): each row is a
+					// Unicode placeholder placement: each row is a
 					// real text line of placeholder cells; the first row also carries
 					// the virtual-placement transmission.
 					lines = result.lines;
@@ -124,8 +158,7 @@ export class Image implements Component {
 			lines = [truncateToWidth(this.theme.fallbackColor(fallback), width)];
 		}
 
-		this.cachedLines = lines;
-		this.cachedWidth = width;
+		renderedImages.set(this.cacheKey, { lines, width, capabilities: caps });
 
 		return lines;
 	}

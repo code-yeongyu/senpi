@@ -1,5 +1,41 @@
 # changes.md - sqlite-node
 
+## 2026-12-30 - The build runs the root's pinned compiler (senpi#9765)
+
+### What changed
+
+- `packages/session-backends/sqlite-node/package.json`: its compile scripts call `scripts/tsc.mjs` in place of `tsc` or `tsgo`.
+
+### Why
+
+- The type check ran on TypeScript 7.1.2, but four packages were built by a preview of July and the others by 6.0.3, whose `tsc` a dependency puts in front.
+
+### Why an extension could not handle it
+
+- This is how the package is built.
+
+### Expected merge conflict zones
+
+- LOW: `packages/session-backends/sqlite-node/package.json`, `scripts`.
+
+## 2026-12-08 - A heavy-run worker budget lowers the Vitest worker bound, never raises it (senpi#8011)
+
+### What changed
+
+- `packages/session-backends/sqlite-node/vitest.config.ts`: `maxWorkers` comes from `vitestMaxWorkers()` (`scripts/heavy-run-workers.mjs`): Vitest's default pool lowered to `HEAVY_RUN_WORKERS` when that is set, else unchanged.
+
+### Why
+
+- `scripts/run-tests.mjs` no longer passes the budget as `--maxWorkers`, so a Vitest config that does not apply it runs at Vitest's CPU-based default under a heavy-run budget; this suite reached 7 concurrent workers with `HEAVY_RUN_WORKERS=1` (senpi#8374 review). `scripts/vitest-worker-budget-census.test.mjs` now checks every Vitest config `run-tests.mjs` drives.
+
+### Why an extension could not handle it
+
+- Test-runner configuration; no extension surface reaches it.
+
+### Expected merge conflict zones
+
+- LOW: the `maxWorkers` line of the test config; upstream sets no worker bound there.
+
 ## 2026-10-10 - Test-run temporary storage has an owner (senpi#3064)
 
 ### What changed

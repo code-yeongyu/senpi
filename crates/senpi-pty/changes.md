@@ -1,3 +1,102 @@
+## 2026-12-29 - A terminal reports its exit beside a program that holds its output (senpi#10005)
+
+### What changed
+
+- `crates/senpi-pty/src/session_reader_unix.rs`: new, for Linux and macOS. One thread asks the terminal for unread output, reads and delivers. Once the shell has ended and nothing is unread, the session stops waiting when the terminal has stood still for 250 ms, or after 1 s when another program goes on writing. It delivers nothing after the exit, and the other program keeps running.
+- `crates/senpi-pty/src/session_reader_windows.rs`: the Windows reader, moved out of `session_threads.rs` without a change.
+
+### Why
+
+- A program started with `setsid`, or one that ignores the hangup, held the output for as long as it ran. The exit was never reported, and the timeout had already ended with the shell.
+- A first version (#10063) stopped waiting by the clock alone and could lose the shell's last output on a busy machine.
+
+### Why an extension could not handle it
+
+- The native addon reads the terminal.
+
+### Expected merge conflict zones
+
+- LOW: this crate exists only in this fork.
+
+## 2026-12-29 - A Windows terminal ends its programs through a Job Object (senpi#9956)
+
+### What changed
+
+- `crates/senpi-pty/src/windows_job.rs`: new. Holds the command and everything it starts in a job.
+- `crates/senpi-pty/src/session.rs`: a stop and a timeout terminate that job. Without one they end the command alone, as before.
+- `crates/senpi-pty/src/session_threads.rs`: after the console is closed, output that stands still for 1 s means a program ignores the close. The job is ended then, and the session reports its exit.
+- `crates/senpi-pty/Cargo.toml`: `windows-sys` on Windows, at the version already in the lock file.
+
+### Why
+
+- Closing a pseudo console only asks its programs to end. One that stays, `ping` for example, kept the console host and the output open, so the exit was never reported.
+
+### Why an extension could not handle it
+
+- The native addon owns the process and the console.
+
+### Expected merge conflict zones
+
+- LOW: this crate exists only in this fork.
+
+## 2026-12-23 - The timeout thread ends when the command ends (senpi#9525)
+
+### What changed
+
+- `crates/senpi-pty/src/session_threads.rs`: `spawn_timeout` parks until the deadline instead of sleeping through it, and returns its thread. The new `finish` sets the finished flag and then unparks that thread.
+- `crates/senpi-pty/src/session.rs`: `PtySession` keeps the timeout thread, and `wait` and `wait_in_background` call `finish` when the child exits.
+- `crates/senpi-pty/src/session_threads_tests.rs`, `crates/senpi-pty/src/lib.rs`: tests for the thread count after finished sessions and for the deadline of a dropped session.
+
+### Why
+
+- Each finished command kept one thread until its timeout passed, 30 minutes with the `bash` tool's default.
+
+### Why an extension could not handle it
+
+- Native code.
+
+### Expected merge conflict zones
+
+- LOW: `crates/senpi-pty/src/session_threads.rs` (`spawn_timeout`), `crates/senpi-pty/src/session.rs` (the `spawn_timeout` call and the two exit paths).
+
+## 2026-12-14 - Refresh the PTY libc pin (senpi#7161)
+
+### What changed
+
+- `crates/senpi-pty/Cargo.toml`: pin libc to 0.2.191.
+
+### Why
+
+- Keep the PTY dependency consistent with the workspace lockfile.
+
+### Why an extension could not handle it
+
+- The PTY crate links libc at build time.
+
+### Expected merge conflict zones
+
+- The PTY dependency table.
+
+## 2026-11-30 - An `undefined` env entry unsets the name in the native PTY child (senpi#7901)
+
+### What changed
+
+- `crates/senpi-pty/src/lib.rs`: a `None` (JS `undefined`) value in `NativePtySessionOptions.env` now removes that name from the child instead of being ignored.
+- `crates/senpi-pty/src/session.rs`: `PtySessionOptions` gains `env_remove` / `.env_remove(key)`, applied with `CommandBuilder::env_remove` after the set values.
+- `crates/senpi-pty/src/session_tests.rs`: `pty_session_env_remove_unsets_an_inherited_name`.
+
+### Why
+
+- `portable-pty` starts every child from the real process environment, which under Bun still holds names deleted from `process.env`; the Bun and pipe-fallback backends already treated `undefined` as unset, the native one did not, so an engine-only name could not be withheld from a native PTY session.
+
+### Why an extension could not handle it
+
+- Native code.
+
+### Expected merge conflict zones
+
+- LOW: `crates/senpi-pty/src/lib.rs` (`into_session_options` env loop), `crates/senpi-pty/src/session.rs` (options struct and the spawn env loop).
+
 ## 2026-09-30 - Drop self-comparing unit tests from lib.rs (senpi#2447)
 
 ### What changed

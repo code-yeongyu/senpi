@@ -10,6 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseArgs } from "../../src/cli/args.ts";
+import { AuthStorage } from "../../src/core/auth-storage.ts";
+import { ModelRuntime } from "../../src/core/model-runtime.ts";
 import { createCliRuntimeFactory } from "../../src/main.ts";
 import { ClientOccupancy } from "../../src/modes/rpc/host-client-occupancy.ts";
 import { isObservingRequest } from "../../src/modes/rpc/host-observe-request.ts";
@@ -19,7 +21,10 @@ import { SessionCommandRouter } from "../../src/modes/rpc/session-command-router
 import { SessionEventWriter } from "../../src/modes/rpc/session-event-writer.ts";
 import { RpcSessionRegistry } from "../../src/modes/rpc/session-registry.ts";
 
-type ProbeRecord = { event: "factory"; role: string | undefined; kind: string } | { event: "session_start" };
+type ProbeRecord =
+	| { event: "factory"; role: string | undefined; kind: string }
+	| { event: "session_start" }
+	| { event: "login_start"; role: string | undefined };
 const PROBE_LOG = "__senpiHostWarmProbe";
 
 const PROBE_SOURCE = `export default function (pi) {
@@ -27,6 +32,21 @@ const PROBE_SOURCE = `export default function (pi) {
 	log.push({ event: "factory", role: pi.sessionContext.role, kind: pi.sessionKind });
 	pi.on("session_start", () => {
 		log.push({ event: "session_start" });
+	});
+	pi.on("provider_login_start", () => {
+		log.push({ event: "login_start", role: pi.sessionContext.role });
+	});
+	pi.registerProvider("warm-probe", {
+		baseUrl: "http://127.0.0.1:1",
+		api: "openai-completions",
+		apiKey: "$WARM_PROBE_UNUSED",
+		models: [{ id: "probe", name: "probe", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1000, maxTokens: 100 }],
+		oauth: {
+			name: "Warm probe",
+			login: async () => ({ access: "a", refresh: "r", expires: Date.now() + 60_000 }),
+			refreshToken: async (credentials) => credentials,
+			getApiKey: (credentials) => credentials.access,
+		},
 	});
 }
 `;
@@ -61,21 +81,32 @@ async function realHost(): Promise<{
 	router: SessionCommandRouter;
 	registry: RpcSessionRegistry;
 	opened: () => unknown;
+	loginEnded: Promise<unknown>;
 }> {
 	const probe = join(scratch, "probe.ts");
 	await writeFile(probe, PROBE_SOURCE);
 	const parsed = parseArgs(["--mode", "rpc", "--multi-session", "--no-skills", "--no-context-files", "-e", probe]);
+	// In memory: a login checks its credential once more in the background, which would race the folder's removal.
+	const modelRuntime = await ModelRuntime.create({
+		credentials: AuthStorage.inMemory(),
+		modelsPath: null,
+		allowModelNetwork: false,
+	});
 	const registry = new RpcSessionRegistry({
 		agentDir,
-		createRuntime: createCliRuntimeFactory({ parsed, cwd, agentDir, appMode: "rpc" }),
+		// As `main()` starts a host: every open and warm registers its providers in one runtime.
+		createRuntime: createCliRuntimeFactory({ parsed, cwd, agentDir, appMode: "rpc" }, { modelRuntime }),
 		closeGraceMs: 1_000,
 	});
 	let latest: unknown;
+	const loginEnd = Promise.withResolvers<unknown>();
 	const writer = new SessionEventWriter((line) => {
-		latest = JSON.parse(line);
+		const record: { type?: string } = JSON.parse(line);
+		if (record.type === "auth_login_end") loginEnd.resolve(record);
+		else latest = record;
 	});
 	router = new SessionCommandRouter(registry, writer, { cwd });
-	return { router, registry, opened: () => latest };
+	return { router, registry, opened: () => latest, loginEnded: loginEnd.promise };
 }
 
 function warmState(response: RpcResponse | undefined): string {
@@ -145,6 +176,21 @@ describe("warm (senpi#2314)", () => {
 		]);
 	}, 60_000);
 
+	it("leaves the open session its own login handlers (senpi#10204)", async () => {
+		const host = await realHost();
+		await host.router.handle({ type: "open_session", cwd, kind: "worker", context: { role: "session" } });
+		const opened = host.opened() as { success: boolean; data: { sessionId: string } };
+		expect(opened).toMatchObject({ success: true });
+		await host.router.handle(warm({ cwd, kind: "worker", context: { role: "warmed" } }));
+
+		await host.router.handle({ type: "login_start", provider: "warm-probe", sessionId: opened.data.sessionId });
+
+		expect(await host.loginEnded).toMatchObject({ provider: "warm-probe", success: true });
+		expect(probeLog().filter((record) => record.event === "login_start")).toEqual([
+			{ event: "login_start", role: "session" },
+		]);
+	});
+
 	it("refuses bad inputs with the open_session codes and does not remember a failed load", async () => {
 		const host = await realHost();
 		const missing = join(scratch, "later");
@@ -211,12 +257,12 @@ describe("warm and the host's idle rules (senpi#2314)", () => {
 		let now = 0;
 		let exits = 0;
 		const host = heldWarmHost({ now: () => now, emptyExitMs: 1_000, onEmptyExit: () => exits++ });
-		host.router.sweepIdleSessions();
+		void host.router.sweepIdleSessions();
 
 		now = 500;
 		const pending = host.router.handle(warm({ cwd }));
 		now = 1_000;
-		host.router.sweepIdleSessions();
+		void host.router.sweepIdleSessions();
 
 		expect(exits).toBe(1);
 		host.release();
@@ -228,7 +274,7 @@ describe("warm and the host's idle rules (senpi#2314)", () => {
 		const host = heldWarmHost({ now: () => 0, emptyExitMs: Number.POSITIVE_INFINITY, onEmptyExit: () => exits++ });
 		const pending = host.router.handle(warm({ cwd }));
 
-		host.router.beginDrain();
+		await host.router.beginDrain();
 
 		expect(exits).toBe(1);
 		expect(await host.router.handle(warm({ cwd }))).toMatchObject({ success: false, error: "host_draining" });

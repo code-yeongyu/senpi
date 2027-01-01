@@ -1,5 +1,42 @@
 # changes
 
+## 2026-12-22 - Mini passes the bundled Windows shell locator (senpi#9395)
+
+### What changed
+
+- `packages/coding-agent/src/experimental/mini/server/run.ts`, `packages/coding-agent/src/experimental/mini/worker/run.ts`: construct `NodeExecutionEnv` with `locateBundledWindowsShell`.
+
+### Why
+
+- The harness package does not depend on the shell packages, so its host supplies the locator.
+
+### Why an extension could not handle it
+
+- These are the construction sites of the execution environment.
+
+### Expected merge conflict zones
+
+- LOW: one import and one constructor call per file.
+
+## 2026-12-08 - Mini worker logins carry the installation device id (senpi#5107)
+
+### What changed
+
+- `packages/coding-agent/src/experimental/mini/worker/models-service.ts`: `ModelsService` takes the installation's `getDeviceId` and passes it to `ModelRuntime.login`.
+- `packages/coding-agent/src/experimental/mini/worker/run.ts`: the worker hands `ModelsService` `SettingsManager.getOrCreateDeviceId()`, the same source the TUI, RPC and micro logins use.
+
+### Why
+
+- A SIWC sign-in from the mini worker sent no host id, so the same machine was not recognized as one installation across surfaces.
+
+### Why an extension could not handle it
+
+- The mini worker builds its login options itself; no extension hook reaches them.
+
+### Expected merge conflict zones
+
+- LOW: the `ModelsService` constructor and its construction in `run.ts`.
+
 ## 2026-11-09 - Hide the console window for mini session server/worker spawns on Windows (senpi#3965)
 
 ### What changed

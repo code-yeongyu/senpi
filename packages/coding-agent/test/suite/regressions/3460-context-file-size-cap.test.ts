@@ -238,6 +238,25 @@ describe("issue #3460: a large skills catalog is listed compactly", () => {
 		expect(formatSkillsForPrompt(skills)).toContain("<description>");
 	});
 
+	it.each(["read", "bash"] as const)("omits even the wrapper when it exceeds the %s budget", (tool) => {
+		const skills = [skill(0, "plain")];
+		expect(formatSkillsForPrompt(skills, tool, { maxBytes: 512 })).toBe("");
+		expect(warnIfLargeSkillCatalog(skills, { maxBytes: 512 })[0]?.message).toContain("512 bytes");
+	});
+
+	it("keeps the default limits when overrides cannot produce positive integers", () => {
+		const skills = [skill(0, "plain"), skill(1, "plain")];
+		const prompt = formatSkillsForPrompt(skills, "read", {
+			compactSkillCount: -1,
+			compactDescriptionBytes: Number.NaN,
+			maxBytes: 0.5,
+		});
+		expect(prompt).toContain("<description>plain</description>");
+		expect(warnIfLargeSkillCatalog(skills, { compactSkillCount: 1, maxBytes: 5000 })[0]?.message).toContain(
+			"5000 bytes",
+		);
+	});
+
 	it("honors a configured rendered cap and reports it in the warning", () => {
 		// Given forty long descriptions whose full render exceeds a small configured cap
 		const skills = Array.from({ length: 40 }, (_, index) => skill(index, LONG_DESCRIPTION));

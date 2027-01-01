@@ -6,10 +6,15 @@
  * for as long as the helper runs.
  */
 
+import { shellInvocation } from "@earendil-works/pi-agent-core/node";
 import { spawn } from "child_process";
+import { getAgentDir } from "../config.ts";
+import { shellFailureLogFields } from "../utils/bundled-shell.ts";
 import { signalSpawnedChild } from "../utils/child-signal.ts";
 import { getShellConfig } from "../utils/shell.ts";
 import { sleep } from "../utils/sleep.ts";
+import { BundledShellUnavailableError } from "../utils/windows-bash-shell.ts";
+import { createSessionLogger } from "./session-log.ts";
 
 // Credential helper commands (auth brokers like `omp token …`) are cold-started on
 // every invocation and can fail transiently — broker lock contention, a slow spawn
@@ -82,18 +87,22 @@ function runCommandProcess(
 	});
 }
 
-/** Windows shells are configured, not assumed; a broken configuration falls back below. */
+/**
+ * Windows shells are configured, not assumed. Without one the platform shell runs the command below, unless the user
+ * asked for the bundled shell: that failure is the caller's to report.
+ */
 async function executeWithConfiguredShell(command: string, env?: Record<string, string>): Promise<CommandOutcome> {
 	try {
-		const { shell, args, commandTransport } = getShellConfig();
-		const commandFromStdin = commandTransport === "stdin";
-		return await runCommandProcess(shell, commandFromStdin ? args : [...args, command], {
+		const config = await getShellConfig(undefined, { caller: "config" });
+		const { args, env: commandEnv, stdin } = shellInvocation(config, command);
+		return await runCommandProcess(config.shell, args, {
 			shell: false,
-			...(commandFromStdin ? { stdin: command } : {}),
-			...(env === undefined ? {} : { env }),
+			...(stdin === undefined ? {} : { stdin }),
+			...(env === undefined && commandEnv === undefined ? {} : { env: { ...env, ...commandEnv } }),
 		});
-	} catch {
-		// getShellConfig throws when the configured shell path is missing.
+	} catch (error) {
+		if (error instanceof BundledShellUnavailableError) throw error;
+		// getShellConfig throws when the configured shell path is missing or no bash is installed.
 		return { executed: false, value: undefined };
 	}
 }
@@ -117,7 +126,15 @@ export async function runConfigCommand(
 ): Promise<string | undefined> {
 	const command = commandConfig.slice(1);
 	for (let attempt = 0; attempt < COMMAND_EXECUTION_MAX_ATTEMPTS; attempt++) {
-		const value = await executeCommandOnce(command, env);
+		let value: string | undefined;
+		try {
+			value = await executeCommandOnce(command, env);
+		} catch (error) {
+			if (!(error instanceof BundledShellUnavailableError)) throw error;
+			const logger = createSessionLogger(getAgentDir());
+			logger.warn("config_command_shell_unavailable", shellFailureLogFields(error.message));
+			return undefined;
+		}
 		if (value !== undefined) return value;
 		const backoffMs = COMMAND_EXECUTION_BACKOFF_MS[attempt];
 		if (backoffMs !== undefined) await sleep(backoffMs);

@@ -1,18 +1,18 @@
 /**
  * Security contract (omo#10762, design r13 5.6): the bundled `bun`/`bunx` shim of an engine that
- * adopted a trust generation sets that generation and the owned default-input closure only for its
- * own exec, clears Bun's system-store switches for a server launch, and prints the degraded-import
- * notice once per fallback generation. A shim the writer cannot encode fails instead of running
- * the engine's own entrypoint without its trust.
+ * adopted a trust generation sets that generation and the default-input closure for its own exec,
+ * and so for the programs it starts, clears Bun's system-store switches for a server launch, and
+ * prints the degraded-import notice once per fallback generation. A shim the writer cannot encode
+ * fails instead of running the engine's own entrypoint without its trust.
  */
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { engineTrustAction } from "../../src/engine-trust/index.ts";
-import { type BundledBunHost, bundledBunDir } from "../../src/utils/bundled-bun.ts";
-import { serverMarker, standaloneMarker } from "./engine-trust-fixtures.ts";
+import { type BundledBunHost, bundledBunDir, sweepFinishedGenerations } from "../../src/utils/bundled-bun.ts";
+import { emptyMarker, serverMarker, standaloneMarker } from "./engine-trust-fixtures.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -50,7 +50,8 @@ describe("bundled bun shim of an adopted generation (POSIX)", () => {
 			[
 				"#!/bin/sh",
 				"unset NODE_USE_SYSTEM_CA BUN_OPTIONS",
-				`BUN_BE_BUN=1 NODE_EXTRA_CA_CERTS='${serverMarker.file}' SSL_CERT_FILE='${defaults?.file}' SSL_CERT_DIR='${defaults?.dir}' exec '/opt/omo/bin/omo' "$@"`,
+				// senpi#5522: programs this Bun starts inherit the closure, so its file is the generation, not the empty one.
+				`BUN_BE_BUN=1 NODE_EXTRA_CA_CERTS='${serverMarker.file}' SSL_CERT_FILE='${serverMarker.file}' SSL_CERT_DIR='${defaults?.dir}' exec '/opt/omo/bin/omo' "$@"`,
 				"",
 			].join("\n"),
 		);
@@ -78,7 +79,7 @@ describe("bundled bun shim of an adopted generation (POSIX)", () => {
 		const fake = join(base, "fake-engine.sh");
 		writeFileSync(
 			fake,
-			'#!/bin/sh\nset_or_unset() { if [ -n "$1" ]; then printf set; else printf unset; fi; }\nprintf "%s|%s|%s|%s|%s|%s\\n" "$BUN_BE_BUN" "$NODE_EXTRA_CA_CERTS" "$(set_or_unset "$NODE_USE_SYSTEM_CA")" "$(set_or_unset "$BUN_OPTIONS")" "$SSL_CERT_DIR" "$*"\n',
+			'#!/bin/sh\nset_or_unset() { if [ -n "$1" ]; then printf set; else printf unset; fi; }\nprintf "%s|%s|%s|%s|%s|%s|%s\\n" "$BUN_BE_BUN" "$NODE_EXTRA_CA_CERTS" "$(set_or_unset "$NODE_USE_SYSTEM_CA")" "$(set_or_unset "$BUN_OPTIONS")" "$SSL_CERT_FILE" "$SSL_CERT_DIR" "$*"\n',
 		);
 		chmodSync(fake, 0o755);
 		const trust = {
@@ -91,6 +92,27 @@ describe("bundled bun shim of an adopted generation (POSIX)", () => {
 	};
 	const ambient = { PATH: "/usr/bin:/bin", NODE_USE_SYSTEM_CA: "1", BUN_OPTIONS: "--use-system-ca" };
 
+	it("unsets an inherited extra file for the empty generation without dropping the closure or fallback notice", () => {
+		const h = host();
+		const { fake } = hostile(h);
+		const trust = { ...emptyMarker, automatic: "fallback" as const, fallbackReason: "helper-timeout" as const };
+		const dir = bundledBunDir({ ...h, execPath: fake, trust });
+		if (dir === undefined) throw new Error("no shim directory");
+		for (const name of ["bun", "bunx"]) {
+			const run = spawnSync(join(dir, name), ["test"], {
+				env: { ...ambient, NODE_EXTRA_CA_CERTS: "/ambient.pem" },
+				encoding: "utf8",
+			});
+			expect(run.status).toBe(0);
+			expect(run.stdout).toBe(
+				`1||unset|unset|${trust.defaults?.file}|${trust.defaults?.dir}|${name === "bunx" ? "x " : ""}test\n`,
+			);
+			if (name === "bun") expect(run.stderr).toContain("(helper-timeout)");
+			else expect(run.stderr).toBe("");
+			expect(readFileSync(join(dir, name), "utf8")).toContain("unset NODE_EXTRA_CA_CERTS\n");
+		}
+	});
+
 	it("runs the engine with the generation through hostile paths, clears both switches, and notices a fallback once", () => {
 		const h = host();
 		const { fake, trust } = hostile(h);
@@ -98,7 +120,9 @@ describe("bundled bun shim of an adopted generation (POSIX)", () => {
 		if (dir === undefined) throw new Error("no shim directory");
 		const runs = [1, 2].map(() => spawnSync(join(dir, "bun"), ["test", "a b"], { env: ambient, encoding: "utf8" }));
 		expect(runs.map((run) => run.status)).toEqual([0, 0]);
-		expect(runs[0]?.stdout).toBe(`1|${trust.file}|unset|unset|${serverMarker.defaults?.dir}|test a b\n`);
+		expect(runs[0]?.stdout).toBe(
+			`1|${trust.file}|unset|unset|${trust.file}|${serverMarker.defaults?.dir}|test a b\n`,
+		);
 		expect(runs[0]?.stderr).toContain("(helper-timeout)");
 		expect(runs[0]?.stderr).toContain(engineTrustAction("helper-timeout").text);
 		expect(runs[1]?.stderr).toBe("");
@@ -113,14 +137,60 @@ describe("bundled bun shim of an adopted generation (POSIX)", () => {
 		try {
 			const run = spawnSync(join(dir, "bun"), ["x"], { env: ambient, encoding: "utf8" });
 			expect(run.status).toBe(0);
-			expect(run.stdout).toBe(`1|${trust.file}|unset|unset|${serverMarker.defaults?.dir}|x\n`);
+			expect(run.stdout).toBe(`1|${trust.file}|unset|unset|${trust.file}|${serverMarker.defaults?.dir}|x\n`);
 		} finally {
 			chmodSync(dir, 0o755);
 		}
 	});
 });
 
+// senpi#7668: every start under a trust generation writes its own directory; one whose generation file is gone (the
+// start ended) serves no live engine and is removed at the next start, so N starts leave only the live ones.
+describe("bundled bun shim directories of finished generations", () => {
+	it("keeps the live generations and the no-trust directory, and removes finished and legacy ones", async () => {
+		const base = host();
+		const root = base.shimRoots[0] ?? "";
+		const generationFile = (name: string) => {
+			const file = join(root, `${name}.pem`);
+			writeFileSync(file, "pem");
+			return file;
+		};
+		const start = (file: string) =>
+			bundledBunDir({ ...base, execPath: `/opt/omo/bin/omo-${file.length}`, trust: { ...serverMarker, file } });
+		const none = bundledBunDir(base);
+		const finished = [generationFile("a"), generationFile("bb"), generationFile("ccc")];
+		const finishedDirs = finished.map(start);
+		const legacy = join(root, "legacy0000000000");
+		mkdirSync(legacy);
+		writeFileSync(
+			join(legacy, "bun"),
+			`#!/bin/sh\nBUN_BE_BUN=1 NODE_EXTRA_CA_CERTS='${join(root, "gone'x.pem")}' exec '/opt/omo/bin/omo' "$@"\n`,
+		);
+		for (const file of finished) rmSync(file);
+		const live = start(generationFile("dddd"));
+		await sweepFinishedGenerations(root, live ?? "");
+
+		const remaining = new Set(
+			readdirSync(root)
+				.map((name) => join(root, name))
+				.filter((path) => !path.endsWith(".pem")),
+		);
+		expect(remaining).toEqual(new Set([none, live]));
+		for (const dir of [...finishedDirs, legacy]) expect(remaining.has(dir ?? "")).toBe(false);
+	});
+});
+
 describe("bundled bun shim of an adopted generation (Windows .cmd)", () => {
+	it("clears the extra name for an empty selection in both localized commands", () => {
+		const h = host({ platform: "win32", trust: emptyMarker });
+		for (const name of ["bun.cmd", "bunx.cmd"]) {
+			const text = shim(h, name);
+			expect(text).toContain('set "NODE_EXTRA_CA_CERTS="\r\n');
+			expect(text).not.toContain(emptyMarker.file);
+			expect(text).toContain(`set "SSL_CERT_FILE=${emptyMarker.defaults?.file}"`);
+		}
+	});
+
 	it("localizes its variables, doubles %, and clears the system switches for a server launch", () => {
 		const trust = {
 			...serverMarker,
@@ -135,7 +205,8 @@ describe("bundled bun shim of an adopted generation (Windows .cmd)", () => {
 				'set "BUN_OPTIONS="',
 				'set "BUN_BE_BUN=1"',
 				'set "NODE_EXTRA_CA_CERTS=C:\\Users\\u\\100%%\\aaaa.pem"',
-				'set "SSL_CERT_FILE=C:\\t\\empty.pem"',
+				// senpi#5522: the generation, as in the POSIX shim.
+				'set "SSL_CERT_FILE=C:\\Users\\u\\100%%\\aaaa.pem"',
 				'set "SSL_CERT_DIR=C:\\t\\empty.d"',
 				'"C:\\omo\\omo.exe" %*',
 				"exit /b %ERRORLEVEL%",
@@ -160,5 +231,30 @@ describe("bundled bun shim of an adopted generation (Windows .cmd)", () => {
 		expect(text).not.toContain("omo.exe");
 		expect(text).toContain("trust-path-unrepresentable");
 		expect(text).toContain("exit /b 78");
+	});
+});
+
+// S22 (local Dori QA): the shims live inside the agent dir, which keeps every file owner-only. A loose umask must not
+// make them, the generation record or their directories readable by group or others, and a directory an older
+// version left at 0755 is narrowed on the next start.
+describe.skipIf(process.platform === "win32")("bundled bun shim file modes", () => {
+	it("writes owner-only shims, generation record and directories, whatever the umask", async () => {
+		const previous = process.umask(0o022);
+		try {
+			const h = host({ trust: serverMarker });
+			const root = h.shimRoots[0] ?? "";
+			mkdirSync(root, { recursive: true, mode: 0o755 });
+			chmodSync(root, 0o755);
+			const dir = bundledBunDir(h);
+			if (dir === undefined) throw new Error("no shim directory");
+			const mode = (path: string) => statSync(path).mode & 0o777;
+			expect(mode(dir)).toBe(0o700);
+			expect(mode(join(dir, "bun"))).toBe(0o700);
+			expect(mode(join(dir, "bunx"))).toBe(0o700);
+			expect(mode(join(dir, ".generation"))).toBe(0o600);
+			await expect.poll(() => mode(root)).toBe(0o700);
+		} finally {
+			process.umask(previous);
+		}
 	});
 });

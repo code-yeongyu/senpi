@@ -11,7 +11,14 @@ import type { Socket } from "node:net";
 import { type HostAttachHold, holdAttachment } from "./host-attach-hold.ts";
 import { type HostProtocolInfo, parseHostProtocolInfo } from "./host-decision.ts";
 import { OBSERVE_REQUEST_FIELD } from "./host-observe-request.ts";
-import { connectAndAsk, isRecord, PROBE_REQUEST_ID, readAnswer, requestOnSocket } from "./host-socket-request.ts";
+import {
+	connectAndAsk,
+	isRecord,
+	PROBE_REQUEST_ID,
+	type ProbeOutcome,
+	readAnswer,
+	requestOnSocket,
+} from "./host-socket-request.ts";
 import type { RpcKeyOptions } from "./rpc-auth-client.ts";
 
 export { requestOnSocket };
@@ -30,13 +37,23 @@ export function probeHost(options: ProbeHostOptions): Promise<HostProtocolInfo |
 	return probeProtocolInfo(options.socket, options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS, options);
 }
 
+export type ProtocolProbe = "answered" | NonNullable<ProbeOutcome["failure"]>;
+
 export async function probeProtocolInfo(
 	socketPath: string,
 	timeoutMs: number,
-	options: RpcKeyOptions = {},
+	options: RpcKeyOptions & { readonly onProbe?: (probe: ProtocolProbe) => void } = {},
 ): Promise<HostProtocolInfo | undefined> {
-	const reply = await requestOnSocket(socketPath, { type: "get_protocol_info" }, timeoutMs, options);
-	return reply === undefined ? undefined : parseHostProtocolInfo(reply);
+	const { answer, failure } = await connectAndAsk(
+		socketPath,
+		{ id: PROBE_REQUEST_ID, type: "get_protocol_info" },
+		timeoutMs,
+		false,
+		options,
+	);
+	const host = answer === undefined ? undefined : parseHostProtocolInfo(answer);
+	options.onProbe?.(host ? "answered" : answer !== undefined ? "unusable" : (failure ?? "unknown"));
+	return host;
 }
 
 /** `probeProtocolInfo` for a read that must not count as host activity, such as `host status`. */
@@ -180,6 +197,9 @@ function askAgain(socket: Socket, id: string, timeoutMs: number): Promise<number
 	});
 }
 
+/** A dormant row (senpi#7609) is a parked session the host does not hold: it never keeps a host from stopping. */
 function sessionCountOf(reply: unknown): number | undefined {
-	return isRecord(reply) && Array.isArray(reply.sessions) ? reply.sessions.length : undefined;
+	return isRecord(reply) && Array.isArray(reply.sessions)
+		? reply.sessions.filter((row: unknown) => !isRecord(row) || row.dormant !== true).length
+		: undefined;
 }

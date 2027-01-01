@@ -1,6 +1,12 @@
-import { FixedRing, type ScalarEntry, ScalarScanner } from "../stream-utils.ts";
+import { ScalarRing, ScalarScanner } from "../stream-utils.ts";
 import type { DetectorContext, DetectorMatch, StreamDetector } from "../types.ts";
-import { createLineCycleState, type LineCycleState, updateLineCycles } from "./collapse-lines.ts";
+import {
+	createLineCycleState,
+	type LineCycleState,
+	LONG_LINE_CYCLES,
+	TIGHT_LINE_CYCLES,
+	updateLineCycles,
+} from "./collapse-lines.ts";
 import { createNearDuplicateState, type NearDuplicateState, updateNearDuplicates } from "./collapse-near-duplicates.ts";
 import {
 	createParagraphRepeatState,
@@ -17,31 +23,36 @@ import {
 	type WhitespaceFloodState,
 } from "./collapse-scalars.ts";
 
-export const TAIL_RING_CAPACITY = 512;
+const TAIL_RING_CAPACITY = 512;
 
 export interface CollapseState {
 	readonly scanner: ScalarScanner;
-	readonly tailRing: FixedRing<ScalarEntry>;
+	readonly tailRing: ScalarRing;
 	readonly run: DominantRunState;
 	readonly whitespace: WhitespaceFloodState;
 	readonly periods: ShortPeriodState;
 	readonly lines: LineCycleState;
+	readonly longLines: LineCycleState;
 	readonly paragraphs: ParagraphRepeatState;
 	readonly nearDuplicates: NearDuplicateState;
 	latched: DetectorMatch | null;
+	/** Stream offset just past the scalar that completed the latched match. */
+	latchedAt: number;
 }
 
 export function createCollapseState(): CollapseState {
 	return {
 		scanner: new ScalarScanner(),
-		tailRing: new FixedRing<ScalarEntry>(TAIL_RING_CAPACITY),
+		tailRing: new ScalarRing(TAIL_RING_CAPACITY),
 		run: createDominantRunState(),
 		whitespace: createWhitespaceFloodState(),
 		periods: createShortPeriodState(),
-		lines: createLineCycleState(),
+		lines: createLineCycleState(TIGHT_LINE_CYCLES),
+		longLines: createLineCycleState(LONG_LINE_CYCLES),
 		paragraphs: createParagraphRepeatState(),
 		nearDuplicates: createNearDuplicateState(),
 		latched: null,
+		latchedAt: 0,
 	};
 }
 
@@ -53,12 +64,14 @@ function checkDelta(state: CollapseState, delta: string, context: DetectorContex
 		const match =
 			updateDominantRun(state.run, entry) ??
 			updateWhitespaceFlood(state.whitespace, entry) ??
-			updateShortPeriods(state.periods, entry, state.tailRing) ??
+			updateShortPeriods(state.periods, state.tailRing) ??
 			updateLineCycles(state.lines, entry) ??
+			(watchParagraphs ? updateLineCycles(state.longLines, entry) : null) ??
 			(watchParagraphs ? updateParagraphRepeats(state.paragraphs, entry) : null) ??
 			(watchParagraphs ? updateNearDuplicates(state.nearDuplicates, entry) : null);
 		if (match !== null) {
 			state.latched = match;
+			state.latchedAt = entry.startOffset + entry.width;
 			return match;
 		}
 	}

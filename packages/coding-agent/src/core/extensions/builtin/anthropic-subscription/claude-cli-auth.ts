@@ -1,7 +1,13 @@
 import type { ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { createClaudeCliBrowserCapture } from "./claude-cli-browser-capture.ts";
-import { type ClaudeCliRun, spawnClaudeCli, stopClaudeCli } from "./claude-cli-process.ts";
+import {
+	type ClaudeCliLaunch,
+	type ClaudeCliRun,
+	prepareClaudeCli,
+	spawnClaudeCli,
+	stopClaudeCli,
+} from "./claude-cli-process.ts";
 
 /** The method select's two answers: the one-click browser flow, or a URL plus a pasted code. */
 export type ClaudeCliLoginMethod = "browser" | "copy-code";
@@ -9,6 +15,7 @@ export type ClaudeCliLoginMethod = "browser" | "copy-code";
 export type ClaudeCliLoginFailure =
 	| "org_not_allowed"
 	| "provider_not_allowed"
+	| "no_authorization_code"
 	| "oauth_failed"
 	| "unexpected_exit"
 	| "spawn_failed";
@@ -39,7 +46,8 @@ export type ClaudeCliLogin = {
 
 const LOGIN_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 const KILL_GRACE_MS = 5_000;
-const MANUAL_URL_LINE = /If the browser didn't open, visit: (https:\/\/\S+)\r?\n/;
+// Claude Code 2.1.306 prints the copy-code URL after "visit: "; 2.1.337 (SDK 0.3.337) prints it on the next line.
+const MANUAL_URL_LINE = /If the browser didn't open, visit:\s*(https:\/\/\S+)\r?\n/;
 const SUCCESS_LINE = /^(?:Paste code here if prompted > )?Login successful\.\r?$/m;
 // OSC sequences (an OSC 8 hyperlink is ESC]8;;<uri>ST<text>ESC]8;;ST, ST being BEL or ESC\) and CSI sequences (colors),
 // removed explicitly so the visible text is left. node:util's stripVTControlCharacters is not used: under Bun 1.4.4 it
@@ -92,6 +100,9 @@ export function normalizePastedCode(input: string): string | undefined {
 function failureReason(stderr: string): ClaudeCliLoginFailure {
 	if (stderr.includes("cli_auth_login_org_not_allowed")) return "org_not_allowed";
 	if (stderr.includes("cli_auth_login_provider_not_allowed")) return "provider_not_allowed";
+	// Claude Code 2.1.336: a browser redirect that carries `error` (for example `account_on_hold`) instead of a code
+	// ends the CLI with this line unless its own error page is enabled; the provider's error never reaches senpi.
+	if (stderr.includes("No authorization code received")) return "no_authorization_code";
 	if (stderr.includes("OAuth login failed")) return "oauth_failed";
 	return "unexpected_exit";
 }
@@ -122,54 +133,57 @@ export function startClaudeCliLogin(options: ClaudeCliLoginOptions): ClaudeCliLo
 	};
 	const onAbort = () => end("cancelled");
 
-	const result = new Promise<ClaudeCliLoginResult>((resolve) => {
-		const settle = (value: ClaudeCliLoginResult) => {
-			clearTimeout(idleTimer);
-			options.signal?.removeEventListener("abort", onAbort);
-			capture.dispose();
-			resolve(value);
-		};
-		if (options.signal?.aborted) {
-			settle({ outcome: "cancelled" });
-			return;
-		}
-		try {
-			mkdirSync(options.configDir, { recursive: true, mode: 0o700 });
-			child = spawnClaudeCli(options, ["auth", "login", "--claudeai"], capture.helperPath);
-		} catch {
-			settle({ outcome: "failed", reason: "spawn_failed" });
-			return;
-		}
-		let stdout = "";
-		let stderr = "";
-		let manualSeen = false;
-		child.stdout?.setEncoding("utf8");
-		child.stdout?.on("data", (chunk: string) => {
-			stdout += chunk;
-			capture.flush();
-			const manual = manualSeen ? null : MANUAL_URL_LINE.exec(visibleText(stdout));
-			if (manual?.[1] !== undefined) {
-				manualSeen = true;
-				if (isClaudeSignInUrl(manual[1])) options.onManualUrl?.(manual[1]);
+	const launching = prepareClaudeCli(options, ["auth", "login", "--claudeai"], capture.helperPath);
+	const run = (launch: ClaudeCliLaunch) =>
+		new Promise<ClaudeCliLoginResult>((resolve) => {
+			const settle = (value: ClaudeCliLoginResult) => {
+				clearTimeout(idleTimer);
+				options.signal?.removeEventListener("abort", onAbort);
+				capture.dispose();
+				resolve(value);
+			};
+			if (options.signal?.aborted) {
+				settle({ outcome: "cancelled" });
+				return;
 			}
+			try {
+				mkdirSync(options.configDir, { recursive: true, mode: 0o700 });
+				child = spawnClaudeCli(options, launch);
+			} catch {
+				settle({ outcome: "failed", reason: "spawn_failed" });
+				return;
+			}
+			let stdout = "";
+			let stderr = "";
+			let manualSeen = false;
+			child.stdout?.setEncoding("utf8");
+			child.stdout?.on("data", (chunk: string) => {
+				stdout += chunk;
+				capture.flush();
+				const manual = manualSeen ? null : MANUAL_URL_LINE.exec(visibleText(stdout));
+				if (manual?.[1] !== undefined) {
+					manualSeen = true;
+					if (isClaudeSignInUrl(manual[1])) options.onManualUrl?.(manual[1]);
+				}
+			});
+			child.stderr?.setEncoding("utf8");
+			child.stderr?.on("data", (chunk: string) => {
+				stderr += chunk;
+			});
+			child.stdin?.on("error", () => {}); // a CLI that exited before reading the paste closes the pipe
+			child.once("error", () => {
+				if (child?.pid === undefined) settle({ outcome: "failed", reason: "spawn_failed" });
+			});
+			child.once("close", (exitCode: number | null) => {
+				capture.flush();
+				if (ending !== undefined) settle({ outcome: ending });
+				else if (exitCode === 0 && SUCCESS_LINE.test(visibleText(stdout))) settle({ outcome: "success" });
+				else settle({ outcome: "failed", reason: exitCode === 0 ? "unexpected_exit" : failureReason(stderr) });
+			});
+			options.signal?.addEventListener("abort", onAbort, { once: true });
+			armIdle();
 		});
-		child.stderr?.setEncoding("utf8");
-		child.stderr?.on("data", (chunk: string) => {
-			stderr += chunk;
-		});
-		child.stdin?.on("error", () => {}); // a CLI that exited before reading the paste closes the pipe
-		child.once("error", () => {
-			if (child?.pid === undefined) settle({ outcome: "failed", reason: "spawn_failed" });
-		});
-		child.once("close", (exitCode: number | null) => {
-			capture.flush();
-			if (ending !== undefined) settle({ outcome: ending });
-			else if (exitCode === 0 && SUCCESS_LINE.test(visibleText(stdout))) settle({ outcome: "success" });
-			else settle({ outcome: "failed", reason: exitCode === 0 ? "unexpected_exit" : failureReason(stderr) });
-		});
-		options.signal?.addEventListener("abort", onAbort, { once: true });
-		armIdle();
-	});
+	const result = launching.then(run);
 
 	return {
 		result,

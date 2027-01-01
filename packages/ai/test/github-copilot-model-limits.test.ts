@@ -117,8 +117,13 @@ describe("GitHub Copilot account model limits", () => {
 	});
 
 	it("uses refreshed prompt and output limits for available models", async () => {
+		// Any shipped Copilot model whose catalog limits differ from the refreshed ones shows the refresh landing.
+		const refreshed = githubCopilotProvider()
+			.getModels()
+			.find((model) => model.contextWindow !== 272_000 && model.maxTokens !== 128_000);
+		if (!refreshed) throw new Error("Expected a Copilot model with limits the refresh changes");
 		stubRefreshCatalog([
-			modelEntry("gpt-5.4", {
+			modelEntry(refreshed.id, {
 				max_context_window_tokens: 400_000,
 				max_prompt_tokens: 272_000,
 				max_output_tokens: 128_000,
@@ -133,7 +138,7 @@ describe("GitHub Copilot account model limits", () => {
 
 		expect(available).toHaveLength(1);
 		expect(available[0]).toMatchObject({
-			id: "gpt-5.4",
+			id: refreshed.id,
 			contextWindow: 272_000,
 			maxTokens: 128_000,
 		});
@@ -142,10 +147,12 @@ describe("GitHub Copilot account model limits", () => {
 	it("persists login limits and falls back safely when fields are absent or invalid", async () => {
 		vi.useFakeTimers();
 		const provider = githubCopilotProvider();
-		const baseline = provider.getModels();
-		const contextOnly = baseline.find((model) => model.id === "kimi-k3");
-		const malformed = baseline.find((model) => model.id === "claude-opus-5.5");
-		if (!contextOnly || !malformed) throw new Error("Expected Copilot fixture models");
+		// Both overrides must be observable and the malformed prompt string must differ from the fallback.
+		const baseline = provider.getModels().filter((model) => !model.deprecated);
+		const contextOnly = baseline.find((model) => model.contextWindow !== 262_144 && model.maxTokens !== 32_768);
+		const malformed = baseline.find((model) => model.id !== contextOnly?.id && model.contextWindow !== 200_000);
+		if (!contextOnly || !malformed)
+			throw new Error("Expected two distinct Copilot models with different limits from the fixture");
 		stubLoginCatalog([
 			modelEntry(contextOnly.id, {
 				max_context_window_tokens: 262_144,

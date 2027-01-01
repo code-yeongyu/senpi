@@ -13,6 +13,7 @@ interface FakeOwner extends DeadlineSessionOwner {
 	readonly stops: TurnDeadline[];
 	readonly warnings: string[];
 	aborts: number;
+	abandons: number;
 	/** Extension handler waits holding the turn; releasing them lets the aborted run settle (senpi#3650). */
 	heldHandlers: number;
 	/** Ends the aborted run, as the agent loop does once every tool saw the abort signal. */
@@ -27,6 +28,7 @@ function fakeOwner(): FakeOwner {
 		stops: [],
 		warnings: [],
 		aborts: 0,
+		abandons: 0,
 		heldHandlers: 0,
 		releaseHeldExtensionHandlers: () => {
 			const released = owner.heldHandlers;
@@ -43,6 +45,10 @@ function fakeOwner(): FakeOwner {
 					resolve();
 				};
 			});
+		},
+		abandonTurnForDeadline: async () => {
+			owner.abandons += 1;
+			owner.isIdle = true;
 		},
 		_warnDeadline: (event) => owner.warnings.push(event),
 		settleAbort: () => settle(),
@@ -68,7 +74,8 @@ describe("turn deadline tracker (senpi#3227 review)", () => {
 		expect(owner.warnings).toEqual([]);
 	});
 
-	it("reports a turn neither the abort nor the handler release can end, after both graces, instead of faking idle", async () => {
+	// senpi#8804: such a run held the session streaming forever, so it is reported and then force-settled.
+	it("reports a turn neither the abort nor the handler release can end, after both graces, and force-settles it", async () => {
 		const owner = fakeOwner();
 		const tracker = new AgentDeadlineTracker(owner, () => ({ inactivityMs: 60_000, maxRuntimeMs: 0 }));
 		tracker.arm();
@@ -77,8 +84,10 @@ describe("turn deadline tracker (senpi#3227 review)", () => {
 		expect(owner.warnings).toEqual([]);
 		await vi.advanceTimersByTimeAsync(1);
 
-		expect(owner.isIdle).toBe(false);
 		expect(owner.warnings).toEqual(["turn_deadline_unsettled"]);
+		expect(owner.abandons).toBe(1);
+		expect(owner.isIdle).toBe(true);
+		expect(tracker.unsettled).toBe(true);
 	});
 
 	it("releases extension handlers holding the turn after the grace, so the turn settles without a report (senpi#3650)", async () => {

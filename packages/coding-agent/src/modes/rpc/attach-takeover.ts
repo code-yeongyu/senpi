@@ -14,6 +14,7 @@ import type { AttachHolder } from "./attach-ledger.ts";
 import type { RpcResponse, RpcSessionReleasedEvent } from "./rpc-types.ts";
 import { releaseDisconnectAttachment, releaseOwnerAttachment } from "./session-router-attachments.ts";
 import type { RouterContext } from "./session-router-context.ts";
+import { sessionBinding } from "./session-router-starting-binding.ts";
 import { code, detail, error } from "./session-router-errors.ts";
 
 type TakeoverCommand = Extract<RpcAttachmentCommand, { type: "attach_session" }>;
@@ -23,7 +24,7 @@ function afterCommitRefusal(host: RouterContext, command: TakeoverCommand, owner
 		return error(command.id, command.type, "session_busy_lifecycle", { reason: "host_draining" });
 	if (!host.writer.hasConnection(owner) || host.releasedConnections.has(owner))
 		return error(command.id, command.type, "session_not_attached", { reason: "no_connection" });
-	if (host.registry.peek(command.sessionId)?.state !== "open" || !host.bindings.has(command.sessionId))
+	if (host.registry.peek(command.sessionId)?.state !== "open" || !sessionBinding(host, command.sessionId))
 		return error(command.id, command.type, "unknown_session", {});
 	return undefined;
 }

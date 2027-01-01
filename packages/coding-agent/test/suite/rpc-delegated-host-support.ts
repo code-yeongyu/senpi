@@ -17,6 +17,8 @@ import type { ExtensionFactory } from "../../src/core/extensions/types.ts";
 import { createCliRuntimeFactory } from "../../src/main.ts";
 import { attachJsonlLineReader } from "../../src/modes/rpc/jsonl.ts";
 import { ConnectionDelegations } from "../../src/modes/rpc/delegated-connection.ts";
+import type { HostCoreHooks } from "../../src/modes/rpc/host-core-gate.ts";
+import type { HostIdleOverrides } from "../../src/modes/rpc/host-idle-policy.ts";
 import { createHostCore } from "../../src/modes/rpc/multi-session-host.ts";
 import { connectAuthenticatedRpcSocket } from "../../src/modes/rpc/rpc-auth-client.ts";
 import { PublicRpcConnection } from "../../src/modes/rpc/rpc-public-auth.ts";
@@ -63,6 +65,11 @@ export async function startHost(
 		readonly hostArgs?: readonly string[];
 		/** Replaces the worker-side extension (`workers: true`), e.g. a scripted faux provider. */
 		readonly workerExtensionSource?: string;
+		/** The host core's idle policy (empty exit) and hooks (idle handover), as a socket host passes them. */
+		readonly idle?: HostIdleOverrides;
+		readonly hooks?: HostCoreHooks;
+		/** Global (agent dir) and project settings written before the host starts. */
+		readonly settings?: { readonly global?: object; readonly project?: object };
 	} = {},
 ) {
 	const scratch = await mkdtemp(join(tmpdir(), "x5632-"));
@@ -70,6 +77,12 @@ export async function startHost(
 	const agentDir = join(scratch, "agent");
 	await mkdir(cwd);
 	await mkdir(agentDir, { mode: 0o700 });
+	if (options.settings?.global)
+		await writeFile(join(agentDir, "settings.json"), JSON.stringify(options.settings.global));
+	if (options.settings?.project) {
+		await mkdir(join(cwd, ".senpi"));
+		await writeFile(join(cwd, ".senpi", "settings.json"), JSON.stringify(options.settings.project));
+	}
 	for (const name of ["SENPI_CODING_AGENT_DIR", "OMO_CODING_AGENT_DIR"]) vi.stubEnv(name, agentDir);
 	vi.stubEnv("SENPI_RPC_KEY_ROOT", agentDir);
 	const faux = fauxProvider({ models: [{ id: "faux-1", reasoning: false, contextWindow: 128_000 }] });
@@ -122,6 +135,9 @@ export async function startHost(
 		},
 		writer,
 		[],
+		options.idle ?? {},
+		undefined,
+		options.hooks ?? {},
 	);
 	const socketPath = join(scratch, "s");
 	const endpoint = new RpcPublicEndpoint(agentDir, socketPath);
@@ -205,6 +221,7 @@ export async function startHost(
 		},
 		async dispose(): Promise<void> {
 			await core.router.dispose();
+			await core.machineOps.dispose();
 			for (const socket of sockets) socket.destroy();
 			await new Promise<void>((resolve) => server.close(() => resolve()));
 			await endpoint.dispose();

@@ -41,6 +41,7 @@ import {
 	type ToolResultMessage,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
+import { textOrImage } from "@earendil-works/pi-ai/utils/text";
 
 // =============================================================================
 // Streaming Implementation (simplified from packages/ai/src/api/anthropic-messages.ts)
@@ -91,7 +92,7 @@ function convertMessages(messages: Message[]): any[] {
 					params.push({ role: "user", content: sanitizeSurrogates(msg.content) });
 				}
 			} else {
-				const blocks: ContentBlockParam[] = msg.content.map((item) =>
+				const blocks: ContentBlockParam[] = msg.content.map(textOrImage).map((item) =>
 					item.type === "text"
 						? { type: "text" as const, text: sanitizeSurrogates(item.text) }
 						: {
@@ -135,7 +136,7 @@ function convertMessages(messages: Message[]): any[] {
 			toolResults.push({
 				type: "tool_result",
 				tool_use_id: msg.toolCallId,
-				content: convertContentBlocks(msg.content),
+				content: convertContentBlocks(msg.content.map(textOrImage)),
 				is_error: msg.isError,
 			});
 
@@ -145,7 +146,7 @@ function convertMessages(messages: Message[]): any[] {
 				toolResults.push({
 					type: "tool_result",
 					tool_use_id: nextMsg.toolCallId,
-					content: convertContentBlocks(nextMsg.content),
+					content: convertContentBlocks(nextMsg.content.map(textOrImage)),
 					is_error: nextMsg.isError,
 				});
 				j++;

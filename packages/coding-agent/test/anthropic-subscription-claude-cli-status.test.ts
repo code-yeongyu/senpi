@@ -52,8 +52,8 @@ const LEAKY_HOST = {
 };
 
 describe("Claude CLI environment", () => {
-	it("strips host credentials and config redirects, then pins the account dir", () => {
-		const env = buildClaudeCliEnvironment(
+	it("strips host credentials and config redirects, then pins the account dir", async () => {
+		const env = await buildClaudeCliEnvironment(
 			{ PATH: "/bin", ...LEAKY_HOST },
 			{ configDir: "/acct", browser: "/helper" },
 		);
@@ -70,9 +70,9 @@ describe("Claude CLI environment", () => {
 		expect(env).toMatchObject({ PATH: "/bin", CLAUDE_CONFIG_DIR: "/acct", BROWSER: "/helper", NO_COLOR: "1" });
 	});
 
-	it("drops an inherited BROWSER when no helper is given", () => {
+	it("drops an inherited BROWSER when no helper is given", async () => {
 		expect(
-			buildClaudeCliEnvironment({ BROWSER: "/usr/bin/host-browser" }, { configDir: "/acct" }),
+			await buildClaudeCliEnvironment({ BROWSER: "/usr/bin/host-browser" }, { configDir: "/acct" }),
 		).not.toHaveProperty("BROWSER");
 	});
 
@@ -100,7 +100,8 @@ describe("claude auth status --json", () => {
 	it("accepts a first-party claude.ai login and keeps only the profile fields", async () => {
 		expect(await readClaudeCliAuthStatus(setup("status-claudeai").run)).toEqual({
 			state: "signed_in",
-			profile: { email: "user@example.com", orgName: "Fixture Org", subscriptionType: "max" },
+			// orgId identifies the account's organization for the senpi#3928 duplicate check.
+			profile: { email: "user@example.com", orgId: "org-fixture", orgName: "Fixture Org", subscriptionType: "max" },
 		});
 	});
 

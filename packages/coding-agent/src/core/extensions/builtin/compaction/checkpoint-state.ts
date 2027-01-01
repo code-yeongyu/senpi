@@ -51,6 +51,7 @@ function isExtensionAPI(value: ExtensionAPI | LegacyCaptureInput): value is Exte
  * while a run is active, when a materialized view of a long compacted session would be held until idle (senpi#3110).
  */
 const latestAgentName: HistoryReducer<string | null> = {
+	withoutImages: true,
 	initial: () => null,
 	add: (latest, entry) => {
 		if (entry.type !== "custom" || !isRecord(entry.data)) return latest;
@@ -60,7 +61,7 @@ const latestAgentName: HistoryReducer<string | null> = {
 	},
 };
 
-function deriveAgentName(ctx: ExtensionContext): string | null {
+function deriveAgentName(ctx: ExtensionContext): Promise<string | null> {
 	return ctx.sessionManager.reduceHistory(latestAgentName);
 }
 
@@ -102,22 +103,13 @@ function serializeCheckpoint(checkpoint: AgentCheckpoint): PersistedCheckpointPa
 	};
 }
 
-export function captureAgentCheckpoint(pi: ExtensionAPI, ctx: ExtensionContext): AgentCheckpoint;
+export function captureAgentCheckpoint(pi: ExtensionAPI, ctx: ExtensionContext): Promise<AgentCheckpoint>;
 export function captureAgentCheckpoint(input: LegacyCaptureInput): AgentCheckpoint;
 export function captureAgentCheckpoint(
 	piOrInput: ExtensionAPI | LegacyCaptureInput,
 	ctx?: ExtensionContext,
-): AgentCheckpoint {
-	if (isExtensionAPI(piOrInput) && ctx) {
-		return {
-			activeTools: piOrInput.getActiveTools(),
-			thinkingLevel: piOrInput.getThinkingLevel(),
-			modelId: ctx.model?.id,
-			agentName: deriveAgentName(ctx),
-			timestamp: Date.now(),
-			model: ctx.model ? { provider: ctx.model.provider, modelId: ctx.model.id } : undefined,
-		};
-	}
+): AgentCheckpoint | Promise<AgentCheckpoint> {
+	if (isExtensionAPI(piOrInput) && ctx) return captureLiveCheckpoint(piOrInput, ctx);
 
 	const input = piOrInput as LegacyCaptureInput;
 	return {
@@ -146,8 +138,25 @@ export function persistCheckpoint(
 	pi.appendEntry(CHECKPOINT_CUSTOM_TYPE, serializeCheckpoint(piOrCheckpoint));
 }
 
+async function captureLiveCheckpoint(pi: ExtensionAPI, ctx: ExtensionContext): Promise<AgentCheckpoint> {
+	// Everything but the agent name is read before the history fold, as of the capture call.
+	const activeTools = pi.getActiveTools();
+	const thinkingLevel = pi.getThinkingLevel();
+	const model = ctx.model;
+	const timestamp = Date.now();
+	return {
+		activeTools,
+		thinkingLevel,
+		modelId: model?.id,
+		agentName: await deriveAgentName(ctx),
+		timestamp,
+		model: model ? { provider: model.provider, modelId: model.id } : undefined,
+	};
+}
+
 /** The session's latest valid checkpoint, folded without a full-history view: this runs every turn (senpi#2537). */
 const latestCheckpoint: HistoryReducer<AgentCheckpoint | null> = {
+	withoutImages: true,
 	initial: () => null,
 	add: (latest, entry) =>
 		entry.type === "custom" && entry.customType === CHECKPOINT_CUSTOM_TYPE
@@ -155,11 +164,11 @@ const latestCheckpoint: HistoryReducer<AgentCheckpoint | null> = {
 			: latest,
 };
 
-export function getLatestCheckpoint(ctx: ExtensionContext): AgentCheckpoint | null;
+export function getLatestCheckpoint(ctx: ExtensionContext): Promise<AgentCheckpoint | null>;
 export function getLatestCheckpoint(source: LegacyCheckpointSource): AgentCheckpoint | undefined;
 export function getLatestCheckpoint(
 	source: ExtensionContext | LegacyCheckpointSource,
-): AgentCheckpoint | null | undefined {
+): AgentCheckpoint | null | undefined | Promise<AgentCheckpoint | null> {
 	if ("sessionManager" in source) return source.sessionManager.reduceHistory(latestCheckpoint);
 
 	const checkpoints = source.persistedCheckpoints ?? [];

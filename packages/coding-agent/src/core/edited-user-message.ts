@@ -1,4 +1,4 @@
-import type { ImageContent, TextContent, UserMessage } from "@earendil-works/pi-ai";
+import type { InputContent, UserMessage } from "@earendil-works/pi-ai";
 import { contentText } from "@earendil-works/pi-ai";
 
 export type UserEditReason = "empty" | "not-user" | "not-found" | "stale-leaf";
@@ -53,10 +53,8 @@ export function buildEditedUserMessage(original: UserMessage, text: string): Use
 	if (trimmed.length === 0) {
 		throw new UserEditError("empty", "Edited user message cannot be empty");
 	}
-	const attachments: ImageContent[] = Array.isArray(original.content)
-		? original.content.filter((block): block is ImageContent => block.type !== "text")
-		: [];
-	const content: (TextContent | ImageContent)[] = [{ type: "text", text: trimmed }, ...attachments];
+	const attachments = Array.isArray(original.content) ? original.content.filter((block) => block.type !== "text") : [];
+	const content: InputContent[] = [{ type: "text", text: trimmed }, ...attachments];
 	return {
 		role: "user",
 		content,

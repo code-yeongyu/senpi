@@ -1,6 +1,8 @@
 import type { AgentToolResult } from "@code-yeongyu/senpi";
+import { analyzeCellWrites } from "../written-files/cell-may-write.ts";
 import { type CellDeadlineExpiry, CellDeadlines } from "./cell-deadlines.ts";
 import type { EvalDetachedCellSnapshot, EvalDetachedCellState } from "./detached-cell-contract.ts";
+import type { QueuedWait } from "./queued-wait.ts";
 import type { EvalKernel, EvalToolDetails, EvalToolInput } from "./types.ts";
 
 export type LiveResultProvider = () => AgentToolResult<EvalToolDetails>;
@@ -9,6 +11,8 @@ export type ManagedCell = {
 	readonly cellId: string;
 	readonly input: EvalToolInput;
 	readonly startedAtMs: number;
+	readonly mayWrite: boolean;
+	readonly needsWorkspaceScan: boolean;
 	readonly terminal: PromiseWithResolvers<EvalDetachedCellSnapshot>;
 	state: Exclude<EvalDetachedCellState, "detached">;
 	runStartedAtMs: number | undefined;
@@ -18,11 +22,16 @@ export type ManagedCell = {
 	kernel: EvalKernel | undefined;
 	stateRetained: boolean | undefined;
 	interruptNote: string | undefined;
+	waitingFor: QueuedWait | undefined;
 	/** Holds the completion notification until the interrupt has reported whether kernel state survived. */
 	interruptOutcome: PromiseWithResolvers<void> | undefined;
 	liveResult: LiveResultProvider | undefined;
 	terminalResult: AgentToolResult<EvalToolDetails> | undefined;
+	/** Holds the completion notification until the result the cell ended with has its written files. */
+	finalResult: Promise<void> | undefined;
 	notificationQueued: boolean;
+	/** Set by a client's background stop: the completion notice is delivered at the next turn, never starting one. */
+	noticeNextTurn: boolean;
 	readonly deadlines: CellDeadlines;
 	readonly hardLimitSeconds: number;
 	readonly runBudgetSeconds: number;
@@ -58,6 +67,7 @@ export function createManagedCell(init: ManagedCellInit): ManagedCell {
 		cellId: init.cellId,
 		input: init.input,
 		startedAtMs: init.now(),
+		...analyzeCellWrites(init.input.language, init.input.code, init.input.isolate === true),
 		state: "queued",
 		runStartedAtMs: undefined,
 		detached: false,
@@ -66,10 +76,13 @@ export function createManagedCell(init: ManagedCellInit): ManagedCell {
 		kernel: undefined,
 		stateRetained: undefined,
 		interruptNote: undefined,
+		waitingFor: undefined,
 		interruptOutcome: undefined,
 		liveResult: undefined,
 		terminalResult: undefined,
+		finalResult: undefined,
 		notificationQueued: false,
+		noticeNextTurn: false,
 		deadlines,
 		hardLimitSeconds,
 		runBudgetSeconds,

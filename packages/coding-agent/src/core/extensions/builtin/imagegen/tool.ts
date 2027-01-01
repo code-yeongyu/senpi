@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { parseOpenAIImageOutputOptions, parseOpenAIImageSize } from "@earendil-works/pi-ai/compat";
+import { transportErrorText } from "@earendil-works/pi-ai/utils/provider-failure-description";
 import { defineTool, type ExtensionContext } from "../../types.ts";
 import {
 	type ImageGenAuthResolution,
@@ -51,7 +52,7 @@ export const generateImageTool = defineTool<typeof Params, GenerateImageDetails>
 		if (prompt.length === 0) {
 			return failure("Error: prompt must contain non-whitespace text.", "invalid_params", context);
 		}
-		if (isNativeBypass()) {
+		if (isNativeBypass(ctx.sessionManager)) {
 			return failure(NATIVE_BYPASS_MESSAGE, "provider_native_bypass", context);
 		}
 		if (params.complexity !== undefined && !supportsComplexity(modelId)) {
@@ -63,11 +64,12 @@ export const generateImageTool = defineTool<typeof Params, GenerateImageDetails>
 		}
 
 		const modelRegistry = imageGenRegistryOverride() ?? ctx.modelRegistry;
-		const candidates = imageGenCandidates({ modelRegistry });
+		const sessionId = ctx.sessionManager.getSessionId();
+		const candidates = imageGenCandidates({ modelRegistry, sessionId });
 		const firstCandidate = await candidates.next();
 		if (firstCandidate.done) {
 			// A configured source whose credential did not resolve (a failing key command) is not "not configured" (senpi#5707).
-			const configured = await imageGenAvailability({ modelRegistry });
+			const configured = await imageGenAvailability({ modelRegistry, sessionId });
 			if (configured.kind !== "none") {
 				return failure(
 					`Error: image generation is configured through ${configured.providerId ?? "OPENAI_API_KEY"}, but its credential could not be resolved (a key command failed or returned nothing, or the key is a placeholder). Fix that credential and retry.`,
@@ -75,7 +77,7 @@ export const generateImageTool = defineTool<typeof Params, GenerateImageDetails>
 					context,
 				);
 			}
-			const unsupported = await unsupportedImageGateways({ modelRegistry });
+			const unsupported = await unsupportedImageGateways({ modelRegistry, sessionId });
 			const result = failure(setupReason(unsupported), "missing_config", context);
 			if (unsupported.length === 0) return result;
 			return { ...result, details: { ...result.details, unsupportedProviders: unsupported } };
@@ -149,7 +151,7 @@ export const generateImageTool = defineTool<typeof Params, GenerateImageDetails>
 		context.model = usedModel;
 		if (images.stopReason !== "stop") {
 			const message = images.errorMessage ?? `Image generation ${images.stopReason}.`;
-			return failure(`Error: ${message}`, "provider_error", { ...context, source });
+			return failure(`Error: ${transportErrorText(message)}`, "provider_error", { ...context, source });
 		}
 
 		const generated = collectImages(images);

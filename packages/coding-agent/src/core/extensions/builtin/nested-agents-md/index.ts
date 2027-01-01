@@ -27,6 +27,7 @@ export default function nestedAgentsMd(pi: ExtensionAPI): void {
 	const cache = new InjectionCache();
 	const filesPerSession = new Map<string, Map<string, InjectedFileMeta>>();
 	const errorsPerSession = new Map<string, boolean>();
+	const reportedPerSession = new Map<string, Set<string>>();
 	// Widget visibility is extension-scoped because command registration currently has no session-local state hook.
 	let widgetVisible = false;
 	let disabled = false;
@@ -39,49 +40,64 @@ export default function nestedAgentsMd(pi: ExtensionAPI): void {
 		}
 	});
 
-	pi.on("tool_result", async (event, ctx) => {
-		if (disabled) return undefined;
-		if (!isReadToolResult(event) || event.isError) return undefined;
-		const filePath = event.input.path;
-		if (typeof filePath !== "string" || filePath.length === 0) return undefined;
-		const hasText = event.content.some((block) => block.type === "text");
-		if (!hasText) return undefined;
+	pi.on(
+		"tool_result",
+		async (event, ctx) => {
+			// A session whose grants omit "context.files" reads no instruction file (senpi#7944).
+			const grants = ctx.session?.grants;
+			if (disabled || (grants !== undefined && !grants.has("context.files"))) return undefined;
+			if (!isReadToolResult(event) || event.isError) return undefined;
+			const filePath = event.input.path;
+			if (typeof filePath !== "string" || filePath.length === 0) return undefined;
+			const hasText = event.content.some((block) => block.type === "text");
+			if (!hasText) return undefined;
 
-		const sessionKey = getSessionKey(ctx);
-		const result = await injectDirectoryContext({
-			filePath,
-			rootDir: ctx.cwd,
-			cache,
-			sessionKey,
-		});
-
-		const errorsRecorded = errorsPerSession.get(sessionKey) === true;
-		const hasErrors = errorsRecorded || result.errors.length > 0;
-		if (result.errors.length > 0) errorsPerSession.set(sessionKey, true);
-
-		if (!result.injectedText) {
-			updateStatus(ctx, cache, sessionKey, hasErrors);
-			return undefined;
-		}
-
-		let metaMap = filesPerSession.get(sessionKey);
-		if (!metaMap) {
-			metaMap = new Map();
-			filesPerSession.set(sessionKey, metaMap);
-		}
-		for (const file of result.injectedFiles) {
-			metaMap.set(file.absolutePath, {
-				absolutePath: file.absolutePath,
-				truncated: file.truncated,
+			const sessionKey = getSessionKey(ctx);
+			const result = await injectDirectoryContext({
+				filePath,
+				rootDir: ctx.cwd,
+				cache,
+				sessionKey,
+				...(ctx.instructionScope === undefined ? {} : { scope: ctx.instructionScope }),
 			});
-		}
 
-		updateStatus(ctx, cache, sessionKey, hasErrors);
-		if (widgetVisible) updateWidget(ctx, true, [...metaMap.values()]);
+			const errorsRecorded = errorsPerSession.get(sessionKey) === true;
+			const hasErrors = errorsRecorded || result.errors.length > 0;
+			if (result.errors.length > 0) errorsPerSession.set(sessionKey, true);
+			const reported = reportedPerSession.get(sessionKey) ?? new Set<string>();
+			reportedPerSession.set(sessionKey, reported);
+			for (const { path, error } of result.errors) {
+				if (reported.has(path)) continue;
+				reported.add(path);
+				if (ctx.hasUI) ctx.ui.notify(error.message, "warning");
+				else process.stderr.write(`Warning: ${error.message}\n`);
+			}
 
-		const textBlock: TextContent = { type: "text", text: result.injectedText, audience: "model" };
-		return { content: [...event.content, textBlock] };
-	});
+			if (!result.injectedText) {
+				updateStatus(ctx, cache, sessionKey, hasErrors);
+				return undefined;
+			}
+
+			let metaMap = filesPerSession.get(sessionKey);
+			if (!metaMap) {
+				metaMap = new Map();
+				filesPerSession.set(sessionKey, metaMap);
+			}
+			for (const file of result.injectedFiles) {
+				metaMap.set(file.absolutePath, {
+					absolutePath: file.absolutePath,
+					truncated: file.truncated,
+				});
+			}
+
+			updateStatus(ctx, cache, sessionKey, hasErrors);
+			if (widgetVisible) updateWidget(ctx, true, [...metaMap.values()]);
+
+			const textBlock: TextContent = { type: "text", text: result.injectedText, audience: "model" };
+			return { content: [...event.content, textBlock] };
+		},
+		{ tools: ["read"] },
+	);
 
 	pi.on("session_compact", async (event, ctx) => {
 		// Rejected compactions do not mutate session state; keep the cache warm.
@@ -99,6 +115,7 @@ export default function nestedAgentsMd(pi: ExtensionAPI): void {
 		cache.clearSession(sessionKey);
 		filesPerSession.delete(sessionKey);
 		errorsPerSession.delete(sessionKey);
+		reportedPerSession.delete(sessionKey);
 	});
 
 	pi.registerCommand(COMMAND_TOGGLE, {

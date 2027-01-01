@@ -1,12 +1,12 @@
 {
 	"name": "@earendil-works/pi-tui",
-	"version": "2026.11.12",
+	"version": "2027.1.1-4",
 	"description": "Terminal User Interface library with differential rendering for efficient text-based applications",
 	"type": "module",
 	"main": "dist/index.js",
 	"scripts": {
 		"clean": "shx rm -rf dist",
-		"build": "tsc -p tsconfig.build.json",
+		"build": "node ../../scripts/tsc.mjs -p tsconfig.build.json",
 		"build:native:darwin": "native/darwin/build.sh",
 		"build:native:linux": "native/linux/build.sh",
 		"build:native:win32": "node native/win32/build.mjs",
@@ -59,7 +59,7 @@
 	},
 	"devDependencies": {
 		"@xterm/headless": "6.0.0",
-		"chalk": "6.0.0"
+		"chalk": "6.0.1"
 	},
 	"private": true
 }

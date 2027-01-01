@@ -56,20 +56,27 @@ describe("senpi#6012 short failure reason", () => {
 		["500 tokens exceeded the limit", undefined],
 		["prompt is too long: 250000 tokens > 200000 maximum", undefined],
 		["fetch failed", "network error"],
+		[
+			"Provider transport went silent and timed out after 60000ms (raise transportSilenceTimeoutMs: retry.provider.transportSilenceTimeoutMs in senpi settings; 0 disables)",
+			"provider silent 60s",
+		],
 	])("%j -> %j", (raw, reason) => {
 		expect(providerErrorReason(raw)).toBe(reason);
 	});
 
-	it("a recovered episode does not lend its reason to a later unreadable failure", () => {
+	it.each([
+		["the provider closed the stream unexpectedly", "The reply ended before it was complete. 1 retry failed."],
+		["unrecognized failure", "could not complete the request after 1 retry."],
+	])("a recovered episode does not lend its reason to %s", (failure, expected) => {
 		initTheme("dark");
 		const chat = new Container();
 		const presentation = new ProviderErrorPresentation(chat);
 		presentation.retrying('429: {"type":"throttling_error"}', false);
 		presentation.clear();
-		presentation.retrying("the provider closed the stream unexpectedly", false);
-		presentation.finish("the provider closed the stream unexpectedly", 1);
+		presentation.retrying(failure, false);
+		presentation.finish(failure, 1);
 		const rendered = chat.render(200).join("\n");
-		expect(rendered).toContain("could not complete the request after 1 retries.");
+		expect(rendered).toContain(expected);
 		expect(rendered).not.toContain("429");
 	});
 });

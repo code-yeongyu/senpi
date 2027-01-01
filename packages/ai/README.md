@@ -1649,6 +1649,8 @@ import { bedrockProviderModule } from '@earendil-works/pi-ai/bedrock-provider';
 setBedrockProviderModule(bedrockProviderModule);
 ```
 
+The function also takes a loader, `setBedrockProviderModule(async () => (await import('@earendil-works/pi-ai/bedrock-provider')).bedrockProviderModule)`, which the first Bedrock request runs, so the SDK does not slow down every start.
+
 That explicit override bundles the AWS SDK. Without it, Bedrock's opaque runtime import expects the package's Bedrock implementation file to be available at runtime.
 
 ### Provider-Scoped Environment Overrides
@@ -1657,7 +1659,7 @@ Pass `env` in stream options to scope provider configuration to a request. Value
 
 ```typescript
 const models = builtinModels();
-const model = models.getModel('cloudflare-ai-gateway', 'workers-ai/@cf/moonshotai/kimi-k2.6')!;
+const model = models.getModel('cloudflare-ai-gateway', 'workers-ai/@cf/zai-org/glm-5.3')!;
 
 const response = await models.complete(model, context, {
   env: {

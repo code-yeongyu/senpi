@@ -93,7 +93,7 @@ export function normalizeBuildSystemPromptOptions(input: BuildSystemPromptOption
 		cwd: input.cwd,
 		contextFiles: (input.contextFiles ?? []).map((file) => ({ ...file })),
 		skills: (input.skills ?? []).map((skill) => ({ ...skill })),
-		skillCatalog: input.skillCatalog,
+		skillCatalog: input.skillCatalog && { ...input.skillCatalog },
 		surface: input.surface,
 	};
 }

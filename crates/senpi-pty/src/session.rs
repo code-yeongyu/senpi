@@ -1,12 +1,18 @@
 use crate::session_input::PtyInput;
-use crate::session_threads::{spawn_reader, spawn_timeout};
+#[cfg(unix)]
+use crate::session_reader_unix::{spawn_reader, ReaderThread};
+#[cfg(windows)]
+use crate::session_reader_windows::{spawn_reader, ReaderThread};
+use crate::session_threads::{finish, spawn_timeout};
 use crate::signals::{kill_signal, process_group, send_signal, signal_signal};
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use std::fmt::{Display, Formatter};
+#[cfg(unix)]
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::thread::{JoinHandle, Thread};
 use std::time::Duration;
 
 pub type PtyResult<T> = Result<T, PtyError>;
@@ -44,6 +50,12 @@ pub struct PtySessionOptions {
     pub args: Vec<String>,
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
+    /// When set, `env` names the child's whole environment: every variable this process inherited that `env`
+    /// leaves out is removed, so a variable the caller deleted never comes back from the OS environment
+    /// (senpi#5519). What portable-pty adds on top (the Windows registry environment, a default SHELL) is kept.
+    pub exact_env: bool,
+    /// Names the child must not inherit from this process's environment.
+    pub env_remove: Vec<String>,
     pub cols: u16,
     pub rows: u16,
     pub timeout: Option<Duration>,
@@ -56,6 +68,8 @@ impl PtySessionOptions {
             args: Vec::new(),
             cwd: None,
             env: Vec::new(),
+            exact_env: false,
+            env_remove: Vec::new(),
             cols: 80,
             rows: 24,
             timeout: None,
@@ -74,6 +88,16 @@ impl PtySessionOptions {
 
     pub fn env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.env.push((key.into(), value.into()));
+        self
+    }
+
+    pub fn exact_env(mut self) -> Self {
+        self.exact_env = true;
+        self
+    }
+
+    pub fn env_remove(mut self, key: impl Into<String>) -> Self {
+        self.env_remove.push(key.into());
         self
     }
 
@@ -101,7 +125,8 @@ pub struct PtySession {
     input: Arc<PtyInput>,
     child: Option<Box<dyn Child + Send + Sync>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
-    reader_thread: Arc<Mutex<Option<JoinHandle<()>>>>,
+    reader_thread: Arc<Mutex<Option<ReaderThread>>>,
+    timeout_thread: Option<Thread>,
     finished: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
     timed_out: Arc<AtomicBool>,
@@ -112,10 +137,7 @@ pub struct PtySession {
 }
 
 impl PtySession {
-    pub fn start(
-        opts: PtySessionOptions,
-        mut on_chunk: impl FnMut(&[u8]) + Send + 'static,
-    ) -> PtyResult<Self> {
+    pub fn start(opts: PtySessionOptions, on_chunk: impl FnMut(&[u8]) + Send + 'static) -> PtyResult<Self> {
         let pty_system = portable_pty::native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -131,8 +153,14 @@ impl PtySession {
         if let Some(cwd) = &opts.cwd {
             command.cwd(cwd);
         }
+        if opts.exact_env {
+            remove_inherited_absent(&mut command, &opts.env);
+        }
         for (key, value) in &opts.env {
             command.env(key, value);
+        }
+        for key in &opts.env_remove {
+            command.env_remove(key);
         }
 
         let reader = pair
@@ -143,12 +171,19 @@ impl PtySession {
             .master
             .take_writer()
             .map_err(|error| PtyError::new(error.to_string()))?;
+        // Before the command starts, so that a failure leaves no command behind. `pair.slave` keeps the terminal open.
+        #[cfg(unix)]
+        let reader_thread = spawn_reader(reader, clone_terminal(&*pair.master)?, on_chunk)
+            .map_err(|error| PtyError::new(error.to_string()))?;
         let child = pair
             .slave
             .spawn_command(command)
             .map_err(|error| PtyError::new(error.to_string()))?;
+        #[cfg(windows)]
+        let killer = crate::windows_job::tree_killer(&*child);
+        #[cfg(not(windows))]
         let killer = child.clone_killer();
-        let timeout_killer = child.clone_killer();
+        let timeout_killer = killer.clone_killer();
         let pid = child.process_id();
         let process_group = process_group(&*pair.master).or_else(|| pid.map(|pid| pid as i32));
         let finished = Arc::new(AtomicBool::new(false));
@@ -170,8 +205,10 @@ impl PtySession {
         let mut dsr_tail: Vec<u8> = Vec::new();
         #[cfg(windows)]
         let mut dsr_answered_initial = false;
+        #[cfg(windows)]
+        let mut on_chunk = on_chunk;
+        #[cfg(windows)]
         let reader_thread = spawn_reader(reader, move |chunk| {
-            #[cfg(windows)]
             answer_conpty_cursor_query(
                 chunk,
                 &mut dsr_tail,
@@ -182,7 +219,7 @@ impl PtySession {
             on_chunk(chunk);
         });
 
-        if let Some(timeout) = opts.timeout {
+        let timeout_thread = opts.timeout.map(|timeout| {
             spawn_timeout(
                 timeout,
                 Arc::clone(&finished),
@@ -190,8 +227,8 @@ impl PtySession {
                 Arc::clone(&timed_out),
                 process_group,
                 timeout_killer,
-            );
-        }
+            )
+        });
 
         Ok(Self {
             master: Arc::new(Mutex::new(Some(pair.master))),
@@ -199,6 +236,7 @@ impl PtySession {
             child: Some(child),
             killer,
             reader_thread: Arc::new(Mutex::new(Some(reader_thread))),
+            timeout_thread,
             finished,
             cancelled,
             timed_out,
@@ -263,8 +301,8 @@ impl PtySession {
             .take()
             .ok_or_else(|| PtyError::new("pty session is closed"))?;
         let status = child.wait()?;
-        self.finished.store(true, Ordering::SeqCst);
-        drain_output(&self.input, &self.master, &self.reader_thread);
+        finish(&self.finished, self.timeout_thread.as_ref());
+        drain_output(&self.input, &self.master, &self.reader_thread, &mut *self.killer);
         let exit = PtyExit {
             exit_code: Some(status.exit_code() as i32),
             cancelled: self.cancelled.load(Ordering::SeqCst) || self.timed_out.load(Ordering::SeqCst),
@@ -289,11 +327,13 @@ impl PtySession {
         let input = Arc::clone(&self.input);
         let master = Arc::clone(&self.master);
         let reader_thread = Arc::clone(&self.reader_thread);
+        let timeout_thread = self.timeout_thread.clone();
+        let mut programs = self.killer.clone_killer();
 
         Ok(std::thread::spawn(move || {
             let status = child.wait()?;
-            finished.store(true, Ordering::SeqCst);
-            drain_output(&input, &master, &reader_thread);
+            finish(&finished, timeout_thread.as_ref());
+            drain_output(&input, &master, &reader_thread, &mut *programs);
             Ok(PtyExit {
                 exit_code: Some(status.exit_code() as i32),
                 cancelled: cancelled.load(Ordering::SeqCst) || timed_out.load(Ordering::SeqCst),
@@ -313,7 +353,8 @@ impl PtySession {
 fn drain_output(
     input: &PtyInput,
     master: &Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
-    reader_thread: &Arc<Mutex<Option<JoinHandle<()>>>>,
+    reader_thread: &Arc<Mutex<Option<ReaderThread>>>,
+    programs: &mut dyn ChildKiller,
 ) {
     if let Ok(guard) = master.lock() {
         if let Some(master) = guard.as_deref() {
@@ -329,8 +370,19 @@ fn drain_output(
     }
     let reader_thread = reader_thread.lock().ok().and_then(|mut guard| guard.take());
     if let Some(reader_thread) = reader_thread {
-        let _ = reader_thread.join();
+        reader_thread.finish(programs);
     }
+}
+
+#[cfg(unix)]
+fn clone_terminal(master: &dyn MasterPty) -> PtyResult<OwnedFd> {
+    let fd = master
+        .as_raw_fd()
+        .ok_or_else(|| PtyError::new("the pty master has no descriptor"))?;
+    // SAFETY: `master` keeps `fd` open for the duration of this call.
+    unsafe { BorrowedFd::borrow_raw(fd) }
+        .try_clone_to_owned()
+        .map_err(|error| PtyError::new(error.to_string()))
 }
 
 /// portable-pty's Unix writer writes `\n` + VEOF into the master when dropped, to hand a live child
@@ -396,4 +448,31 @@ fn answer_conpty_cursor_query(
     }
     *answered_initial = true;
     let _ = input.send(CPR_RESPONSE);
+}
+
+#[cfg(windows)]
+fn env_name(name: &str) -> String {
+    name.to_ascii_uppercase()
+}
+
+#[cfg(not(windows))]
+fn env_name(name: &str) -> String {
+    name.to_string()
+}
+
+/// Removes each inherited variable `given` does not name, but only while the command still holds the inherited
+/// value: a value portable-pty took from the Windows registry instead (the user's own setting, possibly changed
+/// after this process started) differs from it and stays. `given` is applied afterwards, so it always wins.
+/// It reads the process environment once per spawn and assumes no other thread of this process calls
+/// setenv/unsetenv meanwhile: a variable set concurrently could be missed by the walk and so be inherited.
+fn remove_inherited_absent(command: &mut CommandBuilder, given: &[(String, String)]) {
+    let named: std::collections::HashSet<String> = given.iter().map(|(key, _)| env_name(key)).collect();
+    for (key, inherited) in std::env::vars_os() {
+        if named.contains(&env_name(&key.to_string_lossy())) {
+            continue;
+        }
+        if command.get_env(&key) == Some(inherited.as_os_str()) {
+            command.env_remove(&key);
+        }
+    }
 }

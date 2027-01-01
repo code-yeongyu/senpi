@@ -2,7 +2,10 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { GOAL_USER_GRACE_DELAY_MS } from "../../src/core/extensions/builtin/goal/continuation.ts";
+import {
+	GOAL_IDLE_REPLY_STREAK,
+	GOAL_USER_GRACE_DELAY_MS,
+} from "../../src/core/extensions/builtin/goal/continuation.ts";
 import { admitAndQueueGoalContinuation } from "../../src/core/extensions/builtin/goal/lifecycle-helpers.ts";
 import {
 	GOAL_MONITOR_BACKSTOP_DEFAULT_DELAY_MS,
@@ -654,7 +657,7 @@ describe("goal continuation while a monitor is active", () => {
 		expect(sent[0]?.message.customType).toBe("goal-continuation");
 	});
 
-	it("re-checks on every default backstop while a wake source never delivers", async () => {
+	it("re-checks on every configured backstop while a wake source never delivers", async () => {
 		vi.useFakeTimers();
 		const notices: string[] = [];
 		const harness = createGoalHarness();
@@ -662,6 +665,7 @@ describe("goal continuation while a monitor is active", () => {
 		const ctx = await makeGoalContext(notices, "thread-monitor-never-delivers", {
 			pendingMessages: false,
 			cacheSafeWaitSeconds: 270,
+			goalBackstopMaxSeconds: 240,
 		});
 		await runGoalHandlers(handlers, "session_start", { type: "session_start", reason: "reload" }, ctx);
 		await tools
@@ -674,7 +678,7 @@ describe("goal continuation while a monitor is active", () => {
 		for (let turn = 1; turn <= 2; turn++) {
 			await runGoalHandlers(handlers, "agent_start", { type: "agent_start" }, ctx);
 			await runGoalHandlers(handlers, "agent_end", { type: "agent_end", messages: [cleanAssistantStop()] }, ctx);
-			await vi.advanceTimersByTimeAsync(270_000 - 1);
+			await vi.advanceTimersByTimeAsync(240_000 - 1);
 			expect(sent).toHaveLength(turn - 1);
 			const delivered = waitForSentCount(harness, turn);
 			await vi.advanceTimersByTimeAsync(1);
@@ -685,7 +689,7 @@ describe("goal continuation while a monitor is active", () => {
 		const scheduledDelays = events.emitted
 			.filter((event) => event.channel === "goal_continuation_scheduled")
 			.map((event) => (event.data as { delayMs: number }).delayMs);
-		expect(scheduledDelays).toEqual([270_000, 270_000]);
+		expect(scheduledDelays).toEqual([240_000, 240_000]);
 	});
 
 	it("continues immediately after a clean continuation turn when no monitor is active", async () => {
@@ -1014,7 +1018,7 @@ describe("goal continuation while a monitor is active", () => {
 		);
 	});
 
-	it("keeps admitting distinct progress beyond the continuation cap", async () => {
+	it("stops distinct tool-less narration at the idle-reply guard, not the continuation cap (#5160)", async () => {
 		const notices: string[] = [];
 		const { tools, handlers, sent, events } = createGoalHarness();
 		const ctx = await makeGoalContext(notices, "thread-immediate-distinct-progress");
@@ -1023,7 +1027,7 @@ describe("goal continuation while a monitor is active", () => {
 			.get("create_goal")
 			?.execute("create", { objective: "Keep moving" }, undefined, undefined, ctx as ExtensionToolContext);
 
-		for (let turn = 1; turn <= 9; turn++) {
+		for (let turn = 1; turn <= GOAL_IDLE_REPLY_STREAK + 1; turn++) {
 			await runGoalHandlers(handlers, "agent_start", { type: "agent_start" }, ctx);
 			await runGoalHandlers(
 				handlers,
@@ -1033,10 +1037,10 @@ describe("goal continuation while a monitor is active", () => {
 			);
 		}
 
-		expect(sent).toHaveLength(9);
+		expect(sent).toHaveLength(GOAL_IDLE_REPLY_STREAK - 1);
 		expect(await readGoal(goalStoreRef(ctx))).toMatchObject({
 			status: "active",
-			consecutiveContinuations: 1,
+			continuationStoppedAt: expect.any(Number),
 		});
 		expect(events.emitted).not.toContainEqual(
 			expect.objectContaining({
@@ -1076,6 +1080,47 @@ describe("goal continuation while a monitor is active", () => {
 			expect.objectContaining({ channel: "goal_continuation_guard_tripped" }),
 		);
 	});
+
+	it.each(["", "Continuing."])(
+		"goes on after the first turn that edits a file, also when it closes like the idle one before, with %j (#10156)",
+		async (closing) => {
+			const { tools, handlers, sent } = createGoalHarness();
+			const ctx = await makeGoalContext([], `thread-edits-${closing.length}`);
+			await runGoalHandlers(handlers, "session_start", { type: "session_start", reason: "reload" }, ctx);
+			await tools
+				.get("create_goal")
+				?.execute("create", { objective: "Keep moving" }, undefined, undefined, ctx as ExtensionToolContext);
+			const endTurnEditing = async (path: string) => {
+				const stop = cleanAssistantStopWithText(closing);
+				const call = { type: "toolCall" as const, id: path, name: "edit", arguments: { path } };
+				const edited = {
+					role: "toolResult" as const,
+					toolCallId: path,
+					toolName: "edit",
+					content: [{ type: "text" as const, text: `Edited ${path}` }],
+					isError: false,
+					timestamp: 0,
+				};
+				const messages = [{ ...stop, stopReason: "toolUse" as const, content: [call] }, edited, stop];
+				await runGoalHandlers(handlers, "agent_start", { type: "agent_start" }, ctx);
+				await runGoalHandlers(handlers, "agent_end", { type: "agent_end", messages }, ctx);
+			};
+
+			await runGoalHandlers(handlers, "agent_start", { type: "agent_start" }, ctx);
+			const idle = { type: "agent_end", messages: [cleanAssistantStopWithText(closing)] };
+			await runGoalHandlers(handlers, "agent_end", idle, ctx);
+			expect(sent).toHaveLength(1);
+
+			await endTurnEditing("a.ts");
+			expect(sent).toHaveLength(2);
+			expect((await readGoal(goalStoreRef(ctx)))?.continuationStoppedAt).toBeUndefined();
+
+			// The same edit with the same outcome is nothing new.
+			await endTurnEditing("a.ts");
+			expect(sent).toHaveLength(2);
+			expect((await readGoal(goalStoreRef(ctx)))?.continuationStoppedDetail).toMatchObject({ reason: "stale" });
+		},
+	);
 
 	it("counts session_start deliveries and applies the persisted cap on a later session_start", async () => {
 		const notices: string[] = [];
@@ -1165,6 +1210,7 @@ describe("goal continuation while a monitor is active", () => {
 						lastTurnStuckOnContextOverflow: false,
 						recentNormalizedOutputHashes: [],
 						toollessContinuationStreak: 0,
+						idleReplyStreak: 0,
 						continuationPending: false,
 					},
 					content: () => "Continue",

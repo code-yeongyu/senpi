@@ -37,23 +37,14 @@ import {
 import { renderMonitorCall } from "./render.ts";
 import { spawnCommandSession } from "./spawn.ts";
 
-export {
-	bindTerminalManifestWriter,
-	MAX_PENDING_MONITOR_SPECS,
-	pendingDurableSpecCount,
-	unbindTerminalManifestWriter,
-} from "./monitor-manifest-binding.ts";
-export {
-	DEFAULT_MONITOR_TIMEOUT_MS,
-	MAX_MONITOR_TIMEOUT_MS,
-	type MonitorInput,
-	monitorSchema,
-} from "./monitor-schema.ts";
+export { bindTerminalManifestWriter, unbindTerminalManifestWriter } from "./monitor-manifest-binding.ts";
+export { type MonitorInput, monitorSchema } from "./monitor-schema.ts";
 
 async function createMonitor(
 	ctx: TerminalToolContext,
 	registry: MonitorRegistry,
 	input: MonitorCreateInput,
+	signal: AbortSignal | undefined,
 	execCtx: { cwd?: string } | undefined,
 ): Promise<TerminalToolResult> {
 	let filter: RegExp | undefined;
@@ -75,12 +66,15 @@ async function createMonitor(
 	if (input.persistent === true && terminalDir !== undefined) {
 		envOverrides[MONITOR_ENV_STATE_DIR] = await ensureMonitorStateDir(terminalDir, monitorId);
 	}
+	const sessionId = manifestSessionKey(ctx);
 	const { id, runtime } = await spawnCommandSession(ctx, {
+		...(sessionId === undefined ? {} : { sessionId }),
 		command: input.command,
 		cols: resolveDimension(undefined, ctx.defaultCols || DEFAULT_COLS),
 		rows: resolveDimension(undefined, ctx.defaultRows || DEFAULT_ROWS),
 		cwd,
 		envOverrides,
+		signal,
 		...(timeoutMs === undefined ? {} : { timeoutMs }),
 	});
 	ctx.onMonitorRearmed?.(id);
@@ -146,7 +140,7 @@ export function createMonitorTool(ctx: TerminalToolContext) {
 		async execute(
 			_toolCallId: string,
 			input: MonitorInput,
-			_signal?: AbortSignal,
+			signal?: AbortSignal,
 			_onUpdate?: undefined,
 			execCtx?: { cwd?: string },
 		): Promise<TerminalToolResult> {
@@ -257,7 +251,7 @@ export function createMonitorTool(ctx: TerminalToolContext) {
 				}
 			}
 			if (!commandInput) return errorResult("monitor requires description and command or path to start a watcher.");
-			return createMonitor(ctx, registry, input, execCtx);
+			return createMonitor(ctx, registry, input, signal, execCtx);
 		},
 	};
 }

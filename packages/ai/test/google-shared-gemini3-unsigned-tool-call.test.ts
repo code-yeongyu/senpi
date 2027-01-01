@@ -4,11 +4,11 @@ import type { AssistantMessage, Context, ImageContent, Model, TextContent, ToolR
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 // Gemini 3+ strictly validates replayed tool calls: the first functionCall part of every step
-// in the current turn must carry the thoughtSignature the model returned, or Vertex/AI Studio
-// answer 400 "Function call is missing a thought_signature in functionCall parts". The
+// must carry the thoughtSignature the model returned, or Vertex/AI Studio answer 400
+// "Function call is missing a thought_signature in functionCall parts". The
 // skip_thought_signature_validator escape hatch is rejected by Vertex (pi-mono #4032), so a
-// current-turn step whose first call carries no usable signature is replayed as text (call + paired result).
-// History recorded by a different provider, replayed after a mid-session model switch.
+// step whose first call carries no usable signature is replayed as text beside its result in the user turn,
+// including historical steps recorded by a different provider before a mid-session model switch.
 
 function makeGemini3Model<TApi extends "google-generative-ai" | "google-vertex">(
 	api: TApi,
@@ -158,18 +158,16 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 			),
 		);
 
-		expect(contents.map((content) => content.role)).toEqual(["user", "model", "user"]);
-		const callParts = contents[1]?.parts ?? [];
-		expect(callParts).toHaveLength(2);
-		expect(callParts.every((part) => part.functionCall === undefined)).toBe(true);
-		expect(callParts[0]?.text).toBe('[Tool Call: bash (id: call_1)]\nArguments: {\n  "command": "echo hi"\n}');
-		expect(callParts[1]?.text).toContain("[Tool Call: bash (id: call_2)]");
-		expect(callParts[1]?.text).toContain('"command": "ls -la"');
-		const resultParts = contents[2]?.parts ?? [];
-		expect(resultParts).toHaveLength(2);
-		expect(resultParts.every((part) => part.functionResponse === undefined)).toBe(true);
-		expect(resultParts[0]?.text).toBe("[Tool Result: bash (id: call_1)]\nhi");
-		expect(resultParts[1]?.text).toBe("[Tool Result: bash (id: call_2)]\nfiles");
+		expect(contents).toEqual([
+			{
+				role: "user",
+				parts: [
+					{ text: "Hi" },
+					{ text: '[Tool Result: bash (id: call_1)]\nInput: {"command":"echo hi"}\nOutput:\nhi' },
+					{ text: '[Tool Result: bash (id: call_2)]\nInput: {"command":"ls -la"}\nOutput:\nfiles' },
+				],
+			},
+		]);
 		expect(JSON.stringify(contents)).not.toContain("skip_thought_signature_validator");
 	});
 
@@ -181,7 +179,7 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 		const parts = contents.flatMap((content) => content.parts ?? []);
 		expect(parts.some((part) => part.functionCall !== undefined)).toBe(false);
 		expect(parts.some((part) => part.functionResponse !== undefined)).toBe(false);
-		expect(parts.filter((part) => part.text?.startsWith("[Tool Call: bash (id: call_"))).toHaveLength(2);
+		expect(contents.some((content) => content.role === "model")).toBe(false);
 		expect(parts.filter((part) => part.text?.startsWith("[Tool Result: bash (id: call_"))).toHaveLength(2);
 	});
 
@@ -198,21 +196,29 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 			),
 		);
 
-		const resultParts = contents[2]?.parts ?? [];
-		expect(resultParts[0]?.text).toBe("[Tool Result: bash (id: call_1)] (error)\nhi");
+		expect(contents[0]?.parts?.[1]?.text).toBe(
+			'[Tool Result: bash (id: call_1)] (error)\nInput: {"command":"echo hi"}\nOutput:\nhi',
+		);
 	});
 
-	it("keeps a step structured when its first tool call carries a valid signature", () => {
-		// Parallel calls of one response legitimately carry the signature on the first part only.
-		const model = makeGemini3Model("google-generative-ai", "google");
-		const contents = convertMessages(model, normalizeContext(makeContext(model, VALID_SIG)));
-		const modelTurn = contents.find((c) => c.role === "model");
-		const functionCallParts = modelTurn?.parts?.filter((p) => p.functionCall !== undefined) ?? [];
+	it.each([{ historical: false }, { historical: true }])(
+		"keeps a step structured when its first tool call carries a valid signature (historical: $historical)",
+		({ historical }) => {
+			// Parallel calls of one response legitimately carry the signature on the first part only.
+			const model = makeGemini3Model("google-generative-ai", "google");
+			const context = makeContext(model, VALID_SIG);
+			if (historical) {
+				context.messages.push({ role: "user", content: "a later prompt", timestamp: Date.now() });
+			}
+			const contents = convertMessages(model, normalizeContext(context));
+			const modelTurn = contents.find((c) => c.role === "model");
+			const functionCallParts = modelTurn?.parts?.filter((p) => p.functionCall !== undefined) ?? [];
 
-		expect(functionCallParts).toHaveLength(2);
-		expect(functionCallParts[0]?.thoughtSignature).toBe(VALID_SIG);
-		expect(functionCallParts[1]?.thoughtSignature).toBeUndefined();
-	});
+			expect(functionCallParts).toHaveLength(2);
+			expect(functionCallParts[0]?.thoughtSignature).toBe(VALID_SIG);
+			expect(functionCallParts[1]?.thoughtSignature).toBeUndefined();
+		},
+	);
 
 	it("downgrades step to text when the signature is only on a later call", () => {
 		// Strict validation requires signature on the FIRST call; a signature only on
@@ -237,30 +243,30 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 		};
 
 		const contents = convertMessages(model, normalizeContext(context));
-		const modelTurn = contents.find((c) => c.role === "model");
-		const functionCalls = modelTurn?.parts?.filter((p) => p.functionCall !== undefined) ?? [];
-		expect(functionCalls).toHaveLength(0);
-		expect(modelTurn?.parts?.[0]?.text).toContain("[Tool Call: bash (id: call_1)]");
-		expect(modelTurn?.parts?.[1]?.text).toContain("[Tool Call: bash (id: call_2)]");
-
-		const userTurn = contents[2];
-		expect(userTurn?.parts?.[0]?.text).toBe("[Tool Result: bash (id: call_1)]\nresult 1");
-		expect(userTurn?.parts?.[1]?.text).toBe("[Tool Result: bash (id: call_2)]\nresult 2");
+		expect(contents).toHaveLength(1);
+		expect(contents[0]?.parts?.slice(1).map((part) => part.text)).toEqual([
+			'[Tool Result: bash (id: call_1)]\nInput: {"command":"first"}\nOutput:\nresult 1',
+			'[Tool Result: bash (id: call_2)]\nInput: {"command":"second"}\nOutput:\nresult 2',
+		]);
 	});
 
-	it("preserves structured replay for earlier turns and only downgrades current turn", () => {
-		const model = makeGemini3Model("google-vertex", "google-vertex");
+	it.each([
+		{ api: "google-generative-ai", provider: "google", id: "gemini-4-neon" },
+		{ api: "google-vertex", provider: "google-vertex", id: "gemini-4-neon" },
+		{ api: "google-generative-ai", provider: "custom-google", id: "google-gemini-4-neon" },
+	] as const)("replays historical and current unsigned Claude tool calls as text for $id via $api", (target) => {
+		// senpi#6369: a resumed Opus session must not send unsigned functionCall parts in any turn.
+		const model = makeGemini3Model(target.api, target.provider, target.id);
+		const claudeModel = { api: "anthropic-messages", provider: "anthropic", id: "claude-opus-4-5" };
 		const context: Context = {
 			messages: [
-				// Turn 1 (earlier)
 				{ role: "user", content: "turn 1 prompt", timestamp: Date.now() },
-				makeAssistantToolCall(FOREIGN_MODEL, [
+				makeAssistantToolCall(claudeModel, [
 					{ type: "toolCall", id: "call_old", name: "bash", arguments: { command: "echo old" } },
 				]),
 				makeToolResult("call_old", "bash", [{ type: "text", text: "old output" }]),
-				// Turn 2 (current turn)
 				{ role: "user", content: "turn 2 prompt", timestamp: Date.now() },
-				makeAssistantToolCall(FOREIGN_MODEL, [
+				makeAssistantToolCall(claudeModel, [
 					{ type: "toolCall", id: "call_new", name: "bash", arguments: { command: "echo new" } },
 				]),
 				makeToolResult("call_new", "bash", [{ type: "text", text: "new output" }]),
@@ -268,37 +274,17 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 		};
 
 		const contents = convertMessages(model, normalizeContext(context));
-		// Turn 1 model turn: should be structured functionCall
-		const oldModelTurn = contents[1];
-		expect(oldModelTurn?.role).toBe("model");
-		expect(oldModelTurn?.parts?.[0]?.functionCall).toEqual({
-			name: "bash",
-			args: { command: "echo old" },
-			id: "call_old",
-		});
-
-		// Turn 1 user tool response: should be structured functionResponse
-		const oldUserTurn = contents[2];
-		expect(oldUserTurn?.role).toBe("user");
-		expect(oldUserTurn?.parts?.[0]?.functionResponse).toEqual({
-			name: "bash",
-			response: { output: "old output" },
-			id: "call_old",
-		});
-
-		// Turn 2 model turn: current turn unsigned -> downgraded to text
-		const newModelTurn = contents[3];
-		expect(newModelTurn?.role).toBe("model");
-		expect(newModelTurn?.parts?.[0]?.functionCall).toBeUndefined();
-		expect(newModelTurn?.parts?.[0]?.text).toBe(
-			'[Tool Call: bash (id: call_new)]\nArguments: {\n  "command": "echo new"\n}',
-		);
-
-		// Turn 2 user tool response: paired text
-		const newUserTurn = contents[4];
-		expect(newUserTurn?.role).toBe("user");
-		expect(newUserTurn?.parts?.[0]?.functionResponse).toBeUndefined();
-		expect(newUserTurn?.parts?.[0]?.text).toBe("[Tool Result: bash (id: call_new)]\nnew output");
+		const parts = contents.flatMap((content) => content.parts ?? []);
+		expect(parts.some((part) => part.functionCall !== undefined)).toBe(false);
+		expect(parts.some((part) => part.functionResponse !== undefined)).toBe(false);
+		expect(contents.some((content) => content.role === "model")).toBe(false);
+		expect(parts.map((part) => part.text)).toEqual([
+			"turn 1 prompt",
+			'[Tool Result: bash (id: call_old)]\nInput: {"command":"echo old"}\nOutput:\nold output',
+			"turn 2 prompt",
+			'[Tool Result: bash (id: call_new)]\nInput: {"command":"echo new"}\nOutput:\nnew output',
+		]);
+		expect(JSON.stringify(contents)).not.toContain("skip_thought_signature_validator");
 	});
 
 	it("treats an image-only user message as the turn boundary", () => {
@@ -325,19 +311,14 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 		};
 
 		const contents = convertMessages(model, normalizeContext(context));
-		// The step before the image message is history and stays structured; the image
-		// folds into the tool-result user turn right after it.
-		expect(contents[1]?.parts?.[0]?.functionCall?.id).toBe("call_old");
-		const currentStep = contents[3];
-		expect(currentStep?.role).toBe("model");
-		expect(currentStep?.parts?.[0]?.functionCall).toBeUndefined();
-		expect(currentStep?.parts?.[0]?.text).toBe(
-			'[Tool Call: bash (id: call_new)]\nArguments: {\n  "command": "echo new"\n}',
-		);
-		const currentResult = contents[4];
-		expect(currentResult?.role).toBe("user");
-		expect(currentResult?.parts?.[0]?.functionResponse).toBeUndefined();
-		expect(currentResult?.parts?.[0]?.text).toBe("[Tool Result: bash (id: call_new)]\nnew output");
+		// Both sides of the image boundary are historical unsigned calls and replay as text.
+		expect(contents.map((content) => content.role)).toEqual(["user"]);
+		expect(contents[0]?.parts).toEqual([
+			{ text: "look at this" },
+			{ text: '[Tool Result: bash (id: call_old)]\nInput: {"command":"echo old"}\nOutput:\nold output' },
+			{ inlineData: { mimeType: "image/png", data: FAKE_PNG } },
+			{ text: '[Tool Result: bash (id: call_new)]\nInput: {"command":"echo new"}\nOutput:\nnew output' },
+		]);
 	});
 
 	it("ignores an empty user message when locating the turn boundary", () => {
@@ -356,9 +337,36 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 		};
 
 		const contents = convertMessages(model, normalizeContext(context));
-		const modelTurn = contents.find((content) => content.role === "model");
-		expect(modelTurn?.parts?.[0]?.functionCall).toBeUndefined();
-		expect(modelTurn?.parts?.[0]?.text).toContain("[Tool Call: bash (id: call_1)]");
+		expect(contents.some((content) => content.role === "model")).toBe(false);
+		expect(contents[0]?.parts?.[1]?.text).toBe(
+			'[Tool Result: bash (id: call_1)]\nInput: {"command":"first"}\nOutput:\nresult 1',
+		);
+	});
+
+	it("keeps the assistant's own words and no tool call in the model turn (#10015)", () => {
+		const model = makeGemini3Model("google-generative-ai", "google", "gemini-4-neon");
+		const contents = convertMessages(
+			model,
+			normalizeContext({
+				messages: [
+					{ role: "user", content: "check it", timestamp: Date.now() },
+					makeAssistantToolCall(FOREIGN_MODEL, [
+						{ type: "text", text: "Checking now." },
+						{ type: "toolCall", id: "call_1", name: "bash", arguments: { command: "echo hi" } },
+					]),
+					makeToolResult("call_1", "bash", [{ type: "text", text: "hi" }]),
+				],
+			}),
+		);
+
+		expect(contents).toEqual([
+			{ role: "user", parts: [{ text: "check it" }] },
+			{ role: "model", parts: [{ text: "Checking now." }] },
+			{
+				role: "user",
+				parts: [{ text: '[Tool Result: bash (id: call_1)]\nInput: {"command":"echo hi"}\nOutput:\nhi' }],
+			},
+		]);
 	});
 
 	it("appends inlineData image parts for image-only tool results in text replay", () => {
@@ -374,11 +382,10 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 		};
 
 		const contents = convertMessages(model, normalizeContext(context));
-		const resultTurn = contents[2];
-		expect(resultTurn?.role).toBe("user");
-		expect(resultTurn?.parts).toHaveLength(2);
-		expect(resultTurn?.parts?.[0]?.text).toBe("[Tool Result: read (id: call_img)]");
-		expect(resultTurn?.parts?.[1]?.inlineData).toEqual({
+		const resultParts = contents[0]?.parts?.slice(1);
+		expect(resultParts).toHaveLength(2);
+		expect(resultParts?.[0]?.text).toBe('[Tool Result: read (id: call_img)]\nInput: {"path":"img.png"}');
+		expect(resultParts?.[1]?.inlineData).toEqual({
 			mimeType: "image/png",
 			data: FAKE_PNG,
 		});
@@ -400,11 +407,12 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 		};
 
 		const contents = convertMessages(model, normalizeContext(context));
-		const resultTurn = contents[2];
-		expect(resultTurn?.role).toBe("user");
-		expect(resultTurn?.parts).toHaveLength(2);
-		expect(resultTurn?.parts?.[0]?.text).toBe("[Tool Result: read (id: call_img)]\nhere is the image");
-		expect(resultTurn?.parts?.[1]?.inlineData).toEqual({
+		const resultParts = contents[0]?.parts?.slice(1);
+		expect(resultParts).toHaveLength(2);
+		expect(resultParts?.[0]?.text).toBe(
+			'[Tool Result: read (id: call_img)]\nInput: {"path":"img.png"}\nOutput:\nhere is the image',
+		);
+		expect(resultParts?.[1]?.inlineData).toEqual({
 			mimeType: "image/png",
 			data: FAKE_PNG,
 		});
@@ -425,13 +433,12 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 		};
 
 		const contents = convertMessages(model, normalizeContext(context));
-		const resultTurn = contents[2];
-		expect(resultTurn?.role).toBe("user");
-		expect(resultTurn?.parts).toHaveLength(1);
-		expect(resultTurn?.parts?.[0]?.text).toBe(
-			"[Tool Result: read (id: call_img)]\n(tool image omitted: model does not support images)",
+		const resultParts = contents[0]?.parts?.slice(1);
+		expect(resultParts).toHaveLength(1);
+		expect(resultParts?.[0]?.text).toBe(
+			'[Tool Result: read (id: call_img)]\nInput: {"path":"img.png"}\nOutput:\n(tool image omitted: model does not support images)',
 		);
-		expect(resultTurn?.parts?.[0]?.inlineData).toBeUndefined();
+		expect(resultParts?.[0]?.inlineData).toBeUndefined();
 	});
 
 	it("omits standalone same-model thinking replay when thinking is off", () => {
@@ -484,7 +491,12 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 describe("requiresToolCallId", () => {
 	it.each([
 		[false, "gemini-2.5-flash"],
+		[false, "google-gemini-2.5-flash"],
 		[true, "gemini-3.6-flash"],
+		[true, "google-gemini-4-hydrogen"],
+		[true, "google-gemini-3_7-flash"],
+		[true, "models/gemini-3-pro-preview"],
+		[false, "gemma-3-27b-it"],
 		[true, "claude-sonnet-4-5"],
 		[true, "gpt-oss-120b"],
 	] as const)("returns %s for %s", (expected, modelId) => {

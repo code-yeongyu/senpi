@@ -96,7 +96,9 @@ it("RULING-94 every routed command validates before dispatch and answers exactly
 							? { token: "missing", componentRef: "manifest", requestId: "page" }
 							: type === "release_recovery"
 								? { lease: { kind: "event", id: "missing" } }
-								: {}),
+								: type === "list_session_spawns"
+									? { watch: false }
+									: {}),
 					}),
 				),
 			);

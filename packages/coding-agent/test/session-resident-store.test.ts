@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { RESIDENT_STRING_PREFIX, ResidentStringStore } from "../src/core/session-resident-store.ts";
+import { measureResidentStringMetrics, weightedChars } from "../src/core/string-token-weight.ts";
 
 const KB = 1024;
 
@@ -10,13 +11,134 @@ function tempDir(prefix: string): string {
 	return mkdtempSync(join(tmpdir(), prefix));
 }
 
+describe("resident string metrics", () => {
+	const texts = [
+		"",
+		"a",
+		"A9+/=_-".repeat(72),
+		"x".repeat(510),
+		"x".repeat(511),
+		"x".repeat(600),
+		'q"'.repeat(400),
+		"한글".repeat(400),
+	];
+	it.each(texts)("measure the JSON form of a string without building it (%#)", (text) => {
+		const json = JSON.stringify(text);
+		expect(measureResidentStringMetrics(text)).toEqual({
+			length: text.length,
+			weighted: weightedChars(text),
+			jsonLength: json.length,
+			jsonWeighted: weightedChars(json),
+		});
+	});
+});
+
 describe("ResidentStringStore", () => {
+	it("releases and hydrates deep tool history three times without mutating the caller (#8747)", async () => {
+		const dir = tempDir("resident-store-depth-");
+		try {
+			const store = new ResidentStringStore({ blobsDir: () => join(dir, "blobs") });
+			const first = "a".repeat(40 * KB);
+			const last = "b".repeat(40 * KB);
+			const shared = Object.freeze({ label: "unchanged" });
+			const leaf = Object.freeze({ first, shared, last });
+			let details: unknown = leaf;
+			const depth = 65_536;
+			for (let i = 0; i < depth; i++) details = Object.freeze([i, details]);
+			const original = Object.freeze({ role: "toolResult", details, alias: details });
+			function inspect(value: unknown) {
+				for (let i = depth - 1; i >= 0; i--) {
+					if (!Array.isArray(value) || value.length !== 2 || value[0] !== i) throw new Error(`Bad level ${i}`);
+					value = value[1];
+				}
+				return value as typeof leaf;
+			}
+			let history = original;
+			for (let cycle = 0; cycle < 3; cycle++) {
+				const ids = new Set<string>();
+				const copy = store.externalizeCopy(history, 32 * KB, ids);
+				expect(copy.details !== history.details).toBe(true);
+				expect(copy.alias === copy.details).toBe(true);
+				const stored = inspect(copy.details);
+				expect(stored.shared).toBe(shared);
+				expect(ids.size).toBe(2);
+				expect([stored.first, stored.last]).toEqual([...ids].map((id) => RESIDENT_STRING_PREFIX + id));
+				expect(inspect(history.details)).toEqual(leaf);
+				await store.spillResidentAsync(ids);
+				expect(store.size().entries).toBe(0);
+				store.materializeInPlace([copy]);
+				expect(inspect(copy.details)).toEqual(leaf);
+				expect(inspect(original.details)).toBe(leaf);
+				history = copy;
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("hydrates a deep token independently of the copy walk and preserves cycles (#8747)", () => {
+		const store = new ResidentStringStore();
+		const text = "z".repeat(40 * KB);
+		const leaf = { text: store.externalize(text) };
+		expect(leaf.text).not.toBe(text);
+		let root: unknown = leaf;
+		for (let i = 0; i < 65_536; i++) root = { child: root };
+		const cycle: unknown[] = [];
+		cycle.push(cycle, root);
+		store.materializeInPlace([cycle]);
+		expect(cycle[0] === cycle).toBe(true);
+		expect(leaf.text).toBe(text);
+	});
+
+	it("shares untouched branches and keeps back edges on the original during copy (#8747)", () => {
+		const store = new ResidentStringStore();
+		const text = "x".repeat(40 * KB);
+		const untouched = Object.freeze({ label: "unchanged" });
+		const cycle: unknown[] = [untouched, text];
+		cycle.push(cycle);
+		Object.freeze(cycle);
+		const copy = store.externalizeCopy(cycle);
+		expect(copy !== cycle).toBe(true);
+		expect(copy[0]).toBe(untouched);
+		expect(copy[1]).not.toBe(text);
+		expect(copy[2] === cycle).toBe(true);
+		expect(cycle[1]).toBe(text);
+		expect(store.externalizeCopy(untouched)).toBe(untouched);
+	});
+
 	it("round-trips large strings without a backing directory", () => {
 		const store = new ResidentStringStore({ maxBytes: Number.MAX_SAFE_INTEGER });
 		const text = "a".repeat(40 * KB);
 		const token = store.externalize(text);
 		expect(token).not.toBe(text);
 		expect(store.materialize(token)).toBe(text);
+	});
+
+	it("budgets strings by their representation, two bytes per unit once one unit is above U+00FF", () => {
+		const dir = tempDir("resident-store-representation-");
+		const blobs = join(dir, "blobs");
+		try {
+			// Mostly ASCII with one arrow: a 16-bit string, twice its length in bytes, about its length as UTF-8.
+			const wide = `${"a".repeat(40 * KB)}\u2192`;
+			// Every unit at most U+00FF: an 8-bit string, one byte per unit, twice that as UTF-8.
+			const latin1 = "\u00e9".repeat(40 * KB);
+			const measured = new ResidentStringStore({ maxBytes: Number.MAX_SAFE_INTEGER });
+			measured.externalize(wide);
+			measured.externalize(latin1);
+			expect(measured.size()).toEqual({
+				entries: 2,
+				approxBytes: (40 * KB + 1) * 2 + 40 * KB,
+				utf8Bytes: 40 * KB + 3 + 40 * KB * 2,
+			});
+
+			// Its UTF-8 length fits a 64 KiB budget; its representation does not, so it goes to its blob.
+			const bounded = new ResidentStringStore({ maxBytes: 64 * KB, blobsDir: () => blobs });
+			const token = bounded.externalize(wide);
+			expect(bounded.stats().evictedCount).toBe(1);
+			expect(bounded.materialize(token)).toBe(wide);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it("never evicts without a recoverable backing directory", () => {
@@ -127,6 +249,33 @@ describe("ResidentStringStore", () => {
 		}
 	});
 
+	it("writes every blob as the JSON envelope, byte for byte, and reads each text back", async () => {
+		const dir = tempDir("resident-store-envelope-");
+		const blobs = join(dir, "blobs");
+		try {
+			const texts = [
+				"iVBORw0KGgo+/=_-".repeat(3 * KB),
+				'{"v":1,"text":"quoted \\ \n 한글"}'.repeat(2 * KB),
+				`${"A".repeat(40 * KB)}"}`,
+			];
+			for (const spill of ["sync", "async"] as const) {
+				const store = new ResidentStringStore({ maxBytes: 512 * KB, blobsDir: () => join(blobs, spill) });
+				const tokens = texts.map((text) => store.externalize(text));
+				const ids = tokens.map((token) => token.slice(RESIDENT_STRING_PREFIX.length));
+				if (spill === "sync") store.spillResident();
+				else await store.spillResidentAsync(new Set(ids));
+
+				for (const [index, id] of ids.entries()) {
+					const written = readFileSync(join(blobs, spill, `${id}.blob`), "utf8");
+					expect(written === JSON.stringify({ v: 1, text: texts[index] }), `${spill} blob ${index}`).toBe(true);
+					expect(store.materialize(tokens[index]) === texts[index], `${spill} text ${index}`).toBe(true);
+				}
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("spills resident strings to the backing and keeps the backing for hydration", () => {
 		const dir = tempDir("resident-store-spill-");
 		const blobs = join(dir, "blobs");
@@ -218,18 +367,43 @@ describe("ResidentStringStore", () => {
 		expect(store.materialize(token)).toBe(text);
 	});
 
-	it("externalizeInPlace/materializeInPlace round-trips runtime state", () => {
+	it("externalizeCopy/materializeInPlace round-trips runtime state and never writes into the original", () => {
 		const dir = tempDir("resident-store-inplace-");
 		try {
 			const store = new ResidentStringStore({ maxBytes: 64 * KB, blobsDir: () => join(dir, "blobs") });
 			const large = "m".repeat(40 * KB);
 			const state = { messages: [{ role: "user", content: [{ type: "text", text: large }] }] };
 
-			store.externalizeInPlace(state);
-			expect(JSON.stringify(state)).toContain(RESIDENT_STRING_PREFIX.slice(1, 20));
-
-			store.materializeInPlace(state);
+			const tokenized = store.externalizeCopy(state);
+			expect(JSON.stringify(tokenized)).toContain(RESIDENT_STRING_PREFIX.slice(1, 20));
 			expect(state.messages[0].content[0].text).toBe(large);
+
+			store.materializeInPlace([tokenized]);
+			expect(tokenized.messages[0]?.content[0]?.text).toBe(large);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("spills only the strings an idle release tokenized, each once its blob is written", async () => {
+		const dir = tempDir("resident-store-release-spill-");
+		const blobs = join(dir, "blobs");
+		try {
+			const store = new ResidentStringStore({ maxBytes: Number.MAX_SAFE_INTEGER, blobsDir: () => blobs });
+			const kept = "k".repeat(40 * KB);
+			store.externalize(kept);
+			const released = "r".repeat(8 * KB);
+			const tokenIds = new Set<string>();
+			const tokenized = store.externalizeCopy({ text: released }, 4 * KB, tokenIds);
+			expect(tokenIds.size).toBe(1);
+
+			await store.spillResidentAsync(tokenIds);
+
+			// The released string went to its blob; the string it never tokenized stays resident.
+			expect(store.size().entries).toBe(1);
+			expect(readdirSync(blobs).filter((file) => file.endsWith(".blob"))).toHaveLength(1);
+			store.materializeInPlace([tokenized]);
+			expect(tokenized.text).toBe(released);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -283,12 +457,12 @@ describe("SessionManager resident store wiring", () => {
 			const session = SessionManager.create(dir, sessionDir);
 			session.appendMessage({ role: "user", content: [{ type: "text", text: "hello" }], timestamp: Date.now() });
 
-			const before = session.getEntries();
+			const before = await session.getEntries();
 			expect(before).toHaveLength(1);
 
 			session.dropMaterializedCaches();
 
-			const after = session.getEntries();
+			const after = await session.getEntries();
 			expect(after).toHaveLength(1);
 			expect(after[0]!.id).toBe(before[0]!.id);
 			expect(session.getResidentStoreStats().blobCount).toBe(0);

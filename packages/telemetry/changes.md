@@ -1,3 +1,57 @@
+## 2026-12-30 - The build runs the root's pinned compiler (senpi#9765)
+
+### What changed
+
+- `packages/telemetry/package.json`: its compile scripts call `scripts/tsc.mjs` in place of `tsc` or `tsgo`.
+
+### Why
+
+- The type check ran on TypeScript 7.1.2, but four packages were built by a preview of July and the others by 6.0.3, whose `tsc` a dependency puts in front.
+
+### Why an extension could not handle it
+
+- This is how the package is built.
+
+### Expected merge conflict zones
+
+- LOW: `packages/telemetry/package.json`, `scripts`.
+
+## 2026-12-19 - Align telemetry pins with Bun 1.5 (senpi#9020)
+
+### What changed
+
+- `packages/telemetry/package.json`: refresh the Node types and Vitest.
+
+### Why
+
+- Keep exact pins consistent with the root dependency graph and reproducible installer locks.
+
+### Why an extension could not handle it
+
+- Package managers resolve these pins before extensions load.
+
+### Expected merge conflict zones
+
+- Concurrent updates to dependency versions in `packages/telemetry/package.json`.
+
+## 2026-11-21 - Run telemetry tests with native Bun (senpi#4763)
+
+### What changed
+
+- `packages/telemetry/package.json`: run native `bun test --isolate` through the existing temp-owning launcher. Keep the test sources and their Vitest imports unchanged.
+
+### Why
+
+- Bun 1.4.4 runs the same 15 tests across both files without a compatibility preload. File isolation and temporary directory ownership remain in place.
+
+### Why an extension could not handle it
+
+- The workspace manifest selects the runner before any extension loads.
+
+### Expected merge conflict zones
+
+- `packages/telemetry/package.json`: preserve the native runner, per-file isolation, and temp-owning launcher when reconciling test script changes.
+
 ## 2026-10-29 - Run certified Vitest suites on Bun (senpi#4763)
 
 ### What changed

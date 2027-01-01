@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { settledLogRotations } from "../../src/core/log-file-rotation.ts";
 import {
 	createMcpLogger,
 	fingerprintSecret,
@@ -148,7 +149,7 @@ https://example.invalid/path?client_secret=${token}`);
 		}
 	});
 
-	it("keeps the last 200 ring buffer lines and rotates the 0600 file at the cap", () => {
+	it("keeps the last 200 ring buffer lines and rotates the 0600 file at the cap", async () => {
 		const logger = createMcpLogger("rotation/server", { maxFileBytes: 640 });
 
 		for (let index = 0; index < 260; index += 1) {
@@ -159,26 +160,41 @@ https://example.invalid/path?client_secret=${token}`);
 		expect(ring).toHaveLength(200);
 		expect(ring[0]).toContain("line 060");
 		expect(ring[ring.length - 1]).toContain("line 259");
+		// Rotation runs after the append that crossed the cap (senpi#2981); the next line starts the fresh file.
+		await settledLogRotations();
+		logger.debug("line 260");
 		expect(existsSync(`${logger.filePath}.1`)).toBe(true);
 		expect(statSync(logger.filePath).size).toBeLessThanOrEqual(640);
 		expect(statSync(logger.filePath).mode & 0o777).toBe(0o600);
 	});
 
-	it("warns and disables the file sink when rotation fails without leaking secrets", () => {
+	it("keeps appending through a failed rotation and reports it as a warning without leaking secrets", async () => {
 		const logger = createMcpLogger("rotation-failure", { maxFileBytes: 8 });
 		const secret = "rotation-failure-token";
 		mkdirSync(dirname(logger.filePath), { recursive: true });
 		writeFileSync(logger.filePath, "old line\n", { mode: 0o600 });
 		mkdirSync(`${logger.filePath}.1`);
+		const warnings: string[] = [];
+		const onWarning = (warning: Error) => warnings.push(warning.message);
+		process.on("warning", onWarning);
+		try {
+			expect(() => logger.info(`new Authorization: Bearer ${secret}`)).not.toThrow();
+			await settledLogRotations();
+			await new Promise((resolve) => setImmediate(resolve));
+		} finally {
+			process.off("warning", onWarning);
+		}
 
-		expect(() => logger.info(`new Authorization: Bearer ${secret}`)).not.toThrow();
-
+		// senpi#2981: rotation is not on the append path, so its failure never pauses the sink.
 		const ringText = logger.getRingBuffer().join("\n");
 		expect(ringText).not.toContain(secret);
 		expect(ringText).toContain(expectedRedaction(secret));
-		expect(ringText).toContain("new Authorization: Bearer <redacted:");
-		expect(ringText.match(/file sink disabled/g)).toHaveLength(1);
-		expect(readFileSync(logger.filePath, "utf8")).not.toContain(secret);
+		expect(ringText).not.toContain("file sink paused");
+		const fileText = readFileSync(logger.filePath, "utf8");
+		expect(fileText).toContain("new Authorization: Bearer <redacted:");
+		expect(fileText).not.toContain(secret);
+		expect(warnings.some((message) => message.startsWith(`log rotation of ${logger.filePath} failed`))).toBe(true);
+		expect(warnings.join("\n")).not.toContain(secret);
 		expect(statSync(`${logger.filePath}.1`).isDirectory()).toBe(true);
 	});
 
@@ -212,7 +228,7 @@ https://example.invalid/path?client_secret=${token}`);
 		const ringText = logger.getRingBuffer().join("\n");
 		expect(ringText).toContain("first message");
 		expect(ringText).toContain("second message");
-		expect(ringText.match(/file sink disabled/g)).toHaveLength(1);
+		expect(ringText.match(/file sink paused after write failure; retrying/g)).toHaveLength(1);
 		expect(existsSync(logger.filePath)).toBe(false);
 	});
 });

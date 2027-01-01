@@ -1,7 +1,7 @@
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	defaultExecutableDeps,
 	describeClaudeCodeExecutable,
@@ -13,9 +13,12 @@ import { probeClaudeCodeVersion } from "../src/core/extensions/builtin/anthropic
 
 const roots: string[] = [];
 
-afterEach(() => {
-	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-});
+afterEach(async () => {
+	// Windows keeps claude.exe locked for a moment after the version probe that ran it has ended. rmSync's own retries end
+	// after about a second under Bun, and that was too early once.
+	for (const root of roots.splice(0))
+		await vi.waitFor(() => rmSync(root, { recursive: true, force: true }), { timeout: 30_000, interval: 100 });
+}, 40_000);
 
 function npmGlobalWithShim(): { bin: string; target: string } {
 	const bin = mkdtempSync(join(tmpdir(), "senpi-8700-npm-"));

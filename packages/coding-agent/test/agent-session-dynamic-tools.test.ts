@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getModel } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
@@ -9,6 +8,7 @@ import { createAgentSession } from "../src/core/sdk.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { createBashTool } from "../src/core/tools/bash.ts";
+import { catalogModel } from "../../ai/test/catalog-model.ts";
 
 describe("AgentSession dynamic tool registration", () => {
 	let tempDir: string;
@@ -61,7 +61,7 @@ describe("AgentSession dynamic tool registration", () => {
 		});
 		await resourceLoader.reload();
 
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = catalogModel("anthropic", "anthropic-messages");
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
@@ -136,7 +136,7 @@ describe("AgentSession dynamic tool registration", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: catalogModel("anthropic", "anthropic-messages"),
 			settingsManager,
 			sessionManager,
 			resourceLoader,
@@ -175,6 +175,55 @@ describe("AgentSession dynamic tool registration", () => {
 		session.dispose();
 	});
 
+	it("answers questions about an unchanged tool registry without projecting its tools again", async () => {
+		const settingsManager = SettingsManager.create(tempDir, agentDir);
+		const sessionManager = SessionManager.inMemory();
+		let register: ((name: string) => void) | undefined;
+		const resourceLoader = new DefaultResourceLoader({
+			cwd: tempDir,
+			agentDir,
+			settingsManager,
+			extensionFactories: [
+				(pi) => {
+					register = (name) =>
+						pi.registerTool({
+							name,
+							label: name,
+							description: `Looks up ${name}`,
+							parameters: Type.Object({}),
+							exposure: "search",
+							execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+						});
+					register("lookup_weather");
+				},
+			],
+		});
+		await resourceLoader.reload();
+		const { session } = await createAgentSession({
+			cwd: tempDir,
+			agentDir,
+			model: catalogModel("anthropic", "anthropic-messages"),
+			settingsManager,
+			sessionManager,
+			resourceLoader,
+		});
+		const names = () => session.getAllTools().map((tool) => tool.name);
+		// The first question about a lazy tool registers the search tool, so the list is settled after it.
+		expect(session.resolveToolCallName("Lookup-Weather")).toBe("lookup_weather");
+		const known = names();
+		expect(known).toContain("lookup_weather");
+
+		const tools = session.getAllTools();
+		expect(session.getAllTools().every((tool, index) => tool === tools[index])).toBe(true);
+		tools.length = 0;
+		expect(names()).toEqual(known);
+
+		register?.("lookup_traffic");
+		expect(names()).toEqual([...known, "lookup_traffic"]);
+		expect(session.resolveToolCallName("Lookup-Traffic")).toBe("lookup_traffic");
+		session.dispose();
+	});
+
 	it("returns source metadata for SDK custom tools", async () => {
 		const settingsManager = SettingsManager.create(tempDir, agentDir);
 		const sessionManager = SessionManager.inMemory();
@@ -188,7 +237,7 @@ describe("AgentSession dynamic tool registration", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: catalogModel("anthropic", "anthropic-messages"),
 			settingsManager,
 			sessionManager,
 			resourceLoader,
@@ -245,7 +294,7 @@ describe("AgentSession dynamic tool registration", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: catalogModel("anthropic", "anthropic-messages"),
 			settingsManager,
 			sessionManager,
 			resourceLoader,
@@ -289,7 +338,7 @@ describe("AgentSession dynamic tool registration", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: catalogModel("anthropic", "anthropic-messages"),
 			settingsManager,
 			sessionManager,
 			resourceLoader,

@@ -43,8 +43,13 @@ async function fixture(userReporter: boolean) {
 	if (userReporter)
 		writeFileSync(
 			probe,
-			"export default function(pi) { pi.on('session_start', (_event, ctx) => { pi.events.emit('probe:loaded', ctx.loadedExtensionPaths); }); }\n",
+			// Behind the 400 bytes in which a managed file's mark is looked for: the whole file is read for a reporter's.
+			`// ${"-".repeat(400)}\n// Sends pane.report_agent to herdr itself.\n` +
+				"export default function(pi) { pi.on('session_start', (_event, ctx) => { pi.events.emit('probe:loaded', ctx.loadedExtensionPaths); }); }\n",
 		);
+	// Named like a reporter and reports nothing (omo#18274).
+	const other = join(extensionsDir, "herdr-dag.js");
+	if (!userReporter) writeFileSync(other, "export default function(pi) { pi.on('session_start', () => {}); }\n");
 	const socketPath =
 		process.platform === "win32" ? `\\\\.\\pipe\\runner-herdr-${dir.split(/[\\/]/).pop()}` : join(dir, "sock");
 	const requests: Request[] = [];
@@ -74,7 +79,7 @@ async function fixture(userReporter: boolean) {
 	vi.stubEnv("HERDR_SOCKET_PATH", socketPath);
 	vi.stubEnv("HERDR_PANE_ID", "pane-test");
 	// Relative discovery paths exercise the host's resolved-path handoff, not the process cwd.
-	const paths = [managed, ...(userReporter ? [probe] : [])];
+	const paths = [managed, userReporter ? probe : other];
 	const loaded = await loadExtensions(
 		paths.map((path) => `./${relative(dir, path)}`),
 		dir,
@@ -89,6 +94,14 @@ async function fixture(userReporter: boolean) {
 				loaded.runtime,
 				`<builtin:${builtin.id}>`,
 			),
+		);
+	}
+	// The reporter publishes the session's shared liveness watcher, which the host registers ahead of every builtin.
+	const { eventBus } = loaded;
+	if (!eventBus) throw new Error("extension load returned no event bus");
+	for (const builtin of builtinExtensions.filter(({ id }) => id === "session-liveness")) {
+		loaded.extensions.unshift(
+			await loadExtensionFromFactory(builtin.factory, dir, eventBus, loaded.runtime, `<builtin:${builtin.id}>`),
 		);
 	}
 	const harness = await createHarness({ resourceLoader: createTestResourceLoader({ extensionsResult: loaded }) });

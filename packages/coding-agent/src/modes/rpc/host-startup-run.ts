@@ -5,23 +5,30 @@
  * remaining time, and turns a child exit or an incompatible answer into an explicit, latched failure.
  */
 import type { ChildProcess } from "node:child_process";
-import { Readable } from "node:stream";
+import { Readable, Writable } from "node:stream";
 import type { HostAttachHold } from "./host-attach-hold.ts";
 import type { HostProtocolInfo } from "./host-decision.ts";
 import { HOST_PROTOCOL_VERSION, REQUIRED_HOST_CAPABILITIES } from "./host-decision.ts";
 import { HOST_STARTUP_EVENTS_ENV } from "./host-identity-env.ts";
 import { type ChildExit, pollProtocolInfo } from "./host-readiness.ts";
+import type { PresenterRelayResult } from "./mcp-presenter-bootstrap.ts";
 import { attachStartupEvents } from "./host-startup-events.ts";
 import {
 	STARTUP_DECISION_BUDGET_MS,
 	type StartupClock,
 	type StartupController,
 	type StartupLaunchKind,
+	type StartupMark,
 	type StartupOutcome,
 	startStartupController,
 } from "./host-startup-policy.ts";
 import { releaseStartupFillers, withStartupPipe } from "../../private-fd-startup-fillers.ts";
-import { encodeStartupHandOff, STARTUP_EVENT_FD, type StartupBinding } from "./host-startup-wire.ts";
+import {
+	encodeStartupHandOff,
+	STARTUP_EVENT_FD,
+	startupRegistrationLine,
+	type StartupBinding,
+} from "./host-startup-wire.ts";
 
 /** The launcher's monotonic clock: never the wall clock, never another process's timestamps. */
 export function monotonicStartupClock(): StartupClock {
@@ -41,6 +48,8 @@ export interface StartupAttempt {
 	/** `base` with the startup pipe and its fillers, for a coordinated launch; `base` unchanged otherwise. */
 	stdio<T>(base: readonly T[]): (T | "pipe")[];
 	attach(child: ChildProcess, childExit: Promise<ChildExit>): void;
+	/** Tells the supervisor on the startup pipe, after writeHostRegistration, that the host is registered. */
+	reportRegistration(child: ChildProcess): Promise<void>;
 }
 
 /** Created immediately BEFORE the spawn: the controller's creation instant is the attempt's origin. */
@@ -56,6 +65,8 @@ export function beginStartupAttempt(options: {
 	readonly attempt: string;
 	/** A successor generation: its own phase path (presenter before publication) and the instance it replaces. */
 	readonly successorOf?: string | null;
+	readonly onMark?: (mark: StartupMark) => void;
+	readonly registrationReport?: true;
 }): StartupAttempt {
 	const successor = options.successorOf !== undefined;
 	const launchKind: StartupLaunchKind = !options.coordinated ? "legacy" : successor ? "successor" : "initial";
@@ -72,8 +83,10 @@ export function beginStartupAttempt(options: {
 		launchKind,
 		clock: options.clock ?? monotonicStartupClock(),
 		decisionBudgetMs: budgetMs,
+		...(options.onMark === undefined ? {} : { onMark: options.onMark }),
 	});
 	const coordinated = options.coordinated;
+	const registrationReport = options.registrationReport === true && coordinated;
 	let fillers: readonly number[] = [];
 	return {
 		controller,
@@ -81,7 +94,16 @@ export function beginStartupAttempt(options: {
 		coordinated,
 		get env(): Readonly<Record<string, string>> {
 			if (!coordinated) return {};
-			return { [HOST_STARTUP_EVENTS_ENV]: encodeStartupHandOff({ binding, role: "supervisor", budgetMs, fillers }) };
+			return {
+				[HOST_STARTUP_EVENTS_ENV]: encodeStartupHandOff({
+					binding,
+					role: "supervisor",
+					budgetMs,
+					fillers,
+					progress: true,
+					...(registrationReport && { registrationReport: true }),
+				}),
+			};
 		},
 		stdio(base) {
 			if (!coordinated) return [...base];
@@ -97,6 +119,16 @@ export function beginStartupAttempt(options: {
 			void childExit.then((exit) => {
 				if (!controller.terminal && controller.phase !== "public_verified")
 					controller.fail(new Error(exitMessage(exit)));
+			});
+		},
+		async reportRegistration(child) {
+			if (!registrationReport) return;
+			const stream: unknown = (child.stdio as readonly unknown[])[STARTUP_EVENT_FD];
+			if (!(stream instanceof Writable)) throw new Error("the startup registration report pipe is missing");
+			// A failed write is not a failure of the start: the supervisor closed its end, so it is ending, and
+			// `driveStartupToReady` reports that with its exit code and stderr.
+			await new Promise<void>((resolve) => {
+				stream.write(startupRegistrationLine(binding.attempt), () => resolve());
 			});
 		},
 	};
@@ -122,14 +154,14 @@ function incompatibleMessage(protocol: HostProtocolInfo): string {
 }
 
 export type StartupResult =
-	| { readonly ready: true; readonly hold: HostAttachHold }
+	| { readonly ready: true; readonly hold: HostAttachHold; readonly presenterEnrollment?: PresenterRelayResult }
 	| { readonly ready: false; readonly outcome: Exclude<StartupOutcome, { readonly kind: "ready" }> };
 
 export async function driveStartupToReady(options: {
 	readonly attempt: StartupAttempt;
 	readonly socket: string;
 	readonly childExit: Promise<ChildExit>;
-	readonly presenterEnrollment: Promise<unknown> | undefined;
+	readonly presenterEnrollment: Promise<PresenterRelayResult> | undefined;
 	readonly isCompatible: (protocol: HostProtocolInfo | undefined) => boolean;
 }): Promise<StartupResult> {
 	const { controller } = options.attempt;
@@ -138,13 +170,15 @@ export async function driveStartupToReady(options: {
 		if (outcome.kind === "ready") throw new Error("startup controller reported READY on a failure path");
 		return { ready: false, outcome };
 	};
+	let enrollment: PresenterRelayResult | undefined;
 	if (options.attempt.coordinated) {
 		if (!(await controller.whenPhase("presenter_resolved"))) return failure();
 		const presenter = await Promise.race([
-			(options.presenterEnrollment ?? Promise.resolve()).then(() => "resolved" as const),
+			options.presenterEnrollment,
 			controller.settled().then(() => "terminal" as const),
 		]);
 		if (presenter === "terminal" || controller.complete("presenter_resolved") !== "accepted") return failure();
+		enrollment = presenter;
 	}
 	const result = await pollProtocolInfo(
 		options.socket,
@@ -158,8 +192,8 @@ export async function driveStartupToReady(options: {
 			return failure();
 		}
 		// A legacy launch keeps today's order: the presenter result after the public answer.
-		if (!options.attempt.coordinated) await options.presenterEnrollment;
-		return { ready: true, hold: result.hold };
+		if (!options.attempt.coordinated) enrollment = await options.presenterEnrollment;
+		return { ready: true, hold: result.hold, ...(enrollment !== undefined && { presenterEnrollment: enrollment }) };
 	}
 	// An answer the host did give, or its exit, is an explicit cause: it is never relabelled as the timeout the
 	// poll ran into while it kept retrying that incompatible answer (A-amended section 6).

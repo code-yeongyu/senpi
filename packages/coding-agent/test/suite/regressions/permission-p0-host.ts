@@ -8,6 +8,7 @@ import { Value } from "typebox/value";
 import { parseArgs } from "../../../src/cli/args.ts";
 import { CONFIG_DIR_NAME } from "../../../src/config.ts";
 import type { ExtensionFactory } from "../../../src/core/extensions/types.ts";
+import { setLaunchProjectTrustOverride } from "../../../src/core/session-project-trust.ts";
 import { createCliRuntimeFactory } from "../../../src/main.ts";
 import type { RpcCommand } from "../../../src/modes/rpc/rpc-types.ts";
 import { SessionCommandRouter } from "../../../src/modes/rpc/session-command-router.ts";
@@ -23,18 +24,40 @@ const frameSchema = Type.Object({
 	toolCallId: Type.Optional(Type.String()),
 	isError: Type.Optional(Type.Boolean()),
 	result: Type.Optional(Type.Unknown()),
-	data: Type.Optional(Type.Object({ sessionId: Type.Optional(Type.String()) })),
+	success: Type.Optional(Type.Boolean()),
+	error: Type.Optional(Type.String()),
+	data: Type.Optional(
+		Type.Object({
+			sessionId: Type.Optional(Type.String()),
+			interrupted: Type.Optional(Type.Boolean()),
+			outcome: Type.Optional(Type.String()),
+			reason: Type.Optional(Type.String()),
+			detail: Type.Optional(Type.String()),
+			pendingDialogs: Type.Optional(Type.Array(Type.Unknown())),
+		}),
+	),
 });
+
+type HostFrame = Static<typeof frameSchema>;
 
 export interface PermissionTurn {
 	readonly name: string;
 	readonly args: ToolCall["arguments"];
 }
 
+/** A call in a scripted batch, with the id its `tool_execution_*` frames carry. */
+export interface ScriptedCall extends PermissionTurn {
+	readonly id: string;
+}
+
 export interface PermissionHostSetup {
 	readonly globalSettings?: Record<string, unknown>;
 	readonly projectSettings?: Record<string, unknown>;
 	readonly presetFlag?: string;
+	/** More CLI arguments for the host, e.g. the explicit project trust flag `--approve`. */
+	readonly cliArgs?: readonly string[];
+	/** True launches the host with `--approve`; absent or false leaves the project undecided. */
+	readonly projectTrusted?: boolean;
 }
 
 export async function createPermissionP0Host(
@@ -79,7 +102,10 @@ export async function createPermissionP0Host(
 		"faux-key",
 		...(permissionFlag ? ["--permission", permissionFlag] : []),
 		...(setup.presetFlag ? ["--permission-preset", setup.presetFlag] : []),
+		...(setup.cliArgs ?? []),
+		...(setup.projectTrusted === true ? ["--approve"] : []),
 	]);
+	setLaunchProjectTrustOverride(parsed.projectTrustOverride, cwd); // as main() does with its arguments
 	const registry = new RpcSessionRegistry({
 		agentDir,
 		createRuntime: createCliRuntimeFactory(
@@ -107,10 +133,65 @@ export async function createPermissionP0Host(
 		await writer.flush();
 		return records.find((frame) => frame.id === id);
 	};
+	/** The first frame from now on that matches; subscribe before triggering what produces it. */
+	const next = (matches: (frame: HostFrame) => boolean): Promise<HostFrame> => {
+		const found = Promise.withResolvers<HostFrame>();
+		const listener = (frame: HostFrame): void => {
+			if (!matches(frame)) return;
+			listeners.delete(listener);
+			found.resolve(frame);
+		};
+		listeners.add(listener);
+		return found.promise;
+	};
+
+	/** Starts a turn in an open session whose first assistant message issues `calls` as one batch. */
+	const perform = (sessionId: string, calls: readonly ScriptedCall[]) => {
+		faux.setResponses([
+			fauxAssistantMessage(
+				calls.map((call) => fauxToolCall(call.name, call.args, { id: call.id })),
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("finished"),
+		]);
+		return send({ type: "prompt", sessionId, message: "perform the scripted action" });
+	};
+
+	/**
+	 * Opens a session (default preset unless `permissionPreset`) and starts a turn whose first assistant message issues
+	 * `calls` as one batch. `sent` is the turn's `prompt` request.
+	 */
+	const begin = async (permissionPreset: string | undefined, calls: readonly ScriptedCall[]) => {
+		const opened = await send({
+			type: "open_session",
+			cwd,
+			...(permissionPreset === undefined ? {} : { permissionPreset }),
+		});
+		const sessionId = opened?.data?.sessionId;
+		if (!sessionId) throw new Error(`Session failed to open: ${JSON.stringify(opened)}`);
+		return { sessionId, sent: perform(sessionId, calls) };
+	};
 
 	return {
 		cwd,
 		outsidePath,
+		send,
+		next,
+		begin,
+		perform,
+		/**
+		 * Opens an `ask` session and leaves its turn parked on the permission prompt for `turn`: nobody answers it.
+		 * Resolves with the session id once the prompt has reached the client.
+		 */
+		async park(turn: PermissionTurn): Promise<string> {
+			const asked = next(
+				(frame) =>
+					frame.type === "extension_ui_request" && frame.title?.startsWith("Permission required:") === true,
+			);
+			const { sessionId, sent } = await begin("ask", [{ ...turn, id: "permission-call" }]);
+			await Promise.race([asked, sent.then(() => asked)]);
+			return sessionId;
+		},
 		async run(preset: string | undefined, turn: PermissionTurn) {
 			const opened = await send({
 				type: "open_session",
@@ -177,6 +258,7 @@ export async function createPermissionP0Host(
 			}
 		},
 		async dispose() {
+			setLaunchProjectTrustOverride(undefined);
 			await router.dispose();
 			await rm(scratch, { recursive: true, force: true });
 		},

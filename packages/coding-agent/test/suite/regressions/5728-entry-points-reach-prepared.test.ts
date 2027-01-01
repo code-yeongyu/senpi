@@ -3,6 +3,8 @@
 // calls on the prepared pipeline on default config, with no batch-store argument anywhere.
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+// Pays the engine's cold start in a beforeAll, outside the first test's timer (senpi#6512).
+import "../rpc-release-host-support.ts";
 import { type AgentSessionRuntime, createAgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
 import { ProjectTrustStore } from "../../../src/core/trust-manager.ts";
@@ -87,7 +89,7 @@ it("RPC mode driving that runtime runs on the prepared pipeline", async () => {
 
 it("the shared RPC host (multi-session, the desktop engine's host) opens sessions that run on the prepared pipeline", async () => {
 	const { dir, createRuntime } = await productionFactory(cleanups);
-	new ProjectTrustStore(dir).set(dir, true);
+	await new ProjectTrustStore(dir).set(dir, true);
 	const registry = new RpcSessionRegistry({ agentDir: dir, createRuntime });
 	const opened = await registry.openSession({ cwd: dir, sessionPath: join(dir, "host-session.jsonl") });
 	cleanups.push(() => registry.close(opened.sessionId));

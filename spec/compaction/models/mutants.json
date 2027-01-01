@@ -1,0 +1,287 @@
+{
+  "comment": "Each mutant seeds one bug into a copy of the models and must make the named property fail; a mutant that passes means the property does not guard what it claims. Each witness adds a property that must fail, which proves the path it names is reachable inside the bounds.",
+  "baseline": [
+    { "name": "chunk-log.scaled", "entry": "chunk-log.tla.ts", "profile": "scaled" },
+    { "name": "chunk-log.production", "entry": "chunk-log.tla.ts", "profile": "production" },
+    { "name": "chunk-log.pressure", "entry": "chunk-log.tla.ts", "profile": "pressure" },
+    { "name": "compaction-lifecycle", "entry": "compaction-lifecycle.tla.ts" }
+  ],
+  "witnesses": [
+    {
+      "name": "W1-cap-eviction-is-reachable",
+      "claim": "The scaled profile reaches cap evictions, so the loss and ledger properties are exercised.",
+      "entry": "chunk-log.tla.ts",
+      "profile": "scaled",
+      "expect": { "exit": 12, "property": "witnessNoEviction" },
+      "append": "export const witnessNoEviction = () => ledger.length === 0;\n"
+    },
+    {
+      "name": "W2-forbidden-last-resort-is-reachable",
+      "claim": "The pressure profile reaches the state where only Forbidden is left to evict.",
+      "entry": "chunk-log.tla.ts",
+      "profile": "pressure",
+      "expect": { "exit": 12, "property": "witnessForbiddenNeverEvicted" },
+      "append": "export const witnessForbiddenNeverEvicted = () => !ledger.some((line) => line.startsWith(\"forbidden:\"));\n"
+    },
+    {
+      "name": "W3-second-rollup-is-reachable",
+      "claim": "The production profile rolls a rollup into a second rollup (oldest 5 of 9, twice).",
+      "entry": "chunk-log.tla.ts",
+      "profile": "production",
+      "expect": { "exit": 12, "property": "witnessNoSecondRollup" },
+      "append": "export const witnessNoSecondRollup = () => !(log[0]?.kind === \"rollup\" && log[0].seq >= 9 && ledger.length === 0);\n"
+    },
+    {
+      "name": "W4-plain-text-fallback-is-reachable",
+      "claim": "The lifecycle model commits a plain-text fallback chunk after two malformed answers.",
+      "entry": "compaction-lifecycle.tla.ts",
+      "expect": { "exit": 13, "property": "witnessNoPlainCommit" },
+      "append": "/** @always */\nexport const witnessNoPlainCommit = (before: { chunks: Committed[]; candidate: Kind }) =>\n\tchunks.length === before.chunks.length || before.candidate !== \"plain\";\n"
+    },
+    {
+      "name": "W5-idle-compaction-is-reachable",
+      "claim": "The lifecycle model commits a chunk through the idle trigger.",
+      "entry": "compaction-lifecycle.tla.ts",
+      "expect": { "exit": 13, "property": "witnessNoIdleCommit" },
+      "append": "/** @always */\nexport const witnessNoIdleCommit = (before: { chunks: Committed[]; reason: Reason }) =>\n\tchunks.length === before.chunks.length || before.reason !== \"idle\";\n"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "A1-rewrite-every-compaction",
+      "bug": "Every compaction re-merges all earlier chunks, as the previous-summary rewrite loop does today.",
+      "entry": "chunk-log.tla.ts",
+      "profile": "scaled",
+      "expect": { "exit": 13, "property": "prefixImmutable" },
+      "patches": [
+        {
+          "file": "chunk-core.ts",
+          "find": "\tif (out.length > config.maxLive) out = [rollup(out.slice(0, config.batch)), ...out.slice(config.batch)];",
+          "replace": "\tif (out.length > 1) out = [rollup(out)];"
+        }
+      ]
+    },
+    {
+      "name": "A2-rollup-keeps-only-newest-facts",
+      "bug": "A rollup keeps the newest chunk's Facts and drops older ones.",
+      "entry": "chunk-log.tla.ts",
+      "profile": "scaled",
+      "expect": { "exit": 12, "property": "noSilentLoss" },
+      "patches": [
+        {
+          "file": "chunk-core.ts",
+          "find": "\t\tfacts: unionByText(batch.flatMap((chunk) => chunk.facts)),",
+          "replace": "\t\tfacts: last.facts,"
+        }
+      ]
+    },
+    {
+      "name": "A3-eviction-without-ledger",
+      "bug": "The cap evicts an item without writing its ledger line.",
+      "entry": "chunk-log.tla.ts",
+      "profile": "scaled",
+      "expect": { "exit": 12, "property": "noSilentLoss|tombstoneMatchesLedger" },
+      "patches": [{ "file": "chunk-core.ts", "find": "\t\tevicted.push(result.line);\n", "replace": "" }]
+    },
+    {
+      "name": "A4-no-budget-cap",
+      "bug": "The hard cap is never enforced.",
+      "entry": "chunk-log.tla.ts",
+      "profile": "scaled",
+      "expect": { "exit": 12, "property": "budgetCap" },
+      "patches": [
+        {
+          "file": "chunk-core.ts",
+          "find": "\tif (total() <= config.cap) return { log: out, evicted };\n\n\tout = [rollup(out)];",
+          "replace": "\treturn { log: out, evicted };\n\n\tout = [rollup(out)];"
+        }
+      ]
+    },
+    {
+      "name": "A5-oldest-decision-wins",
+      "bug": "A rollup keeps the oldest decision per key instead of the newest.",
+      "entry": "chunk-log.tla.ts",
+      "profile": "scaled",
+      "expect": { "exit": 12, "property": "decisionNewestWins" },
+      "patches": [{ "file": "chunk-core.ts", "find": "decisions.findLastIndex(", "replace": "decisions.findIndex(" }]
+    },
+    {
+      "name": "A6-rollup-drops-anchor",
+      "bug": "A rollup does not carry the opening-request anchor.",
+      "entry": "chunk-log.tla.ts",
+      "profile": "scaled",
+      "expect": { "exit": 12, "property": "anchorPreserved" },
+      "patches": [{ "file": "chunk-core.ts", "find": "\t\tanchor: first.anchor,", "replace": "\t\tanchor: \"\"," }]
+    },
+    {
+      "name": "A7-todo-survives-done",
+      "bug": "A Todo stays open after a newer Done names it.",
+      "entry": "chunk-log.tla.ts",
+      "profile": "scaled",
+      "expect": { "exit": 12, "property": "doneRemovesTodo" },
+      "patches": [
+        {
+          "file": "chunk-core.ts",
+          "find": "\t\t\t.filter((item) => item.doneSeq < item.todoSeq)",
+          "replace": "\t\t\t.filter((item) => item.todoSeq > 0)"
+        }
+      ]
+    },
+    {
+      "name": "A8-forbidden-evicted-first",
+      "bug": "The cap evicts Forbidden entries before lower-value slots.",
+      "entry": "chunk-log.tla.ts",
+      "profile": "pressure",
+      "expect": { "exit": 13, "property": "forbiddenEvictedLast" },
+      "patches": [
+        {
+          "file": "chunk-core.ts",
+          "find": "const EVICTION_ORDER = [\"done\", \"opaque\", \"facts\", \"decisions\", \"goal\", \"todo\"] as const;",
+          "replace": "const EVICTION_ORDER = [\"forbidden\", \"done\", \"opaque\", \"facts\", \"decisions\", \"goal\", \"todo\"] as const;"
+        }
+      ]
+    },
+    {
+      "name": "A9-rollup-reuses-oldest-seq",
+      "bug": "A rollup takes the oldest merged sequence number instead of the newest.",
+      "entry": "chunk-log.tla.ts",
+      "profile": "scaled",
+      "expect": { "exit": 12, "property": "seqMonotonic|itemsStayInsideTheirChunk" },
+      "patches": [
+        {
+          "file": "chunk-core.ts",
+          "find": "\t\tseq: last.seq,\n\t\tlo: first.lo,\n\t\tkind: \"rollup\",",
+          "replace": "\t\tseq: first.seq,\n\t\tlo: first.lo,\n\t\tkind: \"rollup\","
+        }
+      ]
+    },
+    {
+      "name": "A10-low-water-evicts-forbidden",
+      "bug": "Eviction down to the low-water mark is allowed to take Forbidden entries.",
+      "entry": "chunk-log.tla.ts",
+      "profile": "pressure",
+      "expect": { "exit": 13, "property": "forbiddenEvictedLast" },
+      "patches": [
+        {
+          "file": "chunk-core.ts",
+          "find": "\twhile (total() > config.lowWater && evict(false)) {}",
+          "replace": "\twhile (total() > config.lowWater && evict(true)) {}"
+        }
+      ]
+    },
+    {
+      "name": "B1-idle-trigger-ignores-cache",
+      "bug": "The idle trigger fires while the prompt cache is still warm.",
+      "entry": "compaction-lifecycle.tla.ts",
+      "expect": { "exit": 13, "property": "triggerIsCacheSafe" },
+      "patches": [
+        {
+          "file": "compaction-lifecycle.tla.ts",
+          "find": "\tif (phase !== \"idle\" || turnActive || cache !== \"cold\" || raw < IDLE_FLOOR) return;\n\tif (raw >= CEILING",
+          "replace": "\tif (phase !== \"idle\" || turnActive || raw < IDLE_FLOOR) return;\n\tif (raw >= CEILING"
+        }
+      ]
+    },
+    {
+      "name": "B2-idle-trigger-ignores-200k-floor",
+      "bug": "The idle trigger fires below the 200k floor.",
+      "entry": "compaction-lifecycle.tla.ts",
+      "expect": { "exit": 13, "property": "triggerIsCacheSafe" },
+      "patches": [
+        {
+          "file": "compaction-lifecycle.tla.ts",
+          "find": "\tif (phase !== \"idle\" || turnActive || cache !== \"cold\" || raw < IDLE_FLOOR) return;\n\tif (raw >= CEILING",
+          "replace": "\tif (phase !== \"idle\" || turnActive || cache !== \"cold\") return;\n\tif (raw >= CEILING"
+        }
+      ]
+    },
+    {
+      "name": "B3-unbounded-validation-retries",
+      "bug": "Malformed output is retried without a bound.",
+      "entry": "compaction-lifecycle.tla.ts",
+      "expect": { "exit": 12, "property": "atMostTwoAnswers" },
+      "patches": [
+        {
+          "file": "compaction-lifecycle.tla.ts",
+          "find": "\t\tif (answers === 1) {\n\t\t\tphase = \"retrying\";",
+          "replace": "\t\tif (answers >= 1) {\n\t\t\tphase = \"retrying\";"
+        }
+      ]
+    },
+    {
+      "name": "B4-no-plain-text-fallback",
+      "bug": "After the retry also fails validation the compaction gives up instead of committing plain text.",
+      "entry": "compaction-lifecycle.tla.ts",
+      "expect": { "exit": 13, "property": "isAtCeiling" },
+      "patches": [
+        {
+          "file": "compaction-lifecycle.tla.ts",
+          "find": "\t\tcandidate = \"plain\";\n\t\tphase = \"persisting\";\n\t\treturn;",
+          "replace": "\t\treason = \"none\";\n\t\tanswers = 0;\n\t\tphase = \"idle\";\n\t\treturn;"
+        }
+      ]
+    },
+    {
+      "name": "B5-stale-background-chunk-accepted",
+      "bug": "Neither the warm-anchor check nor the compare-and-append at commit rejects a chunk prepared before another compaction.",
+      "entry": "compaction-lifecycle.tla.ts",
+      "expect": { "exit": 12, "property": "seqMonotonic" },
+      "patches": [
+        {
+          "file": "compaction-lifecycle.tla.ts",
+          "find": "\tif (warmBase === chunks.length) {",
+          "replace": "\tif (warmBase <= chunks.length) {"
+        },
+        {
+          "file": "compaction-lifecycle.tla.ts",
+          "find": "\tif (candidateBase === chunks.length) {",
+          "replace": "\tif (candidateBase <= chunks.length) {"
+        }
+      ]
+    },
+    {
+      "name": "B6-idle-preempts-ceiling",
+      "bug": "First draft of the trigger policy: at the ceiling a prompt may start and the best-effort idle trigger may run before the required ceiling compaction.",
+      "entry": "compaction-lifecycle.tla.ts",
+      "expect": { "exit": 13, "property": "isAtCeiling" },
+      "patches": [
+        {
+          "file": "compaction-lifecycle.tla.ts",
+          "find": "\tif (phase !== \"idle\" || turnActive || work >= MAX_WORK || raw >= CEILING) return;",
+          "replace": "\tif (phase !== \"idle\" || turnActive || work >= MAX_WORK) return;"
+        },
+        {
+          "file": "compaction-lifecycle.tla.ts",
+          "find": "\tif (raw >= CEILING || idleFailures >= MAX_IDLE_FAILURES) return;",
+          "replace": "\tif (idleFailures >= MAX_IDLE_FAILURES) return;"
+        }
+      ]
+    },
+    {
+      "name": "B7-malformed-answer-discards-context",
+      "bug": "After two malformed answers the raw context is dropped without a committed chunk.",
+      "entry": "compaction-lifecycle.tla.ts",
+      "expect": { "exit": 13, "property": "rawDropsOnlyOnCommit" },
+      "patches": [
+        {
+          "file": "compaction-lifecycle.tla.ts",
+          "find": "\t\tcandidate = \"plain\";\n\t\tphase = \"persisting\";\n\t\treturn;",
+          "replace": "\t\traw = 0;\n\t\treason = \"none\";\n\t\tanswers = 0;\n\t\tphase = \"idle\";\n\t\treturn;"
+        }
+      ]
+    },
+    {
+      "name": "B8-manual-compaction-during-turn",
+      "bug": "A manual compaction may start and commit in the middle of an active turn below the ceiling.",
+      "entry": "compaction-lifecycle.tla.ts",
+      "expect": { "exit": 13, "property": "triggerIsCacheSafe|activeTurnKeepsRawContext" },
+      "patches": [
+        {
+          "file": "compaction-lifecycle.tla.ts",
+          "find": "\tif (phase !== \"idle\" || turnActive || raw < 1) return;",
+          "replace": "\tif (phase !== \"idle\" || raw < 1) return;"
+        }
+      ]
+    }
+  ]
+}

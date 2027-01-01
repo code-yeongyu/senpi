@@ -11,7 +11,7 @@ function buildKeyTriggers(tools: AvailableTool[]): string {
 	return `\nSpecialized search available this turn: ${triggerTools}. Prefer them for locating symbols, files, and patterns; never mention a tool this turn does not have.\n`;
 }
 
-export const DEFAULT_ROUTING_LINE_RULE = "Line keeps your reading transparent";
+const DEFAULT_ROUTING_LINE_RULE = "Line keeps your reading transparent";
 const FULL_ROUTING_LINE_RULE = "The line keeps your reading transparent";
 
 const terminalRouting = (routingLineRule: string): string => `Open every turn with one short routing line:
@@ -54,6 +54,8 @@ export function buildIntentGate(config: {
 	surface?: PromptSurface;
 	/** Terminal-only: the clause before "only the user's explicit request commits you"; presets replace it. */
 	routingLineRule?: string;
+	/** Terminal-only: replaces the routing-line paragraphs whole, template included. */
+	terminalRouting?: string;
 	sharedSections?: SharedSections;
 }): string {
 	const full = config.sharedSections === "full";
@@ -62,9 +64,11 @@ export function buildIntentGate(config: {
 			? full
 				? FULL_APP_ROUTING
 				: APP_ROUTING
-			: full
-				? fullTerminalRouting(config.routingLineRule ?? FULL_ROUTING_LINE_RULE)
-				: terminalRouting(config.routingLineRule ?? DEFAULT_ROUTING_LINE_RULE);
+			: config.terminalRouting !== undefined
+				? config.terminalRouting
+				: full
+					? fullTerminalRouting(config.routingLineRule ?? FULL_ROUTING_LINE_RULE)
+					: terminalRouting(config.routingLineRule ?? DEFAULT_ROUTING_LINE_RULE);
 	return `## Intent Gate
 
 ${routing}

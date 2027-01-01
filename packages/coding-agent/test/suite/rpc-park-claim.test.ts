@@ -29,7 +29,7 @@ it("claims the already built runtime, with ordinary open ownership and reply, th
 	]);
 	expect(await host.router.releaseConnection("owner")).toEqual([]);
 	expect(host.registry.list()[0].attachments).toBe(0);
-	await vi.advanceTimersByTimeAsync(0);
+	await vi.advanceTimersByTimeAsync(15);
 	expect(await host.request({ type: "park_session", ...profile })).toMatchObject({
 		data: { state: "already_parked" },
 	});
@@ -123,7 +123,7 @@ it.each(["drain", "handoff", "stop"] as const)("%s closes parks and writes nothi
 	const durable = host.harnesses[0].session.sessionId;
 	if (action === "stop") await host.router.dispose();
 	else {
-		host.router.beginDrain();
+		await host.router.beginDrain();
 		await host.exited;
 	}
 	await host.closed(durable);
@@ -180,4 +180,43 @@ it("advertises park_claim, and a park request never becomes an idle-exit attachm
 	});
 	expect(isObservingRequest(JSON.stringify({ type: "park_session", cwd: host.cwd }))).toBe(true);
 	expect(isObservingRequest(JSON.stringify({ type: "claim_session", cwd: host.cwd, observe: true }))).toBe(false);
+});
+
+it("replacement after a claim keeps the kind of park it replaces", async () => {
+	{
+		await using host = await parkClaimHost();
+		await host.request({ type: "park_session", cwd: host.cwd });
+		expect(await host.request({ type: "claim_session", cwd: host.cwd }, "owner")).toMatchObject({
+			success: true,
+			data: { sessionId: "rpc-1" },
+		});
+		await vi.advanceTimersByTimeAsync(15);
+		expect(await host.request({ type: "park_session", cwd: host.cwd }, "observer")).toMatchObject({
+			success: true,
+			data: { state: "already_parked" },
+		});
+		expect(host.builds).toBe(2);
+		expect(await host.request({ type: "claim_session", cwd: host.cwd }, "observer")).toMatchObject({
+			success: true,
+			data: { sessionId: "rpc-2" },
+		});
+	}
+	{
+		await using host = await parkClaimHost();
+		await host.request({ type: "park_session", cwd: host.cwd, ownerEvents: true });
+		expect(await host.request({ type: "claim_session", cwd: host.cwd }, "owner")).toMatchObject({
+			success: true,
+			data: { sessionId: "rpc-1" },
+		});
+		await vi.advanceTimersByTimeAsync(15);
+		expect(await host.request({ type: "park_session", cwd: host.cwd, ownerEvents: true }, "owner")).toMatchObject({
+			success: true,
+			data: { state: "already_parked" },
+		});
+		expect(host.builds).toBe(2);
+		expect(await host.request({ type: "claim_session", cwd: host.cwd }, "observer")).toMatchObject({
+			success: true,
+			data: { claimed: false },
+		});
+	}
 });

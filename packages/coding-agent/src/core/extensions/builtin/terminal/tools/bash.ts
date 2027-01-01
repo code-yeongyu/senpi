@@ -1,9 +1,11 @@
+import { wslLauncherFailed } from "@earendil-works/pi-agent-core/node";
 import { type Static, Type } from "typebox";
 import { getAgentDir } from "../../../../../config.ts";
 import { annotateShellTrust } from "../../../../../engine-trust/shell-trust.ts";
 import { createSessionLogger, type SessionLogger } from "../../../../session-log.ts";
 import { stallThresholdMs, watchForStall } from "../../../../stall-warning.ts";
 import type { AgentToolUpdateCallback } from "../../../types.ts";
+import { emptyOutputPlaceholder } from "../../../../tools/model-only-text.ts";
 import { formatTerminalToolOutput } from "../output-format.ts";
 import type { TerminalRuntimeSession } from "../runtime-session.ts";
 import {
@@ -14,6 +16,7 @@ import {
 	KILLED_SESSION_EXIT_GRACE_MS,
 	TERMINAL_BASH_TOOL,
 } from "../shared.ts";
+import { looksForPrograms, settledSession } from "../stop-result.ts";
 import {
 	errorResult,
 	noticedResult,
@@ -25,9 +28,9 @@ import { backgroundStart, trackBackgroundSession } from "./background-auto-reap.
 import { createForegroundDetachGate } from "./foreground-detach.ts";
 import { resolveForegroundWindowSeconds, SLEEP_WAIT_WINDOW_SECONDS } from "./foreground-window.ts";
 import { classifySleepWait, type SleepWaitClassification } from "./sleep-wait.ts";
-import { describeExit, type SpawnRequest, spawnCommandSession } from "./spawn.ts";
+import { COMMAND_ABORTED, describeExit, type SpawnRequest, spawnCommandSession } from "./spawn.ts";
 
-export const ptyBashSchema = Type.Object({
+const ptyBashSchema = Type.Object({
 	command: Type.String({ description: "Shell command to execute in a PTY-backed session." }),
 	timeout: Type.Optional(
 		Type.Number({
@@ -128,7 +131,7 @@ let defaultSessionLogger: SessionLogger | undefined;
 /**
  * Spawn, logging once if the spawn outlives the call's own timeout (capped at the stall threshold). The call's
  * kill timer and detach gate are armed only after spawn returns, so a spawn that never returns is otherwise
- * silent (senpi#6189). The spawn itself is awaited exactly as before.
+ * silent (senpi#6189). Undefined when the call was stopped before its command started.
  */
 async function spawnReportingStall(
 	ctx: TerminalToolContext,
@@ -137,9 +140,9 @@ async function spawnReportingStall(
 	execCtx: SessionEnvSource | undefined,
 ) {
 	const thresholdMs = stallThresholdMs(request.timeoutMs === undefined ? undefined : request.timeoutMs / 1000);
+	const sessionId = (execCtx ?? ctx.getSessionContext?.())?.sessionManager?.getSessionId();
 	const watch = watchForStall(thresholdMs, (elapsedMs) => {
 		const logger = ctx.sessionLogger ?? (defaultSessionLogger ??= createSessionLogger(getAgentDir()));
-		const sessionId = (execCtx ?? ctx.getSessionContext?.())?.sessionManager?.getSessionId();
 		logger.warn("bash_spawn_stalled", {
 			toolCallId,
 			toolName: TERMINAL_BASH_TOOL,
@@ -149,7 +152,13 @@ async function spawnReportingStall(
 		});
 	});
 	try {
-		return await spawnCommandSession(sessionSpawnContext(ctx), request);
+		return await spawnCommandSession(
+			sessionSpawnContext(ctx),
+			sessionId === undefined ? request : { ...request, sessionId },
+		);
+	} catch (error) {
+		if (request.signal?.aborted) return undefined;
+		throw error;
 	} finally {
 		watch.stop();
 	}
@@ -168,13 +177,19 @@ type SessionEnvSource = {
 function sessionSpawnContext(ctx: TerminalToolContext): TerminalToolContext {
 	return {
 		...ctx,
-		// Explicit deletions survive backends that merge overrides with the host environment.
-		getEnv: () => ({
-			...ctx.getEnv(),
-			PI_SESSION_CWD: undefined,
-			PI_GOAL_STORE_FILE: undefined,
-			OMO_BROWSER_ENGINE: undefined,
-		}),
+		getEnv: () => {
+			const env = ctx.getEnv();
+			return {
+				...env,
+				// Neither launch mode has a reader for an implicit pager. Session overrides still apply at spawn.
+				PAGER: env.PAGER ?? "cat",
+				GIT_PAGER: env.GIT_PAGER ?? "cat",
+				// Explicit deletions survive backends that merge overrides with the host environment.
+				PI_SESSION_CWD: undefined,
+				PI_GOAL_STORE_FILE: undefined,
+				OMO_BROWSER_ENGINE: undefined,
+			};
+		},
 	};
 }
 
@@ -243,6 +258,24 @@ function raceExitWithKillGrace(
 }
 
 /**
+ * What a timed-out or aborted command may have left running (Windows pipe fallback only, senpi#9691). The answer is due
+ * by `answerDueAt` even while the stop goes on: a caller such as an eval cell gives up shortly after that.
+ */
+async function remainingPrograms(runtime: TerminalRuntimeSession, answerDueAt: number): Promise<string | undefined> {
+	const stopped = await settledSession(runtime, Math.max(1, answerDueAt - Date.now()));
+	switch (stopped.kind) {
+		case "ended":
+		case "start_error":
+			return undefined;
+		case "programs_may_remain":
+			return stopped.warning;
+		case "still_running":
+			if (!looksForPrograms(runtime)) return undefined;
+			return `Its shell (process id ${runtime.session.pid}) and the programs it started may still be running: senpi was still stopping them when this answer was due. The command was: ${runtime.requestedCommand}`;
+	}
+}
+
+/**
  * How long the model blocks before a still-running command is handed to a live
  * background session. A sleep-wait detaches almost immediately: its remaining
  * time is pure waiting, which the completion notification delivers for free.
@@ -288,6 +321,8 @@ function scheduleDetachedSweep(
 	}
 	timer = setTimeout(() => {
 		clearSweep();
+		// Discarded: the exit notice of `trackBackgroundSession` carries the warning, and the age notices of the session
+		// bundle keep reporting a session that survives even this stop.
 		if (!runtime.exited) void ctx.manager.stop(id).catch(() => {});
 	}, remainingMs);
 }
@@ -303,21 +338,25 @@ async function runForeground(
 	toolCallId: string,
 	execCtx?: SessionEnvSource,
 ): Promise<TerminalToolResult> {
-	if (signal?.aborted) return errorResult("Command aborted");
+	if (signal?.aborted) return errorResult(COMMAND_ABORTED);
 	const timeoutMs = input.timeout !== undefined ? Math.trunc(input.timeout * 1000) : undefined;
-	const { id, runtime } = await spawnReportingStall(
+	const created = await spawnReportingStall(
 		ctx,
 		{
 			command: input.command,
+			foreground: true,
 			cols,
 			rows,
 			timeoutMs,
 			cwd,
 			envOverrides: { ...sessionEnvOverrides(ctx, execCtx), ...FOREGROUND_ENV_OVERRIDES },
+			signal,
 		},
 		toolCallId,
 		execCtx,
 	);
+	if (created === undefined) return errorResult(COMMAND_ABORTED);
+	const { id, runtime } = created;
 	const startedAt = Date.now();
 	const activity = `running ${input.command.slice(0, 80)}`;
 	const emitOutputUpdate = () => {
@@ -331,11 +370,16 @@ async function runForeground(
 	const sleepWait = classifySleepWait(input.command);
 	const detachDelayMs = resolveAutoDetachDelayMs(ctx, input, sleepWait);
 	let outcome: ForegroundWaitOutcome | "detached";
+	let abortedAt = startedAt;
 	if (detachDelayMs === undefined) {
 		// Interrupt means "stop now": SIGKILL the whole process group in one shot.
 		// kill() is one-shot idempotent, so a gentle SIGTERM first would block any
-		// escalation, and a SIGTERM-ignoring command would pin the agent forever.
-		const onAbort = () => runtime.session.kill("SIGKILL");
+		// escalation, and a SIGTERM-ignoring command would pin the agent forever. The tree kill also reaches
+		// descendants that left the group (`timeout`, `setsid`), within the kill grace (senpi#7863).
+		const onAbort = () => {
+			abortedAt = Date.now();
+			void runtime.session.killTree("SIGKILL");
+		};
 		if (signal) {
 			if (signal.aborted) onAbort();
 			else signal.addEventListener("abort", onAbort, { once: true });
@@ -351,7 +395,8 @@ async function runForeground(
 	} else {
 		const abortGate = new AbortController();
 		const onAbort = () => {
-			runtime.session.kill("SIGKILL");
+			abortedAt = Date.now();
+			void runtime.session.killTree("SIGKILL");
 			abortGate.abort();
 		};
 		if (signal) {
@@ -407,7 +452,9 @@ async function runForeground(
 
 	if (outcome !== "exited") {
 		// Sweep the never-settling session: the bounded registry stop marks it
-		// `stopping`, so later /exit teardown cannot hang on its exit wait.
+		// `stopping`, so later /exit teardown cannot hang on its exit wait. Discarded: the answer is due now, and on
+		// the Windows pipe fallback, the only backend that can lose sight of programs, the "Command aborted" or "Command
+		// timed out" result below says that the stop still goes on (`remainingPrograms`).
 		void ctx.manager.stop(id).catch(() => {});
 	}
 	const formatted = formatTerminalToolOutput(runtime.fullOutput());
@@ -416,28 +463,42 @@ async function runForeground(
 	// settled normally or the kill grace released the wait. `outcome` matters
 	// beyond that only for the timeout grace, where exitResult is still null.
 	if (signal?.aborted) {
-		return errorResult(`${output ? `${output}\n\n` : ""}Command aborted`);
+		const programs = await remainingPrograms(runtime, abortedAt + KILLED_SESSION_EXIT_GRACE_MS);
+		const aborted = `${output ? `${output}\n\n` : ""}Command aborted`;
+		if (programs === undefined) return errorResult(aborted);
+		// When the turn itself was aborted the agent has already answered this call, so the next turn is told as well.
+		ctx.onAbortedProgramsRemain?.(id, programs);
+		return errorResult(`${aborted}\n\n${programs}`);
 	}
 	const exit = runtime.exitResult;
 	if (outcome === "timeout_grace" || exit?.timedOut) {
-		return errorResult(`${output ? `${output}\n\n` : ""}Command timed out after ${input.timeout} seconds`);
+		const programs = await remainingPrograms(runtime, startedAt + (timeoutMs ?? 0) + KILLED_SESSION_EXIT_GRACE_MS);
+		const timedOut = `${output ? `${output}\n\n` : ""}Command timed out after ${input.timeout} seconds`;
+		return errorResult(programs === undefined ? timedOut : `${timedOut}\n\n${programs}`);
 	}
 	const status = describeExit(runtime);
+	// The shell card paints `Took` from this, so a card replayed from the session shows the row the live card showed.
+	const durationMs = Date.now() - startedAt;
+	if (exit?.error) {
+		const text = `${output ? `${output}\n\n` : ""}${exit.error.message}`;
+		return textResult(text, { details: { status, durationMs }, isError: true });
+	}
 	if (exit && exit.exitCode !== 0 && exit.exitCode !== null) {
-		const text = `${output ? `${output}\n\n` : ""}Command exited with code ${exit.exitCode}`;
+		const hint =
+			runtime.failureHint !== undefined && wslLauncherFailed(exit.exitCode, runtime.fullOutput())
+				? `\n${runtime.failureHint}`
+				: "";
+		const text = `${output ? `${output}\n\n` : ""}Command exited with code ${exit.exitCode}${hint}`;
 		const annotation = annotateShellTrust({ exitCode: exit.exitCode, output: runtime.fullOutput() });
-		if (annotation === undefined) return errorResult(text);
+		if (annotation === undefined) return textResult(text, { details: { durationMs }, isError: true });
 		return textResult(annotation.text === undefined ? text : `${text}\n\n${annotation.text}`, {
-			details: { trust: annotation.trust },
+			details: { durationMs, trust: annotation.trust },
 			isError: true,
 		});
 	}
-	return noticedResult(output || "(no output)", [formatted.marker], {
-		details: {
-			status,
-			...(formatted.truncated ? { truncation: formatted.truncation } : {}),
-		},
-	});
+	const details = { status, durationMs, ...(formatted.truncated ? { truncation: formatted.truncation } : {}) };
+	if (!output) return { content: [emptyOutputPlaceholder()], details };
+	return noticedResult(output, [formatted.marker], { details });
 }
 
 async function runBackground(
@@ -445,13 +506,14 @@ async function runBackground(
 	input: PtyBashInput,
 	cols: number,
 	rows: number,
+	signal: AbortSignal | undefined,
 	cwd: string | undefined,
 	toolCallId: string,
 	execCtx?: SessionEnvSource,
 ): Promise<TerminalToolResult> {
 	// Background sessions are NEVER killed by `timeout` (bash-timeout injects a default into
 	// every bash call); they live until exit or kill_bash, so no timeoutMs is passed.
-	const { id, runtime } = await spawnReportingStall(
+	const created = await spawnReportingStall(
 		ctx,
 		{
 			command: input.command,
@@ -459,15 +521,23 @@ async function runBackground(
 			rows,
 			cwd,
 			envOverrides: sessionEnvOverrides(ctx, execCtx),
+			signal,
 		},
 		toolCallId,
 		execCtx,
 	);
+	if (created === undefined) return errorResult(COMMAND_ABORTED);
+	const { id, runtime } = created;
 	trackBackgroundSession(ctx, id, runtime, backgroundStart(input, ctx.backgroundAutoReapMinutes, Date.now()));
 
 	// Capture any output the command emits within a short grace window (or its exit).
 	await Promise.race([delay(BACKGROUND_START_GRACE_MS), runtime.session.waitExit()]);
 	const early = formatTerminalToolOutput(runtime.readDelta().text).text;
+	const startError = runtime.exitResult?.error;
+	if (startError) {
+		const text = `${early ? `${early}\n\n` : ""}${startError.message}`;
+		return textResult(text, { details: { bash_id: id, status: describeExit(runtime) }, isError: true });
+	}
 	const header = `Command running in background with ID: ${id}`;
 	const backendNote =
 		runtime.backend === "pipe-fallback"
@@ -499,7 +569,7 @@ export function createPtyBashTool(ctx: TerminalToolContext) {
 			const cols = resolveDimension(input.cols, ctx.defaultCols || DEFAULT_COLS);
 			const rows = resolveDimension(input.rows, ctx.defaultRows || DEFAULT_ROWS);
 			const cwd = execCtx?.cwd;
-			if (input.run_in_background) return runBackground(ctx, input, cols, rows, cwd, toolCallId, execCtx);
+			if (input.run_in_background) return runBackground(ctx, input, cols, rows, signal, cwd, toolCallId, execCtx);
 			return runForeground(ctx, input, cols, rows, signal, cwd, onUpdate, toolCallId, execCtx);
 		},
 	};

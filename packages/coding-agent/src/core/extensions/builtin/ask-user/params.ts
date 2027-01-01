@@ -1,5 +1,11 @@
 import { Type } from "typebox";
 
+/**
+ * The parameter that says whether an action depends on the answer. It must not be named `required`: Kimi reads a
+ * property of that name as the schema's own list and calls the tool with no arguments (senpi#9850).
+ */
+export const ANSWER_REQUIRED = { codex: "answer_required", claude: "answerRequired" } as const;
+
 const CODEX_OPTION = Type.Object(
 	{
 		label: Type.String({ description: "User-facing label (1-5 words)." }),
@@ -51,7 +57,7 @@ export const CODEX_PARAMS = Type.Object(
 			description:
 				"Set true to pause here until the user answers; set false to keep working and receive the answer later as a user message.",
 		}),
-		required: Type.Optional(
+		[ANSWER_REQUIRED.codex]: Type.Optional(
 			Type.Boolean({
 				description:
 					"Set true when the answer decides whether you take an action (for example, which of two irreversible paths to take, or whether to proceed): with no answer, that action is not taken.",
@@ -110,7 +116,7 @@ export const CLAUDE_PARAMS = Type.Object({
 		description:
 			"Set true to pause here until the user answers; set false to keep working and receive the answer later as a user message.",
 	}),
-	required: Type.Optional(
+	[ANSWER_REQUIRED.claude]: Type.Optional(
 		Type.Boolean({
 			description:
 				"Set true when the answer decides whether you take an action (for example, which of two irreversible paths to take, or whether to proceed): with no answer, that action is not taken.",

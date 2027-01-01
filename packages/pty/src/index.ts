@@ -13,6 +13,7 @@ export {
 	type NativePtyRuntime,
 	NativePtySentinelMismatchError,
 } from "./native-loader.ts";
+export { createPipeFallbackSession, type PipeFallbackSession } from "./pipe-fallback.ts";
 export { isQuarantinedNativeFile, QUARANTINE_ATTRIBUTE } from "./quarantine.ts";
 export {
 	type InitialSessionRegistryEntry,
@@ -55,6 +56,7 @@ export {
 	ENV_BUN_TERMINAL,
 	isBunTerminalEnabled,
 } from "./session-bun.ts";
+export type { WindowsJobOwnership, WindowsJobSupervisor } from "./windows-job-supervisor.ts";
 
 export type PtySessionOptions = TerminalSessionOptions;
 

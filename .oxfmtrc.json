@@ -23,6 +23,7 @@
     "**/node_modules/**",
     "**/test-sessions.ts",
     "**/models.generated.ts",
+    "**/bundled-shell-pin.generated.ts",
     "**/api/cursor-agent/gen/**",
     "**/*.models.ts",
     "packages/mom/data/**",

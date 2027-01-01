@@ -2,7 +2,7 @@ import { type Static, Type } from "typebox";
 import { Compile } from "typebox/compile";
 import { ConfigReferenceError } from "./config-reference-error.ts";
 
-export { ConfigReferenceError, type ConfigReferenceReason } from "./config-reference-error.ts";
+export { ConfigReferenceError, type ConfigReferenceReason, configReferenceReasonOf } from "./config-reference-error.ts";
 
 const FileReferenceSchema = Type.Object({ $file: Type.String({ minLength: 1 }) }, { additionalProperties: false });
 const EnvReferenceSchema = Type.Object(

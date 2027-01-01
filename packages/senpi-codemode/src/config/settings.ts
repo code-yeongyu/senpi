@@ -1,10 +1,11 @@
 import { access, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { type CodemodeFeatureSettings, featureSettingsProperties, pickFeatureSettings } from "./feature-settings.ts";
+import { projectCodemodeFile } from "./project-trust.ts";
 import { type CodemodeMemorySettings, memorySettingsSchema, validatedMemorySettings } from "./memory-settings.ts";
 import { DEFAULT_MAX_DETACHED_CELLS } from "./settings-constants.ts";
 import { withoutUnknownTopLevelKeys } from "./unknown-settings.ts";
@@ -42,12 +43,16 @@ export const codemodeSettingsSchema = Type.Object(
 			Type.Object(
 				{
 					headBytes: Type.Optional(Type.Number({ minimum: 0 })),
+					tailBytes: Type.Optional(Type.Number({ minimum: 0 })),
 					maxColumns: Type.Optional(Type.Number({ minimum: 0 })),
 				},
 				{ additionalProperties: false },
 			),
 		),
+		// A status source that emits on a timer is a `status*` boolean here: the fused-equivalence cases turn every one
+		// off (.agents/skills/senpi-qa/scripts/lib/equivalence-codemode-settings.test.mjs enforces it).
 		statusEvents: Type.Optional(Type.Boolean()),
+		statusTicker: Type.Optional(Type.Boolean()),
 		memory: Type.Optional(memorySettingsSchema),
 		...featureSettingsProperties,
 	},
@@ -63,6 +68,7 @@ export interface CodemodeTaskTools {
 
 export interface CodemodeOutputSink {
 	readonly headBytes: number;
+	readonly tailBytes: number;
 	readonly maxColumns: number;
 }
 
@@ -96,6 +102,8 @@ export interface CodemodeSettings extends CodemodeFeatureSettings {
 	readonly taskTools?: CodemodeTaskTools;
 	readonly outputSink?: CodemodeOutputSink;
 	readonly statusEvents?: boolean;
+	/** The once-per-second refresh of a detached cell's elapsed label in the footer status (default on). */
+	readonly statusTicker?: boolean;
 	readonly memory?: CodemodeMemorySettings;
 }
 
@@ -104,12 +112,17 @@ export type ResolvedCodemodeSettings = CodemodeSettings & {
 	readonly taskTools: CodemodeTaskTools;
 	readonly outputSink: CodemodeOutputSink;
 	readonly statusEvents: boolean;
+	readonly statusTicker: boolean;
 	readonly memory: CodemodeMemorySettings;
 };
 
 export interface LoadCodemodeSettingsOptions {
 	readonly cwd?: string;
 	readonly homeDir?: string;
+	/** The session's agent directory; blank where there is no session. */
+	readonly agentDir?: string;
+	/** The session's decided project trust: the project's codemode file is read only when true. */
+	readonly projectTrusted: boolean;
 }
 
 export interface LoadedCodemodeSettings {
@@ -161,16 +174,23 @@ export const defaultCodemodeSettings: ResolvedCodemodeSettings = {
 	},
 	outputSink: {
 		headBytes: 20_480,
+		tailBytes: 16_384,
 		maxColumns: 768,
 	},
 	statusEvents: true,
+	statusTicker: true,
 	memory: validatedMemorySettings(undefined).settings,
 };
 
-export async function loadCodemodeSettings(options: LoadCodemodeSettingsOptions = {}): Promise<LoadedCodemodeSettings> {
+export async function loadCodemodeSettings(options: LoadCodemodeSettingsOptions): Promise<LoadedCodemodeSettings> {
 	const cwd = options.cwd ?? process.cwd();
 	const homeDir = options.homeDir ?? homedir();
-	const candidates = [join(cwd, ".senpi", "codemode.json"), join(homeDir, ".senpi", "agent", "codemode.json")];
+	const projectFile = projectCodemodeFile(cwd);
+	const agentDir = options.agentDir?.trim();
+	const userDirs = [...(agentDir ? [resolve(agentDir)] : []), resolve(homeDir, ".senpi", "agent")];
+	const candidates = new Set([projectFile, ...userDirs.map((dir) => join(dir, "codemode.json"))]);
+	// Also when the agent directory is the project's own .senpi folder.
+	if (!options.projectTrusted) candidates.delete(projectFile);
 
 	for (const candidate of candidates) {
 		if (!(await fileExists(candidate))) {
@@ -234,9 +254,11 @@ function mergeSettings(input: CodemodeSettingsInput): ResolvedCodemodeSettings {
 		},
 		outputSink: {
 			headBytes: input.outputSink?.headBytes ?? defaultCodemodeSettings.outputSink.headBytes,
+			tailBytes: input.outputSink?.tailBytes ?? defaultCodemodeSettings.outputSink.tailBytes,
 			maxColumns: input.outputSink?.maxColumns ?? defaultCodemodeSettings.outputSink.maxColumns,
 		},
 		statusEvents: input.statusEvents ?? defaultCodemodeSettings.statusEvents,
+		statusTicker: input.statusTicker ?? defaultCodemodeSettings.statusTicker,
 		memory: validatedMemorySettings(input.memory).settings,
 		...pickFeatureSettings(input),
 	};

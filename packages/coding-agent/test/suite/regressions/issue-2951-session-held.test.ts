@@ -160,7 +160,7 @@ it("opens when a crashed holder leaves a dead-pid record", async () => {
 });
 
 it("does not block its own process holder", async () => {
-	const hold = holdSessionFile(sessionFile, SESSION_ID, { cwd: root, expectExisting: true });
+	const hold = await holdSessionFile(sessionFile, SESSION_ID, { cwd: root, expectExisting: true });
 	try {
 		await using rig = createInProcessRig(root);
 		expect(await rig.open("client", { sessionPath: sessionFile })).toMatchObject({ success: true });
@@ -191,6 +191,8 @@ it.each(["bootAtMs", "processStartedAtMs"])("ignores a complete live foreign hol
 	expect(record.bootAtMs).toEqual(expect.any(Number));
 	expect(record.processStartedAtMs).toEqual(expect.any(Number));
 	record[field] -= 600_000;
+	// As older builds wrote it: with the kernel's stamp in the record, these two no longer decide (senpi#9680).
+	delete record.exactStart;
 	await writeFile(recordFile, JSON.stringify(record));
 	await using rig = createInProcessRig(root);
 	expect(await rig.open("client", { sessionPath: sessionFile })).toMatchObject({ success: true });

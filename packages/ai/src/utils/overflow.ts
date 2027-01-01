@@ -74,6 +74,17 @@ const OVERFLOW_PATTERNS = [
 ];
 
 const CEREBRAS_BODYLESS_OVERFLOW_PATTERN = /^4(?:00|13)\s*(?:status code)?\s*\(no body\)/i;
+const FIXED_OVERHEAD_OVERFLOW_PATTERN = /Fixed request overhead\b.*compaction cannot reduce it/i;
+
+export function isNonRecoverableFixedOverheadOverflow(
+	message: Pick<AssistantMessage, "stopReason" | "errorMessage">,
+): boolean {
+	return (
+		message.stopReason === "error" &&
+		typeof message.errorMessage === "string" &&
+		FIXED_OVERHEAD_OVERFLOW_PATTERN.test(message.errorMessage)
+	);
+}
 
 /**
  * Patterns that indicate non-overflow errors (e.g. rate limiting, server errors).
@@ -226,6 +237,24 @@ export function isRecoverableLength(message: AssistantMessage, desiredMaxOutput:
 	// Unknown request context (`null`, e.g. a result-only subscription stop) falls back to the message output.
 	const output = message.usage.contextUsage?.output ?? message.usage.output;
 	return message.stopReason === "length" && desiredMaxOutput > 0 && output < desiredMaxOutput;
+}
+
+/** The refusals of `OVERFLOW_PATTERNS` that name the largest input the route takes. */
+const STATED_INPUT_LIMIT_PATTERNS = [
+	/\bmax(?:imum)? input(?: tokens)?(?: is| of|:)? ([\d,]+)/i,
+	/maximum allowed input length of ([\d,]+) tokens?/i,
+	/maximum context length (?:is|of) ([\d,]+) tokens/i,
+	/maximum prompt length is ([\d,]+)/i,
+	/prompt is too long: [\d,]+ tokens > ([\d,]+) maximum/i,
+];
+
+/** The input limit an overflow error states, or undefined when it names none. */
+export function statedInputLimit(errorMessage: string): number | undefined {
+	for (const pattern of STATED_INPUT_LIMIT_PATTERNS) {
+		const limit = Number(pattern.exec(errorMessage)?.[1]?.replaceAll(",", ""));
+		if (Number.isSafeInteger(limit) && limit > 0) return limit;
+	}
+	return undefined;
 }
 
 /**

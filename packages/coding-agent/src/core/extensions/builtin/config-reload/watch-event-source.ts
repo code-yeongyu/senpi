@@ -1,5 +1,7 @@
+import { type Stats, unwatchFile, watchFile } from "node:fs";
+import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import { watchWithErrorHandler } from "../../../../utils/fs-watch.ts";
+import { closeWatcher, watchesEndWithProcess, watchWithErrorHandler } from "../../../../utils/fs-watch.ts";
 import type { WatchEventListener, WatchEventSource } from "./watch-engine.ts";
 
 export interface RecursiveWatchWorker {
@@ -22,10 +24,10 @@ type RecursiveWatchEvent = { readonly eventType: string; readonly filename: stri
 type RecursiveWatchMessage =
 	| ({ readonly kind: "event"; readonly id: number } & RecursiveWatchEvent)
 	| { readonly kind: "events"; readonly id: number; readonly events: readonly RecursiveWatchEvent[] }
-	| { readonly kind: "error"; readonly id: number; readonly message: string };
+	| { readonly kind: "error"; readonly id: number; readonly message: string; readonly code?: string };
 
 const RECURSIVE_WATCH_WORKER_SOURCE = `
-const { watch } = require("node:fs");
+const { lstatSync, readdirSync, statSync, watch } = require("node:fs");
 const { parentPort } = require("node:worker_threads");
 
 if (!parentPort) throw new Error("Recursive watch worker requires a parent port");
@@ -72,6 +74,68 @@ const flush = (id) => {
 	outbox.pending.clear();
 	parentPort.postMessage({ kind: "events", id, events });
 };
+// A directory the OS will not watch is compared by stat instead, at the pace of the macOS entry checks. As there, a
+// named entry is followed when it is a link.
+const POLL_INTERVAL_MS = 1000;
+const polls = new Map();
+let pollTimer;
+const statOf = (path, read = lstatSync) => {
+	try {
+		return read(path);
+	} catch {
+		return undefined;
+	}
+};
+// As with a watch on the parent, what happens inside a child directory is not a change of that child.
+const signature = (stats) =>
+	stats.isDirectory()
+		? stats.dev + ":" + stats.ino + ":" + stats.birthtimeMs
+		: [stats.dev, stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs].join(":");
+const look = ({ path, entries }) => {
+	const seen = new Map();
+	const self = statOf(path);
+	if (self) seen.set("", signature(self));
+	let names = entries;
+	try {
+		names ??= readdirSync(path);
+	} catch {
+		return seen;
+	}
+	for (const name of names) {
+		const stats = statOf(path + "/" + name);
+		if (!stats) continue;
+		const target = entries && stats.isSymbolicLink() ? statOf(path + "/" + name, statSync) : undefined;
+		seen.set(name, target ? signature(stats) + ">" + signature(target) : signature(stats));
+	}
+	return seen;
+};
+const pollAll = () => {
+	for (const [id, poll] of polls) {
+		if (isCancelled(poll.message)) continue;
+		const before = poll.seen;
+		poll.seen = look(poll.message);
+		const { path } = poll.message;
+		for (const name of new Set([...before.keys(), ...poll.seen.keys()])) {
+			if (before.get(name) === poll.seen.get(name)) continue;
+			deliver(id, "rename", name || path.slice(path.lastIndexOf("/") + 1));
+		}
+	}
+};
+const fallBack = (message, error) => {
+	parentPort.postMessage({
+		kind: "error",
+		id: message.id,
+		message: error instanceof Error ? error.message : String(error),
+		code: error?.code,
+	});
+	const limited = error?.code === "ENOSPC" || error?.code === "EMFILE";
+	if (!message.statFallback || (!limited && !(message.catchUp && error?.code === "ENOENT"))) return;
+	watchers.get(message.id)?.close();
+	watchers.delete(message.id);
+	polls.set(message.id, { message, seen: look(message) });
+	pollTimer ??= setInterval(pollAll, POLL_INTERVAL_MS);
+	deliver(message.id, "change", null);
+};
 parentPort.on("message", (message) => {
 	if (message.kind === "ack") {
 		flush(message.id);
@@ -82,6 +146,10 @@ parentPort.on("message", (message) => {
 		outboxes.delete(message.id);
 		watchers.get(message.id)?.close();
 		watchers.delete(message.id);
+		if (polls.delete(message.id) && polls.size === 0) {
+			clearInterval(pollTimer);
+			pollTimer = undefined;
+		}
 		return;
 	}
 	if (message.kind !== "watch") return;
@@ -100,19 +168,12 @@ parentPort.on("message", (message) => {
 			return;
 		}
 		watcher.on("error", (error) => {
-			parentPort.postMessage({
-				kind: "error",
-				id: message.id,
-				message: error instanceof Error ? error.message : String(error),
-			});
+			if (!isCancelled(message) && !polls.has(message.id)) fallBack(message, error);
 		});
 		watchers.set(message.id, watcher);
+		if (message.catchUp) deliver(message.id, "change", null);
 	} catch (error) {
-		parentPort.postMessage({
-			kind: "error",
-			id: message.id,
-			message: error instanceof Error ? error.message : String(error),
-		});
+		fallBack(message, error);
 	}
 });
 `;
@@ -132,6 +193,8 @@ type RecursiveWatchSubscription = {
 	readonly path: string;
 	readonly listener: WatchEventListener;
 	readonly recursive: boolean;
+	readonly entries: readonly string[] | undefined;
+	readonly statFallback: boolean;
 	readonly active: Int32Array;
 	readonly onError: (error: unknown, path: string) => void;
 };
@@ -182,10 +245,39 @@ function isRecursiveWatchMessage(message: unknown): message is RecursiveWatchMes
  * Platforms whose fs.watch handles are expensive to create and tear down on the
  * interactive main thread: inotify tree walks on Linux, FSEvents stream rendezvous on
  * macOS. Non-recursive per-directory watches pay the same FSEvents setup latency —
- * measured 2.7-8.0s per watch-engine target under system load — so every watch is
- * offloaded, not only recursive ones.
+ * measured 2.7-8.0s per watch-engine target under system load — so every directory watch
+ * is offloaded, not only recursive ones.
  */
 const WORKER_OFFLOADED_WATCH_PLATFORMS: ReadonlySet<NodeJS.Platform> = new Set(["linux", "darwin"]);
+
+const ENTRY_POLL_INTERVAL_MS = 1000;
+
+/**
+ * Stats the named children instead of watching their directory. FSEvents has no
+ * non-recursive mode: with `recursive: false` the runtime drops deeper events only after
+ * fseventsd has served them, so a watch on a project root costs CPU for every write in
+ * the tree, once per session.
+ */
+function pollEntries(directory: string, entries: readonly string[], listener: WatchEventListener): () => void {
+	const stops = entries.map((entry) => {
+		const path = join(directory, entry);
+		const onStat = (current: Stats, previous: Stats): void => {
+			if (
+				current.ino !== previous.ino ||
+				current.size !== previous.size ||
+				current.mtimeMs !== previous.mtimeMs ||
+				current.ctimeMs !== previous.ctimeMs
+			) {
+				listener("change", entry);
+			}
+		};
+		watchFile(path, { interval: ENTRY_POLL_INTERVAL_MS, persistent: false }, onStat);
+		return () => unwatchFile(path, onStat);
+	});
+	return () => {
+		for (const stop of stops) stop();
+	};
+}
 
 /** Production event source. Watch setup and teardown run off the interactive main thread. */
 export function createFsWatchEventSource(
@@ -222,7 +314,7 @@ export function createFsWatchEventSource(
 				subscription.listener(message.eventType, message.filename);
 				return;
 			}
-			subscription.onError(new Error(message.message), subscription.path);
+			subscription.onError(Object.assign(new Error(message.message), { code: message.code }), subscription.path);
 		});
 		worker.on("error", (error) => {
 			for (const subscription of recursiveSubscriptions.values()) subscription.onError(error, subscription.path);
@@ -238,6 +330,9 @@ export function createFsWatchEventSource(
 					id,
 					path: subscription.path,
 					recursive: subscription.recursive,
+					entries: subscription.entries,
+					catchUp: true,
+					statFallback: subscription.statFallback,
 					active: subscription.active,
 				});
 			}
@@ -247,17 +342,33 @@ export function createFsWatchEventSource(
 	};
 
 	return (path, listener, watchOptions) => {
+		const entries = watchOptions?.entries;
+		const catchUp = watchOptions?.catchUp ?? false;
+		const statFallback = watchOptions?.statFallback ?? false;
+		if ((options.platform ?? process.platform) === "darwin" && entries) {
+			return pollEntries(path, entries, listener);
+		}
 		if (WORKER_OFFLOADED_WATCH_PLATFORMS.has(options.platform ?? process.platform)) {
 			const id = state.nextSubscriptionId++;
 			const recursive = watchOptions?.recursive ?? false;
 			const active = new Int32Array(new SharedArrayBuffer(4));
 			Atomics.store(active, 0, 1);
-			ensureRecursiveWorker().postMessage({ kind: "watch", id, path, recursive, active });
-			recursiveSubscriptions.set(id, { path, listener, recursive, active, onError });
+			ensureRecursiveWorker().postMessage({
+				kind: "watch",
+				id,
+				path,
+				recursive,
+				entries,
+				catchUp,
+				statFallback,
+				active,
+			});
+			recursiveSubscriptions.set(id, { path, listener, recursive, entries, statFallback, active, onError });
 			let closing: Promise<void> | undefined;
 			return () => {
 				if (!recursiveSubscriptions.delete(id)) return closing;
 				Atomics.store(active, 0, 0);
+				if (watchesEndWithProcess()) return closing;
 				// Resolve at unsubscribe time: the worker may have been replaced after a crash.
 				const worker = state.worker;
 				if (!worker) return closing;
@@ -284,6 +395,7 @@ export function createFsWatchEventSource(
 			() => onError(new Error(`fs.watch failed for ${path}`), path),
 			{ recursive: watchOptions?.recursive ?? false },
 		);
-		return () => watcher?.close();
+		if (catchUp) listener("change", null);
+		return () => closeWatcher(watcher);
 	};
 }

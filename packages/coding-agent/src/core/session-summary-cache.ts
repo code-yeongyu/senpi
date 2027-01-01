@@ -8,7 +8,7 @@ import { type FileStamp, SessionSummaryLru } from "./session-summary-lru.ts";
  * Upper bound on cached session files, evicted least-recently-used rather than
  * grown with the sessions directory.
  */
-export const SESSION_SUMMARY_CACHE_LIMIT = 4096;
+const SESSION_SUMMARY_CACHE_LIMIT = 4096;
 
 /**
  * Upper bound on retained transcript text across the whole cache.
@@ -21,7 +21,7 @@ export const SESSION_SUMMARY_CACHE_LIMIT = 4096;
  * capping the worst case at a fraction of a Node heap. Exceeding it evicts the
  * least recently listed sessions, which then cost one streaming re-read.
  */
-export const SESSION_SUMMARY_CACHE_MAX_TEXT_BYTES = 64 * 1024 * 1024;
+const SESSION_SUMMARY_CACHE_MAX_TEXT_BYTES = 64 * 1024 * 1024;
 
 export type CachedSessionSummary = {
 	readonly summary: SessionSummary;
@@ -43,6 +43,12 @@ const cache = new SessionSummaryLru({
 	maxEntries: SESSION_SUMMARY_CACHE_LIMIT,
 	maxTextBytes: SESSION_SUMMARY_CACHE_MAX_TEXT_BYTES,
 });
+
+/** Single-flight whole-file summary reads per resolved file path so overlapping callers never pile up (senpi#9978). */
+const inFlight = new Map<
+	string,
+	{ readonly stamp: FileStamp; readonly promise: Promise<CachedSessionSummary | null> }
+>();
 
 let streamedSummaries = 0;
 
@@ -79,28 +85,48 @@ export async function readCachedSessionSummary(
 		return null;
 	}
 
-	const cached = cache.get(key);
-	if (cached && stampsMatch(cached.stamp, stamp)) {
-		store?.record(filePath, stamp, cached.summary);
-		return { summary: cached.summary, mtime: cached.mtime };
-	}
+	for (;;) {
+		const cached = cache.get(key);
+		if (cached && stampsMatch(cached.stamp, stamp)) {
+			store?.record(filePath, stamp, cached.summary);
+			return { summary: cached.summary, mtime: cached.mtime };
+		}
 
-	const stored = await store?.lookup(filePath, stamp);
-	if (stored) {
-		cache.retain(key, { stamp, summary: stored, mtime });
-		return { summary: stored, mtime };
-	}
+		const active = inFlight.get(key);
+		if (active !== undefined) {
+			const result = await active.promise;
+			if (stampsMatch(active.stamp, stamp)) {
+				if (result !== null) store?.record(filePath, stamp, result.summary);
+				return result;
+			}
+			continue;
+		}
 
-	streamedSummaries++;
-	const summary = await readSessionSummary(filePath);
-	if (!summary) {
-		cache.drop(key);
-		return null;
-	}
+		const stored = await store?.lookup(filePath, stamp);
+		if (stored) {
+			cache.retain(key, { stamp, summary: stored, mtime });
+			return { summary: stored, mtime };
+		}
 
-	cache.retain(key, { stamp, summary, mtime });
-	store?.record(filePath, stamp, summary);
-	return { summary, mtime };
+		// Another caller may have started a read while `store.lookup` was awaited; join it instead of overlapping.
+		if (inFlight.has(key)) continue;
+
+		const promise = (async (): Promise<CachedSessionSummary | null> => {
+			streamedSummaries++;
+			const summary = await readSessionSummary(filePath);
+			if (!summary) {
+				cache.drop(key);
+				return null;
+			}
+			cache.retain(key, { stamp, summary, mtime });
+			store?.record(filePath, stamp, summary);
+			return { summary, mtime };
+		})().finally(() => {
+			if (inFlight.get(key)?.promise === promise) inFlight.delete(key);
+		});
+		inFlight.set(key, { stamp, promise });
+		return promise;
+	}
 }
 
 /** Session files streamed since process start. Test-only seam for index-hit assertions. */

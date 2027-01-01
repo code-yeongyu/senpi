@@ -1,7 +1,13 @@
 mod session;
 mod session_input;
+#[cfg(unix)]
+mod session_reader_unix;
+#[cfg(windows)]
+mod session_reader_windows;
 mod session_threads;
 mod signals;
+#[cfg(windows)]
+mod windows_job;
 
 pub use session::{PtyError, PtyExit, PtyResult, PtySession, PtySessionOptions};
 
@@ -24,6 +30,10 @@ use std::time::Duration;
 /// release must NOT change it — otherwise every release invalidates the prebuilt
 /// binaries. See the sentinel export below.
 const NATIVE_PTY_ABI_VERSION: &str = "1";
+
+/// Names the sources of the checked-in prebuild, which `packages/pty/native/check-prebuild-fresh.mjs` sets and reads.
+#[used]
+static SOURCE_MARK: Option<&str> = option_env!("SENPI_PTY_SOURCE_MARK");
 
 #[napi(object)]
 pub struct NativePtySessionOptions {
@@ -180,8 +190,12 @@ pub fn senpi_pty_abi_sentinel() -> String {
 mod session_input_pty_tests;
 #[cfg(test)]
 mod session_input_tests;
+#[cfg(all(test, unix))]
+mod session_reader_unix_tests;
 #[cfg(test)]
 mod session_tests;
+#[cfg(all(test, unix))]
+mod session_threads_tests;
 
 impl NativePtySessionOptions {
     fn into_session_options(self) -> PtySessionOptions {
@@ -193,9 +207,16 @@ impl NativePtySessionOptions {
         if let Some(cwd) = self.cwd {
             options = options.cwd(PathBuf::from(cwd));
         }
-        for (key, value) in self.env.unwrap_or_default() {
-            if let Some(value) = value {
-                options = options.env(key, value);
+        // A JS caller's env is the complete child environment: the OS environment of a Bun process still holds
+        // what JS deleted from process.env (omo#12157), and a None value is a deletion, never an inheritance.
+        if let Some(env) = self.env {
+            options = options.exact_env();
+            for (key, value) in env {
+                options = match value {
+                    Some(value) => options.env(key, value),
+                    // An `undefined` entry unsets the name, including one this process inherited.
+                    None => options.env_remove(key),
+                };
             }
         }
         if let Some(timeout_ms) = self.timeout_ms {

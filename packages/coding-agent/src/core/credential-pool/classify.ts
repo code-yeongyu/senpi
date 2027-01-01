@@ -7,8 +7,9 @@ import {
 	OAuthTokenEndpointError,
 } from "@earendil-works/pi-ai/utils/oauth-refresh-error";
 import { getOverflowPatterns } from "@earendil-works/pi-ai/utils/overflow";
+import { providerTransportReason, TURN_RETRY_SUPPRESSION_PREFIX } from "@earendil-works/pi-ai/utils/retry";
 import { extract429RetryAfterMs, parseRetryAfterMsMarker } from "@earendil-works/pi-ai/utils/retry-hint";
-import { siwcRecoveryFromDiagnostic } from "@earendil-works/pi-ai/utils/siwc-errors";
+import { isSiwcMissingResponsesScope, siwcRecoveryFromDiagnostic } from "@earendil-works/pi-ai/utils/siwc-errors";
 import { rateLimitModelFamily } from "./model-scope.ts";
 import { usageLimitResetMs } from "./reset-time.ts";
 import { isAccountUsageLimitText } from "./usage-limit.ts";
@@ -21,7 +22,7 @@ export const COOLDOWN_CAP_MS = MAX_SLOT_BLOCK_MS;
  * spent account blocked for hours after its provider window had reset (senpi#4091).
  */
 const GUESSED_BACKOFF_CAP_MS = 30 * 60 * 1_000;
-export const RETRY_SAME_MAX_ATTEMPTS = 2;
+const RETRY_SAME_MAX_ATTEMPTS = 2;
 
 /**
  * Carried by every refusal a provider that runs its own account pool (Anthropic Subscription) makes
@@ -33,7 +34,7 @@ export const RETRY_SAME_MAX_ATTEMPTS = 2;
 export const ACCOUNT_POOL_REFUSAL_NOTE = "No request was sent: the account pool refused it locally.";
 
 export type CredentialBlock =
-	| { reason: "auth_error" }
+	| { reason: "auth_error"; refusedGrant?: true }
 	| { reason: "account_disabled" }
 	| {
 			reason: "rate_limit";
@@ -80,7 +81,7 @@ export function rateLimitCooldown(
 }
 
 /** The cooldown of a spent account whose limit names a future reset: exactly until that reset, capped. */
-export function usageLimitCooldown(
+function usageLimitCooldown(
 	resetMs: number,
 	policy: { capMs?: number } = {},
 ): { cooldownMs: number; retryAfterWasCapped: boolean } {
@@ -177,15 +178,12 @@ const RATE_LIMIT_TEXT = /rate[ _-]?limit|too many requests|resource_exhausted/i;
 const BILLING_TEXT =
 	/billing|credits?[ _-]?(?:required|exhausted|balance)|insufficient[ _-]?(?:funds|quota|credit)|payment[ _-]?required|quota[ _-]?exhausted/i;
 const OVERLOAD_TEXT = /overloaded/i;
-const NETWORK_TEXT =
-	/econnreset|econnrefused|etimedout|enotfound|socket hang up|fetch failed|network error|request timed out/i;
 // A WebSocket transport reports its faults as close codes and adapter
 // verdicts rather than HTTP text. 1008 (policy) and 1009 (message too big)
 // describe the request, so replaying it cannot help; every other closure,
 // the runtime's bare error event, and the connect/liveness watchdogs are the
 // transport's fault and earn the same-slot retry a reset does.
 const WEBSOCKET_REQUEST_FAULT_TEXT = /websocket closed 100[89]\b/i;
-const WEBSOCKET_TRANSPORT_FAULT_TEXT = /websocket (?:closed|error|connect timeout|liveness timeout)/i;
 const FAIL_FAST_TEXT =
 	/context[ _-]?(?:length|window)|maximum context|invalid[ _-]?model|model[ _-]?not[ _-]?found|malformed[ _-]?stream|premature[ _-]?(?:close|stream)/i;
 const ABORT_TEXT = /\baborted?\b/i;
@@ -261,14 +259,24 @@ function oauthBodyErrorCode(message: string): string | undefined {
  * names a client or request fault outranks both. A refresh that failed in any other way (TLS
  * interception, a captive portal's HTML, a WAF page, a moved endpoint) is not a verdict on the login.
  */
-function isRefusedGrant(refresh: ModelsError): boolean {
+function refreshAuthBlock(refresh: ModelsError): Extract<CredentialBlock, { reason: "auth_error" }> | undefined {
 	const cause: unknown = refresh.cause;
-	if (!(cause instanceof OAuthTokenEndpointError)) return false;
+	if (!(cause instanceof OAuthTokenEndpointError)) return undefined;
 	const code = cause.oauthError ?? oauthBodyErrorCode(cause.message);
-	if (code !== undefined && CLIENT_FAULT_CODES.has(code)) return false;
-	if (cause.credentialRefused || cause.status === 401) return true;
-	if (code !== undefined && REFUSED_GRANT_CODES.has(code)) return [400, 403, 404].includes(cause.status);
-	return cause.status === 400 && REFUSED_GRANT_TOKEN.test(cause.message);
+	if (code !== undefined && CLIENT_FAULT_CODES.has(code)) return undefined;
+	if (code !== undefined && REFUSED_GRANT_CODES.has(code) && [400, 401, 403, 404].includes(cause.status)) {
+		return { reason: "auth_error", refusedGrant: true };
+	}
+	// An unidentified rejection (including a prose match) can move the request to a sibling,
+	// but it is not evidence that the grant itself can never recover.
+	if (
+		cause.credentialRefused ||
+		cause.status === 401 ||
+		(cause.status === 400 && REFUSED_GRANT_TOKEN.test(cause.message))
+	) {
+		return { reason: "auth_error" };
+	}
+	return undefined;
 }
 
 /**
@@ -286,7 +294,7 @@ function isRefreshNetworkFault(refresh: ModelsError, text: string): boolean {
 		if (typeof code === "string") return NETWORK_FAULT_CODES.has(code);
 		error = Reflect.get(error, "cause");
 	}
-	return NETWORK_TEXT.test(text);
+	return providerTransportReason(text) !== undefined;
 }
 
 /** A structured provider diagnostic that names a refused credential, with or without a status. */
@@ -357,6 +365,7 @@ export function classifyCredentialFailure(
 	const status = normalized.status;
 	const failureCount = context.failureCount ?? 0;
 
+	if (text.startsWith(TURN_RETRY_SUPPRESSION_PREFIX)) return { kind: "fail_request" };
 	if (error instanceof Error && error.name === "AbortError") return { kind: "fail_request" };
 	const siwc = siwcRecoveryFromDiagnostic(readProviderDiagnostic(error));
 	switch (siwc) {
@@ -377,6 +386,9 @@ export function classifyCredentialFailure(
 		case "account_disabled":
 			return { kind: "failover", block: { reason: "account_disabled" } };
 		case "auth":
+			// An account without Responses access is not a rejected sign-in: a re-login cannot clear it, so
+			// the turn fails with the provider's message and the slot stays as it was (senpi#6643).
+			if (isSiwcMissingResponsesScope(text)) return { kind: "fail_request" };
 			return { kind: "failover", block: { reason: "auth_error" } };
 		case "request":
 			return { kind: "fail_request" };
@@ -393,7 +405,7 @@ export function classifyCredentialFailure(
 		status === 408 ||
 		(status !== undefined && status >= 500 && status < 600) ||
 		(status === undefined &&
-			(TEMPORARY_FAULT_TEXT.test(text) || NETWORK_TEXT.test(text) || OVERLOAD_TEXT.test(text)));
+			(TEMPORARY_FAULT_TEXT.test(text) || providerTransportReason(text) !== undefined || OVERLOAD_TEXT.test(text)));
 	const codedLimit = limitFromProviderCode(error);
 	const usageLimit =
 		codedLimit !== undefined ? codedLimit.kind === "spent" : isAccountUsageLimitText(text) && !isOverflowText(text);
@@ -410,7 +422,8 @@ export function classifyCredentialFailure(
 	const statusFault = status === 408 || status === 429 || (status !== undefined && status >= 500 && status < 600);
 	const refresh = failedRefresh(error);
 	if (refresh !== undefined) {
-		if (!statusFault && isRefusedGrant(refresh)) return { kind: "failover", block: { reason: "auth_error" } };
+		const block = statusFault ? undefined : refreshAuthBlock(refresh);
+		if (block !== undefined) return { kind: "failover", block };
 		// Any other failed refresh is not a verdict on this account, so no branch below may block it; a
 		// network fault still retries the same account as it does for a model request (senpi#2081).
 		return isRefreshNetworkFault(refresh, text)
@@ -492,13 +505,10 @@ export function classifyCredentialFailure(
 		return { kind: "fail_request" };
 	}
 	if (WEBSOCKET_REQUEST_FAULT_TEXT.test(text)) return { kind: "fail_request" };
-	if (WEBSOCKET_TRANSPORT_FAULT_TEXT.test(text)) {
-		return { kind: "retry_same", maxAttempts: RETRY_SAME_MAX_ATTEMPTS };
-	}
 	if (status === 529 || OVERLOAD_TEXT.test(text) || (status !== undefined && status >= 500 && status < 600)) {
 		return { kind: "retry_same", maxAttempts: RETRY_SAME_MAX_ATTEMPTS };
 	}
-	if (status === 408 || NETWORK_TEXT.test(text)) {
+	if (status === 408 || providerTransportReason(text) !== undefined) {
 		return { kind: "retry_same", maxAttempts: RETRY_SAME_MAX_ATTEMPTS };
 	}
 	return { kind: "fail_request" };

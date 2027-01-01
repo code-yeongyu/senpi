@@ -1,5 +1,59 @@
 # changes
 
+## 2026-12-30 - The build runs the root's pinned compiler (senpi#9765)
+
+### What changed
+
+- `packages/client/package.json`: its compile scripts call `scripts/tsc.mjs` in place of `tsc` or `tsgo`.
+
+### Why
+
+- The type check ran on TypeScript 7.1.2, but four packages were built by a preview of July and the others by 6.0.3, whose `tsc` a dependency puts in front.
+
+### Why an extension could not handle it
+
+- This is how the package is built.
+
+### Expected merge conflict zones
+
+- LOW: `packages/client/package.json`, `scripts`.
+
+## 2026-12-19 - Align client pins with Bun 1.5 (senpi#9020)
+
+### What changed
+
+- `packages/client/package.json`: refresh the Vitest runner.
+
+### Why
+
+- Keep exact pins consistent with the root dependency graph and reproducible installer locks.
+
+### Why an extension could not handle it
+
+- Package managers resolve these pins before extensions load.
+
+### Expected merge conflict zones
+
+- Concurrent updates to dependency versions in `packages/client/package.json`.
+
+## 2026-12-08 - A heavy-run worker budget lowers the Vitest worker bound, never raises it (senpi#8011)
+
+### What changed
+
+- `packages/client/vitest.config.ts`: `maxWorkers` comes from `vitestMaxWorkers()` (`scripts/heavy-run-workers.mjs`): the config's own bound lowered to `HEAVY_RUN_WORKERS` when that is set, else unchanged.
+
+### Why
+
+- `scripts/run-tests.mjs` used to pass the budget as `--maxWorkers`, which replaces a config's own bound; an 8-worker budget turned the CI bound of 2 into 8 forks and starved the subprocess-heavy suites (coding-agent shard 2/13 RPC deadline timeouts on E2B whole runs). The budget now applies in the config, where the minimum of both is known.
+
+### Why an extension could not handle it
+
+- Test-runner configuration; no extension surface reaches it.
+
+### Expected merge conflict zones
+
+- LOW: the `maxWorkers` line of the test config; upstream sets no worker bound there.
+
 ## 2026-10-30 - Shared reconnect generation conformance (RULING-99, part of #4272)
 
 ### What changed

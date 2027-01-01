@@ -92,8 +92,9 @@ You can submit messages while the agent is still working:
 
 - **Enter** queues a steering message, delivered after the current assistant turn finishes executing its tool calls.
 - **Alt+Enter** queues a follow-up message, delivered after the agent finishes all work.
-- **Escape** aborts and restores queued messages to the editor.
-- **Alt+Up** retrieves queued messages back to the editor.
+- **Escape** aborts and restores the messages you queued to the editor.
+- **Alt+Up** retrieves the messages you queued back to the editor.
+- Messages from other sessions and notices stay queued with both keys: after **Alt+Up** they arrive as before, after **Escape** with the next turn.
 
 On Windows Terminal, Alt+Enter is fullscreen by default. Remap it as described in [Terminal setup](terminal-setup.md) if you want senpi to receive the shortcut.
 
@@ -133,6 +134,8 @@ Senpi loads `AGENTS.md` or `CLAUDE.md` at startup from:
 - parent directories, walking up from the current working directory
 - the current directory
 
+An engine run with its own agent directory can keep the user's home instructions out with `contextFiles.agentDirOnly` (or `SENPI_CONTEXT_FILES_AGENT_DIR_ONLY=1`), and bound the parent-directory walk with `contextFiles.stopAt`; see [Settings](settings.md).
+
 If a directory contains `AGENTS.override.md`, senpi loads it instead of `AGENTS.md` or `CLAUDE.md` from that directory. Context files from other directories still layer normally.
 
 Use context files for project conventions, commands, safety rules, and preferences. Disable loading with `--no-context-files` or `-nc`.
@@ -152,7 +155,7 @@ On interactive startup, senpi asks before trusting a project folder that contain
 
 Before the trust decision, senpi loads only context files, user/global extensions, and CLI `-e` extensions so they can handle the `project_trust` event. Project-local extensions, project package-managed extensions, and project settings are loaded only after the project is trusted. This split also applies when switching to a session from a different cwd whose trust has not been resolved in the current process.
 
-Non-interactive modes (`-p`, `--mode json`, and `--mode rpc`) do not show a trust prompt. Without an applicable saved trust decision, they use `defaultProjectTrust` from global settings: `ask` (default) and `never` ignore those project resources, while `always` trusts them. Pass `--approve`/`-a` or `--no-approve`/`-na` to override project trust for one run.
+Non-interactive modes (`-p`, `--mode json`, and `--mode rpc`) do not show a trust prompt. Without an applicable saved trust decision, they use `defaultProjectTrust` from global settings: `ask` (default) and `never` ignore those project resources, while `always` loads them, except the [settings that need your own decision](security.md). Pass `--approve`/`-a` to trust the project in the folder senpi starts in for one run, or `--no-approve`/`-na` to trust no project in it.
 
 If no extension or saved decision applies, `defaultProjectTrust` controls the fallback behavior. Set it to `"ask"`, `"always"`, or `"never"` in `~/.senpi/agent/settings.json`, or change it with `/settings`.
 
@@ -265,11 +268,13 @@ Built-in tools: `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`.
 
 #### `grep` tool contract
 
-Use `tool.grep({ pattern, path, glob, ignoreCase, literal, context, before, after, mode, limit, skip, timeoutMs, hidden, gitignore })` inside eval. `pattern` is required; `path` accepts a file, directory, array, or a `<file>:L1-L2` selector. `glob` accepts positive patterns and `!` exclusions. `mode` is `content` (default), `count`, or `files`; `limit` and `skip` paginate file results. `before`/`after` override `context`.
+Use `tool.grep({ pattern, path, glob, ignoreCase, literal, context, before, after, mode, limit, skip, timeoutMs, resume, hidden, gitignore })` inside eval. `pattern` is required; `path` accepts a file, directory, array, or a `<file>:L1-L2` selector. `glob` accepts positive patterns and `!` exclusions. `mode` is `content` (default), `count`, or `files`; `limit` and `skip` paginate file results. `before`/`after` override `context`.
 
 Find files by name with `tool.glob({ pattern, path, limit })` inside eval, for example `tool.glob({ pattern: "**/*.ts", path: "src" })`. It returns matching paths relative to `path`, respects `.gitignore`, and is never offered as a top-level tool.
 
 Content output uses `path` blocks with `N: match` and `N- context` rows, followed by a footer such as `[grep: matches=2 files=2 searched=42 elapsedMs=8 engine=native nextSkip=none]`. The footer is always present. Tool results include `details` v1 with structured matches, file counts, scan status, and pagination metadata.
+
+A search that timed out, or could not search every candidate file in full, is never reported as a no-match. Its first line starts with `INCOMPLETE` and says why, how many candidate files were searched out of how many, and how to continue; `details.complete` is `false` and the footer adds `complete=false total=<n> resume=<cursor>`. When the file walk timed out, pass `details.resume` back as `resume` with the same pattern and path to continue the ordered walk after the last file it covered instead of starting over. A complete search keeps the output above.
 
 The engine is selected automatically. `SENPI_GREP_ENGINE=auto|native|rg` selects the preferred engine, and `SENPI_GREP_NATIVE_PATH` overrides the native addon path. Native search honors filesystem policy and ignore files; ripgrep is the fallback.
 

@@ -1,9 +1,10 @@
 import { once } from "node:events";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HerdrClient, herdrSocketTarget } from "../../src/core/extensions/builtin/herdr/herdr-client.ts";
-import { initialHerdrState, reduceHerdrState } from "../../src/core/extensions/builtin/herdr/herdr-state.ts";
+import { initialHerdrState, reduceHerdrState } from "../../src/core/extensions/builtin/session-liveness/state.ts";
 import type { ExtensionContext } from "../../src/core/extensions/types.ts";
 import {
 	acknowledge,
@@ -23,6 +24,22 @@ afterEach(async () => {
 });
 
 describe("herdr lifecycle reporter (senpi#1645)", () => {
+	it.skipIf(process.platform === "win32")("binds the advertised socket even with a long TMPDIR", async () => {
+		const root = mkdtempSync(join(tmpdir(), "herdr-deep-"));
+		try {
+			const deep = join(root, "nested".repeat(22));
+			mkdirSync(deep);
+			vi.stubEnv("TMPDIR", deep);
+			const f = await herdrReporterFixture();
+			expect(statSync(join(f.dir, "sock")).isSocket()).toBe(true);
+			await f.start();
+			expect(f.requests[0]?.method).toBe("pane.report_metadata");
+		} finally {
+			await cleanupHerdrReporterFixtures();
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("sends the exact ordered lifecycle transcript over NDJSON", async () => {
 		const f = await herdrReporterFixture();
 		await f.start();
@@ -31,7 +48,7 @@ describe("herdr lifecycle reporter (senpi#1645)", () => {
 			"pane.report_agent",
 			"pane.report_agent_session",
 		]);
-		expect(f.requests[0]?.params).toMatchObject({ title: "Reporter QA", display_agent: "Reporter QA" });
+		expect(f.requests[0]?.params).toMatchObject({ title: "Reporter QA" });
 		expect(f.requests[1]?.params).toMatchObject({ agent_session_path: "/sessions/root.jsonl" });
 		f.setIdle(false);
 		await f.emit("agent_start");
@@ -104,37 +121,73 @@ describe("herdr lifecycle reporter (senpi#1645)", () => {
 	it("defers once to loaded user reporters, including Windows paths", async () => {
 		const f = await herdrReporterFixture({
 			getLoadedExtensionPaths: () => ["C:\\extensions\\herdr-omo-activity.ts"],
-			readHeader: () => "// user reporter",
+			readSource: () => 'await client.request("pane.report_agent", { state });',
 		});
 		await f.start();
 		await f.start();
 		f.setIdle(false);
 		await f.emit("agent_start");
 		expect(f.connect).not.toHaveBeenCalled();
-		expect(f.debug).toHaveBeenCalledTimes(1);
+		expect(f.debug.mock.calls).toEqual([[expect.stringContaining("C:\\extensions\\herdr-omo-activity.ts")]]);
+		expect(f.notify.mock.calls).toEqual([[expect.stringContaining("C:\\extensions\\herdr-omo-activity.ts"), "info"]]);
 		// Deferral hands only the herdr socket to the user reporter; program status still reaches the terminal.
 		expect(f.setProgramStatus.mock.calls).toEqual([[{ state: "idle" }], [{ state: "working" }]]);
 	});
 
+	it("defers to a reporter whose calls are in another file when it says so", async () => {
+		const f = await herdrReporterFixture({
+			getLoadedExtensionPaths: () => ["/x/herdr-entry.js"],
+			readSource: () => '// HERDR_REPORTER=mine\nexport { default } from "./lib/reporter.js";',
+		});
+		await f.start();
+		expect(f.connect).not.toHaveBeenCalled();
+	});
+
+	it("goes on reporting beside a herdr-* extension that reports nothing (omo#18274)", async () => {
+		const f = await herdrReporterFixture({
+			getLoadedExtensionPaths: () => ["/x/herdr-dag.js"],
+			readSource: () => 'export default (pi) => pi.registerCommand("dag", { handler: showDag });',
+		});
+		await f.start();
+		expect(f.requests.map((r) => r.method)).toEqual([
+			"pane.report_metadata",
+			"pane.report_agent",
+			"pane.report_agent_session",
+		]);
+		expect(f.requests[0]?.params.tokens).toHaveProperty("app");
+		expect(f.notify).not.toHaveBeenCalled();
+	});
+
+	it("steps aside for a herdr-* extension it cannot read, and names it", async () => {
+		const f = await herdrReporterFixture({
+			getLoadedExtensionPaths: () => ["/x/herdr-gone.js"],
+			readSource: () => {
+				throw new Error("EACCES");
+			},
+		});
+		await f.start();
+		expect(f.connect).not.toHaveBeenCalled();
+		expect(f.notify.mock.calls).toEqual([[expect.stringContaining("/x/herdr-gone.js"), "info"]]);
+	});
+
 	it("coexists with the managed integration and ignores unrelated files", async () => {
-		const readHeader = vi.fn(() => "// installed by herdr\n// HERDR_INTEGRATION_ID=pi");
+		const readSource = vi.fn(() => "// installed by herdr\n// HERDR_INTEGRATION_ID=pi\npane.report_agent");
 		const f = await herdrReporterFixture({
 			getLoadedExtensionPaths: () => ["/x/herdr-agent-state.ts", "/x/unrelated.ts"],
-			readHeader,
+			readSource,
 		});
 		await f.start();
 		expect(f.requests).toHaveLength(3);
-		expect(readHeader).toHaveBeenCalledTimes(1);
+		expect(readSource).toHaveBeenCalledTimes(1);
 	});
 
 	it("does not treat a managed marker after the first 400 bytes as a managed header", async () => {
 		const f = await herdrReporterFixture({
 			getLoadedExtensionPaths: () => ["/x/herdr-user.mjs"],
-			readHeader: () => `${" ".repeat(400)}HERDR_INTEGRATION_ID=pi`,
+			readSource: () => `${" ".repeat(400)}HERDR_INTEGRATION_ID=pi pane.report_agent`,
 		});
 		await f.start();
 		expect(f.connect).not.toHaveBeenCalled();
-		expect(f.debug).toHaveBeenCalledTimes(1);
 	});
 
 	it("binds lifecycle events to the first TUI session only", async () => {

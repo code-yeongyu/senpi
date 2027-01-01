@@ -1,5 +1,60 @@
 # changes.md — dynamic-prompt
 
+## 2026-12-29 - Section options for the Neon preset (senpi#8279)
+
+### What changed
+
+- `packages/coding-agent/src/core/dynamic-prompt/intent-gate.ts`: `terminalRouting` replaces the terminal routing paragraphs.
+- `packages/coding-agent/src/core/dynamic-prompt/style.ts`: `askRule` and `finalMessage` replace those two rules in the full wording. Every other prompt is byte-identical.
+
+### Why
+
+- The Neon preset changes these spots and should keep receiving edits to the rest of each shared section.
+
+### Why an extension could not handle it
+
+- The shared section builders render in core.
+
+### Expected merge conflict zones
+
+- LOW: the touched lines only.
+
+## 2026-12-22 - Optional handoff wording for a preset (senpi#9393)
+
+### What changed
+
+- `packages/coding-agent/src/core/dynamic-prompt/handoff.ts`: a preset can ask for one-line updates only when a finding changes the picture or a slow command starts.
+
+### Why
+
+- The Opus 5.6 preset needs fewer updates between handoffs than the 5.5 wording.
+
+### Why an extension could not handle it
+
+- The section builder is shared by the built-in presets.
+
+### Expected merge conflict zones
+
+- LOW: fork-only file.
+
+## 2026-11-20 - Handoff language rule can leave the reply language to the core (#7114, senpi#7113)
+
+### What changed
+
+- `handoff.ts`: `buildHandoffSection` takes `languageRuleStatedElsewhere`; with it the block renders only the label rule (diet and full wording). `REPLY_LANGUAGE_RULE` (terminal and app) is the reply-language sentence a core states in its Style section. Callers that do not pass the option render byte-identical text.
+
+### Why
+
+- Inside the Handoff section the whole language rule read as a rule for the handoff block only, so replies outside a handoff drifted into English (senpi#7113).
+
+### Why an extension could not handle it
+
+- The shared handoff block is assembled here for every core.
+
+### Expected merge conflict zones
+
+- LOW: `HandoffSectionOptions` and the `languageRule` lines of both builders in `handoff.ts`.
+
 ## 2026-11-10 - The code is the model's own; the smallest-change rule is gone (senpi#6358)
 
 ### What changed

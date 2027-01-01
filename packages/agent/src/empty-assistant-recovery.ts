@@ -16,24 +16,42 @@ import {
 	hasVisibleAssistantContent,
 	hasVisibleText,
 	type JsonObject,
+	type Message,
 	type Model,
 	pushAssistantProgress,
 	shouldRecoverTextToolCalls,
 } from "@earendil-works/pi-ai";
+import { watchEmptyThinking } from "./empty-thinking-run.ts";
 import type { StreamFn } from "./types.ts";
 
 type StreamFactory = () => AssistantMessageEventStream | Promise<AssistantMessageEventStream>;
 type BufferedRecord = { event: AssistantMessageEvent } | { progress: AssistantProgress };
 
-function isEmptyStop(message: AssistantMessage): boolean {
-	return message.stopReason === "stop" && !hasVisibleAssistantContent(message);
+function isEmptyStop(message: AssistantMessage, policy: CommitPolicy): boolean {
+	if (message.stopReason !== "stop" || hasVisibleAssistantContent(message)) return false;
+	// Only an explicit native end_turn can acknowledge an already delivered reply.
+	return !(policy.delivered && message.api === "anthropic-messages" && message.rawStopReason === "end_turn");
 }
 
 function isEmptyToolUse(message: AssistantMessage): boolean {
 	return message.stopReason === "toolUse" && !message.content.some((block) => block.type === "toolCall");
 }
 
+function followsDeliveredMessage(messages: readonly Message[]): boolean {
+	const last = messages.at(-1);
+	if (!last || last.role !== "toolResult" || last.isError || last.toolName !== "send_message") return false;
+	return (
+		typeof last.details === "object" &&
+		last.details !== null &&
+		"kind" in last.details &&
+		last.details.kind === "send_result" &&
+		"status" in last.details &&
+		last.details.status === "done"
+	);
+}
+
 interface CommitPolicy {
+	readonly delivered: boolean;
 	/**
 	 * Whether reasoning commits the attempt. True for models whose thinking channel is native
 	 * (Claude, antml/other text formats): a reasoning model shows its work for seconds before the
@@ -125,14 +143,17 @@ function createRetryingStream(
 				const buffered: BufferedRecord[] = [];
 				let forwarding = false;
 				let retry = false;
+				// Held-back events reach the loop's own count only at the end, so they are counted here as they arrive.
+				const noteEmptyThinking = watchEmptyThinking();
 				const events = assistantEvents(stream, (progress) => {
 					if (forwarding) pushAssistantProgress(outerStream, progress);
 					else buffered.push({ progress });
 				});
 				for await (const event of events) {
+					noteEmptyThinking(event);
 					if (event.type === "done") {
 						const emptyToolUse = isEmptyToolUse(event.message);
-						if (isEmptyStop(event.message) || emptyToolUse) {
+						if (isEmptyStop(event.message, policy) || emptyToolUse) {
 							if (forwarding) {
 								outerStream.push(replaced(event, createForwardedEmptyFailure(event.message, emptyToolUse)));
 								outerStream.end();
@@ -196,9 +217,10 @@ function createRetryingStream(
 // empty-tool_use contradiction is normalized for every model by the agent loop instead.
 export function withEmptyAssistantRecovery<TApi extends Api>(model: Model<TApi>, streamFunction: StreamFn): StreamFn {
 	if (!shouldRecoverTextToolCalls(model) && getToolCallFormat(model) === undefined) return streamFunction;
-	const policy: CommitPolicy = { thinkingCommits: !hasKimiTextToolCallRecovery(model) };
+	const thinkingCommits = !hasKimiTextToolCallRecovery(model);
 	return async (requestedModel, context, options) => {
 		const createStream = (): ReturnType<StreamFn> => streamFunction(requestedModel, context, options);
+		const policy = { thinkingCommits, delivered: followsDeliveredMessage(context.messages) };
 		return createRetryingStream(await createStream(), createStream, policy);
 	};
 }

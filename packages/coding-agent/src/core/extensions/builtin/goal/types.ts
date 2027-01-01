@@ -10,11 +10,20 @@ export type GoalStoreRef = {
 };
 
 export type GoalAccountingMode = "active" | "activeOrBlocked" | "activeOrComplete";
-export type GoalUpdateSource = "model" | "user";
+/** `extension`: another extension through `ctx.goal`, which only pauses and resumes. */
+export type GoalUpdateSource = "model" | "user" | "extension";
 
 /** Deny reason + counters captured with a stop claim, so a later session start can re-append the stop entries if the process died between the claim and the append (senpi#3015). */
 export type GoalContinuationStoppedDetail = {
-	reason: "cap" | "stale" | "repetition" | "length-exhausted" | "no-progress" | "context-overflow";
+	reason:
+		| "cap"
+		| "stale"
+		| "repetition"
+		| "idle"
+		| "awaiting-input"
+		| "length-exhausted"
+		| "no-progress"
+		| "context-overflow";
 	consecutiveContinuations: number;
 	unattendedContinuations: number;
 	noProgressContinuations: number;
@@ -39,6 +48,8 @@ export type Goal = {
 	createdAt: number;
 	updatedAt: number;
 	lastStartedAt?: number;
+	/** Set while an extension's pause stands. A paused goal without it was paused by the person, or by the engine for them. */
+	pausedBy?: "extension";
 	blockedReason?: string;
 	blockedAt?: number;
 	completedAt?: number;

@@ -136,6 +136,17 @@ describe("permission config transforms", () => {
 			// then
 			expect(result).toBe(path);
 		});
+
+		it("does not expand a tilde in the middle of a path", () => {
+			// given
+			const path = "/some/~/path";
+
+			// when
+			const result = expand(path);
+
+			// then
+			expect(result).toBe(path);
+		});
 	});
 
 	describe("fromConfig", () => {
@@ -152,13 +163,12 @@ describe("permission config transforms", () => {
 			// then
 			expect(result).toEqual([
 				{ permission: "read", pattern: "*", action: "allow" },
-				{ permission: "write", pattern: "*", action: "deny" },
+				{ permission: "edit", pattern: "*", action: "deny", writtenPermission: "write" },
 			]);
 		});
 
 		it("converts nested config to multiple rules", () => {
 			// given
-			const home = os.homedir();
 			const config: PermissionConfig = {
 				read: {
 					"*.md": "allow",
@@ -177,8 +187,7 @@ describe("permission config transforms", () => {
 			expect(result).toEqual([
 				{ permission: "read", pattern: "*.md", action: "allow" },
 				{ permission: "read", pattern: "*.txt", action: "ask" },
-				{ permission: "write", pattern: `${home}/projects/*`, action: "allow" },
-				{ permission: "write", pattern: "/etc/*", action: "deny" },
+				{ permission: "edit", pattern: "/etc/*", action: "deny", writtenPermission: "write" },
 			]);
 		});
 
@@ -187,7 +196,7 @@ describe("permission config transforms", () => {
 			const home = os.homedir();
 			const config: PermissionConfig = {
 				write: {
-					"~/projects/*": "allow",
+					"~/projects/*": "deny",
 				},
 			};
 
@@ -195,7 +204,9 @@ describe("permission config transforms", () => {
 			const result = fromConfig(config);
 
 			// then
-			expect(result).toEqual([{ permission: "write", pattern: `${home}/projects/*`, action: "allow" }]);
+			expect(result).toEqual([
+				{ permission: "edit", pattern: `${home}/projects/*`, action: "deny", writtenPermission: "write" },
+			]);
 		});
 
 		it("expands paths with $HOME/ in nested config", () => {
@@ -230,7 +241,7 @@ describe("permission config transforms", () => {
 			// then
 			expect(result).toEqual([
 				{ permission: "read", pattern: "*", action: "allow" },
-				{ permission: "write", pattern: `${home}/projects/*`, action: "ask" },
+				{ permission: "edit", pattern: `${home}/projects/*`, action: "ask", writtenPermission: "write" },
 			]);
 		});
 
@@ -396,8 +407,23 @@ describe("permission config transforms", () => {
 
 		it("ignores non-wildcard patterns even with deny action", () => {
 			// given
-			const tools = ["read", "write"];
-			const ruleset: Ruleset = [{ permission: "write", pattern: "*.txt", action: "deny" }];
+			const tools = ["read", "bash"];
+			const ruleset: Ruleset = [{ permission: "bash", pattern: "rm *", action: "deny" }];
+
+			// when
+			const result = disabled(tools, ruleset);
+
+			// then
+			expect(result).toEqual(new Set());
+		});
+
+		it("does not disable a tool whose last matching rule allows after a wildcard deny", () => {
+			// given
+			const tools = ["bash"];
+			const ruleset: Ruleset = [
+				{ permission: "bash", pattern: "*", action: "deny" },
+				{ permission: "bash", pattern: "echo *", action: "allow" },
+			];
 
 			// when
 			const result = disabled(tools, ruleset);

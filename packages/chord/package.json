@@ -41,7 +41,7 @@
 	],
 	"scripts": {
 		"clean": "shx rm -rf dist",
-		"build": "tsc -p tsconfig.build.json",
+		"build": "node ../../scripts/tsc.mjs -p tsconfig.build.json",
 		"test": "node ../../scripts/run-tests.mjs vitest --run",
 		"prepublishOnly": "npm run clean && npm run build"
 	},
@@ -67,7 +67,7 @@
 	},
 	"devDependencies": {
 		"shx": "0.4.0",
-		"vitest": "5.0.1"
+		"vitest": "5.1.2"
 	},
 	"private": true
 }

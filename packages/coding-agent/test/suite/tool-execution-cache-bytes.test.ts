@@ -34,6 +34,16 @@ describe("tool-execution render cache byte accounting (#1960)", () => {
 		expect(after?.cachedLinesBytes).toBe(totalsBefore?.cachedLinesBytes ?? 0);
 	});
 
+	it("does not cache lines larger than the shared budget allows one card, so the card renders them again", () => {
+		const cache = new ToolExecutionRenderCache();
+		const totalsBefore = tuiRenderCacheTotals();
+		cache.store(80, "sig-huge", ["x".repeat(5 * 1024 * 1024)]);
+		expect(cache.read(80, "sig-huge")).toBeUndefined();
+		expect(tuiRenderCacheTotals()?.cachedLinesBytes).toBe(totalsBefore?.cachedLinesBytes);
+		expect(tuiRenderCacheTotals()?.cachedLines).toBe(totalsBefore?.cachedLines);
+		cache.dispose();
+	});
+
 	it("carries finished-card counts and result bytes on the totals the report reads", () => {
 		const cache = new ToolExecutionRenderCache();
 		const finishedBefore = tuiRenderCacheTotals()?.finishedCards ?? 0;

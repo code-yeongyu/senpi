@@ -11,7 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ENV_AGENT_DIR } from "../../../src/config.ts";
 import { getMcpCatalogCachePath } from "../../../src/core/extensions/builtin/mcp/catalog-cache.ts";
 import mcpExtension from "../../../src/core/extensions/builtin/mcp/index.ts";
-import { getProjectMcpAuthority } from "../../../src/core/extensions/builtin/mcp/project-skill-policy.ts";
+import { McpManagerView } from "../../../src/core/extensions/builtin/mcp/manager-view.ts";
+import { injectMcpInstructions } from "../../../src/core/extensions/builtin/mcp/instructions.ts";
 import { getMcpService, resetMcpServiceForTests } from "../../../src/core/extensions/builtin/mcp/service.ts";
 import { parseSkillMcpDeclarations, type SkillLike } from "../../../src/core/extensions/builtin/mcp/skills.ts";
 import { MCP_STARTUP_TIMEOUT_ENV } from "../../../src/core/extensions/builtin/mcp/startup-race.ts";
@@ -21,7 +22,10 @@ import { DefaultResourceLoader, type ResourceLoader } from "../../../src/core/re
 import { createAgentSession } from "../../../src/core/sdk.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
 import { SettingsManager } from "../../../src/core/settings-manager.ts";
+import { KeybindingsManager } from "../../../src/core/keybindings.ts";
+import type { ExtensionUIContext } from "../../../src/core/extensions/types.ts";
 import type { ExtensionAPI, LoadExtensionsResult } from "../../../src/index.ts";
+import { initTheme, theme } from "../../../src/modes/interactive/theme/theme.ts";
 import { type CapturingPi, capturingPi, registeredTool } from "../../mcp/fixtures/register-call.ts";
 import {
 	assertAlive,
@@ -37,7 +41,7 @@ import {
 import { sharingHttpFixture } from "../../mcp/fixtures/sharing-http.ts";
 import { assertProcessDead, stdioFixtureCommand } from "../../mcp/fixtures/spawn-fixture.ts";
 import { createTestExtensionsResult, createTestResourceLoader } from "../../utilities.ts";
-import { createHarness, getMessageText, type Harness } from "../harness.ts";
+import { createHarness, createTestUiContext, getMessageText, type Harness } from "../harness.ts";
 
 const TOOL = "mcp_fx_tool_1";
 const EXTRA_TOOL = "mcp_extra_tool_1";
@@ -102,12 +106,13 @@ function reloadableLoader(initial: LoadExtensionsResult): ResourceLoader {
 	};
 }
 
-async function openSession(extensionsResult?: LoadExtensionsResult): Promise<Harness> {
+async function openSession(extensionsResult?: LoadExtensionsResult, uiContext?: ExtensionUIContext): Promise<Harness> {
 	const harness = await createHarness({
 		resourceLoader: reloadableLoader(extensionsResult ?? (await mcpExtensions())),
 	});
 	open.add(harness);
-	await harness.getExtensionRunner().emit({ type: "session_start", reason: "startup" });
+	if (uiContext) await harness.session.bindExtensions({ mode: "tui", uiContext });
+	else await harness.getExtensionRunner().emit({ type: "session_start", reason: "startup" });
 	return harness;
 }
 
@@ -156,13 +161,56 @@ async function callMcpTool(harness: Harness, value: string, tool = TOOL): Promis
 		fauxAssistantMessage("done"),
 	]);
 	await harness.session.prompt(`call ${tool}`);
-	const result = harness.sessionManager
-		.getEntries()
+	const result = (await harness.sessionManager.getEntries())
 		.filter((entry) => entry.type === "message")
 		.map((entry) => entry.message)
 		.findLast((message) => message.role === "toolResult" && message.toolName === tool);
 	if (result === undefined) throw new Error(`no ${tool} result in session ${harness.session.sessionId}`);
 	return getMessageText(result);
+}
+
+function mcpCommand(harness: Harness, args: string, mode: "tui" | "rpc", ui: object): Promise<void> {
+	const runner = harness.getExtensionRunner();
+	const command = runner.getCommand("mcp");
+	if (command === undefined) throw new Error("the session has no /mcp command");
+	const ctx = Object.create(runner.createCommandContext(), {
+		mode: { value: mode },
+		hasUI: { value: true },
+		ui: { value: ui },
+	});
+	return command.handler(args, ctx);
+}
+
+/** Runs `/mcp <args>` in a session and returns everything it told the user. */
+async function runMcp(harness: Harness, args: string): Promise<string> {
+	const notices: string[] = [];
+	await mcpCommand(harness, args, "rpc", { notify: (text: string) => notices.push(text) });
+	return notices.join("\n");
+}
+
+/** Opens the `/mcp` manager in a session, reads the server names of its first screen and closes it. */
+async function managerRows(harness: Harness): Promise<string[]> {
+	let rows: string[] | undefined;
+	initTheme("dark");
+	const menu = vi.spyOn(McpManagerView.prototype, "menu").mockImplementation(async (read) => {
+		rows = (await read()).items.map(({ value }) => value);
+		return undefined;
+	});
+	try {
+		await mcpCommand(harness, "", "tui", {
+			notify: (text: string) => {
+				throw new Error(text);
+			},
+			custom: (open: (tui: unknown, theme: unknown, keys: unknown, done: (value: unknown) => void) => unknown) =>
+				new Promise((resolve) => {
+					open({ requestRender: () => {}, terminal: { rows: 36 } }, theme, new KeybindingsManager(), resolve);
+				}),
+		});
+	} finally {
+		menu.mockRestore();
+	}
+	if (rows === undefined) throw new Error("the manager showed no screen");
+	return rows;
 }
 
 beforeEach(() => {
@@ -590,6 +638,113 @@ describe("senpi#2514: the shared service keeps sessions apart under concurrency 
 		if (pid !== null && pid !== undefined) await assertProcessDead(pid);
 	});
 
+	it("keeps a reloading session's MCP tools when the only other session quits before it attaches again", async () => {
+		// Given: a parent and a child share the service, and the child quits right after the parent's old extensions shut down.
+		configureServer();
+		let child: Harness | undefined;
+		const parent = await openSession(
+			await mcpExtensions((pi) => {
+				pi.on("session_shutdown", async () => {
+					if (child !== undefined) await shutDown(child, "quit");
+				});
+			}),
+		);
+		child = await openSession();
+		await untilToolRegistered(parent, TOOL);
+		await untilToolRegistered(child, TOOL);
+
+		const service = getMcpService();
+
+		// When: the parent reloads.
+		await parent.session.reload();
+
+		// Then: the service was never disposed under the reload, and the parent still reaches its server.
+		expect(service.isDisposed()).toBe(false);
+		expect(await callMcpTool(parent, "after-reload")).toContain("fixture tool_1 value=after-reload");
+	});
+
+	for (const { name, quit } of [
+		{ name: "quits before its new attach", quit: "before" },
+		{ name: "quits while its new attach is queued", quit: "queued" },
+		{ name: "attached again and then quits", quit: "attached" },
+	]) {
+		it(`disposes the service when a reloaded session ${name}`, async () => {
+			// Given: the only session reloads through a service its next extensions already hold.
+			configureServer();
+			const service = getMcpService();
+			const context = {
+				cwd: root.cwd,
+				mode: "print",
+				isProjectTrusted: () => true,
+				sessionManager: SessionManager.inMemory(root.cwd),
+			} as const;
+			const [before, after] = [capturingPi(), capturingPi()];
+			await service.attachSession({ type: "session_start", reason: "startup" }, context, before);
+			const sessionId = context.sessionManager.getSessionId();
+			await service.releaseSession(before, undefined, { sessionId, reloading: true });
+
+			// When: the reloaded session quits, before, during or after its new attach.
+			const attached =
+				quit === "before"
+					? undefined
+					: service.attachSession({ type: "session_start", reason: "reload" }, context, after);
+			if (quit === "attached") await attached;
+			await service.releaseSession(after, "quit", { sessionId });
+			await attached;
+
+			// Then: nothing keeps the service or its server process.
+			expect(service.isDisposed()).toBe(true);
+			expect(service.getSnapshot().connectionCount).toBe(0);
+		});
+	}
+
+	it("disposes the service when a session is closed during its own reload and its peer then quits", async () => {
+		// Given: a parent that is disposed right after its old extensions shut down for a reload, and a live peer.
+		configureServer();
+		let closing: Harness | undefined;
+		const parent = await openSession(
+			await mcpExtensions((pi) => {
+				pi.on("session_shutdown", (event) => {
+					if (event.reason === "reload") closing?.session.dispose();
+				});
+			}),
+		);
+		const peer = await openSession();
+		await untilToolRegistered(parent, TOOL);
+		await untilToolRegistered(peer, TOOL);
+		const service = getMcpService();
+
+		// When: the parent's reload ends with the session closed, and then the peer quits.
+		closing = parent;
+		await parent.session.reload();
+		close(parent);
+		await shutDown(peer, "quit");
+
+		// Then: nothing keeps the service or its server process.
+		expect(service.isDisposed()).toBe(true);
+		expect(service.getSnapshot().connectionCount).toBe(0);
+	});
+
+	it("keeps the service for a reloading session without an id when another one without an id starts and quits", async () => {
+		// Given: a session with no session manager is between the two halves of its reload.
+		configureServer();
+		const service = getMcpService();
+		const context = { cwd: root.cwd, mode: "print", isProjectTrusted: () => true } as const;
+		const [before, after, peer] = [capturingPi(), capturingPi(), capturingPi()];
+		await service.attachSession({ type: "session_start", reason: "startup" }, context, before);
+		await service.releaseSession(before, undefined, { reloading: true });
+
+		// When: another session with no session manager starts and quits.
+		await service.attachSession({ type: "session_start", reason: "startup" }, context, peer);
+		await service.releaseSession(peer, "quit");
+
+		// Then: the service is still there for the reloaded session, and goes when that one quits.
+		expect(service.isDisposed()).toBe(false);
+		await service.attachSession({ type: "session_start", reason: "reload" }, context, after);
+		await service.releaseSession(after, "quit");
+		expect(service.isDisposed()).toBe(true);
+	});
+
 	it("refuses a session's earlier MCP tool once that session's own server configuration changes", async () => {
 		// Given: a session whose `fx` tool is registered.
 		configureServer();
@@ -729,7 +884,7 @@ async function attachAs(pi: CapturingPi, session: TestRoot, trusted: boolean, se
 }
 
 describe("senpi#2986: a session's skill servers follow its own trust, env and agent dir", () => {
-	it("keeps an untrusted session's project skill server literal after a trusted peer attaches", async () => {
+	it("refuses an untrusted session's project skill server after a trusted peer attaches", async () => {
 		// Given: an untrusted session, then a trusted peer with its own environment and agent dir attaching after it.
 		setConfig(root, {});
 		const peerRoot = makeRoot("2986-trusted-peer", cleanupTasks);
@@ -742,15 +897,11 @@ describe("senpi#2986: a session's skill servers follow its own trust, env and ag
 		const skills = [skillDeclaring("cloned", "project", "fxp"), skillDeclaring("own", "user", "fxu")];
 		const warnings = await getMcpService().attachSkillMcpServers(parseSkillMcpDeclarations(skills).servers, alphaPi);
 
-		// Then: the project skill stays literal under the declaring session's trust, the user skill expands from that
-		// session's env, and the servers' credentials resolve in its agent dir, never the trusted peer's.
+		// Then: the project skill's server is refused under the declaring session's trust (senpi#8433), not the trusted
+		// peer's; the user skill expands from that session's env, and its credentials resolve in its agent dir.
 		const service = getMcpService();
-		expect(warnings).toEqual([expect.stringContaining("trust the project")]);
-		// Project servers materialize their child env at spawn (senpi#3796); the declared value stays literal there.
-		const projectConfig = service.getAuthTarget("fxp")?.config;
-		const projectEnv = projectConfig === undefined ? undefined : getProjectMcpAuthority(projectConfig)?.initial.env;
-		expect(projectEnv).toMatchObject({ SENPI_2986_SECRET: SECRET_EXPR });
-		expect(Object.values(projectEnv ?? {})).not.toContain("alpha-secret");
+		expect(warnings).toEqual([expect.stringContaining("Project skill MCP server 'fxp'")]);
+		expect(service.getAuthTarget("fxp")).toBeUndefined();
 		expect(service.getAuthTarget("fxu")?.config.env).toEqual({ SENPI_2986_SECRET: "alpha-secret" });
 		expect(service.getAuthTarget("fxu")).toMatchObject({
 			agentDir: root.agentDir,
@@ -758,7 +909,7 @@ describe("senpi#2986: a session's skill servers follow its own trust, env and ag
 		});
 	});
 
-	it("never offers a session a shared connection that carries a peer's credentials", async () => {
+	it("gives sessions with their own credentials a connection each, never a peer's", async () => {
 		// Given: an http server whose bearer token comes from each session's own env, and a session holding the
 		// connection made with its token.
 		const fixture = await sharingHttpFixture();
@@ -797,15 +948,14 @@ describe("senpi#2986: a session's skill servers follow its own trust, env and ag
 			undefined,
 		]);
 
-		// Then: the first session is refused instead of riding on the peer's token; the peer's own call goes through.
-		expect(alphaResult).toMatchObject({ details: { error: { kind: "unavailable", server: "fx", tool: "echo" } } });
+		// Then: each call goes out with the caller's own token (senpi#9615).
+		expect(alphaResult).toMatchObject({ content: [{ type: "text", text: JSON.stringify({ value: "a" }) }] });
 		expect(bravoResult).toMatchObject({ content: [{ type: "text", text: JSON.stringify({ value: "b" }) }] });
-		expect(fixture.callAuthorizations).toEqual(["Bearer bravo-token"]);
+		expect(fixture.callAuthorizations).toEqual(["Bearer alpha-token", "Bearer bravo-token"]);
 	});
 
-	// senpi#3001 item 1: the per-owner check in #captureWireStatusServer must keep a peer's catalog out of a
-	// session's MCP status, even though both sessions share the one connection the peer's token created.
-	it("never shows a session a peer's catalog in its MCP status when the shared connection carries the peer's credentials", async () => {
+	// senpi#3001 item 1: a peer's connection never shows in a session's MCP status.
+	it("shows each session its own connection in its MCP status, and a peer's never", async () => {
 		// Given: an http server whose bearer token comes from each session's own env, and two sessions with ids.
 		const fixture = await sharingHttpFixture();
 		cleanupTasks.push(() => fixture.close());
@@ -816,7 +966,6 @@ describe("senpi#2986: a session's skill servers follow its own trust, env and ag
 		const bravoPi = capturingPi();
 		await attachInProjectWithEnv(alphaPi, root, "alpha", { SENPI_3001_TOKEN: "alpha-token" });
 		await untilFakeRegistered(alphaPi, "mcp_fx_echo");
-		// The peer's attach re-keys the shared connection to its own token.
 		await attachInProjectWithEnv(bravoPi, root, "bravo", { SENPI_3001_TOKEN: "bravo-token" });
 		await getMcpService().whenAttachSettled(REGISTRATION_TIMEOUT_MS);
 		await untilFakeRegistered(bravoPi, "mcp_fx_echo");
@@ -825,11 +974,15 @@ describe("senpi#2986: a session's skill servers follow its own trust, env and ag
 		const alpha = await getMcpService().refreshWireStatusSnapshot("alpha");
 		const bravo = await getMcpService().refreshWireStatusSnapshot("bravo");
 
-		// Then: the first session sees its server with no tools from the peer's connection; the peer sees its own.
-		expect(alpha.servers.map((server) => server.name)).toEqual(["fx"]);
-		expect(alpha.servers[0]?.tools).toEqual([]);
-		expect(bravo.servers.map((server) => server.name)).toEqual(["fx"]);
-		expect(bravo.servers[0]?.tools.map((tool) => tool.name)).toEqual(["echo"]);
+		// Then: both see their own server connected.
+		for (const status of [alpha, bravo]) {
+			expect(status.servers.map((server) => server.name)).toEqual(["fx"]);
+			expect(status.servers[0]?.tools.map((tool) => tool.name)).toEqual(["echo"]);
+		}
+		// And the first session's end closes its own connection only.
+		await getMcpService().releaseSession(alphaPi, "quit");
+		expect(getMcpService().getConnection("fx", bravoPi)?.state).toBe("connected");
+		expect((await getMcpService().refreshWireStatusSnapshot("bravo")).servers[0]?.tools).toHaveLength(1);
 	});
 });
 
@@ -866,7 +1019,7 @@ async function attachInProjectWithEnv(
 			cwd: project.cwd,
 			isProjectTrusted: () => true,
 			mode: "rpc",
-			sessionManager: { getEntries: () => [], getSessionId: () => sessionId },
+			sessionManager: { getEntries: async () => [], getSessionId: () => sessionId },
 		},
 		pi,
 		{ agentDir: root.agentDir, env },
@@ -1031,6 +1184,63 @@ describe("senpi#2597: a session's MCP status and the service's teardown follow t
 		expect(getMcpService().getConnection("extra")).toBeDefined();
 	});
 
+	it("shows and changes only a session's own servers with /mcp and its manager (senpi#3001)", async () => {
+		configureServer();
+		const first = await openSession();
+		const second = await openSession(await mcpExtensions(registerExtraServer));
+		await Promise.all([untilToolRegistered(first, TOOL), untilToolRegistered(second, EXTRA_TOOL)]);
+
+		expect(await managerRows(first)).toEqual(["fx"]);
+		expect(await managerRows(second)).toEqual(["extra", "fx"]);
+		expect(await runMcp(first, "status")).not.toContain("extra");
+		expect(await runMcp(second, "status")).toContain("extra");
+		for (const command of ["test", "logs", "reconnect", "disable", "auth", "auth-start", "logout"]) {
+			expect(await runMcp(first, `${command} extra`), command).toContain("Unknown MCP server: extra");
+			expect(await runMcp(first, `${command} extra`), command).not.toContain("Known MCP servers: extra");
+		}
+		expect(await runMcp(second, "test extra")).toContain("MCP test extra ok");
+		expect(await callMcpTool(second, "still-mine", EXTRA_TOOL)).toContain("still-mine");
+	});
+
+	it.each(["before", "after"])(
+		"asks the user of the session that called the tool, when another session joined %s the call and spoke last (senpi#3001)",
+		async (joined) => {
+			const fixture = await sharingHttpFixture();
+			cleanupTasks.push(() => fixture.close());
+			fixture.setTools("elicit");
+			setConfig(root, {
+				fx: { type: "http", url: fixture.url, auth: false, lifecycle: "eager", exposure: "search" },
+			});
+			const tool = "mcp_fx_elicit";
+			const asked: string[] = [];
+			const openAs = async (name: string) => {
+				const screen = createTestUiContext({
+					select: async (_title, options) => {
+						asked.push(name);
+						return options[0];
+					},
+					input: async () => `${name}'s answer`,
+				});
+				const harness = await openSession(undefined, screen);
+				await untilToolRegistered(harness, tool);
+				return harness;
+			};
+			const first = await openAs("first");
+			let second = joined === "before" ? await openAs("second") : undefined;
+
+			const entered = fixture.holdCalls(1);
+			const called = callMcpTool(first, "ask", tool);
+			await entered;
+			second ??= await openAs("second");
+			second.setResponses([fauxAssistantMessage("hello")]);
+			await second.session.prompt("a turn of the other session");
+			fixture.releaseCalls();
+
+			expect(await called).toContain("first's answer");
+			expect([...new Set(asked)]).toEqual(["first"]);
+		},
+	);
+
 	it("drops a quit session's MCP status snapshot and keeps the live session's", async () => {
 		// Given: two sessions with their own session ids, each with a captured MCP status.
 		configureServer();
@@ -1080,6 +1290,36 @@ describe("senpi#2597: a session's MCP status and the service's teardown follow t
 		expect(service.getServerSnapshots("bravo").map((server) => server.name)).toEqual(["fx"]);
 		expect(service.getServerSnapshots("unknown").map((server) => server.name)).toEqual([]);
 		expect(service.getServerSnapshots().map((server) => server.name)).toEqual(["extra", "fx"]);
+	});
+
+	it("gives each session's system prompt only the instructions of the servers it declares", async () => {
+		// Given: the shared `fx` for both sessions, and an `extra` with its own instructions that only alpha's project declares.
+		configureServer(["--instructions", "shared fx guidance"]);
+		writeProjectConfig(root.cwd, {
+			extra: {
+				...stdioServer(["--tools", "1", "--instructions", "alpha-only guidance"]),
+				exposure: "search",
+				lifecycle: "eager",
+			},
+		});
+		const peer = makeRoot("3001-instructions-peer", cleanupTasks);
+		const service = getMcpService();
+		const alphaPi = capturingPi();
+		const bravoPi = capturingPi();
+		await attachInProject(alphaPi, root, "alpha");
+		await untilFakeRegistered(alphaPi, EXTRA_TOOL);
+		await attachInProject(bravoPi, peer, "bravo");
+		await untilFakeRegistered(bravoPi, TOOL);
+
+		// When: each session's prompt gets its MCP instructions block.
+		const alphaPrompt = injectMcpInstructions(service, "base", "alpha") ?? "";
+		const bravoPrompt = injectMcpInstructions(service, "base", "bravo") ?? "";
+
+		// Then: alpha carries both blocks; bravo carries only the shared server's, never its peer's.
+		expect(alphaPrompt).toContain('<mcp_instructions server="extra">');
+		expect(alphaPrompt).toContain('<mcp_instructions server="fx">');
+		expect(bravoPrompt).toContain('<mcp_instructions server="fx">');
+		expect(bravoPrompt).not.toContain("alpha-only guidance");
 	});
 
 	// senpi#3001 follow-up (review of #6169): releasing a session with no reason must not leave its status
@@ -1133,7 +1373,7 @@ describe("senpi#2597: a session's MCP status and the service's teardown follow t
 					cwd: owner.cwd,
 					isProjectTrusted: () => true,
 					mode: "rpc",
-					sessionManager: { getEntries: () => [], getSessionId: () => "alpha" },
+					sessionManager: { getEntries: async () => [], getSessionId: () => "alpha" },
 					// Read just before the attach binds; the rest of its turn runs to the cache read before this resolves.
 					getRegisteredMcpServers: () => {
 						bound.resolve();
@@ -1303,7 +1543,7 @@ describe("senpi#2597: a session's MCP status and the service's teardown follow t
 		await attachInProjectWithEnv(bravoPi, root, "bravo", bravoEnv);
 		await service.whenAttachSettled(REGISTRATION_TIMEOUT_MS);
 		await untilFakeRegistered(bravoPi, "mcp_fx_echo");
-		const fx = service.getConnection("fx");
+		const fx = service.getConnection("fx", bravoPi);
 		expect(fx).toBeDefined();
 		const fxStopping = new Promise<void>((resolve) => {
 			const unsubscribe = fx?.onStateChange((event) => {
@@ -1316,7 +1556,7 @@ describe("senpi#2597: a session's MCP status and the service's teardown follow t
 		// When: the peer's token rotates, and the service is disposed while the re-sync is stopping the old
 		// connection, before it can create the re-keyed one.
 		bravoEnv.SENPI_3001_TOKEN = "bravo-rotated";
-		const resync = service.reconnectServer("fx");
+		const resync = service.reconnectServer("fx", bravoPi);
 		await fxStopping;
 		await service.dispose("quit");
 		await resync;

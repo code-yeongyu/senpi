@@ -64,6 +64,28 @@ assert.equal((await importer.import(join(root, "with-main"), { default: true }))
 		);
 	});
 
+	it("loads data files with the loader their type or import attribute names", () => {
+		const root = fixture({
+			"extension.ts": [
+				'import json from "./data.json" with { type: "json" };',
+				'import { id } from "./data.json";',
+				'import * as all from "./data.json";',
+				'import toml from "./data.toml";',
+				'import text from "./data.json" with { type: "text" };',
+				"export default () => [json.id, id, all.default.id, toml.id, text];",
+			].join("\n"),
+			"data.json": '{"id":"json"}',
+			"data.toml": 'id = "toml"',
+		});
+		run(
+			root,
+			`
+const read = await createBunExtensionImporter({}).import(join(root, "extension.ts"), { default: true });
+assert.deepEqual(read(), ["json", "json", "json", "toml", '{"id":"json"}']);
+`,
+		);
+	});
+
 	it("loads JSON a CommonJS dependency requires, and resolves it to the real file", () => {
 		// Given: the ajv shape, a CommonJS package requiring a JSON file from its own tree.
 		const root = fixture({

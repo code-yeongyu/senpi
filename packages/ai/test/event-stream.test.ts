@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { AssistantMessage } from "../src/types.ts";
-import { AssistantMessageEventStream, EventStream } from "../src/utils/event-stream.ts";
+import type { AssistantMessage, Usage } from "../src/types.ts";
+import { frozenUsage, sameValue } from "../src/utils/assistant-capture-record.ts";
+import { AssistantMessageEventStream, EventStream, usageAtPush } from "../src/utils/event-stream.ts";
 
 function createPartial(text = ""): AssistantMessage {
 	return {
@@ -32,6 +33,158 @@ describe("AssistantMessageEventStream", () => {
 		expect(stream.queue).toHaveLength(2);
 		expect(stream.queue[0]).toMatchObject({ type: "text_delta", delta: "a" });
 		expect(stream.queue[1]).toMatchObject({ type: "text_delta", delta: "b" });
+	});
+});
+
+function counters(): Usage {
+	return {
+		input: 10,
+		output: 20,
+		cacheRead: 3,
+		cacheWrite: 0,
+		totalTokens: 33,
+		cost: { input: 0.1, output: 0.2, cacheRead: 0.01, cacheWrite: 0, total: 0.31 },
+	};
+}
+
+function asUsage(value: object): Usage {
+	return value as Usage;
+}
+
+function withoutCacheWrite(extra: object = {}): Usage {
+	const { cacheWrite: _dropped, ...rest } = counters();
+	return asUsage({ ...rest, ...extra });
+}
+
+class CostRecord {
+	input = 0;
+	output = 0;
+	cacheRead = 0;
+	cacheWrite = 0;
+	total = 0;
+}
+
+const USAGE_PUSHES: ReadonlyArray<readonly [string, () => readonly [Usage, Usage], boolean]> = [
+	[
+		"the same object",
+		() => {
+			const usage = counters();
+			return [usage, usage];
+		},
+		true,
+	],
+	["an equal fresh object", () => [counters(), counters()], true],
+	[
+		"the same keys in another order",
+		() => [counters(), asUsage(Object.fromEntries(Object.entries(counters()).reverse()))],
+		true,
+	],
+	["-0 where the copy holds 0", () => [counters(), { ...counters(), cacheWrite: -0 }], true],
+	[
+		"an equal contextUsage",
+		() => [
+			{ ...counters(), contextUsage: { input: 5, output: 1 } },
+			{ ...counters(), contextUsage: { input: 5, output: 1 } },
+		],
+		true,
+	],
+	[
+		"a null contextUsage on both",
+		() => [
+			{ ...counters(), contextUsage: null },
+			{ ...counters(), contextUsage: null },
+		],
+		true,
+	],
+	[
+		"an equal array field",
+		() => [asUsage({ ...counters(), detail: [1, 2] }), asUsage({ ...counters(), detail: [1, 2] })],
+		true,
+	],
+	["a null-prototype record", () => [counters(), asUsage(Object.assign(Object.create(null), counters()))], true],
+	[
+		"a non-enumerable extra field",
+		() => [counters(), asUsage(Object.defineProperty(counters(), "hidden", { value: 1 }))],
+		true,
+	],
+	["a symbol-keyed extra field", () => [counters(), asUsage({ ...counters(), [Symbol("extra")]: 1 })], true],
+	[
+		"an enumerable getter with the same value",
+		() => [counters(), asUsage(Object.defineProperty(counters(), "output", { get: () => 20, enumerable: true }))],
+		true,
+	],
+	["a changed counter", () => [counters(), { ...counters(), output: 21 }], false],
+	["a changed cost", () => [counters(), { ...counters(), cost: { ...counters().cost, total: 0.5 } }], false],
+	["an added counter", () => [counters(), { ...counters(), reasoning: 5 }], false],
+	["an added undefined counter", () => [counters(), { ...counters(), reasoning: undefined }], false],
+	["a dropped counter", () => [counters(), withoutCacheWrite()], false],
+	["a renamed counter with the same key count", () => [counters(), withoutCacheWrite({ cacheWrite1h: 0 })], false],
+	[
+		"NaN counters",
+		() => [
+			{ ...counters(), input: Number.NaN },
+			{ ...counters(), input: Number.NaN },
+		],
+		false,
+	],
+	[
+		"a changed contextUsage",
+		() => [
+			{ ...counters(), contextUsage: { input: 5, output: 1 } },
+			{ ...counters(), contextUsage: { input: 5, output: 2 } },
+		],
+		false,
+	],
+	[
+		"a changed array field",
+		() => [asUsage({ ...counters(), detail: [1, 2] }), asUsage({ ...counters(), detail: [1, 3] })],
+		false,
+	],
+	[
+		"a missing cost",
+		() => [asUsage({ ...counters(), cost: undefined }), asUsage({ ...counters(), cost: undefined })],
+		false,
+	],
+	[
+		"a class-instance cost",
+		() => [asUsage({ ...counters(), cost: new CostRecord() }), asUsage({ ...counters(), cost: new CostRecord() })],
+		false,
+	],
+	[
+		"an inherited record",
+		() => [counters(), asUsage(Object.assign(Object.create({ inherited: 1 }), counters()))],
+		false,
+	],
+];
+
+// senpi#8230: an event's usage is the frozen copy taken at its push; senpi#4272: an unchanged usage reuses the last copy.
+describe("AssistantMessageEventStream usage at push", () => {
+	it.each(USAGE_PUSHES)("reuses the previous copy only when nothing changed: %s", (_label, makePair, reused) => {
+		const [previous, next] = makePair();
+		const stream = new AssistantMessageEventStream();
+		const first = {
+			type: "text_delta",
+			contentIndex: 0,
+			delta: "a",
+			partial: { ...createPartial("a"), usage: previous },
+		} as const;
+		const second = {
+			type: "text_delta",
+			contentIndex: 0,
+			delta: "b",
+			partial: { ...createPartial("ab"), usage: next },
+		} as const;
+
+		stream.push(first);
+		stream.push(second);
+
+		const previousCopy = usageAtPush(first);
+		const nextCopy = usageAtPush(second);
+		expect(previousCopy).toBeDefined();
+		expect(sameValue(next, previousCopy)).toBe(reused);
+		expect(nextCopy === previousCopy).toBe(reused);
+		expect(Object.isFrozen(nextCopy)).toBe(true);
+		expect(nextCopy).toStrictEqual(reused ? previousCopy : frozenUsage(next));
 	});
 });
 

@@ -1,62 +1,42 @@
 # packages/ai/src/api
 
-Generated: 2026-08-24. Commit `baf15a54d`.
-
-Provider wire protocol implementations and stream adapters. Each provider ships as a concrete module plus a `.lazy.ts` wrapper that uses `lazyApi()` from `lazy.ts`. 44 files at this level, ~19.5k LOC; the three largest (`cursor-agent.ts` 4.5k, `openai-completions.ts` 1.8k, `openai-codex-responses.ts` 1.7k) hold the streaming state machines.
-
-## MODULE PAIRS
-
-| Concrete | Lazy wrapper |
-|---|---|
-| `anthropic-messages.ts` | `anthropic-messages.lazy.ts` |
-| `openai-responses.ts` | `openai-responses.lazy.ts` |
-| `openai-completions.ts` | `openai-completions.lazy.ts` |
-| `openai-codex-responses.ts` | `openai-codex-responses.lazy.ts` |
-| `cursor-agent.ts` | `cursor-agent.lazy.ts` |
-| `azure-openai-responses.ts` | `azure-openai-responses.lazy.ts` |
-| `google-generative-ai.ts` | `google-generative-ai.lazy.ts` |
-| `google-vertex.ts` | `google-vertex.lazy.ts` |
-| `bedrock-converse-stream.ts` | `bedrock-converse-stream.lazy.ts` |
-| `mistral-conversations.ts` | `mistral-conversations.lazy.ts` |
-| `pi-messages.ts` | `pi-messages.lazy.ts` |
-| `openrouter-images.ts` | `openrouter-images.lazy.ts` |
-| `openai-images.ts` | `openai-images.lazy.ts` |
-
-Utility modules with no lazy wrapper: `cloudflare.ts`, `cloudflare-gateway-binding.ts` (`createGatewayBindingFetch` — routes gateway HTTPS URLs to the Workers AI binding; pre-authenticated in-account via a sentinel header that must be stripped before send), `github-copilot-headers.ts`, `openai-prompt-cache.ts`, `warm-prompt-cache.ts` (`warmPromptCache` pre-flight), `anthropic-tool-pairs.ts` (browser-safe Anthropic tool_use/tool_result pair sanitizer; final pre-submit pass), `openai-client-auth.ts` (shared client-auth resolution from credential headers), `constrained-sampling.ts` (JSON-schema-driven constrained sampling helpers), `cursor-conversation-rotation.ts` (Node-only; rotates a poisoned Cursor conversation up to `MAX_CURSOR_CONVERSATION_ROTATIONS`), `cursor-task-args.ts` (usable-task-arg predicates).
-
-`cursor-agent/` subdir: `types.ts` (exec-handler contracts), `pi-args.ts` (arg translators shared with `cursor-exec-bridge.ts` in coding-agent — display blocks and executed args must stay identical), `exec-modern.ts` (wire result builders for modern exec frames), `exec-lifecycle.ts` (one exec-scoped heartbeat armed at a time; next timer starts only after the current write callback succeeds), `stream-retry.ts` (`CursorRetryableStreamError` with `stall` | `transport` | `clean-end` causes), `reasoning-params.ts` (renders the resolved `src/cursor/` selection descriptor into protobuf `RequestedModel` fields), `deterministic-id.ts` (stable UUID-shape ids), and `gen/agent_pb.ts` (19.6k LOC generated protobuf-es schema; regenerate with `buf generate` from `packages/ai/proto/cursor/agent.proto`, then `bun scripts/transform-cursor-agent-proto.mjs <in> <out>`; never hand-edit, and never reuse a field number that would decode into unknown fields). `cursor-agent.ts` is Node-only: it is reached exclusively through `cursor-agent.lazy.ts`, and the Bun binary overrides it statically via `packages/ai/src/cursor-agent-provider.ts` plus `packages/coding-agent/src/bun/register-cursor-agent.ts` (imported before any Cursor provider use).
-
-`openai-codex-responses/` subdir: `fallback-state.ts` (WebSocket fallback state + cooldown), `reasoning.ts` (Codex reasoning summary normalizer).
+Wire protocol implementations and stream adapters. An implementation `<api>.ts` ships with a `<api>.lazy.ts` wrapper, so providers can reference it without loading its SDK.
 
 ## LAZY BOUNDARY
 
-`lazy.ts` exports `lazyApi()` and `lazyStream()`. A `.lazy.ts` wrapper is the **only** sanctioned dynamic-import boundary in this package. Concrete modules use top-level imports only. `src/compat.ts` (one level up) re-exports all lazy wrappers and registers them via the api-registry.
-
-`openai-codex-responses.ts` cannot use top-level `node:os` or `node:zlib` imports because the module loads in browser/Vite builds. It uses `process.getBuiltinModule?.("node:os")` behind a runtime check. The file carries an explicit `// NEVER convert to top-level runtime imports` comment. Keep it.
+- Chat wrappers use `lazyApi()` from `lazy.ts`. Image wrappers expose `generateImages` and classifier wrappers (`typesafe-system-one`, `cloudflare-workers-ai-system-one`) expose `classify`. A setup failure must end the returned stream with an error event, not throw.
+- Inside this directory, only `.lazy.ts` files may use `import()`. Concrete modules use top-level imports.
+- `bedrock-converse-stream`, `cursor-agent` and `devin-agent` are Node-only. Their wrappers import through a variable specifier so bundlers cannot follow it, and the Bun binary installs static modules instead through `packages/coding-agent/src/bun/runtime-modules.ts`. A new Node-only API needs both halves.
+- A new chat API must also be added to `BUILTIN_APIS` in `../compat.ts`, and to `KnownApi` and `ApiOptionsMap` in `../types.ts`.
+- `openai-codex-responses.ts` loads in browser/Vite builds, so it cannot import `node:os` or `node:zlib` at the top level. It uses `process.getBuiltinModule` behind a runtime check. Keep that and its `NEVER convert to top-level runtime imports` comment. The same applies to any other module consumed in browser builds.
 
 ## SHARED LOGIC
 
-- `simple-options.ts` `applyExtraBody()`: merges caller-supplied `extraBody` into a provider request, skipping keys in the provider's `reservedKeys` set. Never overwrite `model`, `messages`, `stream`, tool-call fields, or reasoning fields. Each provider declares its own `RESERVED_BODY_KEYS` set (e.g., `OPENAI_COMPLETIONS_RESERVED_BODY_KEYS`).
-- `transform-messages.ts`: cross-provider message coercion (image downgrade, tool-result flattening). Returns new structures; never mutates shared message arrays. Cross-model transforms drop incompatible opaque state (provider-native content that can't round-trip). Same-model provider-native state (Anthropic signed thinking, redacted thinking blocks, encrypted web-search state) is byte-sensitive and must be preserved exactly.
-- `openai-responses-shared.ts`: shared logic for both `openai-responses.ts` and `openai-codex-responses.ts`. Native
-  `image_generation_call` items are structurally reconciled here (not from the installed SDK type): partial-image
-  events are ignored, terminal output can backfill a missing done frame, and final base64 is aggregate-capped before
-  provider-native content leaves the parser.
-- `google-shared.ts`: shared logic for both `google-generative-ai.ts` and `google-vertex.ts` — message/tool conversion, thinking-level resolution and clamping, thought-signature retention, stop-reason mapping, `retryGoogleRequest`.
-- `openai-completions.ts` usage accounting: do not subtract cache writes from cached tokens for spec-compliant providers. Cache read and cache write stay separate counters.
+Put behavior shared by several adapters in these files instead of copying it into one adapter:
 
-## PROVIDERSTREAMS CONTRACT
+- `simple-options.ts`: option translation, thinking budgets, and `applyExtraBody()`, which merges caller `extraBody` but skips the keys in each API's `*_RESERVED_BODY_KEYS` set. Never let `extraBody` overwrite the model, messages, stream, tool-call or reasoning fields. `anthropic-messages.ts` and `openai-responses.ts` have their own merge helpers over the same sets.
+- `transform-messages.ts`: cross-provider message coercion. It returns new structures. Cross-model transforms drop opaque provider state that cannot round-trip. Same-model state (signed or redacted thinking, encrypted web-search state) is byte-sensitive and must be preserved exactly.
+- `openai-responses-shared.ts`: shared by the OpenAI, Azure and Codex Responses adapters. It reconciles native `image_generation_call` items structurally: partial-image events are ignored, terminal output can backfill a missing done frame, and total base64 is capped before native content leaves the parser.
+- `google-shared.ts`: message and tool conversion, thinking levels, thought signatures, stop reasons and retry for the Google adapters.
+- `anthropic-tool-pairs.ts`: final pre-submit repair of Anthropic `tool_use`/`tool_result` pairs.
+- `prompt-cache-warmers.ts`: a `.lazy.ts` wrapper registers its warmer here so `warm-prompt-cache.ts` reaches only an SDK the app already selected.
 
-Every concrete module exports an object implementing `ProviderStreams` (`types.ts`): `stream()` and `streamSimple()`. Both must preserve usage counters, stop reasons, error events, abort behavior, and partial-JSON tool call chunks across the full response lifetime. Lazy wrappers forward these invariants transparently via `lazyStream`.
+## STREAM CONTRACT
+
+- A concrete chat module exports `stream` and `streamSimple` (`ProviderStreams` in `../types.ts`). Both must preserve usage counters, stop reasons, error events, abort behavior and partial-JSON tool-call chunks for the full response.
+- In `openai-completions.ts`, do not subtract cache writes from cached tokens. Cache read and cache write are separate counters for spec-compliant providers.
+- Strip unsupported native tools, thinking modes and schema keys before the request instead of letting the provider reject them.
+- `bedrock-converse-stream.ts` ignores caller-supplied `authorization`, `host` and `x-amz-*` headers because SigV4 or the bearer-token path owns them. Do not forward them.
+- `cloudflare-ai-binding.ts`: binding calls are pre-authenticated. Pair the sentinel `cf-aig-authorization` header with `Authorization: null` and `x-api-key: null`; otherwise the gateway treats the SDK placeholder as a provider key that overrides its stored keys.
+
+## CURSOR AGENT
+
+- `cursor-agent/pi-args.ts` translates arguments for both the display blocks and `packages/coding-agent/src/core/cursor-exec-bridge.ts`. Displayed and executed arguments must stay identical.
+- `cursor-agent/exec-lifecycle.ts` arms one heartbeat per exec. The next timer starts only after the current write callback succeeds, so slow HTTP/2 writes cannot pile up frames.
+- `cursor-conversation-rotation.ts` rotates a poisoned conversation id up to `MAX_CURSOR_CONVERSATION_ROTATIONS` times.
+- `cursor-agent/reasoning-params.ts` renders the selection resolved in `../cursor/` into the protobuf request.
+- `cursor-agent/gen/agent_pb.ts` is generated from `packages/ai/proto/cursor/agent.proto`. Never reuse a field number the schema marks as decoding into unknown fields.
 
 ## EXPORTS
 
-All files in this directory are wildcarded in `package.json` under the `./api/*` subpath export. Don't add internal-only helpers here; they'll leak into the public surface.
-
-## ANTI-PATTERNS
-
-- No ordinary dynamic imports in concrete modules; all dynamic loading goes through `.lazy.ts` wrappers.
-- Don't duplicate shared conversion logic in a single adapter; put it in `simple-options.ts`, `transform-messages.ts`, `openai-responses-shared.ts`, or `google-shared.ts`.
-- Don't hand-edit `src/models.generated.ts`; regenerate with `scripts/generate-models.ts` (see `scripts/AGENTS.md`).
-- Don't add top-level Node built-in imports to any module consumed in browser builds.
-- Don't sanitize by sending: unsupported native tools, thinking modes, and Cursor schema keys are stripped before the request, and reserved headers (`authorization`/`host` for Bedrock; `content-length`/`host`/the gateway auth sentinel for Cloudflare) are removed rather than forwarded.
+`package.json` publishes every file here through the `./api/*` wildcard. Do not add internal-only helpers here; they become public surface.

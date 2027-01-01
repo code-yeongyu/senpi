@@ -1,10 +1,20 @@
 import { Worker } from "node:worker_threads";
-import { type ImageResizeOptions, type ResizedImage, resizeImageInProcess } from "./image-resize-core.ts";
+import {
+	type ImagePreview,
+	type ImagePreviewBox,
+	type ImageResizeOptions,
+	type ResizedImage,
+	renderImagePreviewInProcess,
+	resizeImageInProcess,
+} from "./image-resize-core.ts";
+import { downscalePng } from "./png-downscale.ts";
 
-export type { ImageResizeOptions, ResizedImage } from "./image-resize-core.ts";
+export type { ImagePreview, ImagePreviewBox, ImageResizeOptions, ResizedImage } from "./image-resize-core.ts";
+export { imagePreviewSize } from "./image-resize-core.ts";
 
 interface ResizeImageWorkerResponse {
 	result?: ResizedImage | null;
+	preview?: ImagePreview | null;
 	error?: string;
 }
 
@@ -87,25 +97,109 @@ export async function resizeImage(
 	mimeType: string,
 	options?: ImageResizeOptions,
 ): Promise<ResizedImage | null> {
+	for (const specifier of workerSpecifiers()) {
+		try {
+			return await resizeImageInWorker(specifier, inputBytes, mimeType, options);
+		} catch {}
+	}
+	return resizeImageInProcess(inputBytes, mimeType, options);
+}
+
+/** Where the worker may be, in the order to try them. */
+function workerSpecifiers(): (string | URL)[] {
 	const isTypeScriptRuntime = import.meta.url.endsWith(".ts");
 	const workerUrl = new URL(
 		isTypeScriptRuntime ? "./image-resize-worker.ts" : "./image-resize-worker.js",
 		import.meta.url,
 	);
-
 	// Bun compiled executables resolve worker entrypoints by string path, not via
 	// new URL(..., import.meta.url). Try the string path first under Bun so the
 	// release binary uses the embedded worker instead of falling back in-process.
-	if (typeof process.versions.bun === "string") {
-		try {
-			return await resizeImageInWorker("./src/utils/image-resize-worker.ts", inputBytes, mimeType, options);
-		} catch {}
+	return typeof process.versions.bun === "string" ? ["./src/utils/image-resize-worker.ts", workerUrl] : [workerUrl];
+}
+
+/**
+ * Renders previews off the event loop, in one worker for as many as the caller asks before `close`: starting a worker
+ * and its Photon costs more than a preview. One request at a time. A place the worker cannot be started from is not
+ * tried again, and with none left the previews are rendered in-process.
+ */
+export class ImagePreviewRenderer {
+	private readonly specifiers = workerSpecifiers();
+	private worker: Worker | undefined;
+	/** Whether a worker started from the first place has answered: that place is then known to work. */
+	private answered = false;
+
+	async render(inputBytes: Uint8Array, box: ImagePreviewBox): Promise<ImagePreview | null> {
+		while (this.specifiers.length > 0) {
+			try {
+				const preview = await this.ask(inputBytes, box);
+				this.answered = true;
+				return preview;
+			} catch {
+				this.close();
+				// A worker that has answered failed on this image, not on where it was started from. The image gets no
+				// preview, and the next one a new worker: decoding it here would bring the crash to this thread.
+				if (this.answered) return null;
+				this.specifiers.shift();
+			}
+		}
+		return (await downscalePng(inputBytes, box)) ?? renderImagePreviewInProcess(inputBytes, box);
 	}
 
-	try {
-		return await resizeImageInWorker(workerUrl, inputBytes, mimeType, options);
-	} catch {
-		return resizeImageInProcess(inputBytes, mimeType, options);
+	close(): void {
+		const worker = this.worker;
+		this.worker = undefined;
+		if (worker) void worker.terminate().catch(() => undefined);
+	}
+
+	private ask(inputBytes: Uint8Array, box: ImagePreviewBox): Promise<ImagePreview | null> {
+		const specifier = this.specifiers[0];
+		if (specifier === undefined) throw new Error("No image worker");
+		this.worker ??= createResizeWorker(specifier);
+		const worker = this.worker;
+		const bytes = toTransferableBytes(inputBytes);
+		// A worker waiting for its next preview does not keep the process from exiting; one at work does.
+		worker.ref();
+		return new Promise<ImagePreview | null>((resolve, reject) => {
+			// Bound a single unresponsive decode, not the time a session's pictures may take together.
+			const deadline = setTimeout(() => {
+				stop();
+				this.close();
+				resolve(null);
+			}, 30_000);
+			const stop = (): void => {
+				clearTimeout(deadline);
+				worker.unref();
+				worker.off("message", onMessage);
+				worker.off("error", onError);
+				worker.off("exit", onExit);
+			};
+			const onMessage = (message: unknown): void => {
+				stop();
+				if (!isResizeImageWorkerResponse(message) || message.error !== undefined) {
+					reject(
+						new Error(isResizeImageWorkerResponse(message) ? message.error : "Invalid image worker response"),
+					);
+				} else resolve(message.preview ?? null);
+			};
+			const onError = (error: Error): void => {
+				stop();
+				reject(error);
+			};
+			const onExit = (code: number): void => {
+				stop();
+				reject(new Error(`Image worker exited with code ${code}`));
+			};
+			worker.on("message", onMessage);
+			worker.on("error", onError);
+			worker.on("exit", onExit);
+			try {
+				worker.postMessage({ inputBytes: bytes, mimeType: "", previewBox: box }, [bytes.buffer]);
+			} catch (error) {
+				stop();
+				reject(error);
+			}
+		});
 	}
 }
 

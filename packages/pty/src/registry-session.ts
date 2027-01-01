@@ -4,8 +4,8 @@ const DEFAULT_COMMAND = "bash";
 export const DEFAULT_SIGNAL: TerminalSessionSignal = "SIGTERM";
 /**
  * Escalation signal. On Windows there is no SIGKILL: Node maps any signal but 0
- * to TerminateProcess, and the pty session's own kill path routes it through
- * `taskkill /T /F`, so the forced semantics hold on both platforms.
+ * to TerminateProcess. The pipe fallback force-terminates verified descendants
+ * by explicit PID, or signals only the owned child if no safe tree is available.
  */
 export const FORCE_SIGNAL: TerminalSessionSignal = "SIGKILL";
 
@@ -52,6 +52,10 @@ export async function stopTerminalSession(session: SessionRegistrySession): Prom
  */
 export async function forceKillTerminalSession(session: SessionRegistrySession): Promise<boolean> {
 	// Call through `session` so class methods keep their `this` binding.
+	if (session.killTree) {
+		await session.killTree(FORCE_SIGNAL);
+		return true;
+	}
 	if (session.kill) {
 		await session.kill(FORCE_SIGNAL);
 		return true;
@@ -63,15 +67,20 @@ export async function forceKillTerminalSession(session: SessionRegistrySession):
 	return false;
 }
 
-export async function waitForTerminalSessionExit(session: SessionRegistrySession, graceMs?: number): Promise<boolean> {
+/** One grace for both the exit and the answer about the session's programs, so asking for it never adds a wait. */
+export async function waitForTerminalSessionStop(session: SessionRegistrySession, graceMs: number): Promise<boolean> {
+	const [exited] = await Promise.all([
+		waitForTerminalSessionExit(session, graceMs),
+		session.settlePrograms?.(graceMs),
+	]);
+	return exited;
+}
+
+async function waitForTerminalSessionExit(session: SessionRegistrySession, graceMs: number): Promise<boolean> {
 	if (isTerminalSessionExited(session)) return true;
 	// Invoke via the session object (not a detached reference) so `this` is preserved.
 	const wait = session.waitExit ? session.waitExit() : session.wait ? session.wait() : null;
 	if (wait === null) return false;
-	if (graceMs === undefined) {
-		await wait;
-		return isTerminalSessionExited(session);
-	}
 	let graceTimer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		const exitSettled = await Promise.race([

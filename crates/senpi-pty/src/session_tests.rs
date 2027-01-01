@@ -29,6 +29,27 @@ fn pty_session_streams_raw_bytes_and_exit_code() {
 
 #[cfg(unix)]
 #[test]
+fn pty_session_env_remove_unsets_an_inherited_name() {
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&output);
+    let mut session = PtySession::start(
+        PtySessionOptions::new("sh")
+            .arg("-c")
+            .arg("printf '[%s]' \"${HOME-unset}\"")
+            .env_remove("HOME"),
+        move |chunk| seen.lock().unwrap().extend_from_slice(chunk),
+    )
+    .unwrap();
+
+    session.wait().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.lock().unwrap()).as_ref(),
+        "[unset]"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn pty_session_reports_shell_pid_and_process_group_after_exit() {
     let output = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&output);
@@ -48,6 +69,325 @@ fn pty_session_reports_shell_pid_and_process_group_after_exit() {
     assert_eq!(process_group, pid as i32);
     assert_eq!(session.pid(), Some(pid));
     assert_eq!(session.process_group_id(), Some(process_group));
+}
+
+#[cfg(unix)]
+fn child_env(options: PtySessionOptions) -> String {
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&output);
+    let mut session = PtySession::start(options.arg("-c").arg("env"), move |chunk| {
+        seen.lock().unwrap().extend_from_slice(chunk)
+    })
+    .unwrap();
+    assert_eq!(session.wait().unwrap().exit_code, Some(0));
+    let text = String::from_utf8_lossy(&output.lock().unwrap()).replace('\r', "");
+    text
+}
+
+// Cargo puts CARGO_MANIFEST_DIR in the test binary's OS environment, so it stands in for a variable the JS caller
+// deleted from process.env but the OS environment still holds (omo#12157), without a racy set_var.
+#[cfg(unix)]
+#[test]
+fn pty_session_with_exact_env_drops_every_inherited_variable_the_env_leaves_out() {
+    let probe = "CARGO_MANIFEST_DIR";
+    assert!(
+        std::env::var_os(probe).is_some(),
+        "{probe} must be in the test environment"
+    );
+    let path = std::env::var("PATH").unwrap();
+    let home = std::env::temp_dir().to_string_lossy().into_owned();
+    let given = PtySessionOptions::new("/bin/sh")
+        .exact_env()
+        .env("PATH", path.clone())
+        .env("HOME", home.clone());
+    let inherited = PtySessionOptions::new("/bin/sh").env("HOME", home.clone());
+
+    let cleared = child_env(given);
+    let overlaid = child_env(inherited);
+
+    assert!(
+        !cleared.contains(&format!("{probe}=")),
+        "cleared env leaked {probe}: {cleared}"
+    );
+    assert!(
+        cleared.lines().any(|line| line == format!("PATH={path}")),
+        "PATH missing: {cleared}"
+    );
+    assert!(cleared.lines().any(|line| *line == format!("HOME={home}")));
+    assert!(
+        overlaid.contains(&format!("{probe}=")),
+        "the control must still inherit {probe}"
+    );
+}
+
+// senpi#5519 on Windows: a deleted inherited variable (the engine trust closure) never reaches the child, while
+// portable-pty's registry environment still does - including a value added after this process started, and a
+// user's own registry value for a name the caller deleted from the inherited environment.
+#[cfg(windows)]
+fn has_var(output: &str, name: &str) -> bool {
+    let upper = output.to_ascii_uppercase();
+    let needle = format!("{name}=");
+    upper.match_indices(&needle).any(|(index, _)| {
+        index == 0 || {
+            let before = upper.as_bytes()[index - 1];
+            !before.is_ascii_alphanumeric() && before != b'_'
+        }
+    })
+}
+
+// Writes into the runner's real HKCU\Environment. Drop deletes the values; a process killed before Drop leaves them
+// behind, which is acceptable only on an ephemeral CI runner - never run this case on a developer machine.
+#[cfg(windows)]
+struct RegistryValues(&'static [&'static str]);
+
+#[cfg(windows)]
+impl RegistryValues {
+    fn add(
+        names_and_values: &'static [(&'static str, &'static str)],
+        names: &'static [&'static str],
+    ) -> Self {
+        for (name, value) in names_and_values {
+            let status = std::process::Command::new("reg")
+                .args([
+                    "add",
+                    "HKCU\\Environment",
+                    "/v",
+                    name,
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    value,
+                    "/f",
+                ])
+                .status()
+                .unwrap();
+            assert!(status.success(), "reg add {name} failed");
+        }
+        Self(names)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for RegistryValues {
+    fn drop(&mut self) {
+        for name in self.0 {
+            let _ = std::process::Command::new("reg")
+                .args(["delete", "HKCU\\Environment", "/v", name, "/f"])
+                .status();
+        }
+    }
+}
+
+// The scenario needs the closure in this process's OS environment. A process-wide set_var would race the other
+// tests of this harness, so the scenario runs in a fresh copy of this test binary launched with the closure, the
+// way the launcher execs the engine with it.
+#[cfg(windows)]
+#[test]
+fn pty_session_with_exact_env_keeps_the_windows_registry_environment_and_drops_the_closure() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "session_tests::windows_registry_and_closure_scenario",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("SSL_CERT_FILE", "C:\\senpi-closure\\empty.pem")
+        .env("SSL_CERT_DIR", "C:\\senpi-closure\\empty.d")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "the scenario did not run and pass: {stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "run by pty_session_with_exact_env_keeps_the_windows_registry_environment_and_drops_the_closure"]
+fn windows_registry_and_closure_scenario() {
+    let probe = "CARGO_MANIFEST_DIR";
+    assert!(
+        std::env::var_os(probe).is_some(),
+        "{probe} must be in the test environment"
+    );
+    // The closure an engine was exec'd with (set by the parent test), then deleted from its JS environment.
+    assert!(std::env::var("SSL_CERT_FILE").is_ok_and(|value| value.contains("senpi-closure")));
+    // Set by the user in System Properties after the engine started.
+    let _registry = RegistryValues::add(
+        &[
+            ("SENPI_PTY_REG_ADDED", "reg-added"),
+            ("SSL_CERT_DIR", "C:\\user-certs"),
+        ],
+        &["SENPI_PTY_REG_ADDED", "SSL_CERT_DIR"],
+    );
+    let shell = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_string());
+    let mut options = PtySessionOptions::new(shell)
+        .arg("/d")
+        .arg("/s")
+        .arg("/c")
+        .arg("set")
+        .exact_env()
+        .timeout(Duration::from_secs(120));
+    for (key, value) in std::env::vars() {
+        let deleted = [probe, "SSL_CERT_FILE", "SSL_CERT_DIR"];
+        if !deleted.iter().any(|name| key.eq_ignore_ascii_case(name)) {
+            options = options.env(key, value);
+        }
+    }
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&output);
+    let mut session = PtySession::start(options, move |chunk| {
+        seen.lock().unwrap().extend_from_slice(chunk)
+    })
+    .unwrap();
+    let exit = session.wait().unwrap();
+    let text = String::from_utf8_lossy(&output.lock().unwrap()).into_owned();
+    let upper = text.to_ascii_uppercase();
+
+    assert_eq!(exit.exit_code, Some(0), "default shell failed: {text}");
+    for name in ["PATH", "SYSTEMROOT", "COMSPEC", "USERPROFILE", "TEMP"] {
+        assert!(
+            has_var(&text, name),
+            "{name} missing from the child environment: {text}"
+        );
+    }
+    // Absence is checked on the raw output: a ConPTY escape sequence right before a name cannot hide a leak.
+    assert!(
+        !upper.contains(&format!("{probe}=")),
+        "a deleted inherited variable leaked: {text}"
+    );
+    assert!(!upper.contains("SENPI-CLOSURE"), "the closure leaked: {text}");
+    assert!(
+        upper.contains("SENPI_PTY_REG_ADDED=REG-ADDED"),
+        "a post-start registry value was lost: {text}"
+    );
+    assert!(
+        upper.contains("SSL_CERT_DIR=C:\\USER-CERTS"),
+        "the user's registry value was dropped: {text}"
+    );
+}
+
+/// `ping` stays when its console is closed. `count` tells the programs of the two tests apart.
+#[cfg(windows)]
+fn assert_exit_ends_ping(prefix: &str, count: &str, stop: bool) {
+    let (seen_tx, seen_rx) = mpsc::channel();
+    let shell = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_string());
+    let mut options = PtySessionOptions::new(shell).arg("/d").arg("/c");
+    for word in prefix
+        .split_whitespace()
+        .chain(["ping", "-n", count, "127.0.0.1"])
+    {
+        options = options.arg(word);
+    }
+    let mut output = Vec::new();
+    let mut session = PtySession::start(options, move |chunk| {
+        output.extend_from_slice(chunk);
+        if String::from_utf8_lossy(&output).contains("127.0.0.1") {
+            let _ = seen_tx.send(());
+        }
+    })
+    .unwrap();
+    let waiter = session.wait_in_background().unwrap();
+    if stop {
+        seen_rx.recv_timeout(Duration::from_secs(60)).unwrap();
+        session.kill().unwrap();
+    }
+    let (done_tx, done_rx) = mpsc::channel();
+    std::thread::spawn(move || done_tx.send(waiter.join().unwrap()).unwrap());
+    let exit = done_rx
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the terminal never reported its exit")
+        .unwrap();
+    assert_eq!(exit.cancelled, stop);
+
+    let query = format!(
+        "@(Get-CimInstance Win32_Process -Filter \"Name='PING.EXE'\" | Where-Object {{ $_.CommandLine -like '*-n {count} *' }}).Count"
+    );
+    let left = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &query])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&left.stdout).trim(),
+        "0",
+        "ping is still running"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_stopped_windows_terminal_ends_a_program_that_ignores_the_closed_console() {
+    assert_exit_ends_ping("", "9956", true);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_shell_that_exits_ends_a_program_that_keeps_its_console() {
+    assert_exit_ends_ping("start /b", "9957", false);
+}
+
+/// The program holds the terminal's output after the shell has ended. The session has to report the exit, deliver nothing
+/// after it, and leave the program running, which touches `alive` until its file is gone.
+#[cfg(unix)]
+fn assert_exit_beside_a_program_that_holds_the_output(name: &str, start: &str) {
+    let dir = std::env::temp_dir().join(format!("senpi-pty-held-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |file: &str| dir.join(file).display().to_string();
+    let (keep, alive) = (path("keep"), path("alive"));
+    std::fs::write(&keep, "").unwrap();
+    let work = format!("while [ -e '{keep}' ]; do echo late; echo x >> '{alive}'; sleep 0.05; done");
+    let script = format!(
+        "{} while [ ! -s '{alive}' ]; do sleep 0.02; done; echo done; exit 3",
+        start.replace("WORK", &work)
+    );
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&output);
+    let mut session = PtySession::start(PtySessionOptions::new("sh").arg("-c").arg(script), move |chunk| {
+        seen.lock().unwrap().extend_from_slice(chunk);
+    })
+    .unwrap();
+    let waiter = session.wait_in_background().unwrap();
+    let (done_tx, done_rx) = mpsc::channel();
+    std::thread::spawn(move || done_tx.send(waiter.join().unwrap()).unwrap());
+    let exit = done_rx.recv_timeout(Duration::from_secs(20));
+    let at_exit = output.lock().unwrap().len();
+    let written = || std::fs::metadata(&alive).map(|file| file.len()).unwrap_or(0);
+    let before = written();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while written() < before + 10 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let after = written();
+    std::fs::remove_file(&keep).unwrap();
+    let text = String::from_utf8_lossy(&output.lock().unwrap()).into_owned();
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let exit = exit.expect("the terminal never reported its exit").unwrap();
+    assert_eq!(exit.exit_code, Some(3));
+    assert!(text.contains("done"), "output of the shell was lost: {text}");
+    assert_eq!(text.len(), at_exit, "output came after the exit");
+    assert!(
+        after >= before + 10,
+        "the program that let go of the shell was ended"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shell_that_exits_is_reported_beside_a_program_that_ignores_the_hangup() {
+    assert_exit_beside_a_program_that_holds_the_output("hup", "(trap '' HUP; WORK) &");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_shell_that_exits_is_reported_beside_a_program_in_its_own_session() {
+    assert_exit_beside_a_program_that_holds_the_output(
+        "setsid",
+        "export BODY=\"WORK\"; setsid sh -c \"$BODY\" &",
+    );
 }
 
 #[test]

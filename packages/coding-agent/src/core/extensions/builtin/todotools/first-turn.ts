@@ -10,8 +10,9 @@ import { firstTextBlock } from "./todo-ask.ts";
 
 export const FIRST_TURN_CUSTOM_TYPE = "senpi.todo-first-turn";
 
+/** One reminder for every wire: planning never reads as a gate on the other offered tools (oh-my-openagent#14017). */
 export const FIRST_TURN_REMINDER = `<system-reminder>
-This is the first request of the session. Before continuing, call the todo tool with op "init" and a phased list covering the whole request end to end, with only the phases this request needs - a question is one task, and its reply is the answer itself, with no handoff block. Give every task a unique 5-10 word label; phase names are short noun phrases. Then continue the request in this same turn - the init is not a turn by itself.
+This is the first request of the session. Use the available tools to do the requested work. For work that changes or runs something, call the todo tool with op "init" and a phased list covering the whole request end to end, with only the phases this request needs; a question answered without changing anything gets no todo. Batch init with other available tools or run them immediately afterward in this same turn. Planning does not restrict tool access. If blocked, describe the specific blocker based on the tools actually offered.
 </system-reminder>`;
 
 /** One-shot, non-interactive runs; the same set `terminal/notify.ts` never wakes. */

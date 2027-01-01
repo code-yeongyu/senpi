@@ -1,53 +1,12 @@
+import { posix, sep, win32 } from "node:path";
 import type { ResourceDiagnostic } from "./diagnostics.ts";
 import { pinnedDisplayPath } from "./dynamic-prompt/workstation.ts";
 import type { Skill } from "./skills.ts";
 
-export const COMPACT_SKILL_CATALOG_COUNT = 100;
-export const COMPACT_SKILL_CATALOG_DESCRIPTION_BYTES = 16 * 1024;
-export const MAX_SKILL_CATALOG_BYTES = 48 * 1024;
+const COMPACT_SKILL_CATALOG_COUNT = 100;
+const COMPACT_SKILL_CATALOG_DESCRIPTION_BYTES = 16 * 1024;
+const MAX_SKILL_CATALOG_BYTES = 48 * 1024;
 const ONE_LINE_DESCRIPTION_MAX_CHARS = 160;
-
-/**
- * Per-session overrides for the catalog caps (`skillCatalog` in settings). An omitted field keeps the
- * built-in default; a non-positive or non-finite value also keeps it, so a malformed settings file cannot
- * empty the catalog or drop every description.
- */
-export interface SkillCatalogLimits {
-	/** Visible skills above this count switch the catalog to one line per skill. */
-	compactSkillCount?: number;
-	/** Total description bytes above which the catalog switches to one line per skill. */
-	compactDescriptionBytes?: number;
-	/** Rendered UTF-8 byte cap for the whole section, roots table and markup included. */
-	maxBytes?: number;
-}
-
-export interface ResolvedSkillCatalogLimits {
-	readonly compactSkillCount: number;
-	readonly compactDescriptionBytes: number;
-	readonly maxBytes: number;
-}
-
-const DEFAULT_SKILL_CATALOG_LIMITS: ResolvedSkillCatalogLimits = {
-	compactSkillCount: COMPACT_SKILL_CATALOG_COUNT,
-	compactDescriptionBytes: COMPACT_SKILL_CATALOG_DESCRIPTION_BYTES,
-	maxBytes: MAX_SKILL_CATALOG_BYTES,
-};
-
-function positiveLimit(value: unknown, fallback: number): number {
-	return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
-}
-
-export function resolveSkillCatalogLimits(limits?: SkillCatalogLimits): ResolvedSkillCatalogLimits {
-	return {
-		compactSkillCount: positiveLimit(limits?.compactSkillCount, DEFAULT_SKILL_CATALOG_LIMITS.compactSkillCount),
-		compactDescriptionBytes: positiveLimit(
-			limits?.compactDescriptionBytes,
-			DEFAULT_SKILL_CATALOG_LIMITS.compactDescriptionBytes,
-		),
-		maxBytes: positiveLimit(limits?.maxBytes, DEFAULT_SKILL_CATALOG_LIMITS.maxBytes),
-	};
-}
-
 // A catalog whose 160-character lines overflow the section cap tries shorter lines before dropping descriptions.
 const TIGHT_ONE_LINE_DESCRIPTION_MAX_CHARS = 100;
 const MIN_FILL_CHARS = 24;
@@ -63,33 +22,66 @@ const VERB_TRIGGER_CLAUSE = new RegExp(
 );
 const SENTENCE_END = /[.!?](?=\s|$)/g;
 
+export interface SkillCatalogLimits {
+	compactSkillCount?: number;
+	compactDescriptionBytes?: number;
+	maxBytes?: number;
+}
+
+function positiveLimit(value: number | undefined, fallback: number): number {
+	return typeof value === "number" && Number.isFinite(value) && value >= 1 ? Math.floor(value) : fallback;
+}
+
+function resolveSkillCatalogLimits(limits?: SkillCatalogLimits): Required<SkillCatalogLimits> {
+	return {
+		compactSkillCount: positiveLimit(limits?.compactSkillCount, COMPACT_SKILL_CATALOG_COUNT),
+		compactDescriptionBytes: positiveLimit(limits?.compactDescriptionBytes, COMPACT_SKILL_CATALOG_DESCRIPTION_BYTES),
+		maxBytes: positiveLimit(limits?.maxBytes, MAX_SKILL_CATALOG_BYTES),
+	};
+}
+
+function displayBytes(bytes: number): string {
+	return bytes % 1024 === 0 ? `${bytes / 1024} KiB` : `${bytes} bytes`;
+}
+
 /** A catalog this large is listed by name plus a one-line description, since it rides on every request. */
 export function isLargeSkillCatalog(skills: readonly Skill[], limits?: SkillCatalogLimits): boolean {
-	const resolved = resolveSkillCatalogLimits(limits);
-	if (skills.length > resolved.compactSkillCount) return true;
-	const bytes = skills.reduce((sum, skill) => sum + Buffer.byteLength(skill.description, "utf8"), 0);
-	return bytes > resolved.compactDescriptionBytes;
+	return exceedsCompactThreshold(skills, resolveSkillCatalogLimits(limits));
+}
+
+function exceedsCompactThreshold(skills: readonly Skill[], limits: Required<SkillCatalogLimits>): boolean {
+	if (skills.length > limits.compactSkillCount) return true;
+	let bytes = 0;
+	for (const skill of skills) {
+		bytes += Buffer.byteLength(skill.description, "utf8");
+		if (bytes > limits.compactDescriptionBytes) return true;
+	}
+	return false;
 }
 
 export function warnIfLargeSkillCatalog(skills: readonly Skill[], limits?: SkillCatalogLimits): ResourceDiagnostic[] {
-	const catalog = buildSkillCatalog(skills, "read", limits);
 	const resolved = resolveSkillCatalogLimits(limits);
+	const catalog = buildSkillCatalog(skills, "read", resolved);
 	if (!catalog.compact && !catalog.namesOnly) return [];
 	return [
 		{
 			type: "warning",
 			category: "size-limit",
 			message: catalog.namesOnly
-				? `The skills section is limited to ${resolved.maxBytes / 1024} KiB: descriptions were dropped and ${catalog.omitted} skills were omitted. Remove unused skills to shrink every request.`
-				: `The skills catalog uses one-line descriptions to limit request size (above ${resolved.compactSkillCount} skills, ${resolved.compactDescriptionBytes / 1024} KiB of descriptions, or ${resolved.maxBytes / 1024} KiB rendered). Remove unused skills to shrink every request.`,
+				? `The skills section is limited to ${displayBytes(resolved.maxBytes)}: descriptions were dropped and ${catalog.omitted} skills were omitted. Remove unused skills to shrink every request.`
+				: `The skills catalog uses one-line descriptions to limit request size (above ${resolved.compactSkillCount} skills, ${displayBytes(resolved.compactDescriptionBytes)} of descriptions, or ${displayBytes(resolved.maxBytes)} rendered). Remove unused skills to shrink every request.`,
 		},
 	];
 }
 
-function buildSkillCatalog(skills: readonly Skill[], fileReadTool: "read" | "bash", limits?: SkillCatalogLimits) {
-	const resolved = resolveSkillCatalogLimits(limits);
+function buildSkillCatalog(
+	skills: readonly Skill[],
+	fileReadTool: "read" | "bash",
+	limits: Required<SkillCatalogLimits>,
+) {
 	const visible = skills.filter((skill) => !skill.disableModelInvocation);
-	const compact = isLargeSkillCatalog(visible, limits);
+	const compact = exceedsCompactThreshold(visible, limits);
+	const { maxBytes } = limits;
 	const options = {
 		fileReadTool,
 		compact,
@@ -98,39 +90,39 @@ function buildSkillCatalog(skills: readonly Skill[], fileReadTool: "read" | "bas
 		descriptionChars: ONE_LINE_DESCRIPTION_MAX_CHARS,
 	};
 	const prompt = renderSkills(visible, options);
-	if (Buffer.byteLength(prompt) <= resolved.maxBytes) return { prompt, compact, namesOnly: false, omitted: 0 };
-	const compactPrompt = compact ? prompt : renderSkills(visible, { ...options, compact: true });
-	if (Buffer.byteLength(compactPrompt) <= resolved.maxBytes) {
-		return { prompt: compactPrompt, compact: true, namesOnly: false, omitted: 0 };
+	if (Buffer.byteLength(prompt) <= maxBytes) return { prompt, compact, namesOnly: false, omitted: 0 };
+	if (!compact) {
+		const compactPrompt = renderSkills(visible, { ...options, compact: true });
+		if (Buffer.byteLength(compactPrompt) <= maxBytes) {
+			return { prompt: compactPrompt, compact: true, namesOnly: false, omitted: 0 };
+		}
 	}
 	const tightPrompt = renderSkills(visible, {
 		...options,
 		compact: true,
 		descriptionChars: TIGHT_ONE_LINE_DESCRIPTION_MAX_CHARS,
 	});
-	if (Buffer.byteLength(tightPrompt) <= resolved.maxBytes) {
+	if (Buffer.byteLength(tightPrompt) <= maxBytes) {
 		return { prompt: tightPrompt, compact: true, namesOnly: false, omitted: 0 };
 	}
 	const minimal = { ...options, namesOnly: true };
 	const namesPrompt = renderSkills(visible, minimal);
-	if (Buffer.byteLength(namesPrompt) <= resolved.maxBytes) {
+	if (Buffer.byteLength(namesPrompt) <= maxBytes) {
 		return { prompt: namesPrompt, compact, namesOnly: true, omitted: 0 };
 	}
+	// Include the zero-skill omission notice in the search. Even that wrapper may not fit.
 	let low = 0;
-	let high = visible.length;
-	while (low < high) {
-		const count = Math.ceil((low + high) / 2);
+	let high = visible.length - 1;
+	let fitted = "";
+	while (low <= high) {
+		const count = Math.floor((low + high) / 2);
 		const candidate = renderSkills(visible.slice(0, count), { ...minimal, omitted: visible.length - count });
-		if (Buffer.byteLength(candidate) <= resolved.maxBytes) low = count;
-		else high = count - 1;
+		if (Buffer.byteLength(candidate) <= maxBytes) {
+			fitted = candidate;
+			low = count + 1;
+		} else high = count - 1;
 	}
-	const omitted = visible.length - low;
-	return {
-		prompt: renderSkills(visible.slice(0, low), { ...minimal, omitted }),
-		compact,
-		namesOnly: true,
-		omitted,
-	};
+	return { prompt: fitted, compact, namesOnly: true, omitted: visible.length - Math.max(0, high) };
 }
 
 // A cut keeps the whole when-to-use sentence (or its start, when that sentence alone is too long) and spends the
@@ -183,7 +175,7 @@ export function formatSkillsForPrompt(
 	fileReadTool: "read" | "bash" = "read",
 	limits?: SkillCatalogLimits,
 ): string {
-	return buildSkillCatalog(skills, fileReadTool, limits).prompt;
+	return buildSkillCatalog(skills, fileReadTool, resolveSkillCatalogLimits(limits)).prompt;
 }
 
 function renderSkills(
@@ -201,13 +193,9 @@ function renderSkills(
 	}
 
 	const rootByPath = new Map<string, string>();
-	const rootDisplay = new Map<string, string>();
 	for (const skill of visibleSkills) {
-		const dir = skillRootPath(skill.filePath); // parent of <name>/SKILL.md
-		if (!rootByPath.has(dir)) {
-			rootByPath.set(dir, `r${rootByPath.size}`);
-			rootDisplay.set(dir, promptPath(pinnedDisplayPath(skillRootDisplayPath(skill.filePath))));
-		}
+		const { root } = skillLocation(skill.filePath);
+		if (!rootByPath.has(root)) rootByPath.set(root, `r${rootByPath.size}`);
 	}
 
 	const lines = [
@@ -221,7 +209,7 @@ function renderSkills(
 	];
 	for (const [dir, alias] of rootByPath) {
 		// pinnedDisplayPath: the test-only checkout pin (senpi#5067); the path itself unless SENPI_TEST_WORKSTATION pins it.
-		lines.push(`  <${alias}>${escapeXml(rootDisplay.get(dir) ?? dir)}</${alias}>`);
+		lines.push(`  <${alias}>${escapeXml(pinnedDisplayPath(dir))}</${alias}>`);
 	}
 	const oneLine = options.compact || options.namesOnly;
 	lines.push(
@@ -238,15 +226,14 @@ function renderSkills(
 			lines.push(compactSkillLine(skill, rootByPath, options.namesOnly ? undefined : options.descriptionChars));
 			continue;
 		}
-		const dir = skillRootPath(skill.filePath);
-		const alias = rootByPath.get(dir);
-		const relative = skillRelativePath(skill.filePath, dir);
+		const location = skillLocation(skill.filePath);
+		const alias = rootByPath.get(location.root);
 		lines.push("  <skill>");
 		lines.push(`    <name>${escapeXml(skill.name)}</name>`);
 		if (!options.namesOnly) {
 			lines.push(`    <description>${escapeXml(skill.description)}</description>`);
 		}
-		lines.push(`    <location>${escapeXml(`${alias}/${relative}`)}</location>`);
+		lines.push(`    <location>${escapeXml(`${alias}/${location.relative}`)}</location>`);
 		lines.push("  </skill>");
 	}
 
@@ -256,6 +243,19 @@ function renderSkills(
 	return lines.join("\n");
 }
 
+/**
+ * A skill file's catalog root (the parent of `<name>/SKILL.md`) and its location under that root, with `/` separators
+ * whatever the platform's: `skill://` aliases and the root-relative paths the model expands join with `/` (#6107).
+ */
+function skillLocation(filePath: string): { readonly root: string; readonly relative: string } {
+	// A drive or UNC path may also come from an SDK caller on POSIX. In native POSIX paths a backslash is data.
+	const windows = sep === "\\" || /^(?:[a-z]:[\\/]|\\\\)/i.test(filePath);
+	const paths = windows ? win32 : posix;
+	const root = paths.dirname(paths.dirname(filePath));
+	const relative = paths.relative(root, filePath);
+	return windows ? { root: root.replaceAll("\\", "/"), relative: relative.replaceAll("\\", "/") } : { root, relative };
+}
+
 // A large catalog rides on every request, so each skill is one line: its name, the shortest location that still
 // resolves (the root alias alone when the file is `<root>/<name>/SKILL.md`), and a one-line description.
 function compactSkillLine(
@@ -263,37 +263,13 @@ function compactSkillLine(
 	rootByPath: ReadonlyMap<string, string>,
 	descriptionChars: number | undefined,
 ): string {
-	const dir = skillRootPath(skill.filePath);
-	const alias = rootByPath.get(dir);
-	const relative = skillRelativePath(skill.filePath, dir);
-	const location = relative === `${skill.name}/SKILL.md` ? alias : `${alias}/${relative}`;
-	const head = `- ${escapeXml(skill.name)} [${escapeXml(location ?? relative)}]`;
+	const { root, relative: path } = skillLocation(skill.filePath);
+	const alias = rootByPath.get(root);
+	const location = path === `${skill.name}/SKILL.md` ? alias : `${alias}/${path}`;
+	const head = `- ${escapeXml(skill.name)} [${escapeXml(location ?? path)}]`;
 	return descriptionChars === undefined
 		? head
 		: `${head}: ${escapeXml(oneLineDescription(skill.description, descriptionChars))}`;
-}
-
-/**
- * Skill paths arrive with the host's separators: the loader joins them with `node:path`, so a Windows host hands
- * over backslashes. The catalog is POSIX-shaped (a location joins `rN` with `/`), so normalize before splitting;
- * otherwise every Windows path renders as one empty root and a full absolute location per skill (senpi#4569).
- */
-function promptPath(filePath: string): string {
-	return filePath.replace(/\\/g, "/");
-}
-
-function skillRootPath(filePath: string): string {
-	return promptPath(filePath).split("/").slice(0, -2).join("/");
-}
-
-/** The same parent, keeping the host's separators so `pinnedDisplayPath` can match a real path. */
-function skillRootDisplayPath(filePath: string): string {
-	return filePath.replace(/[\\/][^\\/]+$/, "").replace(/[\\/][^\\/]+$/, "");
-}
-
-function skillRelativePath(filePath: string, root: string): string {
-	const path = promptPath(filePath);
-	return path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
 }
 
 function escapeXml(str: string): string {

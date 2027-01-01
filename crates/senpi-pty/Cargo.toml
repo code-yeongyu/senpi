@@ -9,10 +9,19 @@ build = "build.rs"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-libc = "=0.2.189"
+libc = "=0.2.191"
 napi.workspace = true
 napi-derive.workspace = true
 portable-pty.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
 
 [build-dependencies]
 napi-build.workspace = true

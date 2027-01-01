@@ -1,3 +1,7 @@
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { scrubTerminalEnv } from "../../../scripts/test-terminal-env.mjs";
+
 // Test bootstrap: neutralize the developer's terminal-multiplexer environment
 // before any TUI test runs.
 //
@@ -27,11 +31,17 @@
 // baseline. Kept as plain `.mjs` so it loads without the tsx transform and is
 // not subject to the src-only build type-check.
 
-for (const key of ["TMUX", "TMUX_PANE", "STY", "ZELLIJ"]) {
-	delete process.env[key];
+// The terminal the suite is started from is scrubbed too: Ghostty, Kitty, WezTerm and Warp support images, so the TUI
+// asks them for the cell size right after its first frame, one more write than CI sees.
+scrubTerminalEnv(process.env);
+
+// Fullscreen paints at the refresh rate of the real display, and a wait for a frame that suits 60Hz is too short at
+// 30Hz. Every test therefore sees a 60Hz display; test/render-fps-cap.test.ts installs a helper of its own.
+if (process.platform === "darwin") {
+	const helper = createRequire(import.meta.url)(
+		fileURLToPath(
+			new URL(`../native/darwin/prebuilds/darwin-${process.arch}/darwin-platform.node`, import.meta.url),
+		),
+	);
+	helper.getDisplayRefreshRate = async () => 60;
 }
-if (process.env.TERM_PROGRAM === "herdr") {
-	delete process.env.TERM_PROGRAM;
-}
-delete process.env.HERDR_ENV;
-delete process.env.HERDR_PANE_ID;

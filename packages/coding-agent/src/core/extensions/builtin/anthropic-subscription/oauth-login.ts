@@ -36,6 +36,8 @@ import {
 	type ClaudeCliLoginResult,
 	startClaudeCliLogin,
 } from "./claude-cli-auth.ts";
+import { clearReloginPending, markReloginPending } from "./claude-cli-relogin-pending.ts";
+import { writeAccountLink } from "./claude-cli-account-link.ts";
 import { type ClaudeCliAuthStatus, logoutClaudeCli, readClaudeCliAuthStatus } from "./claude-cli-auth-status.ts";
 import {
 	type ClaudeCliConnectionTestInput,
@@ -43,9 +45,17 @@ import {
 	type DefaultModelSelection,
 	runClaudeCliConnectionTest,
 } from "./claude-cli-connection-test.ts";
+import { remainingKeychainItem } from "./claude-cli-keychain.ts";
 import { recordClaudeCliLoginOutcome } from "./claude-cli-login-outcome.ts";
 import type { ClaudeCliRun } from "./claude-cli-process.ts";
-import { signedInSlot, storedSubscription, withCheck, withoutThisLogin, withSlot } from "./claude-cli-login-slots.ts";
+import {
+	signedInSlot,
+	storedSubscription,
+	withCheck,
+	withoutThisLogin,
+	withSlot,
+	connectedAs,
+} from "./claude-cli-login-slots.ts";
 import { defaultExecutableDeps, resolveClaudeCodeExecutable } from "./executable.ts";
 import type { AnthropicSubscriptionProviderSettings } from "./settings.ts";
 
@@ -131,6 +141,13 @@ function requestClaudeEnvironment(value: unknown): Record<string, string> {
 	return environment;
 }
 
+/** The browser's claude.ai session picked an account this pool already holds (senpi#3928). */
+function alreadyConnected(holder: string): Error {
+	return new Error(
+		`That Claude account is already connected as '${holder}'. To add a different account, sign out of claude.ai in your browser (or use a private window) and try again; to sign '${holder}' in again, type its name at the account prompt.`,
+	);
+}
+
 /** A blank answer adds a new account; typing an existing name signs that account in again. */
 async function promptAccountName(callbacks: OAuthLoginCallbacks, existing: AccountSlot[]): Promise<string> {
 	if (existing.length === 0) return "default";
@@ -183,6 +200,10 @@ function loginFailure(result: Exclude<ClaudeCliLoginResult, { outcome: "success"
 	if (result.reason === "org_not_allowed")
 		return new Error("Claude sign-in failed: your organization does not allow it");
 	if (result.reason === "spawn_failed") return new Error("Claude sign-in failed: the Claude Code CLI could not start");
+	if (result.reason === "no_authorization_code")
+		return new Error(
+			"Claude sign-in failed: Claude refused the sign-in without a code. The claude.ai account signed in to your browser may be restricted; sign out of claude.ai in the browser or use copy-code login, then try again.",
+		);
 	return new Error(`${LOGIN_FAILURE_MESSAGES.failed} (${result.reason})`);
 }
 
@@ -349,6 +370,8 @@ export function createOAuthConfig(deps: {
 			let loginSaved = false;
 			let signedInCredential: AnthropicSubscriptionCredential;
 			let written: ClaudeCliAccountSlot | undefined;
+			// The previous dir this re-login may roll back to, marked so no duplicate-dir retirement removes it meanwhile.
+			let rollbackDir: string | undefined;
 			// One guarded step from the moment the dir exists to the end of login(): any throw or cancel undoes it all.
 			// The slot this login wrote is taken back (removed for a new account; for a re-login only the fields this
 			// login changed and nobody changed since are restored, re-read under the lock), the fresh dir is signed out
@@ -364,15 +387,18 @@ export function createOAuthConfig(deps: {
 						return { ...base, accounts: withoutThisLogin(base.accounts ?? [], ours, previous) };
 					});
 				}
+				// Only once the slot references the previous dir again; a marker left behind protects a referenced dir.
+				if (rollbackDir !== undefined) await clearReloginPending(agentDir(), rollbackDir).catch(() => undefined);
 				if (loginStarted) {
 					const signedOut = await logoutClaudeCli(run).catch(() => false);
 					// Before the CLI reported success it may have saved nothing, and logout also fails when there is nothing
 					// to sign out, so only a finished CLI login is reported as a login that could not be signed out.
+					const item = await remainingKeychainItem(configDir, env);
 					if (!signedOut)
 						callbacks.onProgress?.(
 							loginSaved
-								? "Claude sign-in was undone, but the Claude login it made could not be signed out (claude auth logout failed); its account dir was removed"
-								: "Claude sign-in was undone and its account dir was removed; claude auth logout failed, so a Claude login the CLI may have saved before it stopped is not confirmed signed out",
+								? `Claude sign-in was undone, but the Claude login it made${item} could not be signed out (claude auth logout failed); its account dir was removed`
+								: `Claude sign-in was undone and its account dir was removed; claude auth logout failed, so a Claude login the CLI may have saved before it stopped${item} is not confirmed signed out`,
 						);
 				}
 				discardAccountDir(agentDir(), dirId);
@@ -393,15 +419,39 @@ export function createOAuthConfig(deps: {
 
 				const signedInAt = now();
 				const claimed: { slot?: ClaudeCliAccountSlot } = {};
+				let recordError: string | undefined;
 				await credentials.modify(ANTHROPIC_SUBSCRIPTION_PROVIDER_ID, async (stored) => {
 					const base = storedSubscription(stored) ?? current;
+					const holder = connectedAs(base.accounts ?? [], name, status.profile);
+					if (holder !== undefined) throw alreadyConnected(holder);
 					previous = base.accounts?.find((candidate) => candidate.name === name);
+					// Marked before this write publishes the slot that stops referencing the previous dir.
+					if (previous?.store === "claude-cli") {
+						await markReloginPending(agentDir(), previous.dirId);
+						rollbackDir = previous.dirId;
+					}
 					claimed.slot = signedInSlot(previous, name, dirId, status.profile, signedInAt);
 					written = claimed.slot;
+					// A rename uses this same lock. Publish the dir record before it can rename the slot.
+					try {
+						await writeAccountLink(agentDir(), {
+							dirId,
+							name,
+							signedInAt,
+							displayName: claimed.slot.displayName,
+						});
+					} catch (error) {
+						recordError = error instanceof Error ? error.message : String(error);
+					}
 					return withSlot(base, claimed.slot);
 				});
 				const slot = claimed.slot;
 				if (slot === undefined) throw new Error("Claude sign-in could not store its account");
+				if (recordError !== undefined) {
+					callbacks.onProgress?.(
+						`Signed in, but the account dir record could not be written (${recordError}); the next start writes it again`,
+					);
+				}
 				cancelled();
 				const model = connectionTestModel(cli.defaultModel?.());
 				callbacks.onProgress?.(`Testing the account with one turn on ${model}...`);
@@ -447,7 +497,9 @@ export function createOAuthConfig(deps: {
 					dirId: retiring.dirId,
 					executable,
 					parentEnv: env,
-				}).catch((error: unknown) => {
+				}).catch(async (error: unknown) => {
+					// The dir is left as an ordinary duplicate for a later load to retire.
+					await clearReloginPending(agentDir(), retiring.dirId).catch(() => undefined);
 					callbacks.onProgress?.(
 						`Signed in, but the previous Claude account dir could not be removed: ${error instanceof Error ? error.message : String(error)}`,
 					);
@@ -455,7 +507,7 @@ export function createOAuthConfig(deps: {
 				});
 				if (retired === "removed_without_sign_out")
 					callbacks.onProgress?.(
-						"Signed in; the previous Claude login could not be signed out, its dir was removed",
+						`Signed in; the previous Claude login${await remainingKeychainItem(accountDirFor(agentDir(), retiring.dirId), env)} could not be signed out, its dir was removed`,
 					);
 			}
 			return signedInCredential;

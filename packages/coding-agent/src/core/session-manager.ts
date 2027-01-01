@@ -11,10 +11,29 @@ import type {
 	UserMessage,
 } from "@earendil-works/pi-ai";
 import { getCurrentSystemMessage, normalizeProviderId } from "@earendil-works/pi-ai";
+import { reportsContextUsage } from "@earendil-works/pi-ai/utils/estimate";
+import { FilledSecretScrub } from "./secret-fill/scrub.ts";
+import { HELD_INPUT_ENTRY } from "./held-inputs.ts";
+import { PENDING_INPUT_TRANSITION } from "./pending-input-store.ts";
+import {
+	CLIENT_ADMISSION_ENTRY,
+	INPUT_SENDER,
+	type InputDecision,
+	type RecordedInputText,
+	recordedInputText,
+} from "./client-message-identity.ts";
+import { beginDeliveryPhase } from "./delivery-timing.ts";
+import {
+	type InputSender,
+	inputSenderOf,
+	isSessionControlDeliveryDetails,
+	SESSION_CONTROL_DELIVERY_TYPE,
+} from "./extensions/session-control-types.ts";
 import { randomBytes, randomUUID } from "crypto";
 import {
 	appendFileSync,
 	closeSync,
+	constants,
 	existsSync,
 	mkdirSync,
 	openSync,
@@ -24,19 +43,29 @@ import {
 	statSync,
 	writeFileSync,
 } from "fs";
-import { appendFile, type FileHandle, mkdir, open, readdir, rm } from "fs/promises";
-import { basename, join, resolve } from "path";
+import { type FileHandle, mkdir, open, readdir } from "fs/promises";
+import { basename, dirname, join, resolve } from "path";
 import { StringDecoder } from "string_decoder";
 import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
 import { normalizePath, resolvePath } from "../utils/paths.ts";
-import { EventLoopSlicer, mapInSlices } from "./event-loop-slicer.ts";
+import { isWarmSummaryAnchorValid, type WarmAnchorSnapshot } from "./compaction/warm-anchor.ts";
+import { EventLoopSlicer, mapInSlices, runSync } from "./event-loop-slicer.ts";
+import { refusedTurnIndexes } from "./policy-refusal-exchange.ts";
 import { projectRetainedMessages } from "./extensions/builtin/compaction/retained-message-projection.ts";
 import { resolveMovedPath } from "./extensions/builtin/moved-path-guard/resolve.ts";
-import type { InputSource } from "./extensions/types.ts";
+import type { InputAttribution, InputSource } from "./extensions/types.ts";
+import { LIFECYCLE_ENTRY_TYPES } from "./lifecycle-bookkeeping.ts";
 import { SessionFileCallKeys } from "./session-file-call-keys.ts";
 import type { RecoveryCarrier } from "./session-recovery-identity.ts";
 import type { ModelChangeOrigin, ModelChangeSource } from "./model-change-origin.ts";
 import { sessionCwdMatcher } from "./moved-session-cwd.ts";
+import {
+	isSharedSessionStoreDir,
+	listSharedStoreSessions,
+	sharedSessionStoreDirs,
+	sharedStoreSummaryDir,
+} from "./shared-session-stores.ts";
+import { isRefusedReceipt, toolReceipt } from "./refused-tool-result.ts";
 import type { RepositoryIdentity } from "./repository-identity.ts";
 import {
 	ALL_SESSION_LIST_PUBLISH_INTERVAL,
@@ -46,13 +75,23 @@ import {
 	sortSessionInfos,
 } from "./session-discovery.ts";
 import {
+	loadedFileSizes,
+	loadedPages,
 	loadEntriesFromFile,
 	loadEntriesFromFileAsync,
 	parseSessionEntryLine,
 	readForkSource,
 	terminateFinalSessionLine,
 } from "./session-entry-file.ts";
-import { materializeSessionEntries } from "./session-entry-materializer.ts";
+import { removeSessionArtifacts } from "./session-artifacts.ts";
+import { SessionBodyReader } from "./session-body-reader.ts";
+import { type LineRange, OlderSessionEntries } from "./session-older-entries.ts";
+import { findSessionBrief, type SessionBrief } from "./session-brief.ts";
+import { EntryIdSet } from "./session-entry-id-set.ts";
+import { isSkeleton, overlaySkeleton, skeletonLine } from "./session-entry-skeleton.ts";
+import { SessionFilePages } from "./session-file-pages.ts";
+import { SessionDisposedError } from "./session-read-errors.ts";
+import { guardAsyncReads } from "./session-read-guard.ts";
 import {
 	BaseContentHash,
 	captureAndCloseFileIdentity,
@@ -60,11 +99,16 @@ import {
 	loadedContentFingerprints,
 	loadedFileIdentities,
 } from "./session-file-identity.ts";
-import { replaceFileAtomically } from "./session-file-replace.ts";
-import { type HistoryReducer, HistoryReductions } from "./session-history-reduce.ts";
+import { archivedFlagOf } from "./session-archived.ts";
+import { NOT_SETTLED, type SessionSettled, settledStateOf } from "./session-settled.ts";
+import { replaceFileAtomically, SessionStagingError } from "./session-file-replace.ts";
+import { lockTranscript, TranscriptHeldInProcess, unavailable, withTranscriptLock } from "./session-file-lock.ts";
+import { DeferredAppends } from "./session-deferred-append.ts";
+import { type HistoryReducer, HistoryReductions, LoadFolds } from "./session-history-reduce.ts";
 import type { SpawnedBy } from "./session-lifecycle-types.ts";
+import { engineBuildIdentity } from "./engine-build-identity.ts";
 import { compactUpdatesEnabled } from "./engine-socket-flag.ts";
-import { planLoadedTail } from "./session-loaded-tail.ts";
+import { planLoadedTail, retainedBeforeWindow } from "./session-loaded-tail.ts";
 import {
 	type FileIdentity,
 	snapshotTranscript,
@@ -77,7 +121,10 @@ import { branchFlow, compactionFlow, contextEditFlow, ownedFlowMessage } from ".
 import { TranscriptFile } from "./session-transcript-file.ts";
 import type { SessionOwnership } from "./session-move/ownership.ts";
 import { SessionWriteGuard } from "./session-move/write-guard.ts";
+import { messageEdited } from "./message-facts.ts";
 import { type ResidentStoreStats, ResidentStringStore } from "./session-resident-store.ts";
+import { OwnedAppend, prepareAdoption } from "./session-owned-append.ts";
+import { discardUnchangedTranscript } from "./session-discard.ts";
 import { SessionWriteFence } from "./session-write-fence.ts";
 import {
 	DurableSessionBinding,
@@ -89,10 +136,10 @@ import type { StoredEntry } from "@earendil-works/pi-agent-core";
 import {
 	discardFailedFirstFlush,
 	discardFailedFirstFlushAsync,
+	truncateToLastCompleteLine,
 	type SessionRecovery,
 	type SessionRecoveryCause,
 	sessionRecoveryCause,
-	truncateToLastCompleteLine,
 } from "./session-write-recovery.ts";
 import {
 	hasOtherLiveSessionWriter,
@@ -105,6 +152,11 @@ import { isVirtualModel } from "./virtual-models.ts";
 export type { SessionListProgress } from "./session-discovery.ts";
 export { loadEntriesFromFile, loadEntriesFromFileAsync } from "./session-entry-file.ts";
 export type { SessionRecovery, SessionRecoveryCause } from "./session-write-recovery.ts";
+export {
+	SessionDisposedError,
+	SessionReadNotAwaitedError,
+	SessionTranscriptUnreadableError,
+} from "./session-read-errors.ts";
 
 // Fork change: inlined UUIDv7 (upstream uses the `uuid` npm package). Keeps this
 // package self-contained so consumers don't need a transitive `uuid` install.
@@ -135,6 +187,7 @@ import {
 	createCompactionSummaryMessage,
 	createCustomMessage,
 } from "./messages.ts";
+import { annotateCompactionUserLanguage, type CompactionReplyLanguageFields } from "./compaction-reply-language.ts";
 
 /**
  * Whether `value` is plain JSON: null, booleans, finite numbers, strings, arrays of those, and objects
@@ -172,6 +225,12 @@ function withContextEntryId<T extends AgentMessage>(entryId: string, message: T)
 	return message;
 }
 
+/** A message object of its own that keeps the entry identity of `message`. */
+export function copyContextMessage<T extends AgentMessage>(message: T): T {
+	const entryId = contextMessageEntryIds.get(message);
+	return entryId === undefined ? { ...message } : withContextEntryId(entryId, { ...message });
+}
+
 /** Entry identity for a transient message projected from session history. */
 export function getSessionContextEntryId(message: AgentMessage): string | undefined {
 	return contextMessageEntryIds.get(message);
@@ -186,6 +245,7 @@ export function getSessionContextEntryId(message: AgentMessage): string | undefi
  * the clone path — the source is only read, never written (senpi#2525).
  */
 export function inheritSessionContextEntryId<T extends AgentMessage>(derived: T, source: AgentMessage): T {
+	if (derived === source) return derived;
 	const fromProperty = Object.getOwnPropertyDescriptor(source, SESSION_CONTEXT_ENTRY_ID)?.value;
 	const entryId = getSessionContextEntryId(source) ?? (typeof fromProperty === "string" ? fromProperty : undefined);
 	if (entryId === undefined) return derived;
@@ -214,6 +274,8 @@ export const CURRENT_SESSION_VERSION = 3;
 export interface SessionHeader {
 	type: "session";
 	version?: number; // v1 sessions don't have this
+	/** Build that minted the header; absent in older files. */
+	engineVersion?: string;
 	id: string;
 	timestamp: string;
 	cwd: string;
@@ -235,15 +297,33 @@ export interface SessionEntryBase {
 	timestamp: string;
 }
 
-export interface SessionMessageEntry extends SessionEntryBase {
+/** Admission metadata belongs to the entry only. Missing fields on old entries mean unknown. */
+export interface SessionInputMetadata extends RecordedInputText {
+	readonly inputSource?: InputSource;
+	readonly inputAttribution?: InputAttribution;
+	/** Only present when an outside gateway authenticated the sender. */
+	readonly inputSender?: InputSender;
+}
+
+/** An entry can be read without a sender proof. Writing an original requires a fresh or restored decision. */
+export type InputWrite = SessionInputMetadata & InputDecision;
+
+type MessageAppendOptions = (InputWrite | (SessionInputMetadata & {
+	readonly inputText?: never;
+	readonly inputUnchanged?: never;
+	readonly [INPUT_SENDER]?: never;
+})) & {
+	readonly recoveryOwner?: RecoveryCarrier;
+	/** The message's bridge-started calls, content index to the key minted with their start (RULING-127 (b)). */
+	readonly bridgedCalls?: ReadonlyMap<number, string>;
+	readonly toolOutcome?: SessionMessageEntry["toolOutcome"];
+};
+
+export interface SessionMessageEntry extends SessionEntryBase, SessionInputMetadata {
+	/** The execution event distinguishes a finished turn, a preflight denial and a tool that ran. */
+	toolOutcome?: "terminated" | "skipped" | "executed" | "interrupted";
 	type: "message";
 	message: AgentMessage;
-	/**
-	 * Where a user message came from: the `source` its `input` event reported. Stored on the entry, never on
-	 * the message, so it stays in the session record and out of provider requests. Absent on every other
-	 * entry and on user input that ran no `input` event (restored, moved or edited input): unknown origin.
-	 */
-	inputSource?: InputSource;
 }
 
 export interface ThinkingLevelChangeEntry extends SessionEntryBase {
@@ -327,6 +407,8 @@ export interface UsageEntry extends SessionEntryBase {
 }
 
 export interface CompactionEntry<T = unknown> extends SessionEntryBase {
+	/** The checkpoint and its omissions take effect at the same path entry (senpi#10102). */
+	refusalPlan?: { removedEntryIds: string[]; warning?: string };
 	type: "compaction";
 	summary: string;
 	firstKeptEntryId: string;
@@ -339,6 +421,12 @@ export interface CompactionEntry<T = unknown> extends SessionEntryBase {
 	fromHook?: boolean;
 	/** Complete prompt and tool state at this compaction boundary. */
 	systemMessage?: SystemMessage;
+	/** The reply language of the context this compaction replaced (omo#11527, omo#12625). */
+	userLanguage?: string;
+	/** Whether the user explicitly asked for userLanguage, rather than writing in it. */
+	userLanguageRequested?: boolean;
+	/** The session's first user message, when it lies before the kept window (oh-my-openagent#9570). */
+	firstUserMessage?: SessionBrief;
 }
 
 export interface BranchSummaryEntry<T = unknown> extends SessionEntryBase {
@@ -396,7 +484,7 @@ export interface SessionInfoEntry extends SessionEntryBase {
  * - false: hidden entirely
  * - true: rendered with distinct styling (different from user messages)
  */
-export interface CustomMessageEntry<T = unknown> extends SessionEntryBase {
+export interface CustomMessageEntry<T = unknown> extends SessionEntryBase, SessionInputMetadata {
 	type: "custom_message";
 	customType: string;
 	content: string | (TextContent | ImageContent)[];
@@ -438,7 +526,53 @@ export type SessionEntry =
 /** Raw file entry (includes header) */
 export type FileEntry = SessionHeader | SessionEntry;
 
-type MaterializedView = { readonly source: FileEntry[]; readonly length: number; readonly entries: SessionEntry[] };
+type EntrySnapshot = (reader: SessionBodyReader) => Promise<readonly SessionEntry[]>;
+
+/**
+ * The whole history of a trimmed mirror in its token-bearing form (senpi#3968): `entries` as `pages` indexed them, then
+ * the mirror's entries from `length` on. Valid while the mirror is still `source`.
+ */
+type TokenHistory = {
+	readonly source: FileEntry[];
+	readonly length: number;
+	readonly entries: SessionEntry[];
+	readonly pages: SessionFilePages | undefined;
+};
+
+/** Options of every awaited body read (senpi#3968). */
+export interface ReadOptions {
+	/** Aborts the read: it rejects with the signal's reason and releases its file handle. */
+	readonly signal?: AbortSignal;
+	/**
+	 * Leaves picture payloads of 32 KiB and more on disk: their image parts come back in place with an empty `data`. For
+	 * readers that look for a marker, a count or text. Never build a model request or a new session file from such a read.
+	 */
+	readonly withoutImages?: boolean;
+}
+
+/** Lines of trimmed entries a session remembers: the ends of the pages its askers last read. */
+const REMEMBERED_OLDER_LINES = 256;
+
+/** One range of the history and the end it is walked from: the entries after `since` and before `before`. */
+export interface HistoryWalk extends ReadOptions {
+	readonly from: "newest" | "oldest";
+	readonly since?: string;
+	readonly before?: string;
+}
+
+/** `unavailable`: this history can only be read whole (`entries()`), or the file was replaced during the walk. */
+export type HistoryWalkResult =
+	| { readonly kind: "walked" }
+	| { readonly kind: "missing"; readonly id: string }
+	| { readonly kind: "unavailable" };
+
+/** Options of `SessionManager.entries()`. */
+export interface EntriesOptions extends ReadOptions {
+	/** Stream only the last N entries of the selected history, still in append order. */
+	readonly tail?: number;
+	/** A leaf id: the entries from the root to that leaf. Omitted: the whole history in append order. */
+	readonly branch?: string;
+}
 
 /** Tree node for getTree() - defensive copy of session structure */
 export interface SessionTreeNode {
@@ -498,8 +632,11 @@ export type ReadonlySessionManager = Pick<
 	| "getSessionDir"
 	| "getSessionId"
 	| "getSessionFile"
+	| "getEntryCount"
+	| "getUsageTotals"
 	| "getLeafId"
 	| "getLeafEntry"
+	| "isOnBranch"
 	| "getEntry"
 	| "getLabel"
 	| "getBranch"
@@ -509,6 +646,7 @@ export type ReadonlySessionManager = Pick<
 	| "buildSessionProjection"
 	| "getHeader"
 	| "getEntries"
+	| "entries"
 	| "reduceHistory"
 	| "getTree"
 	| "getSessionName"
@@ -538,12 +676,28 @@ function withFileNameId(path: string, options: NewSessionOptions | undefined): N
 	return id === undefined ? options : { ...options, id };
 }
 
+const SESSION_ID = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+
 export function assertValidSessionId(id: string): void {
-	if (!/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(id)) {
+	if (!SESSION_ID.test(id)) {
 		throw new Error(
 			"Session id must be non-empty, contain only alphanumeric characters, '-', '_', and '.', and start and end with an alphanumeric character",
 		);
 	}
+}
+
+function sessionCacheDirectory(dir: string, id: string): string | undefined {
+	if (!SESSION_ID.test(id) || id.length > 255) return undefined;
+	const root = resolve(dir, "resident-blobs");
+	const path = resolve(root, id);
+	return dirname(path) === root && basename(path) === id ? path : undefined;
+}
+
+/** Only legacy opens need a second pass. Hash one row at a time before migration mutates it. */
+function migrationFingerprint(entries: readonly FileEntry[]): string {
+	const content = new BaseContentHash();
+	for (const entry of entries) content.line(JSON.stringify(entry));
+	return content.digest();
 }
 
 /** Generate a unique short ID (8 hex chars, collision-checked) */
@@ -630,13 +784,8 @@ export function parseSessionEntries(content: string): FileEntry[] {
 	const lines = content.trim().split("\n");
 
 	for (const line of lines) {
-		if (!line.trim()) continue;
-		try {
-			const entry = JSON.parse(line) as FileEntry;
-			entries.push(entry);
-		} catch {
-			// Skip malformed lines
-		}
+		const entry = parseSessionEntryLine(line);
+		if (entry) entries.push(entry);
 	}
 
 	return entries;
@@ -819,7 +968,19 @@ export function sessionEntryToContextMessages(entry: SessionEntry): AgentMessage
 			entry.id,
 			createCompactionSummaryMessage(entry.summary, entry.tokensBefore, entry.timestamp, entry.details),
 		);
-		return entry.systemMessage ? [withContextEntryId(entry.id, entry.systemMessage), summary] : [summary];
+		return [
+			...(entry.systemMessage ? [withContextEntryId(entry.id, entry.systemMessage)] : []),
+			...(entry.firstUserMessage ? [withContextEntryId(entry.id, entry.firstUserMessage.message)] : []),
+			summary,
+			...(entry.refusalPlan?.warning
+				? [
+						withContextEntryId(
+							entry.id,
+							createCustomMessage("policy-refusal-tools", entry.refusalPlan.warning, false, undefined, entry.timestamp),
+						),
+					]
+				: []),
+		];
 	}
 	return [];
 }
@@ -841,14 +1002,7 @@ export function buildContextEntries(
 }
 
 function contextEntriesOfPath(path: SessionEntry[]): SessionEntry[] {
-	let compaction: CompactionEntry | null = null;
-
-	for (const entry of path) {
-		if (entry.type === "compaction") {
-			compaction = entry;
-		}
-	}
-
+	const compaction = getLatestCompactionEntry(path);
 	if (!compaction) {
 		return path;
 	}
@@ -873,11 +1027,28 @@ function contextEntriesOfPath(path: SessionEntry[]): SessionEntry[] {
 			contextEntries.push(entry);
 		}
 	}
-	contextEntries.push(...path.slice(compactionIdx + 1));
-	return contextEntries;
+	// The entire suffix survives. Reserve it once without spreading a long path into call arguments.
+	let next = contextEntries.length;
+	contextEntries.length += path.length - compactionIdx - 1;
+	for (let i = compactionIdx + 1; i < path.length; i++) {
+		contextEntries[next++] = path[i];
+	}
+	// Apply the recorded decision after locating the cut. Its first entry may itself
+	// be omitted. Older checkpoints inside the kept range still own their edits.
+	let removed: Set<string> | undefined;
+	for (const entry of path) {
+		if (entry.type !== "compaction" || !Array.isArray(entry.refusalPlan?.removedEntryIds)) continue;
+		removed ??= new Set();
+		for (const id of entry.refusalPlan.removedEntryIds) removed.add(id);
+	}
+	return removed ? contextEntries.filter((entry) => !removed.has(entry.id)) : contextEntries;
 }
 
-function projectContextEntry(entry: SessionEntry, edit: ContextEditEntry | undefined): AgentMessage[] {
+function projectContextEntry(
+	entry: SessionEntry,
+	edit: ContextEditEntry | undefined,
+	refusedReceipt = false,
+): AgentMessage[] {
 	const messages = sessionEntryToContextMessages(entry);
 	if (!edit) return messages;
 	const replacement = edit.replacement;
@@ -896,9 +1067,29 @@ function projectContextEntry(entry: SessionEntry, edit: ContextEditEntry | undef
 			(message.role === "assistant" || message.role === "toolResult") && typeof replacement.content === "string"
 				? [{ type: "text" as const, text: replacement.content }]
 				: replacement.content;
+		const edited = { ...message, content } as AgentMessage;
+		if (edited.role === "custom" && refusedReceipt) delete edited.details;
+		if (edited.role === "toolResult" && refusedReceipt)
+			return withContextEntryId(entry.id, toolReceipt(edited, edited.content));
 		// The edited copy keeps the entry identity of the message it replaces.
-		return withContextEntryId(entry.id, { ...message, content } as AgentMessage);
+		return withContextEntryId(entry.id, edited);
 	});
+}
+
+/**
+ * Tell the summary how many retained answers follow it. Only the record order knows: the clock may have moved
+ * back between a retained answer and the summary.
+ */
+function annotateRetainedAnswers(projectedEntries: ProjectedSessionEntry[], path: SessionEntry[]): void {
+	const head = projectedEntries[0];
+	if (head?.sourceEntry.type !== "compaction") return;
+	const recordedAfter = path.length - path.indexOf(head.sourceEntry) - 1;
+	const retained = projectedEntries
+		.slice(1, projectedEntries.length - recordedAfter)
+		.flatMap((entry) => entry.messages);
+	for (const message of head.messages) {
+		if (message.role === "compactionSummary") message.retainedAnswers = retained.filter(reportsContextUsage).length;
+	}
 }
 
 /** One pass over the path: the projection plus the fork's full context settings. */
@@ -912,8 +1103,13 @@ function projectSession(
 	const settings = getSessionContextSettings(path);
 	const contextEntries = contextEntriesOfPath(path);
 	const edits = new Map<string, ContextEditEntry>();
+	const refusedReceipts = new Set<string>();
 	for (const entry of contextEntries) {
-		if (entry.type === "context_edit") edits.set(entry.targetId, entry);
+		if (entry.type !== "context_edit") continue;
+		edits.set(entry.targetId, entry);
+		const content = entry.replacement?.content;
+		// A later edit of the receipt must not bring the refused result's details back.
+		if (isRefusedReceipt(content)) refusedReceipts.add(entry.targetId);
 	}
 	const projectedEntries = contextEntries.map(
 		(sourceEntry, index): ProjectedSessionEntry => ({
@@ -924,9 +1120,13 @@ function projectSession(
 			messages:
 				sourceEntry.type === "compaction" && index > 0
 					? []
-					: projectContextEntry(sourceEntry, edits.get(sourceEntry.id)),
+					: sourceEntry.type === "compaction" && sourceEntry.firstUserMessage &&
+						edits.get(sourceEntry.firstUserMessage.entryId)?.replacement === null
+						? sessionEntryToContextMessages(sourceEntry).filter((message) => message.role !== "user")
+						: projectContextEntry(sourceEntry, edits.get(sourceEntry.id), refusedReceipts.has(sourceEntry.id)),
 		}),
 	);
+	annotateCompactionUserLanguage(projectedEntries[0], path);
 	const recoveryIndex = path.findLastIndex(
 		(entry) =>
 			entry.type === "compaction" &&
@@ -946,6 +1146,17 @@ function projectSession(
 			entry.messages = entry.messages.map(() => withContextEntryId(entry.sourceEntry.id, repaired[index++]));
 		}
 	}
+	// A policy-refused turn never reaches the model again, also in sessions recorded before it was marked (senpi#7989).
+	const refused = refusedTurnIndexes(projectedEntries.flatMap((entry) => entry.messages));
+	if (refused.size > 0) {
+		let messageIndex = 0;
+		for (const entry of projectedEntries) {
+			const firstIndex = messageIndex;
+			messageIndex += entry.messages.length;
+			entry.messages = entry.messages.filter((_, offset) => !refused.has(firstIndex + offset));
+		}
+	}
+	annotateRetainedAnswers(projectedEntries, path);
 	return {
 		projection: {
 			entries: projectedEntries,
@@ -986,7 +1197,7 @@ export function buildSessionContext(
  * Compute the default session directory for a cwd.
  * Encodes cwd into a safe directory name under ~/.senpi/agent/sessions/.
  */
-function getDefaultSessionDirPath(cwd: string, agentDir: string = getDefaultAgentDir()): string {
+export function getDefaultSessionDirPath(cwd: string, agentDir: string = getDefaultAgentDir()): string {
 	const resolvedCwd = resolvePath(cwd);
 	const resolvedAgentDir = resolvePath(agentDir);
 	const safePath = `--${resolvedCwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
@@ -1153,12 +1364,20 @@ export function findMostRecentSession(sessionDir: string, cwd?: string): string 
  * Use buildSessionContext() to get the resolved message list for the LLM, which
  * handles compaction summaries and follows the path from root to current leaf.
  */
-let sessionEntryLoader = loadEntriesFromFile;
+let sessionEntryLoader = loadEntriesFromFileAsync;
 
 const DEFERRED_FILE_LOAD = Symbol("deferred-session-file-load");
 
-/** Test seam for observing disk reloads without mocking ESM filesystem exports. */
-export function setSessionEntryLoaderForTesting(loader: typeof loadEntriesFromFile): () => void {
+/** Every load of an opened session keeps entry content on disk, read back by line (senpi#3968, senpi#7775). */
+function pagerFor(
+	sessionFile: string,
+	options?: ConstructorParameters<typeof SessionFilePages>[2],
+): SessionFilePages {
+	return new SessionFilePages(sessionFile, CURRENT_SESSION_VERSION, options);
+}
+
+/** Test seam for observing full-history reloads from disk without mocking ESM filesystem exports. */
+export function setSessionEntryLoaderForTesting(loader: typeof loadEntriesFromFileAsync): () => void {
 	const previous = sessionEntryLoader;
 	sessionEntryLoader = loader;
 	return () => {
@@ -1176,11 +1395,13 @@ const SETUP_ENTRY_TYPES: ReadonlySet<FileEntry["type"]> = new Set([
 	"label",
 ]);
 
-/** Engine lifecycle bookkeeping (senpi#3864): durable before any conversation, disposable without one. */
-const LIFECYCLE_ENTRY_TYPES: ReadonlySet<string> = new Set(["session-lifecycle", "work-custody", "child-lifecycle"]);
-
 /** A `custom` entry is disposable when its writer marked it as startup bookkeeping (senpi#3263) or it is lifecycle bookkeeping. */
 function isDisposableEntry(entry: FileEntry): boolean {
+	// Even a session with no conversation may have acknowledged a peer's first delivery.
+	if (
+		entry.type === "custom" && entry.customType === "work-custody" &&
+		typeof entry.data === "object" && entry.data !== null && "external" in entry.data
+	) return false;
 	if (entry.type === "custom") return entry.startupBookkeeping === true || LIFECYCLE_ENTRY_TYPES.has(entry.customType);
 	return SETUP_ENTRY_TYPES.has(entry.type);
 }
@@ -1190,23 +1411,60 @@ function isConversationEntry(entry: FileEntry): boolean {
 	return entry.type === "message" && (entry.message.role === "user" || entry.message.role === "assistant");
 }
 
+export class SessionHeaderError extends Error {
+	readonly recoverable = true;
+	readonly sessionFile: string;
+
+	constructor(sessionFile: string) {
+		super(
+			`Session file is not a valid ${APP_NAME} session: ${sessionFile}. Missing or invalid header; restore a backup or fork the remaining entries.`,
+		);
+		this.name = "SessionHeaderError";
+		this.sessionFile = sessionFile;
+	}
+}
+
 export class SessionManager {
+	readonly inputSecrets = new FilledSecretScrub();
+
+	private _isInputEntry(entry: SessionEntry): boolean {
+		return (
+			(entry.type === "message" && entry.message.role === "user") ||
+			entry.type === "custom_message" ||
+			(entry.type === "custom" &&
+				(entry.customType === CLIENT_ADMISSION_ENTRY ||
+					entry.customType === PENDING_INPUT_TRANSITION ||
+					entry.customType === HELD_INPUT_ENTRY ||
+					entry.customType === "work-custody"))
+		);
+	}
+
+	private _maskedInputEntry(entry: SessionEntry): SessionEntry {
+		return this.inputSecrets.active && this._isInputEntry(entry) ? this.inputSecrets.inputCopy(entry) : entry;
+	}
+
 	private sessionId: string = "";
 	private sessionFile: string | undefined;
 	private sessionDir: string;
+	/** Set by `adoptHomeSessionDir` when the open session lives in another app's store. */
+	private homeSessionDir: string | undefined;
 	private cwd: string;
 	private persist: boolean;
 	private readonly writeGuard = new SessionWriteGuard();
 	private readonly writeFence = new SessionWriteFence();
 	// S20b: set by bindDurableStore; every write then commits to the store before its JSONL projection.
 	private durable: DurableSessionBinding | undefined;
-	private bindPending = false;
-	private bindRaced = false;
+	// Exact lines appended during import, before a compaction can drop or relink their entries.
+	private bindingTail: StoredEntry[] | undefined;
 	private readonly projectionWarningListeners = new Set<(warning: ProjectionWarning) => void>();
 	private flushed: boolean = false;
 	private headerWrite: Promise<void> | undefined;
+	private blobsReleased: Promise<void> = Promise.resolve();
+	// Appends handed to run after this process's own asynchronous transcript writer (oh-my-openagent#17070).
+	private deferredAppends: DeferredAppends | undefined;
 	// The file persistHeaderNow() created in this process; only it may be discarded on close (senpi#3263).
 	private ownedHeaderFile: string | undefined;
+	private deferredMigration: string | undefined;
 	// Set when an append to the flushed file failed and may have left a partial last line.
 	private tailMayBeTorn = false;
 	/** Why the tail may be torn, for the notice the person gets when it is set aside. */
@@ -1214,13 +1472,24 @@ export class SessionManager {
 	private readonly pendingRecoveries: SessionRecovery[] = [];
 	private recoveryListener: ((recovery: SessionRecovery) => void) | undefined;
 	private fileEntries: FileEntry[] = [];
-	private byId: Map<string, SessionEntry> = new Map();
+	// Why the last first flush that adopted another manager's header did not land (senpi#3904).
+	private adoptionFailure: unknown;
 	// Runtime-only identity tracking lets AgentSession compare messages to a
 	// compaction boundary by append order rather than provider timestamps.
 	// Materialized persisted messages are bound as they are read; only pending
 	// messages that have not reached a session entry use AgentSession's fallback.
 	private entryOrdersById: Map<string, number> = new Map();
-	private messageEntryPositions = new WeakMap<AgentMessage, { entryId: string; order: number }>();
+	// The mirror's entries by id, read through their append positions: one table serves both (senpi#7775).
+	private readonly byId = {
+		get: (id: string): SessionEntry | undefined => {
+			const order = this.entryOrdersById.get(id);
+			const entry = order === undefined ? undefined : this.fileEntries[order];
+			return entry === undefined || entry.type === "session" ? undefined : entry;
+		},
+		has: (id: string): boolean => this.entryOrdersById.has(id),
+		values: (): SessionEntry[] => [...this.entryOrdersById.keys()].flatMap((id) => this.byId.get(id) ?? []),
+	};
+	private messageEntryPositions = new WeakMap<object, { entryId: string; order: number }>();
 	private labelsById: Map<string, string> = new Map();
 	private labelTimestampsById: Map<string, string> = new Map();
 	private leafId: string | null = null;
@@ -1230,6 +1499,12 @@ export class SessionManager {
 	private transcriptBytes = new WeakMap<FileEntry, string>();
 	private readonly capturesTranscriptBase = compactUpdatesEnabled();
 	private residentStore = new ResidentStringStore();
+	// The opened file's line index (senpi#3968, senpi#7775): the loaded entries' skeletons name it.
+	private pages: SessionFilePages | undefined;
+	// Aborted by dispose(): every read and stream pending then rejects with SessionDisposedError and closes its handle.
+	// dispose() then arms a new one, so a manager its runtime keeps (an in-memory fork) answers later reads.
+	private disposal = new AbortController();
+	private readonly liveReaders = new Set<SessionBodyReader>();
 	private readonly callKeys = new SessionFileCallKeys();
 	private mirrorTrimmed = false;
 	// Set while a navigation to an entry outside the mirror reloads the whole file into it.
@@ -1239,7 +1514,7 @@ export class SessionManager {
 	 * so a new entry must not reuse one: a reused id turns the file's parent chain into a cycle and the
 	 * next resume never finishes opening the session.
 	 */
-	private trimmedIds = new Set<string>();
+	private readonly trimmedIds = new EntryIdSet();
 	private readonly idsInUse = { has: (id: string): boolean => this.byId.has(id) || this.trimmedIds.has(id) };
 	// Counts loaded/appended entries, including those removed from the resident mirror.
 	private fullEntryCount = 0;
@@ -1252,37 +1527,49 @@ export class SessionManager {
 		generation: () => this.historyGeneration,
 		count: () => this.fullEntryCount,
 		appendedSince: (count) => this._appendedSince(count),
-		readAll: () => this._readWholeHistory(),
+		readAll: (count, signal, scope, withoutImages) => {
+			const snapshot =
+				scope && "entries" in scope ? async () => scope.entries : this._historySnapshot(scope?.branch, count, false);
+			// Only a complete reduction owns its progress through the file. Public iterators and selections stay exact.
+			return this._streamEntries(snapshot, { signal, withoutImages }, scope === undefined);
+		},
 	});
+	// The mirror's entries without its header, token-bearing; rebuilt after a mutation.
 	private compactEntriesCache: { mutation: number; entries: SessionEntry[] } | null = null;
-	/**
-	 * Materialized views of `fileEntries` (`compact`) and, once the mirror is trimmed, of the full
-	 * persisted history (`history`). Keyed by the mirror array and its length: appends push onto the
-	 * same array, so a view extends by materializing only the new tail, while anything that rebuilds
-	 * the mirror assigns a new array and invalidates both. Context builds run several times per turn;
-	 * without this each one re-copied every entry of the session.
-	 */
-	private compactView: MaterializedView | null = null;
-	private projectionMemo: {
-		readonly source: SessionEntry[];
-		readonly leafId: string | null;
-		readonly path: SessionEntry[];
-		readonly result: ReturnType<typeof projectSession>;
+	// The whole history of a trimmed mirror, token-bearing (senpi#3968): what a trimming load parsed, or the last reload
+	// of the file. Full-history reads extend it with the mirror's tail instead of parsing the file again; it holds no body
+	// of a paged file and goes when the session settles idle.
+	private pagedHistory: TokenHistory | null = null;
+	// Single-flight whole-file reads of this session's own file (senpi#9978): at most one `sessionEntryLoader` read runs
+	// at a time on a session; concurrent callers share it and extend with entries appended to the mirror tail.
+	private inFlightHistoryLoad: {
+		readonly sessionFile: string;
+		readonly generation: number;
+		keepAtDropGen: number | undefined;
+		readonly promise: Promise<{ readonly entries: SessionEntry[]; readonly pages: SessionFilePages }>;
 	} | null = null;
-	private historyView: MaterializedView | null = null;
-	/** Id -> entry of the compact view, extended with it, so the branch shares its materialized objects. */
-	private compactLookup: { entries: SessionEntry[]; length: number; map: Map<string, SessionEntry> } | null = null;
-	// Monotonic counter bumped by every mutator; memoized materialized views are
-	// keyed on it so read hot paths (footer, RPC) never re-materialize unchanged sessions.
+	private inFlightBodyLoad: {
+		readonly sessionFile: string;
+		readonly generation: number;
+		/** The history's length when the load began to read; undefined while it waits for its turn. */
+		count: number | undefined;
+		readonly promise: Promise<readonly FileEntry[]>;
+	} | null = null;
+	private wholeFileReadTail: Promise<void> = Promise.resolve();
+	/** What `walkHistory` learnt about the trimmed part of the file: lines by entry id, and whether an id repeats. */
+	private olderLines = { generation: -1, byId: new Map<string, Promise<LineRange | undefined>>() };
+	private repeatedIds = { generation: -1, count: -1, found: false };
+	private cacheDropGeneration = 0;
+	// Monotonic counter bumped by every mutator; the token-bearing entry list is keyed on it.
 	private mutationCount = 0;
-	private entriesCache: { mutation: number; entries: SessionEntry[] } | null = null;
-	private branchCache: {
-		leafId: string | null;
-		mutation: number;
-		entries: SessionEntry[];
-		source: FileEntry[];
-	} | null = null;
+	/** An awaited branch can supply a compaction only on the manager and revision it came from. No body is held. */
+	private readonly compactionRevisions = new WeakMap<SessionEntry[], number>();
 	private sessionNameCache: string | undefined = undefined;
+	// The newest `session_archived` entry naming this session (senpi#6677), kept like the usage totals: a trimmed
+	// mirror cannot recompute it, so `_buildIndex` leaves it alone while the mirror is trimmed.
+	private archivedCache = false;
+	// The newest `session_settled` entry naming this session (the Done flag), kept exactly like `archivedCache`.
+	private settledCache: SessionSettled = NOT_SETTLED;
 	// Running usage totals over ALL entries (not branch-scoped), maintained
 	// incrementally on assistant-message append and rebuilt from scratch in
 	// _buildIndex()/newSession. Usage fields are numeric and unaffected by
@@ -1317,8 +1604,7 @@ export class SessionManager {
 		// newSession() runs. Unpersisted sessions disable eviction entirely —
 		// dropping strings with no backing would lose them.
 		this.residentStore.configure({
-			blobsDir: () =>
-				this.persist && this.sessionId ? join(this.sessionDir, "resident-blobs", this.sessionId) : undefined,
+			blobsDir: () => (this.persist ? sessionCacheDirectory(this.sessionDir, this.sessionId) : undefined),
 		});
 
 		if (sessionFile) {
@@ -1341,10 +1627,14 @@ export class SessionManager {
 		// A live session file can be observed between truncate and rewrite. Treat
 		// that window (and an invalid replacement) as unavailable rather than
 		// routing it through the create/recover path in _setSessionFile().
-		const fileEntries = loadEntriesFromFile(this.sessionFile, this.capturesTranscriptBase);
+		const fileEntries = loadEntriesFromFile(
+			this.sessionFile,
+			this.capturesTranscriptBase,
+			pagerFor(this.sessionFile),
+		);
 		if (fileEntries.length === 0) {
 			if (statSync(this.sessionFile).size === 0) return;
-			throw new Error(`Session file is not a valid ${APP_NAME} session: ${this.sessionFile}`);
+			throw new SessionHeaderError(this.sessionFile);
 		}
 		this._setSessionFile(this.sessionFile, fileEntries);
 		this._journalReplace();
@@ -1372,19 +1662,35 @@ export class SessionManager {
 		preloadedFileEntries?: FileEntry[],
 		newSessionOptions?: NewSessionOptions,
 	): void {
-		const existingFile = this._beginSessionFile(sessionFile, newSessionOptions);
+		const path = resolvePath(sessionFile);
+		const entries =
+			preloadedFileEntries ??
+			loadEntriesFromFile(path, this.capturesTranscriptBase, pagerFor(path));
+		const existingFile = this._beginSessionFile(path, entries, newSessionOptions);
 		if (existingFile === undefined) return;
-		const entries = preloadedFileEntries ?? loadEntriesFromFile(existingFile, this.capturesTranscriptBase);
 		this._captureTranscriptBase(loadedFileIdentities.get(entries), entries);
-		if (!this._adoptFileEntries(existingFile, entries, newSessionOptions)) return;
-		const loadedHistory = this._retainLoadedTail();
-		this.fileEntries = this.fileEntries.map((entry) => this.residentStore.externalize(entry));
-		this._completeFileLoad(loadedHistory);
+		if (!runSync(this._adoptFileEntries(existingFile, entries, newSessionOptions))) return;
+		this._adoptPages(entries);
+		const loadedHistory = runSync(this._retainLoadedTail());
+		this.fileEntries = this.fileEntries.map((entry) => this._resident(entry));
+		runSync(this._completeFileLoad(loadedHistory));
+	}
+
+	/** A loaded entry as the mirror keeps it: a skeleton holds no content to externalize, and stays the same object. */
+	private _resident<T extends FileEntry>(entry: T): T {
+		return isSkeleton(entry) ? entry : this.residentStore.externalize(entry);
+	}
+
+	/** The loaded entries' line tokens name this index; the store reports it in its stats. */
+	private _adoptPages(entries: readonly FileEntry[]): void {
+		const pages = loadedPages.get(entries);
+		this.pages = pages instanceof SessionFilePages ? pages : undefined;
+		this.residentStore.adoptPages(pages);
 	}
 
 	/**
 	 * `_setSessionFile` for a host that shares its event loop: the same steps, with the
-	 * transcript-sized parse and externalize run in slices that yield (senpi#3518).
+	 * parse, compaction window, externalization and indexing sharing one slice budget (senpi#3518, #3581).
 	 */
 	private async _setSessionFileAsync(
 		sessionFile: string,
@@ -1392,40 +1698,53 @@ export class SessionManager {
 		newSessionOptions: NewSessionOptions | undefined,
 		slicer: EventLoopSlicer,
 	): Promise<void> {
-		const existingFile = this._beginSessionFile(sessionFile, newSessionOptions);
-		if (existingFile === undefined) return;
+		const path = resolvePath(sessionFile);
 		const entries =
-			preloadedFileEntries ?? (await loadEntriesFromFileAsync(existingFile, slicer, this.capturesTranscriptBase));
+			preloadedFileEntries ??
+			(await loadEntriesFromFileAsync(path, slicer, this.capturesTranscriptBase, pagerFor(path)));
+		const existingFile = this._beginSessionFile(path, entries, newSessionOptions);
+		if (existingFile === undefined) return;
 		this._captureTranscriptBase(loadedFileIdentities.get(entries), entries);
-		if (!this._adoptFileEntries(existingFile, entries, newSessionOptions)) return;
-		const loadedHistory = this._retainLoadedTail();
-		this.fileEntries = await mapInSlices(this.fileEntries, (entry) => this.residentStore.externalize(entry), slicer);
-		this._completeFileLoad(loadedHistory);
+		if (!(await slicer.run(this._adoptFileEntries(existingFile, entries, newSessionOptions, slicer)))) return;
+		this._adoptPages(entries);
+		const loadedHistory = await slicer.run(this._retainLoadedTail(slicer));
+		this.fileEntries = await mapInSlices(this.fileEntries, (entry) => this._resident(entry), slicer);
+		await slicer.run(this._completeFileLoad(loadedHistory, slicer));
 		await this.transcriptFile.ready;
 	}
 
 	/** Points this manager at `sessionFile`; the path when it exists, undefined when a new session was started there. */
-	private _beginSessionFile(sessionFile: string, newSessionOptions?: NewSessionOptions): string | undefined {
-		const resolvedFile = resolvePath(sessionFile);
+	private _beginSessionFile(
+		resolvedFile: string,
+		entries: FileEntry[],
+		newSessionOptions?: NewSessionOptions,
+	): string | undefined {
+		// A rejected switch must not change the live writer, its fence, or either file.
+		const header = entries[0];
+		if ((header && (header.type !== "session" || !SESSION_ID.test(header.id))) || (!header && loadedFileSizes.get(entries))) {
+			throw new SessionHeaderError(resolvedFile);
+		}
+		const exists = existsSync(resolvedFile);
+		if (!exists && header) throw new Error("Session moved while it was being read");
 		// A reload of the bound file keeps its binding; any other file ends it.
 		if (this.sessionFile !== resolvedFile) this.durable = undefined;
 		if (this.persist) {
 			reserveSessionWrite(resolvedFile);
 			this.writeFence.opened(resolvedFile);
 		}
-		const recoveryCause = this.sessionFile === resolvedFile && this.tailMayBeTorn ? this.tornTailCause : "unknown";
-		this.tailMayBeTorn = false;
-		this.tornTailCause = "unknown";
+		if (this.sessionFile !== resolvedFile) this.tailMayBeTorn = false;
 		this.sessionFile = resolvedFile;
 		this.transcriptFile.reset();
 		this.mirrorTrimmed = false;
 		this.trimmedIds.clear();
 		this.residentStore.clear();
 		this.callKeys.clear();
-		if (existsSync(resolvedFile)) {
-			// This process opens the session for append; a final line torn by an interrupted write is set aside now
-			// (senpi#4295: every open path, `-c` included), never from read-only loadEntriesFromFile callers.
-			if (this.persist) this._settleFinalLine(resolvedFile, recoveryCause);
+		if (exists) {
+			const cause = this.tailMayBeTorn ? this.tornTailCause : "unknown";
+			this.tailMayBeTorn = false;
+			if (this.persist && header?.type === "session" && (header.version ?? 1) >= CURRENT_SESSION_VERSION) {
+				this._settleFinalLine(resolvedFile, cause);
+			}
 			return resolvedFile;
 		}
 		// Same here: the explicit path from --session stays the only granted one.
@@ -1439,64 +1758,98 @@ export class SessionManager {
 		// the file has to answer to it now, or a reopen before the first reply would mint a
 		// different identity and the caller's record would point at nothing (#2010).
 		if (created?.id !== undefined) {
-			this._rewriteFile();
+			this._rewriteFile(0);
 			this.flushed = true;
 		}
 		return undefined;
 	}
 
 	/** Takes the loaded entries as this session's history; false when an empty file was initialized instead. */
-	private _adoptFileEntries(
+	private *_adoptFileEntries(
 		sessionFile: string,
 		entries: FileEntry[],
 		newSessionOptions?: NewSessionOptions,
-	): boolean {
+		slicer?: EventLoopSlicer,
+	): Generator<void, boolean> {
 		// If file was empty, initialize it with a valid session header. If it was
 		// non-empty but did not parse as a pi session, fail without modifying it.
 		if (entries.length === 0) {
 			if (statSync(sessionFile).size > 0) {
-				throw new Error(`Session file is not a valid ${APP_NAME} session: ${sessionFile}`);
+				throw new SessionHeaderError(sessionFile);
 			}
 			// The explicit path is already granted above and keeps being written here:
 			// allocating a second path would take a grant no writer ever uses.
 			// An empty file carries no identity yet, so a caller-supplied id still applies.
 			this._resetToNewSession(withFileNameId(sessionFile, newSessionOptions));
-			this._rewriteFile();
+			this._rewriteFile(0);
 			this.flushed = true;
 			return false;
 		}
 
-		// A file-backed load keeps the reader contract: an entry set without a header
-		// adopts a fresh id in memory instead of creating a replacement session file
-		// (which `_loadEntries`' header-less branch would do for ingested entries).
+		const header = entries[0];
+		const original =
+			header.type === "session" && (header.version ?? 1) < CURRENT_SESSION_VERSION
+				? migrationFingerprint(entries)
+				: undefined;
 		this.fileEntries = entries;
-		this.callKeys.adopt(entries);
+		yield* this.callKeys.adopt(entries, slicer);
 
-		const header = this.fileEntries.find((e) => e.type === "session") as SessionHeader | undefined;
-		this.sessionId = header?.id ?? createSessionId();
+		this.sessionId = header.id;
 		// Blobs left under this id by a process that is gone are a disposable cache:
 		// the JSONL is the authority for every entry and this store rewrites what it
 		// evicts, so clearing them bounds the directory to one process lifetime.
 		this._releaseBlobsDirUnlessShared();
 
+		this.deferredMigration = undefined;
 		if (migrateToCurrentVersion(this.fileEntries) && this.writeGuard.isWritable(this.fileEntries)) {
-			this._rewriteFile();
+			try {
+				this._rewriteFile(loadedFileSizes.get(entries), original);
+			} catch (error) {
+				if (!(error instanceof SessionStagingError) && !unavailable(error)) throw error;
+				// Readers can use the migrated view, but its generated IDs may not exist on disk yet.
+				this.deferredMigration = sessionFile;
+			}
 		}
 		return true;
 	}
 
 	/** Indexes the externalized entries; the file is the session's flushed authority from here on. */
-	private _completeFileLoad(loadedHistory: SessionEntry[] | undefined): void {
-		this._buildIndex();
-		this.historyGeneration++;
-		// The entries this load already parsed answer the open-time history readers; the view goes when
-		// the session settles idle, like any full-history view of a trimmed mirror.
-		if (loadedHistory !== undefined) {
-			this.historyView = { source: this.fileEntries, length: this.fileEntries.length, entries: loadedHistory };
-		}
+	private *_completeFileLoad(loadedHistory: SessionEntry[] | undefined, slicer?: EventLoopSlicer): Generator<void> {
+		yield* this._buildIndex(slicer);
+		// Bringing an entry back into the mirror reloads the same history: folds over it stay valid.
+		if (!this.loadingFullMirror) this.historyGeneration++;
+		// A load that paged nothing (a file below the current version, migrated in memory) keeps the history it parsed for
+		// the full-history readers of a trimmed mirror, so a reread cannot mint other ids. A paged load keeps none
+		// (senpi#7775): those readers read the history from the file.
+		this.pagedHistory =
+			loadedHistory === undefined
+				? null
+				: { source: this.fileEntries, length: this.fileEntries.length, entries: loadedHistory, pages: this.pages };
+		yield* this._seedLoadFolds(loadedHistory, slicer);
 		this.mutationCount++;
 		this.flushed = true;
 		this.ownedHeaderFile = undefined;
+	}
+
+	/**
+	 * Hands the synchronous folds this load computed to the reductions (senpi#3968). A paged load folded each entry with its
+	 * bodies as it was read; a load that paged nothing holds its bodies, so a trimmed one is folded from what it parsed and
+	 * an untrimmed one is folded from the mirror on its first peek.
+	 */
+	private *_seedLoadFolds(loadedHistory: SessionEntry[] | undefined, slicer?: EventLoopSlicer): Generator<void> {
+		const generation = this.historyGeneration;
+		const count = this.fullEntryCount;
+		if (this.pages?.paging) {
+			this.pages.folds?.seed(this.historyReductions, generation, count);
+			return;
+		}
+		if (loadedHistory === undefined) return;
+		const folds = new LoadFolds();
+		for (const entry of loadedHistory) {
+			if (slicer?.due) yield;
+			folds.add(entry);
+		}
+		folds.seed(this.historyReductions, generation, count);
 	}
 
 	newSession(options?: NewSessionOptions): string | undefined {
@@ -1505,7 +1858,7 @@ export class SessionManager {
 		this.ownedHeaderFile = undefined;
 		if (this.persist) {
 			const fileTimestamp = timestamp.replace(/[:.]/g, "-");
-			const path = join(this.getSessionDir(), `${fileTimestamp}_${this.sessionId}.jsonl`);
+			const path = join(this.moveToHomeSessionDir(), `${fileTimestamp}_${this.sessionId}.jsonl`);
 			reserveSessionWrite(path);
 			this.sessionFile = path;
 		}
@@ -1527,13 +1880,17 @@ export class SessionManager {
 		const header: SessionHeader = {
 			type: "session",
 			version: CURRENT_SESSION_VERSION,
+			engineVersion: engineBuildIdentity().text,
 			id: this.sessionId,
 			timestamp,
 			cwd: this.cwd,
 			parentSession: options?.parentSession,
 			...(options?.spawnedBy ? { spawnedBy: options.spawnedBy } : {}),
 		};
+		this.deferredMigration = undefined;
 		this.fileEntries = [header];
+		this.writeGuard.reset();
+		this.compactEntriesCache = null;
 		this.callKeys.clear();
 		this.transcriptFile.reset();
 		this.transcriptBytes = new WeakMap();
@@ -1546,13 +1903,14 @@ export class SessionManager {
 		if (previousBlobsDir) {
 			this._removeBlobsDir(previousBlobsDir);
 		}
-		this.byId.clear();
 		this.entryOrdersById.clear();
 		this.messageEntryPositions = new WeakMap();
 		this.labelsById.clear();
 		this.labelTimestampsById.clear();
 		this.leafId = null;
 		this.sessionNameCache = undefined;
+		this.archivedCache = false;
+		this.settledCache = NOT_SETTLED;
 		this.usageTotals = {
 			input: 0,
 			output: 0,
@@ -1572,22 +1930,22 @@ export class SessionManager {
 		// Ingested entries load like a file's: their persisted call keys go to the side table (RULING-127 (c)).
 		if (header) {
 			this.fileEntries = entries;
-			this.callKeys.adopt(entries);
+			runSync(this.callKeys.adopt(entries));
 			this.sessionId = header.id;
 
 			if (migrateToCurrentVersion(this.fileEntries)) {
-				this._rewriteFile();
+				this._rewriteFile(0);
 			}
 		} else {
 			this.newSession(options);
-			this.callKeys.adopt(entries);
+			runSync(this.callKeys.adopt(entries));
 			this.fileEntries = this.fileEntries.concat(entries);
 		}
 
 		// Ingested entries join the same resident-string store as file-loaded ones, so large
 		// payloads stay out-of-line and every reader materializes through the one path.
 		this.fileEntries = this.fileEntries.map((entry) => this.residentStore.externalize(entry));
-		this._buildIndex();
+		runSync(this._buildIndex());
 		this.historyGeneration++;
 		this.mutationCount++;
 	}
@@ -1596,26 +1954,35 @@ export class SessionManager {
 	 * Keeps only the latest compaction's window of a just-loaded file resident (senpi#3519). The
 	 * full-history count and usage totals are taken from the whole file first: a trimmed mirror
 	 * cannot recompute them, so `_buildIndex` leaves them alone while the mirror is trimmed. Returns the
-	 * file's full history when it trimmed, undefined when the whole file stays resident.
+	 * full history of a file it trimmed that paged nothing, undefined otherwise.
 	 */
-	private _retainLoadedTail(): SessionEntry[] | undefined {
+	private *_retainLoadedTail(slicer?: EventLoopSlicer): Generator<void, SessionEntry[] | undefined> {
 		if (!this.persist || this.loadingFullMirror) return undefined;
-		const tail = planLoadedTail(this.fileEntries);
+		const tail = yield* planLoadedTail(this.fileEntries, this.pages?.folds, slicer);
 		if (tail === undefined) return undefined;
-		const history = this.fileEntries.filter((entry): entry is SessionEntry => entry.type !== "session");
+		const history: SessionEntry[] | undefined = this.pages?.paging ? undefined : [];
 		this.usageTotals = emptyUsageTotals();
-		this.fullEntryCount = history.length;
-		for (const entry of history) this._accumulateUsage(entry);
-		for (const id of tail.trimmedIds) this.trimmedIds.add(id);
+		this.fullEntryCount = 0;
+		this.archivedCache = false;
+		this.settledCache = NOT_SETTLED;
+		for (const entry of this.fileEntries) {
+			if (slicer?.indexDue) yield;
+			if (entry.type === "session") continue;
+			history?.push(entry);
+			this.fullEntryCount++;
+			this._accumulateUsage(entry);
+			this._noteSessionFlags(entry);
+		}
+		yield* this.trimmedIds.addAll(tail.trimmedIds, slicer);
+		yield* this.callKeys.forget(tail.trimmedIds, slicer);
 		this.mirrorTrimmed = true;
 		this.fileEntries = tail.retained;
-		this.verbatimFromCount = history.length - tail.windowLength;
+		this.verbatimFromCount = this.fullEntryCount - tail.windowLength;
 		return history;
 	}
 
-	private _buildIndex(): void {
+	private *_buildIndex(slicer?: EventLoopSlicer): Generator<void> {
 		if (!this.mirrorTrimmed) this.verbatimFromCount = 0;
-		this.byId.clear();
 		this.entryOrdersById.clear();
 		this.messageEntryPositions = new WeakMap();
 		this.labelsById.clear();
@@ -1623,15 +1990,22 @@ export class SessionManager {
 		this.leafId = null;
 		this.sessionNameCache = undefined;
 		// A trimmed mirror cannot replace the full-history totals, like the count below.
-		if (!this.mirrorTrimmed) this.usageTotals = emptyUsageTotals();
+		if (!this.mirrorTrimmed) {
+			this.usageTotals = emptyUsageTotals();
+			this.archivedCache = false;
+			this.settledCache = NOT_SETTLED;
+		}
 		let fullEntryCount = 0;
 		for (const [order, entry] of this.fileEntries.entries()) {
+			if (slicer?.indexDue) yield;
 			if (entry.type === "session") continue;
 			fullEntryCount++;
-			this.byId.set(entry.id, entry);
 			this.entryOrdersById.set(entry.id, order);
 			this.leafId = entry.id;
-			if (!this.mirrorTrimmed) this._accumulateUsage(entry);
+			if (!this.mirrorTrimmed) {
+				this._accumulateUsage(entry);
+				this._noteSessionFlags(entry);
+			}
 			if (entry.type === "session_info") {
 				// Empty names explicitly clear the session title.
 				this.sessionNameCache = entry.name?.trim() || undefined;
@@ -1652,32 +2026,43 @@ export class SessionManager {
 		}
 	}
 
-	private _rewriteFile(): void {
-		if (!this.persist || !this.sessionFile) return;
-		this.writeGuard.assertRewritable(this.fileEntries, this.sessionFile);
-		this.writeFence.assertOwned(this.sessionFile);
-		reserveSessionWrite(this.sessionFile);
-		const durable = this.durable;
-		if (this.bindPending) this.bindRaced = true;
-		if (durable) {
-			durable.commitRewrite(this._headerLine(), this._storedEntries(this.fileEntries));
-			if (durable.projectionStale()) {
-				durable.scheduleRepair(this.sessionFile);
+	private _rewriteFile(expectedSize?: number, original = expectedSize === undefined ? "current" : undefined): void {
+		const sessionFile = this.persistedFile();
+		if (!sessionFile) return;
+		this._assertCompleteTranscript();
+		this.writeGuard.assertRewritable(this.fileEntries, sessionFile);
+		const release = lockTranscript(sessionFile);
+		try {
+			this.writeFence.assertOwned(sessionFile);
+			reserveSessionWrite(sessionFile);
+			const durable = this.durable;
+			if (durable) {
+				durable.commitRewrite(this._headerLine(), this._storedEntries(this.fileEntries, original));
+				if (durable.projectionStale()) {
+					durable.scheduleRepair(sessionFile);
+					return;
+				}
+			}
+			try {
+				replaceFileAtomically(
+					sessionFile,
+					this._serializedFileEntries(original),
+					this.capturesTranscriptBase
+						? (identity) => this._captureTranscriptBase(identity, this.fileEntries)
+						: undefined,
+					expectedSize,
+				);
+			} catch (error) {
+				if (!durable) throw error;
+				durable.projectionFailed(sessionFile, error);
 				return;
 			}
+			// The whole file now holds every committed entry, deferred ones included: none may be appended again.
+			this._deferredAppendsFor(sessionFile)?.absorbed();
+			durable?.recordWhole(sessionFile);
+		} finally {
+			release();
 		}
-		try {
-			replaceFileAtomically(
-				this.sessionFile,
-				this._serializedFileEntries(),
-				this.capturesTranscriptBase ? (identity) => this._captureTranscriptBase(identity, this.fileEntries) : undefined,
-			);
-		} catch (error) {
-			if (!durable) throw error;
-			durable.projectionFailed(this.sessionFile, error);
-			return;
-		}
-		durable?.recordWhole(this.sessionFile);
 	}
 
 	/** Wire the owning reader/writer's capture; until it lands snapshots use the bounded accepted tail. */
@@ -1717,9 +2102,12 @@ export class SessionManager {
 		if (unavailable) return [{ kind: "unavailable", reason: unavailable }];
 		const unpersisted = base ? this.fullEntryCount - history : this.fileEntries.length;
 		const resident = base ? this.fileEntries.length - 1 : this.mirrorTrimmed ? -1 : this.fileEntries.length;
+		const tail = unpersisted <= resident ? this.fileEntries.slice(this.fileEntries.length - unpersisted) : undefined;
 		return snapshotTranscript({
 			base,
-			unpersisted: unpersisted <= resident ? this.fileEntries.slice(this.fileEntries.length - unpersisted) : undefined,
+			// A loaded entry's bytes are in the file, not in memory (senpi#7775): without a base the tail is not owned here,
+			// as for a trimmed mirror, and the base's capture publishes the transcript once it lands.
+			unpersisted: tail?.some(isSkeleton) ? undefined : tail,
 			leafId: this.leafId,
 			own: (entry) => this._transcriptEntryBytes(entry),
 			persistence: this._transcriptPersistence(),
@@ -1749,9 +2137,9 @@ export class SessionManager {
 		return bytes;
 	}
 
-	private *_serializedFileEntries(): Generator<string> {
+	private *_serializedFileEntries(original?: string): Generator<string> {
 		const content = this.capturesTranscriptBase ? new BaseContentHash() : undefined;
-		for (const entry of this.fileEntries) {
+		for (const entry of this._hydrate(this.fileEntries, original)) {
 			const bytes = this._transcriptEntryBytes(entry);
 			if (this.capturesTranscriptBase && !this.transcriptFile.unavailable) this.transcriptBytes.set(entry, bytes);
 			content?.line(bytes);
@@ -1767,10 +2155,22 @@ export class SessionManager {
 	/** Give an unclaimed in-memory session its first file without rebuilding or changing its identity. */
 	async enablePersistence(): Promise<void> {
 		if (this.persist) return;
+		const header = this.fileEntries[0];
+		if (header?.type !== "session" || typeof header.id !== "string" || header.id !== this.sessionId) {
+			throw new Error("Cannot persist a session without a matching header");
+		}
+		assertValidSessionId(header.id);
+		if (typeof header.timestamp !== "string" || !Number.isFinite(Date.parse(header.timestamp))) {
+			throw new Error("Cannot persist an invalid session timestamp");
+		}
 		const dir = getDefaultSessionDirPath(this.cwd);
+		const stamp = new Date(header.timestamp).toISOString().replace(/[:.]/g, "-");
+		const path = resolve(dir, `${stamp}_${header.id}.jsonl`);
+		if (dirname(path) !== resolve(dir)) throw new Error("Invalid session file location");
 		await mkdir(dir, { recursive: true });
-		const header = this.fileEntries[0] as SessionHeader;
-		const path = join(dir, `${header.timestamp.replace(/[:.]/g, "-")}_${this.sessionId}.jsonl`);
+		if (this.fileEntries[0] !== header || this.sessionId !== header.id) {
+			throw new Error("Session changed while enabling persistence");
+		}
 		reserveSessionWrite(path);
 		this.sessionDir = dir;
 		this.sessionFile = path;
@@ -1786,8 +2186,34 @@ export class SessionManager {
 		return this.sessionDir;
 	}
 
+	/**
+	 * Where this folder lists its sessions and creates new ones. A session opened from another app's
+	 * registered store keeps its per-session state beside its file (`getSessionDir()`), but listing and
+	 * new files stay in this folder's own session dir, never in that store (omo-desktop-app#8097).
+	 */
+	getHomeSessionDir(): string {
+		return this.homeSessionDir ?? this.sessionDir;
+	}
+
+	/**
+	 * Called right after opening a picked session (`/resume`, `--resume`): when its file lives in another
+	 * app's registered store, this folder's own session dir stays the home for listing and new sessions.
+	 */
+	async adoptHomeSessionDir(): Promise<void> {
+		if (!(await isSharedSessionStoreDir(this.sessionDir))) return;
+		const home = getDefaultSessionDirPath(this.cwd);
+		if (this.persist) await mkdir(home, { recursive: true });
+		this.homeSessionDir = home;
+	}
+
 	usesDefaultSessionDir(): boolean {
-		return this.sessionDir === getDefaultSessionDirPath(this.cwd);
+		return this.getHomeSessionDir() === getDefaultSessionDirPath(this.cwd);
+	}
+
+	private moveToHomeSessionDir(): string {
+		this.sessionDir = this.getHomeSessionDir();
+		this.homeSessionDir = undefined;
+		return this.sessionDir;
 	}
 
 	getSessionId(): string {
@@ -1799,10 +2225,20 @@ export class SessionManager {
 	}
 
 	/** Who may write this file now, from the same fold every persisted write is checked against. */
+	/**
+	 * The file this session writes, or undefined when it persists nothing (in memory, or no file yet). Ownership and
+	 * every write path ask this one predicate, so admission and the writes cannot disagree about such a session
+	 * (senpi#5922).
+	 */
+	private persistedFile(): string | undefined {
+		return this.persist ? this.sessionFile : undefined;
+	}
+
 	getOwnership(): SessionOwnership {
 		// A session that persists nothing never reaches the write guard (`_persist` returns first), so ownership must
 		// not refuse it either: admission and the write path answer the same (senpi#5922).
-		if (!this.persist || !this.sessionFile) return { writable: true };
+		const sessionFile = this.persistedFile();
+		if (!sessionFile) return { writable: true };
 		return this.writeGuard.ownership(this.fileEntries);
 	}
 
@@ -1812,6 +2248,24 @@ export class SessionManager {
 	 */
 	getResidentStore(): ResidentStringStore {
 		return this.residentStore;
+	}
+
+	/**
+	 * Brings strings whose blob is gone back into the resident store, from the session file: it is the authority for every
+	 * string the store ever spilled (senpi#1631). Reads the file once, however many strings are missing, and resolves the
+	 * ids it does not hold.
+	 */
+	async restoreResidentStrings(ids: ReadonlySet<string>): Promise<ReadonlySet<string>> {
+		const wanted = new Set(ids);
+		if (this.sessionFile === undefined) return wanted;
+		const slicer = new EventLoopSlicer();
+		for (const entry of await this._loadWholeBodies(this.sessionFile, this.historyGeneration, this.disposal.signal)) {
+			if (wanted.size === 0) break;
+			this.disposal.signal.throwIfAborted();
+			if (slicer.due) await slicer.yield();
+			this.residentStore.restore(entry, wanted);
+		}
+		return wanted;
 	}
 
 	getResidentStoreStats(): ResidentStoreStats {
@@ -1826,10 +2280,10 @@ export class SessionManager {
 	 * persisted while it runs are appended by it before the transcript counts as flushed.
 	 */
 	persistHeaderNow(): Promise<void> {
-		if (!this.persist || !this.sessionFile || this.flushed) return this.headerWrite ?? this.transcriptFile.ready;
-		const sessionFile = this.sessionFile;
+		const sessionFile = this.persistedFile();
+		if (!sessionFile || this.flushed) return this.headerWrite ?? this.transcriptFile.ready;
 		const durable = this.durable;
-		if (this.bindPending) this.bindRaced = true;
+		this._assertCompleteTranscript();
 		if (durable && this.headerWrite === undefined) {
 			try {
 				durable.commitRewrite(this._headerLine(), this._storedEntries(this.fileEntries));
@@ -1856,6 +2310,57 @@ export class SessionManager {
 	}
 
 	/**
+	 * Resolves once every entry appended so far is committed to this session's backend, and rejects when it is not.
+	 * An append returns its entry id while the first header write is still running (the entry is buffered behind it)
+	 * and before any conversation entry forced the first flush, so an id alone is not a commit (senpi#5867). A
+	 * session without a file has no backend to wait for: its entries are held only in memory, and this resolves.
+	 */
+	async transcriptCommitted(): Promise<void> {
+		const sessionFile = this.persistedFile();
+		if (!sessionFile) return;
+		// The header write appends everything buffered behind it before it counts as flushed; it rejects when it failed.
+		while (this.headerWrite !== undefined) await this.headerWrite;
+		if (!this.flushed) {
+			throw new Error("transcript_not_committed: the session file holds none of these entries yet", {
+				cause: this.adoptionFailure,
+			});
+		}
+		await this._deferredAppendsFor(sessionFile)?.committed();
+	}
+
+	private _deferredAppendsFor(sessionFile: string): DeferredAppends | undefined {
+		const deferred = this.deferredAppends;
+		return deferred?.file === sessionFile && deferred.sessionId === this.sessionId ? deferred : undefined;
+	}
+
+	/**
+	 * Hands `entry` to run after this manager's own asynchronous writer, which holds the transcript lock a synchronous
+	 * append cannot wait for. Returns the exact bytes that will be appended.
+	 */
+	private _deferAppend(sessionFile: string, entry: SessionEntry): string {
+		const bytes = this._transcriptEntryBytes(entry);
+		let deferred = this._deferredAppendsFor(sessionFile);
+		if (!deferred) {
+			const sessionId = this.sessionId;
+			deferred = new DeferredAppends(sessionFile, sessionId, this, {
+				current: () => this.sessionFile === sessionFile && this.sessionId === sessionId,
+				beforeWrite: () => {
+					if (this.tailMayBeTorn) throw new Error("Session file may end in a partial line; the next append repairs it");
+					this.writeFence.assertOwned(sessionFile);
+				},
+				failed: (error) => {
+					if (this.tailMayBeTorn) return;
+					this.tailMayBeTorn = true;
+					this.tornTailCause = sessionRecoveryCause(error);
+				},
+			});
+			this.deferredAppends = deferred;
+		}
+		deferred.defer(bytes);
+		return bytes;
+	}
+
+	/**
 	 * Removes the session file when this process created it with persistHeaderNow() and it holds only
 	 * setup entries (header, model, thinking level, configuration, labels), `custom` entries their
 	 * writer marked `startupBookkeeping` (the startup rules scan, repository identity) and engine lifecycle
@@ -1867,55 +2372,159 @@ export class SessionManager {
 	 */
 	async discardHeaderOnlyFile(): Promise<boolean> {
 		await this.headerWrite;
-		if (!this.persist || !this.sessionFile || !this.flushed) return false;
-		if (this.ownedHeaderFile !== this.sessionFile) return false;
-		if (!this.fileEntries.every(isDisposableEntry)) return false;
-		await rm(this.sessionFile, { force: true });
+		const sessionFile = this.persistedFile();
+		if (!sessionFile || !this.flushed) return false;
+		if (this.ownedHeaderFile !== sessionFile) return false;
+		if (this.mirrorTrimmed || !this.fileEntries.every(isDisposableEntry)) return false;
+		if (hasOtherLiveSessionWriter(sessionFile, this)) return false;
+		const generation = this.mutationCount;
+		const discarded = await discardUnchangedTranscript(
+			sessionFile,
+			this.fileEntries,
+			() =>
+				this.sessionFile === sessionFile &&
+				this.mutationCount === generation &&
+				!hasOtherLiveSessionWriter(sessionFile, this),
+		);
+		if (!discarded || this.sessionFile !== sessionFile) return false;
 		this.ownedHeaderFile = undefined;
 		this.flushed = false;
 		this.transcriptFile.reset();
+		await removeSessionArtifacts(sessionFile);
 		return true;
 	}
 
 	private async _writeHeaderAsync(sessionFile: string): Promise<void> {
-		this.writeFence.assertOwned(sessionFile);
-		reserveSessionWrite(sessionFile);
 		const entries = this.fileEntries;
-		const serialize = (batch: readonly FileEntry[]): string =>
-			batch.map((e) => `${this._transcriptEntryBytes(e)}\n`).join("");
-		let written = 0;
-		let handle: FileHandle | undefined = await open(sessionFile, "wx");
-		try {
-			while (written < entries.length) {
-				const batch = entries.slice(written);
-				written += batch.length;
-				await handle.writeFile(serialize(batch));
+		return withTranscriptLock(sessionFile, async (assertHeld) => {
+			this.writeFence.assertOwned(sessionFile);
+			reserveSessionWrite(sessionFile);
+			const serialize = (batch: readonly FileEntry[]): string =>
+				batch.map((e) => `${this._transcriptEntryBytes(e)}\n`).join("");
+			let written = 0;
+			let handle: FileHandle | undefined = await open(sessionFile, "wx");
+			try {
+				while (written < entries.length) {
+					await assertHeld();
+					const batch = entries.slice(written);
+					written += batch.length;
+					await handle.writeFile(serialize(batch));
+				}
+				const closing = handle;
+				if (this.capturesTranscriptBase && this.sessionFile === sessionFile && this.fileEntries === entries) {
+					this._captureTranscriptBase(captureFileIdentity(closing.fd, sessionFile));
+					await this.transcriptFile.ready;
+				}
+				handle = undefined;
+				await closing.close();
+			} catch (error) {
+				return discardFailedFirstFlushAsync(sessionFile, handle, error, assertHeld);
 			}
-			const closing = handle;
-			if (this.capturesTranscriptBase && this.sessionFile === sessionFile && this.fileEntries === entries) {
-				this._captureTranscriptBase(captureFileIdentity(closing.fd, sessionFile));
-				await this.transcriptFile.ready;
-			}
-			handle = undefined;
-			await closing.close();
-			// Entries persisted while the handle closed: append until a pass finds nothing new.
+			// Once the original handle closed, another writer may own this path. Never create or remove
+			// it on a late append failure.
 			while (written < entries.length && this.sessionFile === sessionFile && this.fileEntries === entries) {
-				const batch = entries.slice(written);
-				written += batch.length;
-				await appendFile(sessionFile, serialize(batch));
+				await assertHeld();
+				const late = await open(sessionFile, constants.O_WRONLY | constants.O_APPEND);
+				try {
+					const batch = entries.slice(written);
+					written += batch.length;
+					await late.writeFile(serialize(batch));
+				} finally {
+					await late.close();
+				}
 			}
+			// Synchronous with the last check above: no entry can land between it and the flag.
+			if (this.sessionFile === sessionFile && this.fileEntries === entries && written === entries.length) {
+				this.flushed = true;
+				this.ownedHeaderFile = sessionFile;
+				this.transcriptBytes = new WeakMap();
+				const persistence = this.transcriptJournal && this._transcriptPersistence();
+				if (persistence) this.transcriptJournal?.record({ kind: "persisted", persistence });
+			}
+		}, { owner: this });
+	}
+
+	/**
+	 * The first flush found the minted file holding this session's header, written by a second manager that opened the
+	 * path first (senpi#3904). Appends every buffered entry after that header; a file holding anything beyond the one
+	 * header line at the initial read is never touched. A peer may append while the first batch is staged.
+	 * All live writes then share a lock and nothing is ever cut: a failure before the first byte lets the next
+	 * conversation entry retry, a failure after it leaves the bytes in place and later adoptions refuse the file. Never
+	 * rejects: a failure stays readable through transcriptCommitted().
+	 */
+	private async _adoptHeaderAsync(sessionFile: string, adopted: SessionHeader, collision: unknown): Promise<void> {
+		const entries = this.fileEntries;
+		try {
+			// Snapshot a batch only when the preceding write has settled. The same
+			// cursor spans the private first batch and any entries buffered in flight.
+			let written = 1;
+			function* serialize(manager: SessionManager): Generator<Buffer, void> {
+				while (written < entries.length && manager.sessionFile === sessionFile && manager.fileEntries === entries) {
+					const batch = entries.slice(written);
+					written += batch.length;
+					yield Buffer.from(batch.map((e) => `${manager._transcriptEntryBytes(e)}\n`).join(""));
+				}
+			}
+			const candidate = await open(sessionFile, constants.O_RDONLY | constants.O_NOFOLLOW);
+			let bytes: Buffer;
+			try {
+				const { size, nlink } = await candidate.stat();
+				if (nlink !== 1 || size === 0 || size > MAX_SESSION_HEADER_SCAN_BYTES) throw collision;
+				bytes = Buffer.alloc(size);
+				const { bytesRead } = await candidate.read(bytes, 0, size, 0);
+				if (bytesRead !== size || bytes.indexOf(10) !== size - 1) throw collision;
+				if (parseSessionHeaderCandidate(bytes.toString("utf8"))?.id !== adopted.id) throw collision;
+			} finally {
+				await candidate.close();
+			}
+			const batches = serialize(this);
+			const initial = batches.next();
+			if (initial.done) throw collision;
+			let first: Buffer | undefined = await prepareAdoption(sessionFile, initial.value);
+			await withTranscriptLock(sessionFile, async (assertHeld) => {
+				let end = bytes.length;
+				// A close can itself race a buffered append. Keep the same lock and cursor,
+				// reopening at the verified end until a close leaves no uncommitted entries.
+				do {
+					if (this.sessionFile !== sessionFile || this.fileEntries !== entries) return;
+					await assertHeld();
+					this.writeFence.assertOwned(sessionFile);
+					const handle = await open(sessionFile, constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW);
+					try {
+						const appended = new OwnedAppend(handle, sessionFile, end);
+						if (first) {
+							if (this.capturesTranscriptBase && this.sessionFile === sessionFile && this.fileEntries === entries) {
+								this._captureTranscriptBase(captureFileIdentity(handle.fd, sessionFile));
+								await this.transcriptFile.ready;
+							}
+							await assertHeld();
+							await appended.append(first, bytes);
+							end += first.length;
+							first = undefined;
+						}
+						while (written < entries.length) {
+							const batch = batches.next();
+							if (batch.done) return;
+							await assertHeld();
+							await appended.append(batch.value);
+							end += batch.value.length;
+						}
+					} finally {
+						await handle.close();
+					}
+				} while (written < entries.length);
+				// Synchronous with the last check above: no entry can land between it and the flag.
+				if (written === entries.length && this.sessionFile === sessionFile && this.fileEntries === entries) {
+					entries[0] = adopted;
+					this.adoptionFailure = undefined;
+					this.flushed = true;
+					this.transcriptBytes = new WeakMap();
+					const persistence = this.transcriptJournal && this._transcriptPersistence();
+					if (persistence) this.transcriptJournal?.record({ kind: "persisted", persistence });
+				}
+			}, { owner: this });
 		} catch (error) {
-			// This write created the file: a part-written one would fail every later first flush with
-			// EEXIST while the entries it was carrying stayed in memory only. Nothing counts as flushed yet.
-			return discardFailedFirstFlushAsync(sessionFile, handle, error);
-		}
-		// Synchronous with the last check above: no entry can land between it and the flag.
-		if (this.sessionFile === sessionFile && this.fileEntries === entries && written === entries.length) {
-			this.flushed = true;
-			this.ownedHeaderFile = sessionFile;
-			this.transcriptBytes = new WeakMap();
-			const persistence = this.transcriptJournal && this._transcriptPersistence();
-			if (persistence) this.transcriptJournal?.record({ kind: "persisted", persistence });
+			this.adoptionFailure = error;
 		}
 	}
 
@@ -1949,11 +2558,21 @@ export class SessionManager {
 	}
 
 	private _settleFinalLine(sessionFile: string, cause: SessionRecoveryCause): void {
-		const repair = terminateFinalSessionLine(sessionFile, cause);
-		if (repair?.kind === "set_aside") this._reportRecovery(repair.recovery);
-		if (repair?.kind === "deferred") {
+		let release: (() => void) | undefined;
+		try {
+			release = lockTranscript(sessionFile);
+			const repair = terminateFinalSessionLine(sessionFile, cause);
+			if (repair?.kind === "set_aside") this._reportRecovery(repair.recovery);
+			if (repair?.kind === "deferred") {
+				this.tailMayBeTorn = true;
+				this.tornTailCause = cause;
+			}
+		} catch (error) {
+			if (!unavailable(error)) throw error;
 			this.tailMayBeTorn = true;
 			this.tornTailCause = cause;
+		} finally {
+			release?.();
 		}
 	}
 
@@ -1962,102 +2581,151 @@ export class SessionManager {
 	 * file did not take the entry, so the caller commits nothing and no later entry can chain onto it.
 	 */
 	_persist(entry: SessionEntry): string | undefined {
-		if (!this.persist || !this.sessionFile) return;
-		this.writeGuard.assertWritable(this.fileEntries, entry, this.sessionFile);
-		this.writeFence.assertOwned(this.sessionFile);
-		reserveSessionWrite(this.sessionFile);
+		const sessionFile = this.persistedFile();
+		if (!sessionFile) return;
+		if (this.deferredMigration === sessionFile) {
+			throw new Error("Session migration deferred. Restore directory write access and reopen before appending.");
+		}
+		this.writeGuard.assertWritable(this.fileEntries, entry, sessionFile);
+		this.writeFence.assertOwned(sessionFile);
+		reserveSessionWrite(sessionFile);
 		// S20b: while bound, the store takes each entry first (a refusal throws here, nothing taken); today's file write
 		// below is then its projection, and a failure there is a projection warning, never the caller's error.
 		const durable = this.durable;
-		if (this.bindPending) this.bindRaced = true;
 
-		if (this.flushed) {
-			// Bound: the store takes the entry before any file work; a refusal throws here and nothing was taken.
-			const bound = durable ? this._commitBoundAppend(durable, entry) : undefined;
-			if (durable && bound && durable.projectionStale()) {
-				durable.scheduleRepair(this.sessionFile);
-				return bound.line;
-			}
-			if (this.tailMayBeTorn) {
-				try {
-					const recovery = truncateToLastCompleteLine(this.sessionFile, this.tornTailCause);
-					this.tailMayBeTorn = false;
-					if (recovery !== undefined) this._reportRecovery(recovery);
-				} catch (error) {
-					if (!durable || !bound) throw error;
-					durable.projectionFailed(this.sessionFile, error);
+		const bound = this.flushed && durable ? this._commitBoundAppend(durable, entry) : undefined;
+		let separator = "";
+		let release: (() => void) | undefined;
+		try {
+			if (this.flushed) {
+				if (durable && bound && durable.projectionStale()) {
+					durable.scheduleRepair(sessionFile);
 					return bound.line;
 				}
+				// Behind a pending deferred append, so the file keeps the order memory commits in.
+				if (!durable && this._deferredAppendsFor(sessionFile)?.scheduled) return this._deferAppend(sessionFile, entry);
+				try {
+					release = lockTranscript(sessionFile, this);
+				} catch (error) {
+					// This manager's own asynchronous writer holds the lock: write after it instead of failing the turn.
+					if (!durable && error instanceof TranscriptHeldInProcess) return this._deferAppend(sessionFile, entry);
+					if (!durable || !bound) throw error;
+					durable.projectionFailed(sessionFile, error);
+					return bound.line;
+				}
+				if (this.tailMayBeTorn) {
+					try {
+						const repair = truncateToLastCompleteLine(sessionFile, this.tornTailCause);
+						this.tailMayBeTorn = false;
+						if (repair === "complete") separator = "\n";
+						else if (repair) this._reportRecovery(repair);
+					} catch (error) {
+						if (!durable || !bound) throw error;
+						durable.projectionFailed(sessionFile, error);
+						return bound.line;
+					}
+				}
+			} else {
+				const durableLifecycle = entry.type === "custom" && LIFECYCLE_ENTRY_TYPES.has(entry.customType);
+				if (!isConversationEntry(entry) && !durableLifecycle && !this._hasConversation()) return;
+				if (this.headerWrite && durableLifecycle) {
+					throw new Error("Lifecycle append requires the pending session header write to finish");
+				}
+				this._assertCompleteTranscript();
+				if (durable) {
+					durable.commitRewrite(this._headerLine(), this._storedEntries([...this.fileEntries, entry]));
+					if (durable.projectionStale()) {
+						this.flushed = true;
+						durable.scheduleRepair(sessionFile);
+						return this._transcriptEntryBytes(entry);
+					}
+				}
+				// An asynchronous header write owns the file until it finishes, and appends this entry.
+				if (this.headerWrite) return;
 			}
-			const bytes = bound?.line ?? this._transcriptEntryBytes(entry);
-			try {
-				appendFileSync(this.sessionFile, `${bytes}\n`);
-			} catch (error) {
-				this.tailMayBeTorn = true;
-				this.tornTailCause = sessionRecoveryCause(error);
-				if (!durable || !bound) throw error;
-				durable.projectionFailed(this.sessionFile, error);
-				return bytes;
-			}
-			if (durable && bound) durable.projected(this.sessionFile, bound);
-			return bytes;
-		}
 
-		// Entries stay in memory only until the branch holds a user or assistant message; then all are
-		// written (#10000: the prompt reaches disk even if the first turn never completes).
-		const durableLifecycle = entry.type === "custom" && LIFECYCLE_ENTRY_TYPES.has(entry.customType);
-		if (!isConversationEntry(entry) && !durableLifecycle && !this._hasConversation()) return;
-		if (this.headerWrite && durableLifecycle) {
-			throw new Error("Lifecycle append requires the pending session header write to finish");
-		}
-		if (durable) {
-			durable.commitRewrite(this._headerLine(), this._storedEntries([...this.fileEntries, entry]));
-			if (durable.projectionStale()) {
+			// Only the first flush may create a file. A missing append target must never become a headerless tail.
+			let fd: number;
+			try {
+				release ??= lockTranscript(sessionFile);
+				fd = openSync(sessionFile, this.flushed ? constants.O_WRONLY | constants.O_APPEND : "wx");
+			} catch (error) {
+				if (durable) {
+					this.flushed = true;
+					durable.projectionFailed(sessionFile, error);
+					return bound?.line ?? this._transcriptEntryBytes(entry);
+				}
+				if (this.flushed) throw error;
+				if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") throw error;
+				// A second manager that opened the minted path may have written just this session's header (senpi#3904).
+				// Another id refuses here, file untouched; the same id is adopted asynchronously, and the adoption appends
+				// this entry once the caller has buffered it.
+				const adopted = readSessionHeader(sessionFile);
+				if (adopted?.id !== this.sessionId) throw error;
+				this.headerWrite = this._adoptHeaderAsync(sessionFile, adopted, error).finally(() => {
+					this.headerWrite = undefined;
+				});
+				return;
+			}
+			const append = this.flushed;
+			let bytes: string | undefined;
+			try {
+				try {
+					if (append) {
+						bytes = bound?.line ?? this._transcriptEntryBytes(entry);
+						// Lines a failed deferred append left go first, in the order memory committed them.
+						const deferred = durable ? undefined : this._deferredAppendsFor(sessionFile);
+						appendFileSync(fd, `${separator}${deferred?.backlog() ?? ""}${bytes}\n`);
+						deferred?.absorbed();
+					} else {
+						for (const e of [...this.fileEntries, entry]) {
+							const serialized = this._transcriptEntryBytes(e);
+							writeFileSync(fd, `${serialized}\n`);
+							if (e === entry) bytes = serialized;
+						}
+					}
+				} finally {
+					// A failed exclusive create is closed by discardFailedFirstFlush.
+					if (append || bytes !== undefined) {
+						if (!append && this.capturesTranscriptBase)
+							this._captureTranscriptBase(captureAndCloseFileIdentity(fd, sessionFile));
+						else closeSync(fd);
+					}
+				}
+			} catch (error) {
+				if (append) {
+					this.tailMayBeTorn = true;
+					this.tornTailCause = sessionRecoveryCause(error);
+					if (!durable || !bound) throw error;
+					durable.projectionFailed(sessionFile, error);
+					return bound.line;
+				}
+				if (bytes !== undefined) throw error;
+				if (!durable) discardFailedFirstFlush(sessionFile, fd, error);
+				// Bound: the store holds every entry, so the half-written file is discarded and the failure is a warning.
+				let failure: unknown = error;
+				try {
+					discardFailedFirstFlush(sessionFile, fd, error);
+				} catch (discarded) {
+					failure = discarded;
+				}
 				this.flushed = true;
-				durable.scheduleRepair(this.sessionFile);
+				durable.projectionFailed(sessionFile, failure);
 				return this._transcriptEntryBytes(entry);
 			}
-		}
-
-		// An asynchronous header write owns the file until it finishes, and appends this entry.
-		if (this.headerWrite) return;
-		let fd: number;
-		try {
-			fd = openSync(this.sessionFile, "wx");
-		} catch (error) {
-			if (!durable) throw error;
-			this.flushed = true;
-			durable.projectionFailed(this.sessionFile, error);
-			return this._transcriptEntryBytes(entry);
-		}
-		let bytes: string | undefined;
-		try {
-			for (const e of [...this.fileEntries, entry]) {
-				const serialized = this._transcriptEntryBytes(e);
-				writeFileSync(fd, `${serialized}\n`);
-				if (e === entry) bytes = serialized;
-			}
-		} catch (error) {
-			if (!durable) discardFailedFirstFlush(this.sessionFile, fd, error);
-			// Bound: the store holds every entry, so the half-written file is discarded and the failure is a warning.
-			let failure: unknown = error;
-			try {
-				discardFailedFirstFlush(this.sessionFile, fd, error);
-			} catch (discarded) {
-				failure = discarded;
+			if (append) {
+				if (durable && bound) durable.projected(sessionFile, bound);
+				return bytes;
 			}
 			this.flushed = true;
-			durable.projectionFailed(this.sessionFile, failure);
-			return this._transcriptEntryBytes(entry);
+			if (!this.capturesTranscriptBase) this.transcriptBytes = new WeakMap();
+			// Lifecycle bookkeeping created this file before any conversation, so an empty session can still discard it.
+			if (!isConversationEntry(entry) && !this._hasConversation()) this.ownedHeaderFile = sessionFile;
+			durable?.recordWhole(sessionFile);
+			return bytes;
+		} finally {
+			release?.();
 		}
-		if (this.capturesTranscriptBase) this._captureTranscriptBase(captureAndCloseFileIdentity(fd, this.sessionFile));
-		else closeSync(fd);
-		this.flushed = true;
-		if (!this.capturesTranscriptBase) this.transcriptBytes = new WeakMap();
-		// Lifecycle bookkeeping created this file before any conversation, so an empty session can still discard it.
-		if (!isConversationEntry(entry) && !this._hasConversation()) this.ownedHeaderFile = this.sessionFile;
-		durable?.recordWhole(this.sessionFile);
-		return bytes;
 	}
 
 	private _commitBoundAppend(durable: DurableSessionBinding, entry: SessionEntry): StoredEntry {
@@ -2071,12 +2739,13 @@ export class SessionManager {
 	 * the store first and the JSONL is its projection. Ends when this manager switches to another session file.
 	 */
 	async bindDurableStore(binding: DurableStoreBinding): Promise<void> {
-		const sessionFile = this.sessionFile;
-		if (!this.persist || sessionFile === undefined) {
+		const sessionFile = this.persistedFile();
+		if (sessionFile === undefined) {
 			throw new Error("only a persisted session with a file path can be bound to the durable store");
 		}
-		this.bindPending = true;
-		this.bindRaced = false;
+		if (this.bindingTail) throw new Error("The session is already binding to a durable store");
+		const tail = this.flushed ? [] : this._storedEntries(this.fileEntries);
+		this.bindingTail = tail;
 		let opened: Awaited<ReturnType<typeof DurableSessionBinding.open>>;
 		try {
 			opened = await DurableSessionBinding.open(
@@ -2098,16 +2767,15 @@ export class SessionManager {
 				},
 			);
 		} finally {
-			this.bindPending = false;
+			this.bindingTail = undefined;
 		}
 		if (this.sessionFile !== sessionFile) {
 			throw new Error(`the session moved to another file while it was being bound: ${sessionFile} was not bound`);
 		}
 		const { session, reprojected } = opened;
-		// Writes that landed while the bind was pending went to the file unbound: the store takes the session as this
-		// manager holds it, and a file the bind reprojected from the older store image is reprojected again from it.
-		if (this.bindRaced) {
-			session.commitRewrite(this._headerLine(), this._storedEntries(this.fileEntries));
+		// Never replace the imported history with the resident mirror: it may be only the compaction window.
+		if (tail.length > 0 && this.flushed) {
+			session.catchUp(tail);
 			if (reprojected) session.markProjectionStale(sessionFile);
 		} else if (reprojected) {
 			this.reloadFromDisk();
@@ -2128,14 +2796,20 @@ export class SessionManager {
 		};
 	}
 
+	private _assertCompleteTranscript(): void {
+		if (this.mirrorTrimmed || this.fileEntries[0]?.type !== "session") {
+			throw new Error("Cannot rewrite a session from an incomplete transcript");
+		}
+	}
+
 	private _headerLine(): string {
-		const header = this.fileEntries.find((entry) => entry.type === "session");
-		if (header === undefined) throw new Error("the session has no header to bind");
+		const header = this.fileEntries[0];
+		if (header?.type !== "session") throw new Error("the session has no header to bind");
 		return this._transcriptEntryBytes(header);
 	}
 
-	private _storedEntries(entries: readonly FileEntry[]): { key: string; line: string }[] {
-		return entries.flatMap((entry) =>
+	private _storedEntries(entries: readonly FileEntry[], original?: string): { key: string; line: string }[] {
+		return this._hydrate(entries, original).flatMap((entry) =>
 			entry.type === "session" ? [] : [{ key: storeKeyOf(entry.id), line: this._transcriptEntryBytes(entry) }],
 		);
 	}
@@ -2146,12 +2820,15 @@ export class SessionManager {
 		recoveryOwner?: RecoveryCarrier,
 		flow?: () => TranscriptFlow | undefined,
 	): void {
-		const residentEntry = this.residentStore.externalize(entry);
+		const safeEntry = this._maskedInputEntry(entry);
+		const residentEntry = this.residentStore.externalize(safeEntry);
 		const bytes = this._persist(residentEntry);
-		const committed = this._shareMessage(residentEntry, shareable);
+		const committed = this._shareMessage(residentEntry, safeEntry === entry ? shareable : undefined);
 		this._commitEntry(committed);
-		if (this.transcriptJournal) {
+		if (this.transcriptJournal || this.bindingTail) {
 			const serialized = bytes ?? this._transcriptEntryBytes(residentEntry);
+			this.bindingTail?.push({ key: storeKeyOf(entry.id), line: serialized });
+			if (!this.transcriptJournal) return;
 			if (this.persist && !this.transcriptFile.unavailable && (!this.flushed || !this.transcriptFile.identity))
 				this.transcriptBytes.set(committed, serialized);
 			const change = flow?.();
@@ -2174,8 +2851,9 @@ export class SessionManager {
 	 * that is plain JSON with no resident token, the mirror keeps a shallow copy instead: its own object
 	 * (context projections tag it, never the agent's object), sharing the agent's content arrays. The file
 	 * holds what `_persist` wrote, and a reload reads the same JSON. Anything else keeps the JSON copy: a
-	 * resident token means the idle release may tokenize the agent's strings in place later, and a
-	 * non-JSON value (a Date, NaN, a class instance) would make the mirror differ from a reload.
+	 * resident token means the entry differs from the agent's message, and a non-JSON value (a Date, NaN, a
+	 * class instance) would make the mirror differ from a reload. The idle release later swaps a shared value
+	 * for a tokenized copy through `adoptReleasedValue`.
 	 */
 	private _shareMessage(residentEntry: SessionEntry, shareable: object | undefined): SessionEntry {
 		if (shareable === undefined || residentEntry.type !== "message") return residentEntry;
@@ -2188,12 +2866,19 @@ export class SessionManager {
 
 	private _commitEntry(residentEntry: SessionEntry): void {
 		this.fileEntries.push(residentEntry);
-		this.byId.set(residentEntry.id, residentEntry);
 		this.entryOrdersById.set(residentEntry.id, this.fileEntries.length - 1);
 		this.leafId = residentEntry.id;
 		this.fullEntryCount++;
 		this._accumulateUsage(residentEntry);
+		this._noteSessionFlags(residentEntry);
 		this.mutationCount++;
+	}
+
+	private _noteSessionFlags(entry: SessionEntry): void {
+		const archived = archivedFlagOf(entry, this.sessionId);
+		if (archived !== undefined) this.archivedCache = archived;
+		const settled = settledStateOf(entry, this.sessionId);
+		if (settled !== undefined) this.settledCache = settled;
 	}
 
 	/**
@@ -2216,27 +2901,6 @@ export class SessionManager {
 				this.labelTimestampsById.delete(entry.targetId);
 			}
 		}
-	}
-
-	private _materializeEntry(entry: SessionEntry): SessionEntry {
-		let missingResidentString = false;
-		const materialized = this.residentStore.materialize(entry, () => {
-			missingResidentString = true;
-			return undefined;
-		});
-		// The resident store is a bounded cache. The JSONL remains authoritative
-		// when an evicted blob is needed by a branch or read operation.
-		if (missingResidentString && this.sessionFile) {
-			const persisted = loadEntriesFromFile(this.sessionFile).find((candidate) => candidate.id === entry.id);
-			if (persisted) return this.callKeys.strip(persisted) as SessionEntry;
-		}
-		if (materialized.type === "message") {
-			const order = this.entryOrdersById.get(materialized.id);
-			if (order !== undefined) {
-				this.messageEntryPositions.set(materialized.message, { entryId: materialized.id, order });
-			}
-		}
-		return materialized;
 	}
 
 	/**
@@ -2286,14 +2950,9 @@ export class SessionManager {
 	 */
 	appendOwnedMessage(
 		message: Message | CustomMessage | BashExecutionMessage,
-		options?: {
-			readonly inputSource?: InputSource | undefined;
-			readonly recoveryOwner?: RecoveryCarrier;
-			/** The message's bridge-started calls, content index to the key minted with their start (RULING-127 (b)). */
-			readonly bridgedCalls?: ReadonlyMap<number, string>;
-		},
+		options?: MessageAppendOptions,
 	): string {
-		return this._appendMessage(message, true, options?.inputSource, options?.recoveryOwner, options?.bridgedCalls);
+		return this._appendMessage(message, true, options);
 	}
 
 	/** `entry` as the session file holds it: its persisted call keys back in place (RULING-127 (c)). */
@@ -2304,17 +2963,20 @@ export class SessionManager {
 	private _appendMessage(
 		message: Message | CustomMessage | BashExecutionMessage,
 		owned: boolean,
-		inputSource?: InputSource,
-		recoveryOwner?: RecoveryCarrier,
-		bridgedCalls?: ReadonlyMap<number, string>,
+		options?: MessageAppendOptions,
 	): string {
+		const { inputSource, inputAttribution, inputSender, recoveryOwner, bridgedCalls } = options ?? {};
 		const entry: SessionMessageEntry = {
 			type: "message",
 			id: generateId(this.idsInUse),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 			message,
+			...(options?.toolOutcome && { toolOutcome: options.toolOutcome }),
 			...(inputSource === undefined ? {} : { inputSource }),
+			...(inputAttribution === undefined ? {} : { inputAttribution }),
+			...(message.role === "user" ? recordedInputText(options?.[INPUT_SENDER], options) : {}),
+			...(inputSender === undefined ? {} : { inputSender }),
 		};
 		if (message.role === "assistant") this.callKeys.recordAssistant(entry, recoveryOwner?.messageId, bridgedCalls);
 		if (message.role === "toolResult") this.callKeys.recordResult(entry, this.leafId, (id) => this.byId.get(id));
@@ -2329,6 +2991,46 @@ export class SessionManager {
 	/** Runtime append position for this exact persisted message object, if known. */
 	getMessageEntryPosition(message: AgentMessage): Readonly<{ entryId: string; order: number }> | undefined {
 		return this.messageEntryPositions.get(message);
+	}
+
+	/**
+	 * The idle release replaces `message[key]` (now `current`) with `released`, the copy `release` made of it with
+	 * resident tokens. The mirror entry bound to the message drops the same strings: it takes that copy when it shares
+	 * `current` (senpi#2537) or holds the message itself, and applies `release` to its own copy otherwise. It then stops
+	 * counting as token-free, so its readers hydrate the tokens instead of getting them as is.
+	 */
+	adoptReleasedValue(
+		message: AgentMessage,
+		key: string,
+		current: unknown,
+		released: unknown,
+		release: (value: unknown) => unknown,
+	): void {
+		const position = this.messageEntryPositions.get(message);
+		const entry = position === undefined ? undefined : this.byId.get(position.entryId);
+		if (entry?.type !== "message") return;
+		const stored: object = entry.message;
+		if (stored !== message) {
+			const own: unknown = Reflect.get(stored, key);
+			const next = own === current ? released : release(own);
+			if (next === own) return;
+			Reflect.set(stored, key, next);
+			messageEdited(stored);
+		}
+		this.residentStore.forgetTokenFree(entry);
+	}
+
+	/** `message` was edited in place, and with it the mirror's copy, which shares its content (senpi#2537). */
+	noteMessageEdited(message: object): void {
+		messageEdited(message);
+		const position = this.messageEntryPositions.get(message);
+		const entry = position === undefined ? undefined : this.byId.get(position.entryId);
+		if (entry?.type === "message") messageEdited(entry.message);
+	}
+
+	/** The mirror's size for the memory report: entries it holds and ids its index maps to them. */
+	getIndexFigures(): { fileEntries: number; indexedEntries: number } {
+		return { fileEntries: this.fileEntries.length, indexedEntries: this.entryOrdersById.size };
 	}
 
 	/** Runtime/file append position for an entry, used with getMessageEntryPosition(). */
@@ -2435,7 +3137,12 @@ export class SessionManager {
 		return entry;
 	}
 
-	/** Append a compaction summary as child of current leaf, then advance leaf. Returns entry id. */
+	/**
+	 * Append a compaction summary as child of current leaf, then advance leaf. Returns entry id. `replyLanguage` is the
+	 * reply language the caller read from the context the compaction replaces (`compactionReplyLanguageFields` over an
+	 * awaited read, omo#11527). Engine callers pass that read as `source` so pinning the brief needs no file I/O.
+	 * A direct synchronous caller without a current source still resolves a paged brief from the file.
+	 */
 	appendCompaction<T = unknown>(
 		summary: string,
 		firstKeptEntryId: string | null,
@@ -2443,10 +3150,23 @@ export class SessionManager {
 		details?: T,
 		fromHook?: boolean,
 		usage?: Usage,
+		replyLanguage?: CompactionReplyLanguageFields,
+		source?: SessionEntry[],
+		modelEntries?: SessionEntry[],
+		refusalPlan?: CompactionEntry["refusalPlan"],
 	): string {
 		const timestamp = new Date().toISOString();
-		const from = this.buildSessionProjection();
-		const systemMessage = getCurrentSystemMessage(from.messages);
+		const current =
+			source && this.compactionRevisions.get(source) === this.mutationCount ? modelEntries ?? source : undefined;
+		if (refusalPlan && !current) throw new Error("The session changed before the refusal checkpoint was saved");
+		const from = current
+			? projectSession(current, this.leafId, undefined, current).projection
+			: this._structuralProjection();
+		// System prompts are never paged (senpi#3968), so the store resolves every token they hold.
+		const systemMessage = getCurrentSystemMessage(
+			from.messages.map((message) => (message.role === "system" ? this.residentStore.materialize(message) : message)),
+		);
+		const firstUserMessage = this._briefBeforeKeptWindow(firstKeptEntryId, from, current);
 		const id = generateId(this.idsInUse);
 		const entry: CompactionEntry<T> = {
 			type: "compaction",
@@ -2455,14 +3175,20 @@ export class SessionManager {
 			timestamp,
 			summary,
 			firstKeptEntryId: firstKeptEntryId ?? id,
+			...(refusalPlan ? { refusalPlan } : {}),
 			tokensBefore,
 			details,
 			usage,
 			fromHook,
 			...(systemMessage ? { systemMessage: { ...systemMessage, timestamp: new Date(timestamp).getTime() } } : {}),
+			...replyLanguage,
+			...(firstUserMessage ? { firstUserMessage } : {}),
 		};
 		this._appendEntry(entry, undefined, undefined, () =>
-			compactionFlow(from.entries, this.buildSessionProjection().entries),
+			compactionFlow(
+				modelEntries && source ? buildSessionProjection(source).entries : from.entries,
+				this._structuralProjection().entries,
+			),
 		);
 		this._trimMirrorAfterCompaction(entry);
 		return entry.id;
@@ -2474,9 +3200,27 @@ export class SessionManager {
 	 * is untouched - it is the authority the next reader loads from. Idempotent.
 	 */
 	dispose(): void {
+		const disposal = this.disposal;
+		this.disposal = new AbortController();
+		this.inFlightHistoryLoad = null;
+		this.inFlightBodyLoad = null;
+		disposal.abort(new SessionDisposedError());
+		for (const reader of this.liveReaders) void reader.close();
+		this.liveReaders.clear();
 		this.transcriptFile.reset();
 		unregisterSessionWriter(this);
+		// A spill still writing could recreate the directory after it is removed here: stop it, remove now, and
+		// remove again once it has settled, so the session's directory is final when whenBlobsReleased() resolves.
+		this.writeGuard.reset();
+		this.compactEntriesCache = null;
+		this.residentStore.stopSpills();
 		this._releaseBlobsDirUnlessShared();
+		this.blobsReleased = this.residentStore.whenSpillsSettled().then(() => this._releaseBlobsDirUnlessShared());
+	}
+
+	/** Resolves after dispose() once no resident spill can write into this session's blob directory any more. */
+	whenBlobsReleased(): Promise<void> {
+		return this.blobsReleased;
 	}
 
 	/**
@@ -2498,22 +3242,53 @@ export class SessionManager {
 		} catch {}
 	}
 
+	/**
+	 * The brief a compaction keeping `firstKeptEntryId` onward must pin (oh-my-openagent#9570): the one an earlier
+	 * compaction pinned, or the first user message when the new kept window starts after it. The projection decides
+	 * eligibility, but the pin always uses its source entry, even if the projected text has been edited.
+	 */
+	private _briefBeforeKeptWindow(
+		firstKeptEntryId: string | null,
+		from: SessionProjection,
+		entries: readonly SessionEntry[] | undefined,
+	): SessionBrief | undefined {
+		const located = findSessionBrief(from.entries);
+		if (!located) return undefined;
+		if (located.holder.type === "message" && firstKeptEntryId !== null) {
+			const path = entries ?? this._structuralBranch();
+			const keptIndex = path.findIndex((entry) => entry.id === firstKeptEntryId);
+			if (keptIndex >= 0 && path.findIndex((entry) => entry.id === located.holder.id) >= keptIndex) return undefined;
+		}
+		if (entries) return located.brief;
+		const [holder] = this._hydrate([located.holder]);
+		const brief =
+			holder.type === "compaction"
+				? holder.firstUserMessage
+				: holder.type === "message" && holder.message.role === "user"
+					? { entryId: holder.id, message: holder.message }
+					: undefined;
+		return brief && { entryId: brief.entryId, message: this.residentStore.materialize(brief.message) };
+	}
+
 	private _trimMirrorAfterCompaction(compaction: CompactionEntry): void {
-		if (!this.persist) return;
+		// Until the first flush finishes, this array is the only copy, including the header writer's buffer.
+		if (!this.persist || !this.flushed) return;
 		const firstKeptIndex = this.fileEntries.findIndex((entry) => entry.id === compaction.firstKeptEntryId);
 		const compactionIndex = this.fileEntries.findIndex((entry) => entry.id === compaction.id);
 		if (firstKeptIndex < 0 || compactionIndex < firstKeptIndex) return;
+		// The synchronous folds catch up before the trim drops entries they have not folded yet (senpi#3968).
+		this.historyReductions.keepRegisteredFolds();
 
 		const verbatimStart = this.fileEntries.length - (this.fullEntryCount - this.verbatimFromCount);
 		const header = this.fileEntries.find((entry) => entry.type === "session");
-		const branchIds = new Set(this.getBranch().map((entry) => entry.id));
+		const branchIds = new Set(this._structuralBranch().map((entry) => entry.id));
 		let firstVerbatimIndex = Math.max(firstKeptIndex, verbatimStart);
 		for (let i = firstVerbatimIndex; i < compactionIndex; i++) {
 			if (!branchIds.has(this.fileEntries[i].id)) firstVerbatimIndex = i + 1;
 		}
 		this.verbatimFromCount = this.fullEntryCount - (compactionIndex + 1 - firstVerbatimIndex);
 		const retained = [
-			...this.fileEntries.slice(0, firstKeptIndex).filter((entry) => entry.type !== "message"),
+			...retainedBeforeWindow(this.fileEntries.slice(0, firstKeptIndex), branchIds),
 			...this.fileEntries.slice(firstKeptIndex, compactionIndex + 1).filter((entry) => branchIds.has(entry.id)),
 		];
 		let parentId: string | null = null;
@@ -2522,15 +3297,19 @@ export class SessionManager {
 			parentId = entry.type === "session" ? null : entry.id;
 		}
 		const retainedIds = new Set(retained.map((entry) => entry.id));
-		for (const entry of this.fileEntries) {
-			if (entry.type !== "session" && !retainedIds.has(entry.id)) this.trimmedIds.add(entry.id);
-		}
+		const trimmed = this.fileEntries.flatMap((entry) =>
+			entry.type !== "session" && !retainedIds.has(entry.id) ? [entry.id] : [],
+		);
+		runSync(this.trimmedIds.addAll(trimmed));
+		runSync(this.callKeys.forget(trimmed));
 		this.residentStore.spillResident();
 		this.mirrorTrimmed = true;
 		this.fileEntries = [header, ...retained]
 			.filter((entry): entry is FileEntry => entry !== undefined)
-			.map((entry) => this.residentStore.externalize(entry));
-		this._buildIndex();
+			.map((entry) => this._resident(entry));
+		this.writeGuard.reset();
+		this.compactEntriesCache = null;
+		runSync(this._buildIndex());
 		this.mutationCount++;
 	}
 
@@ -2573,6 +3352,27 @@ export class SessionManager {
 	}
 
 	/**
+	 * Whether the newest `session_archived` entry naming this session archives it (senpi#6677). O(1): kept on append
+	 * and index rebuilds, so a listing never materializes the history of an idle trimmed session.
+	 */
+	isArchived(): boolean {
+		return this.archivedCache;
+	}
+
+	/** The newest `session_settled` entry naming this session (the Done flag); O(1) like `isArchived()`. */
+	getSettled(): SessionSettled {
+		return this.settledCache;
+	}
+
+	// A resume is a ticketed custom message. Its content array survives admission through the
+	// message_start write, so the original can stay off every copy of the provider message.
+	private readonly resumeInputs = new WeakMap<object, InputWrite>();
+
+	noteResumeInput(content: (TextContent | ImageContent)[], metadata: InputWrite): void {
+		this.resumeInputs.set(content, metadata);
+	}
+
+	/**
 	 * Append a custom message entry (for extensions) that participates in LLM context.
 	 * @param customType Extension identifier for filtering on reload
 	 * @param content Message content (string or TextContent/ImageContent array)
@@ -2585,8 +3385,14 @@ export class SessionManager {
 		content: string | (TextContent | ImageContent)[],
 		display: boolean,
 		details?: T,
-		options?: { readonly recoveryOwner?: RecoveryCarrier },
+		options?: MessageAppendOptions,
 	): string {
+		// All delivery paths (immediate, ticket consumption, queued and replayed) write here.
+		const delivery = customType === SESSION_CONTROL_DELIVERY_TYPE && isSessionControlDeliveryDetails(details);
+		const inputSender = delivery && details.sender?.kind === "external" ? inputSenderOf(details.sender) : undefined;
+		const resumeInput = Array.isArray(content) ? this.resumeInputs.get(content) : undefined;
+		const input = resumeInput ?? options;
+		const inputAttribution = delivery ? "agent" : input?.inputAttribution;
 		const entry: CustomMessageEntry<T> = {
 			type: "custom_message",
 			customType,
@@ -2596,8 +3402,18 @@ export class SessionManager {
 			id: generateId(this.idsInUse),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
+			...(inputAttribution === undefined ? {} : { inputAttribution }),
+			...(delivery ? {} : recordedInputText(input?.[INPUT_SENDER], input)),
+			...(inputSender === undefined ? {} : { inputSender }),
 		};
-		this._appendEntry(entry, undefined, options?.recoveryOwner);
+		// Ticket consumption can append at message_start, before message_end sees the existing entry.
+		const finish = customType === SESSION_CONTROL_DELIVERY_TYPE ? beginDeliveryPhase("persist") : undefined;
+		try {
+			this._appendEntry(entry, undefined, options?.recoveryOwner);
+			if (resumeInput && Array.isArray(content)) this.resumeInputs.delete(content);
+		} finally {
+			finish?.();
+		}
 		return entry.id;
 	}
 
@@ -2612,18 +3428,22 @@ export class SessionManager {
 			throw new Error("Context edit replacement must be null or contain string/array content");
 		}
 		const target = this.byId.get(targetId);
-		if (!target) throw new Error(`Entry ${targetId} not found`);
-		if (!this.getBranch().some((entry) => entry.id === targetId)) {
+		const path = this._structuralBranch();
+		// A compaction can keep the first prompt after trimming its original entry from the mirror.
+		const pinned = replacement === null && getLatestCompactionEntry(path)?.firstUserMessage?.entryId === targetId;
+		if (!target && !pinned) throw new Error(`Entry ${targetId} not found`);
+		if (!pinned && !path.some((entry) => entry.id === targetId)) {
 			throw new Error(`Entry ${targetId} is not on the active branch`);
 		}
 		const editable =
-			target.type === "custom_message" ||
-			(target.type === "message" &&
+			pinned || target?.type === "custom_message" ||
+			(target?.type === "message" &&
 				(target.message.role === "user" ||
 					target.message.role === "assistant" ||
-					target.message.role === "toolResult"));
+					target.message.role === "toolResult" ||
+					(target.message.role === "bashExecution" && !target.message.excludeFromContext && replacement === null)));
 		if (!editable) throw new Error(`Entry ${targetId} does not contribute editable model content`);
-		const targetRole = target.type === "message" ? target.message.role : "custom";
+		const targetRole = target?.type === "message" ? target.message.role : "custom";
 		const normalizedReplacement =
 			replacement !== null &&
 			(targetRole === "assistant" || targetRole === "toolResult") &&
@@ -2639,8 +3459,11 @@ export class SessionManager {
 			replacement: normalizedReplacement,
 		};
 		this._appendEntry(entry, undefined, undefined, () => {
-			const edited = this.getEntry(targetId);
-			return contextEditFlow(entry, edited && ownedFlowMessage(projectContextEntry(edited, entry)[0]));
+			const edited = this.byId.get(targetId);
+			return contextEditFlow(
+				entry,
+				edited && this._flowMessage(ownedFlowMessage(projectContextEntry(edited, entry)[0])),
+			);
 		});
 		return entry.id;
 	}
@@ -2653,32 +3476,71 @@ export class SessionManager {
 		return this.leafId;
 	}
 
-	getLeafEntry(): SessionEntry | undefined {
-		const entry = this.leafId ? this.byId.get(this.leafId) : undefined;
-		return entry ? this._materializeEntry(entry) : undefined;
+	/**
+	 * The entry when every string of it is held in memory (an entry this process appended), without IO; undefined for an
+	 * entry the mirror does not hold or a loaded entry, whose content stays in the file (senpi#3968, senpi#7775). For the session's own synchronous
+	 * publishing of what it just appended; any other reader awaits `getEntry`.
+	 */
+	peekEntry(id: string): SessionEntry | undefined {
+		const entry = this.byId.get(id);
+		if (entry === undefined) return undefined;
+		let missing = false;
+		const materialized = this.residentStore.materialize(entry, () => {
+			missing = true;
+			return undefined;
+		});
+		if (missing) return undefined;
+		this._bindMessagePositions([materialized]);
+		return materialized;
 	}
 
-	getEntry(id: string): SessionEntry | undefined {
-		const entry = this.byId.get(id);
-		if (entry) return this._materializeEntry(entry);
-		if (this.mirrorTrimmed && this.sessionFile) {
-			const persisted = this._loadFullHistoryEntries().find((candidate) => candidate.id === id);
-			return persisted ? (this.residentStore.materialize(persisted) as SessionEntry) : undefined;
-		}
-		return undefined;
+	/**
+	 * The leaf path, root first, as the mirror holds it, without IO (senpi#3968): every loaded entry is its skeleton, with
+	 * no content of its own (senpi#7775, `session-entry-skeleton.ts` lists what a skeleton keeps). For the session core's
+	 * synchronous structural readers only (ids, types, timestamps, roles, usage, stop reasons, tool call ids, custom types
+	 * and the session-core state records); never pass it to code that reads content, and never hand it to an extension.
+	 * Readers of bodies await `getBranch`.
+	 */
+	getBranchStructure(): SessionEntry[] {
+		return this._structuralBranch();
+	}
+
+	/** Whether the entry is on the path from the current leaf to the root. Reads no body (senpi#9701). */
+	isOnBranch(entryId: string): boolean {
+		return this.hasBranchEntry((entry) => entry.id === entryId);
+	}
+
+	/** The leaf entry with its bodies, read from the session file (senpi#3968). */
+	async getLeafEntry(options?: ReadOptions): Promise<SessionEntry | undefined> {
+		const entry = this.leafId ? this.byId.get(this.leafId) : undefined;
+		if (entry === undefined) return undefined;
+		const [materialized] = await this._read(options, (reader) => reader.materialize([entry]));
+		return materialized;
+	}
+
+	/** The entry with its bodies; an entry a compaction trimmed from the mirror is found in the whole history. */
+	async getEntry(id: string, options?: ReadOptions): Promise<SessionEntry | undefined> {
+		const resident = this.byId.get(id);
+		const trimmed = resident === undefined && this.mirrorTrimmed && this.sessionFile !== undefined;
+		const history = trimmed ? this._historySnapshot(undefined, this.fullEntryCount) : undefined;
+		if (resident === undefined && history === undefined) return undefined;
+		return this._read(options, async (reader) => {
+			const entry = resident ?? (await history?.(reader))?.find((candidate) => candidate.id === id);
+			if (entry === undefined) return undefined;
+			const [materialized] = await reader.materialize([entry]);
+			return materialized;
+		});
 	}
 
 	/**
 	 * Get all direct children of an entry.
 	 */
-	getChildren(parentId: string): SessionEntry[] {
+	async getChildren(parentId: string, options?: ReadOptions): Promise<SessionEntry[]> {
 		const children: SessionEntry[] = [];
 		for (const entry of this.byId.values()) {
-			if (entry.parentId === parentId) {
-				children.push(this._materializeEntry(entry));
-			}
+			if (entry.parentId === parentId) children.push(entry);
 		}
-		return children;
+		return this._read(options, (reader) => reader.materialize(children));
 	}
 
 	/**
@@ -2694,8 +3556,8 @@ export class SessionManager {
 	 * Pass undefined or empty string to clear the label.
 	 */
 	appendLabelChange(targetId: string, label: string | undefined): string {
-		// A target the mirror trimmed is checked against the memoized full history, not a fresh parse of the file.
-		if (!this.byId.has(targetId) && !this.getEntries().some((entry) => entry.id === targetId)) {
+		// A target the mirror trimmed is still in the session file, where its id is recorded.
+		if (!this.byId.has(targetId) && !this.trimmedIds.has(targetId)) {
 			throw new Error(`Entry ${targetId} not found`);
 		}
 		const entry: LabelEntry = {
@@ -2721,51 +3583,34 @@ export class SessionManager {
 	 * Walk from entry to root, returning all entries in path order.
 	 * Includes all entry types (messages, compaction, model changes, etc.).
 	 * Use buildSessionContext() to get the resolved messages for the LLM.
+	 * With `forCompaction`, the current branch can be passed to appendCompaction to reuse its materialized bodies.
+	 * With `warmAnchor`, read only the current branch's retained tail, or [] for a stale anchor. A partial
+	 * read is never a source for appendCompaction. An explicit fromId always requests the whole path.
 	 */
-	getBranch(fromId?: string): SessionEntry[] {
-		// No-arg reads (the common hot path) are memoized on (leafId, mutationCount);
-		// explicit fromId lookups bypass the cache.
-		if (
-			fromId === undefined &&
-			this.branchCache !== null &&
-			this.branchCache.leafId === this.leafId &&
-			this.branchCache.mutation === this.mutationCount
-		) {
-			return this.branchCache.entries;
+	async getBranch(
+		fromId?: string,
+		options?: ReadOptions & { readonly forCompaction?: boolean; readonly warmAnchor?: WarmAnchorSnapshot },
+	): Promise<SessionEntry[]> {
+		// An explicit start the mirror does not hold is looked up in the whole history of a trimmed mirror.
+		if (fromId !== undefined && !this.byId.has(fromId) && this.mirrorTrimmed && this.sessionFile) {
+			return this._fullBranch(fromId, options);
 		}
-		if (fromId === undefined) {
-			const extended = this._extendBranchCache();
-			if (extended !== undefined) return extended;
+		const anchor = fromId === undefined ? options?.warmAnchor : undefined;
+		let path = this._pathFrom(fromId ?? this.leafId, this.byId);
+		if (anchor) {
+			path = isWarmSummaryAnchorValid(anchor, path) ? path.slice(anchor.prefixEntryIds.length) : [];
 		}
-		const path: SessionEntry[] = [];
-		const startId = fromId ?? this.leafId;
-		let entriesById = this.byId;
-		if (fromId !== undefined && !entriesById.has(fromId) && this.mirrorTrimmed && this.sessionFile) {
-			entriesById = new Map(
-				this._loadFullHistoryEntries()
-					.filter((entry): entry is SessionEntry => entry.type !== "session")
-					.map((entry) => [entry.id, this.residentStore.materialize(entry)]),
-			);
+		const read = this._read(options, (reader) => reader.materialize(path));
+		if (!anchor && (!options?.forCompaction || fromId !== undefined)) return read;
+		const revision = this.mutationCount;
+		const entries = await read;
+		if (anchor) {
+			// Appends preserve the summary, but a move or a new boundary during page IO can invalidate it.
+			if (revision !== this.mutationCount && !isWarmSummaryAnchorValid(anchor, this._structuralBranch())) return [];
+		} else {
+			this.compactionRevisions.set(entries, revision);
 		}
-		let current = startId ? entriesById.get(startId) : undefined;
-		const visited = new Set<SessionEntry>();
-		while (current && !visited.has(current)) {
-			visited.add(current);
-			path.push(current);
-			current = current.parentId ? entriesById.get(current.parentId) : undefined;
-		}
-		path.reverse();
-		const materializedPath =
-			(entriesById === this.byId ? this._fromCompactView(path) : undefined) ?? this._materializeEntries(path);
-		if (fromId === undefined) {
-			this.branchCache = {
-				leafId: this.leafId,
-				mutation: this.mutationCount,
-				entries: materializedPath,
-				source: this.fileEntries,
-			};
-		}
-		return materializedPath;
+		return entries;
 	}
 
 	/**
@@ -2773,106 +3618,124 @@ export class SessionManager {
 	 * answers a trimmed mirror from the latest compaction window (senpi#3519); readers that need every entry
 	 * of the path, such as a fork's new file or the files a session touched, read it here from the file.
 	 */
-	getFullBranch(fromId?: string): SessionEntry[] {
-		if (!this.mirrorTrimmed || !this.sessionFile) return this.getBranch(fromId);
-		const byId = new Map<string, SessionEntry>();
-		for (const entry of this.getEntries()) byId.set(entry.id, entry);
+	async getFullBranch(fromId?: string, options?: ReadOptions): Promise<SessionEntry[]> {
+		if (!this.mirrorTrimmed || !this.sessionFile) return this.getBranch(fromId, options);
+		return this._fullBranch(fromId ?? this.leafId ?? "", options);
+	}
+
+	private _fullBranch(fromId: string, options: ReadOptions | undefined): Promise<SessionEntry[]> {
+		const history = this._historySnapshot(undefined, this.fullEntryCount);
+		return this._read(options, async (reader) => {
+			const byId = new Map<string, SessionEntry>();
+			for (const entry of await history(reader)) byId.set(entry.id, entry);
+			return reader.materialize(this._pathFrom(fromId, byId));
+		});
+	}
+
+	/** The token-bearing path from `leafId` to the root, root first; a revisited id ends the walk. */
+	private _pathFrom(leafId: string | null, byId: { get(id: string): SessionEntry | undefined }): SessionEntry[] {
 		const path: SessionEntry[] = [];
-		const visited = new Set<string>();
-		let current = byId.get(fromId ?? this.leafId ?? "");
-		while (current && !visited.has(current.id)) {
-			visited.add(current.id);
+		const visited = new Set<SessionEntry>();
+		let current = leafId ? byId.get(leafId) : undefined;
+		while (current && !visited.has(current)) {
+			visited.add(current);
 			path.push(current);
 			current = current.parentId ? byId.get(current.parentId) : undefined;
 		}
 		return path.reverse();
 	}
 
+	/** The leaf path in the mirror's token-bearing form, for the writers that only read structure. */
+	private _structuralBranch(): SessionEntry[] {
+		return this._pathFrom(this.leafId, this.byId);
+	}
+
 	/**
-	 * The cached branch extended by entries appended under its leaf since, when that is all that
-	 * changed (same mirror array, the new leaf descends from the cached one within a short walk).
-	 * Appending a message used to re-materialize the whole branch on the next read.
+	 * The projection of the leaf path over the mirror. Its structure (which entries, ids, roles, settings) is the
+	 * projection's; a loaded entry is a skeleton, so only writers that read structure use it.
 	 */
-	private _extendBranchCache(): SessionEntry[] | undefined {
-		const cache = this.branchCache;
-		if (cache === null || cache.source !== this.fileEntries || cache.leafId === null) return undefined;
-		const added: SessionEntry[] = [];
-		let current = this.leafId ? this.byId.get(this.leafId) : undefined;
-		while (current && current.id !== cache.leafId) {
-			if (added.length >= 256) return undefined;
-			added.push(current);
-			current = current.parentId ? this.byId.get(current.parentId) : undefined;
+	private _structuralProjection(): SessionProjection {
+		return projectSession(this._tokenEntries(), this.leafId, undefined, this._structuralBranch()).projection;
+	}
+
+	/** The leaf path's projection with its bodies, for a journaled branch move's installed messages (senpi#7775). */
+	private _hydratedProjection(): ProjectedSessionEntry[] {
+		const hydrated = this._hydrate(this._structuralBranch());
+		return projectSession(hydrated, this.leafId, undefined, hydrated).projection.entries;
+	}
+
+	/**
+	 * `entries` with every loaded skeleton among them filled from its line (senpi#7775), for the synchronous writers that
+	 * serialize earlier entries (a rewrite, a durable store's import, a journaled branch move). One pass of the loader keeps
+	 * only those entries whole; the result is the caller's and nothing it holds stays in the mirror.
+	 */
+	private _hydrate<T extends FileEntry>(entries: readonly T[], original?: string): T[] {
+		const wanted = new Set(entries.filter(isSkeleton).map((entry) => (entry as SessionEntry).id));
+		if ((!original && wanted.size === 0) || !this.sessionFile) return [...entries];
+		const whole = new Map<string, FileEntry>();
+		const pages = original ? undefined : pagerFor(this.sessionFile, { fold: false, form: "stub", keep: wanted });
+		const current = loadEntriesFromFile(this.sessionFile, false, pages);
+		if (original === "current") {
+			// An explicit refresh can only re-emit the same history. Read paged bodies
+			// from the locked file and reject extra, missing or reordered rows.
+			if (current.length !== entries.length || current.some((entry, index) => entry.id !== entries[index]?.id)) {
+				throw new Error("Session changed before rewrite; reopen it");
+			}
+		} else if (original && migrationFingerprint(current) !== original) {
+			throw new Error("Session changed during migration; reopen it before writing");
 		}
-		if (current === undefined) return undefined;
-		added.reverse();
-		const entries = [...cache.entries, ...(this._fromCompactView(added) ?? this._materializeEntries(added))];
-		this.branchCache = { leafId: this.leafId, mutation: this.mutationCount, entries, source: this.fileEntries };
-		return entries;
+		for (const entry of current) {
+			if (entry.type !== "session" && wanted.has(entry.id) && !isSkeleton(entry))
+				whole.set(entry.id, this.callKeys.strip(entry));
+		}
+		return entries.map((entry) => {
+			const line = entry.type === "session" ? undefined : whole.get(entry.id);
+			const token = skeletonLine(entry)?.token;
+			return line === undefined || token === undefined ? entry : overlaySkeleton(entry, line, token);
+		});
+	}
+
+	/** A journaled flow message with its resident strings resolved; a loaded entry's skeleton stays one (see below). */
+	private _flowMessage<T>(message: T): T {
+		if (message === undefined) return message;
+		// A flow message from the loaded base is never one of this epoch's compact messages, so the lane drops it
+		// (compact-transcript-flows.ts); only messages appended since, whose strings are resident, reach a client.
+		return this.residentStore.materialize(message, () => undefined);
 	}
 
 	/**
 	 * Build the active, compaction-aware entry list for context/rendering.
 	 * Uses tree traversal from current leaf.
 	 */
-	buildContextEntries(): SessionEntry[] {
-		return buildContextEntries(this._getCompactEntries(), this.leafId);
+	async buildContextEntries(options?: ReadOptions): Promise<SessionEntry[]> {
+		const path = this._structuralBranch();
+		return contextEntriesOfPath(await this._read(options, (reader) => reader.materialize(path)));
 	}
 
 	/**
 	 * Build the canonical session projection (context edits, compaction boundary) from the current
-	 * leaf. Reads the compact mirror like buildSessionContext(), so a trimmed mirror never reloads
-	 * the full history.
+	 * leaf. The leaf path is read with its bodies first and projected after, like buildSessionContext().
 	 */
-	buildSessionProjection(): SessionProjection {
-		const { projection } = this._projectCurrent();
-		return { ...projection, messages: [...projection.messages], entries: [...projection.entries] };
+	async buildSessionProjection(options?: ReadOptions): Promise<SessionProjection> {
+		return (await this._projectCurrent(options)).projection;
 	}
 
-	/**
-	 * Projection of the current leaf over the compact view, memoized until the view or the leaf
-	 * changes: several context builds run per turn over the same, unchanged session. Callers get
-	 * copies of the arrays because the agent appends to the message array it receives.
-	 */
-	private _projectCurrent(): ReturnType<typeof projectSession> {
-		const entries = this._getCompactEntries();
-		const memo = this.projectionMemo;
-		if (memo?.source === entries && memo.leafId === this.leafId) return memo.result;
-		const path = this._extendPath(memo, entries) ?? buildSessionPath(entries, this.leafId);
-		const result = projectSession(entries, this.leafId, undefined, path);
-		this.projectionMemo = { source: entries, leafId: this.leafId, path, result };
-		return result;
-	}
-
-	/**
-	 * The memoized leaf path extended by entries appended under its leaf, when the compact view only
-	 * grew by such a chain (the normal case while a session runs); undefined when it must be rebuilt.
-	 */
-	private _extendPath(memo: SessionManager["projectionMemo"], entries: SessionEntry[]): SessionEntry[] | undefined {
-		if (!memo || memo.leafId === null || this.leafId === null) return undefined;
-		const previous = memo.source;
-		if (entries.length <= previous.length || entries[previous.length - 1] !== previous[previous.length - 1]) {
-			return undefined;
-		}
-		let parentId: string | null = memo.leafId;
-		const appended: SessionEntry[] = [];
-		for (let index = previous.length; index < entries.length; index++) {
-			const entry = entries[index]!;
-			if (entry.parentId !== parentId) return undefined;
-			appended.push(entry);
-			parentId = entry.id;
-		}
-		if (parentId !== this.leafId) return undefined;
-		return [...memo.path, ...appended];
+	/** The current leaf's path, read with its bodies (senpi#3968), then projected: the projection never sees a token. */
+	private async _projectCurrent(options: ReadOptions | undefined): Promise<ReturnType<typeof projectSession>> {
+		const path = this._structuralBranch();
+		const leafId = this.leafId;
+		const materialized = await this._read(options, (reader) => reader.materialize(path));
+		return projectSession(materialized, leafId, undefined, materialized);
 	}
 
 	/**
 	 * Build the session context (what gets sent to the LLM).
 	 * Uses tree traversal from current leaf.
 	 */
-	buildSessionContext(): SessionContext {
-		const { projection, settings } = this._projectCurrent();
+	async buildSessionContext(options?: ReadOptions): Promise<SessionContext> {
+		const { projection, settings } = await this._projectCurrent(options);
 		const { thinkingLevel, thinkingSelection, model, configurationUpdate } = settings;
-		return { messages: [...projection.messages], thinkingLevel, thinkingSelection, model, configurationUpdate };
+		return { messages: projection.messages, thinkingLevel, thinkingSelection, model, configurationUpdate };
 	}
 
 	hasContextMessages(): boolean {
@@ -2917,38 +3780,201 @@ export class SessionManager {
 	}
 
 	/**
-	 * Get all session entries (excludes header).
+	 * Get all session entries (excludes header), in append order, with their bodies (senpi#3968).
 	 * The session is append-only: use appendXXX() to add entries, branch() to
 	 * change the leaf pointer. Entries cannot be modified or deleted.
 	 *
-	 * The result is memoized behind the session mutation counter: repeated calls
-	 * without an intervening mutation return the SAME shared array instance.
-	 * Callers must not mutate the returned array or its entries; copy first if
-	 * you need to filter/reorder.
+	 * The array is the history as of the call and is the caller's. Prefer `entries()` for anything that does not
+	 * need every body at once: this holds every body of the session until the caller lets go of it.
 	 */
-	getEntries(): SessionEntry[] {
-		if (this.mirrorTrimmed && this.sessionFile) {
-			// Every append reaches both the file and the mirror, so the full history is the history
-			// read at trim time plus the mirror's tail; per-turn readers no longer re-parse the file.
-			const extended = this._extendView(this.historyView);
-			if (extended !== undefined) {
-				this.historyView = { source: this.fileEntries, length: this.fileEntries.length, entries: extended };
-				return extended;
+	async getEntries(options?: ReadOptions): Promise<SessionEntry[]> {
+		const history = this._historySnapshot(undefined, this.fullEntryCount);
+		return this._read(options, async (reader) => reader.materialize(await history(reader)));
+	}
+
+	/**
+	 * Streams entries with their bodies, one at a time (senpi#3968): the whole history in append order, or the path from
+	 * the root to `branch`. The entries are those of the history as of the call; one file handle and one entry's bodies
+	 * are held at a time. `return()` (a `break`) releases the handle early; after `dispose()`, `next()` rejects with
+	 * `SessionDisposedError`.
+	 */
+	entries(options: EntriesOptions = {}): AsyncIterableIterator<SessionEntry> {
+		const { branch, tail } = options;
+		if (tail !== undefined && (!Number.isInteger(tail) || tail < 1)) throw new RangeError("Invalid entry tail");
+		let snapshot: EntrySnapshot | undefined;
+		// Only the verbatim suffix is guaranteed to match file order after compaction.
+		if (tail !== undefined && branch === undefined) {
+			const count = Math.min(tail, this.fullEntryCount);
+			if (this.fullEntryCount - count >= this.verbatimFromCount) {
+				const suffix = this.fileEntries
+					.slice(this.fileEntries.length - count)
+					.filter((entry): entry is SessionEntry => entry.type !== "session");
+				if (suffix.length === count) snapshot = async () => suffix;
 			}
-			const history = this._loadFullHistoryEntries()
-				.filter((e): e is SessionEntry => e.type !== "session")
-				.map((entry) => this.residentStore.materialize(entry));
-			this.historyView = { source: this.fileEntries, length: this.fileEntries.length, entries: history };
-			return history;
 		}
-		if (this.entriesCache !== null && this.entriesCache.mutation === this.mutationCount) {
-			return this.entriesCache.entries;
+		if (snapshot === undefined) {
+			// A trimmed mirror may need to reload the index. Slice before materializing bodies.
+			const history = this._historySnapshot(branch, this.fullEntryCount);
+			snapshot = tail === undefined ? history : async (reader) => (await history(reader)).slice(-tail);
+			if (tail !== undefined && branch === undefined) {
+				const whole = snapshot;
+				snapshot = async (reader) => {
+					const newest: SessionEntry[] = [];
+					const { kind } = await this.walkHistory({ from: "newest", signal: options.signal }, (entry) => newest.push(entry) < tail);
+					return kind === "walked" ? newest.reverse() : whole(reader);
+				};
+			}
 		}
-		// Not trimmed: every entry is in the mirror, so the compact view is exactly the full list
-		// and extends by the appended tail instead of re-copying the session on each mutation.
-		const materializedEntries = this._getCompactEntries();
-		this.entriesCache = { mutation: this.mutationCount, entries: materializedEntries };
-		return materializedEntries;
+		return this._streamEntries(snapshot, options);
+	}
+
+	/**
+	 * Hands `take` the entries of one range of the history as of the call, with their bodies, one at a time from the
+	 * end `walk` names, until the range ends or `take` returns false (senpi#9978). What the mirror holds is found by its
+	 * structure; what a compaction trimmed is read from the file line by line. So a page costs the page, not the session.
+	 */
+	async walkHistory(walk: HistoryWalk, take: (entry: SessionEntry) => boolean): Promise<HistoryWalkResult> {
+		const { from, since, before, signal } = walk;
+		for (const id of [before, since]) {
+			if (id !== undefined && !this.idsInUse.has(id)) return { kind: "missing", id };
+		}
+		const whole = this._heldHistory();
+		if (whole === undefined && !this._readsOlderByLine()) return { kind: "unavailable" };
+		const generation = this.historyGeneration;
+		const window =
+			whole ?? this._tokenEntries().slice(this.verbatimFromCount - this.fullEntryCount);
+		// A trim links the window's first entry to what the mirror kept before it, so that entry is read from its line.
+		const windowStart = whole === undefined ? window[0] : undefined;
+		const held = windowStart === undefined ? window : window.slice(1);
+		const olderFile = windowStart === undefined ? undefined : this.sessionFile;
+		const sinceAt = since === undefined ? -1 : held.findIndex((entry) => entry.id === since);
+		const beforeAt = before === undefined ? held.length : held.findIndex((entry) => entry.id === before);
+		const heldRange = beforeAt === -1 ? [] : held.slice(sinceAt + 1, beforeAt);
+		if (from === "newest") heldRange.reverse();
+		const reader = this._openReader({ signal });
+		let older: OlderSessionEntries | undefined;
+		try {
+			for (const part of from === "newest" ? (["held", "older"] as const) : (["older", "held"] as const)) {
+				if (part === "held") {
+					for (const entry of heldRange) {
+						const [materialized] = await reader.materialize([entry]);
+						if (materialized !== undefined && !take(materialized)) return { kind: "walked" };
+					}
+					continue;
+				}
+				if (olderFile === undefined || windowStart === undefined || sinceAt !== -1) continue;
+				const windowLine = await reader.guard(this._olderLine(olderFile, windowStart.id));
+				if (windowLine === undefined) return { kind: "unavailable" };
+				const sinceLine =
+					since === undefined ? undefined : await reader.guard(this._olderLine(olderFile, since, windowLine.end));
+				const beforeLine =
+					before !== undefined && beforeAt === -1
+						? await reader.guard(this._olderLine(olderFile, before, windowLine.end))
+						: { offset: windowLine.end };
+				if (before !== undefined && beforeLine === undefined) return { kind: "missing", id: before };
+				if (since !== undefined && sinceLine === undefined) return { kind: "missing", id: since };
+				const start = sinceLine?.end ?? 0;
+				const end = beforeLine?.offset ?? windowLine.end;
+				older = await reader.guard(OlderSessionEntries.open(olderFile));
+				let edge: { readonly id: string; readonly line: LineRange } | undefined;
+				let full = false;
+				for await (const line of from === "newest" ? older.before(end, start) : older.between(start, end)) {
+					reader.guardSync();
+					const entry = this.callKeys.strip(line.entry) as SessionEntry;
+					this._bindMessagePositions([entry]);
+					full = !take(entry);
+					if (full) break;
+					edge = { id: entry.id, line: { offset: line.offset, end: line.end } };
+				}
+				// A client that walks pages names the last entry it got in its next request. Only the place of it is kept.
+				if (edge !== undefined) this._noteOlderLine(generation, edge.id, Promise.resolve(edge.line));
+				if (this.historyGeneration !== generation) return { kind: "unavailable" };
+				if (full) return { kind: "walked" };
+			}
+			return { kind: "walked" };
+		} finally {
+			this._closeReader(reader);
+			await older?.close();
+		}
+	}
+
+	/** Whether the entries a compaction trimmed can be read by line: the file holds them as the history does, each id once. */
+	private _readsOlderByLine(): boolean {
+		// A file below the current version is migrated in memory: its lines are not its entries.
+		if (!this.sessionFile || !this.flushed || this.pages?.paging === false) return false;
+		if (this.fullEntryCount === this.verbatimFromCount) return false;
+		return !this.repeatsEntryIds();
+	}
+
+	/** Whether an entry id stands more than once in this history (#1247). Such an id means the first of its entries. */
+	repeatsEntryIds(): boolean {
+		const { generation, count } = this.repeatedIds;
+		if (generation !== this.historyGeneration || count !== this.verbatimFromCount) {
+			const mirror = this._tokenEntries();
+			this.repeatedIds = {
+				generation: this.historyGeneration,
+				count: this.verbatimFromCount,
+				// Duplicated ids (#1247) are named by their first line, which only a walk from the start can tell.
+				found:
+					this.trimmedIds.hasRepeats() ||
+					this.entryOrdersById.size !== mirror.length ||
+					mirror.some((entry) => this.trimmedIds.has(entry.id)),
+			};
+		}
+		return this.repeatedIds.found;
+	}
+
+	/**
+	 * The line of the entry `id` before the offset `end` (default: the end of the file). Looked for once: callers share a
+	 * search, one runs at a time, and what was found is remembered, so an asker that comes again finds it done.
+	 */
+	private _olderLine(sessionFile: string, id: string, end?: number): Promise<LineRange | undefined> {
+		const generation = this.historyGeneration;
+		const known = this.olderLines.generation === generation ? this.olderLines.byId.get(id) : undefined;
+		if (known !== undefined) return known;
+		const { signal } = this.disposal;
+		const found = this._runExclusiveWholeFileRead(async () => {
+			const older = await OlderSessionEntries.open(sessionFile);
+			try {
+				return await older.find(id, end ?? (await older.size()), signal);
+			} finally {
+				await older.close();
+			}
+		});
+		this._noteOlderLine(generation, id, found);
+		return found;
+	}
+
+	private _noteOlderLine(generation: number, id: string, line: Promise<LineRange | undefined>): void {
+		if (this.olderLines.generation !== generation) this.olderLines = { generation, byId: new Map() };
+		const { byId } = this.olderLines;
+		byId.delete(id);
+		byId.set(id, line);
+		const [oldest] = byId.keys();
+		if (byId.size > REMEMBERED_OLDER_LINES && oldest !== undefined) byId.delete(oldest);
+		// Only a line that was found is remembered: a failed search, or one for an entry the file doesn't hold yet, is made again.
+		const forget = (): void => {
+			if (byId.get(id) === line) byId.delete(id);
+		};
+		line.then((found) => {
+			if (found === undefined) forget();
+		}, forget);
+	}
+
+	/**
+	 * The whole history of a session whose file was not written yet (the header waits for the first answer), or undefined
+	 * once the file exists. Such a session never loaded anything from disk, so it holds every body in memory: this reads
+	 * nothing (senpi#3968). For the RPC state projection, which runs inside ordered output frames; other readers await.
+	 */
+	getUnwrittenEntries(): SessionEntry[] | undefined {
+		if (this.flushed) return undefined;
+		return this._tokenEntries().map((entry) => {
+			const materialized = this.residentStore.materialize(entry, () => {
+				throw new Error(`Entry ${entry.id} of an unwritten session holds a string that is not in memory (senpi#3968)`);
+			});
+			this._bindMessagePositions([materialized]);
+			return materialized;
+		});
 	}
 
 	/** Returns the maintained non-header entry count without loading or materializing history. */
@@ -2956,13 +3982,39 @@ export class SessionManager {
 		return this.fullEntryCount;
 	}
 
+	/** The resident tail keeps its timestamp even when paged or trimmed. Moving the leaf never reorders it. */
+	getLastEntryTimestamp(): string | undefined {
+		const last = this.fileEntries.at(-1);
+		return last?.type === "session" ? undefined : last?.timestamp;
+	}
+
 	/**
-	 * Folds the whole history (every branch, append order, like `getEntries()`) without keeping a full-history view
-	 * (senpi#2537): the history is read once per load, later calls fold only the entries appended since. For per-turn
-	 * readers that need the latest or the since-last of something; see `HistoryReducer` for the reducer contract.
+	 * Folds every entry in append order without keeping a full-history view (senpi#2537). Later calls on the
+	 * same reducer fold only appended entries. With `branch`, fold the path from the root to that id, including
+	 * entries before compaction, as in `entries({ branch })`. A path read is independent of the append-order
+	 * memo and can read the path again. See `HistoryReducer` for the reducer contract.
 	 */
-	reduceHistory<S>(reducer: HistoryReducer<S>): S {
-		return this.historyReductions.reduce(reducer);
+	reduceHistory<S>(reducer: HistoryReducer<S>, options?: ReadOptions & { readonly branch?: string }): Promise<S> {
+		const { branch, signal } = options ?? {};
+		if (branch === undefined) return this.historyReductions.reduce(reducer, signal);
+		return this.historyReductions.reduceBranch(reducer, branch, signal);
+	}
+
+	/**
+	 * `reduceHistory`'s state for a reducer an awaited `reduceHistory` already folded over this history, extended by the
+	 * entries appended since, without IO; undefined when it would have to read the file (never folded, history replaced).
+	 * For the session's own synchronous readers that prime their reducers when the session is created.
+	 */
+	peekHistory<S>(reducer: HistoryReducer<S>): S | undefined {
+		return this.historyReductions.peek(reducer);
+	}
+
+	/** Folds the reducers `peekHistory` cannot answer yet in one pass over the history, so each answers without IO after. */
+	primeHistory<T extends readonly unknown[]>(
+		reducers: { readonly [K in keyof T]: HistoryReducer<T[K]> },
+		options?: ReadOptions,
+	): Promise<void> {
+		return this.historyReductions.prime(reducers, options?.signal);
 	}
 
 	private _appendedSince(count: number): SessionEntry[] | undefined {
@@ -2980,85 +4032,315 @@ export class SessionManager {
 				}),
 			);
 		}
-		return missing || appended.length < wanted ? undefined : appended.reverse();
+		if (missing || appended.length < wanted) return undefined;
+		appended.reverse();
+		this._bindMessagePositions(appended);
+		return appended;
 	}
 
-	private _readWholeHistory(): readonly SessionEntry[] {
-		if (!this.mirrorTrimmed || !this.sessionFile) return this._getCompactEntries();
-		const held = this._extendView(this.historyView);
-		if (held !== undefined) return held;
-		return this._loadFullHistoryEntries()
-			.filter((entry): entry is SessionEntry => entry.type !== "session")
-			.map((entry) => this.residentStore.materialize(entry));
+	private _runExclusiveWholeFileRead<T>(run: () => Promise<T>): Promise<T> {
+		const prev = this.wholeFileReadTail;
+		const next = prev.then(run, run);
+		this.wholeFileReadTail = next.then(
+			() => undefined,
+			() => undefined,
+		);
+		return next;
 	}
 
 	/**
-	 * Release the memoized materialized views. Materialized entries hold the full
-	 * persisted strings, so views kept between turns pin the whole session text
-	 * in memory even while nothing runs. The next read rebuilds them from the
-	 * bounded resident store.
+	 * Shares one whole-file paged/stub load per `(sessionFile, generation)` and serializes it against body recovery
+	 * loads so at most one `sessionEntryLoader` read of this session's file runs at a time (senpi#9978).
+	 */
+	private _loadWholeHistory(
+		sessionFile: string,
+		generation: number,
+		keep: boolean,
+	): {
+		readonly sessionFile: string;
+		readonly generation: number;
+		keepAtDropGen: number | undefined;
+		readonly promise: Promise<{ readonly entries: SessionEntry[]; readonly pages: SessionFilePages }>;
+	} {
+		const active = this.inFlightHistoryLoad;
+		if (active !== null && active.sessionFile === sessionFile && active.generation === generation) {
+			if (keep) active.keepAtDropGen = this.cacheDropGeneration;
+			return active;
+		}
+		const flight: {
+			readonly sessionFile: string;
+			readonly generation: number;
+			keepAtDropGen: number | undefined;
+			promise: Promise<{ readonly entries: SessionEntry[]; readonly pages: SessionFilePages }>;
+		} = {
+			sessionFile,
+			generation,
+			keepAtDropGen: keep ? this.cacheDropGeneration : undefined,
+			promise: Promise.resolve({ entries: [], pages: pagerFor(sessionFile, { fold: false, form: "stub" }) }),
+		};
+		flight.promise = this._runExclusiveWholeFileRead(async () => {
+			// A reload for a read, not a load of the session: the synchronous folds already hold this history.
+			const pages = pagerFor(sessionFile, { fold: false, form: "stub" });
+			const loaded = await sessionEntryLoader(sessionFile, new EventLoopSlicer(), false, pages);
+			// Read only to answer this and later whole-history reads, which fill every entry from its line: stubs suffice.
+			const entries = loaded
+				.filter((entry): entry is SessionEntry => entry.type !== "session")
+				.map((entry) => (isSkeleton(entry) ? entry : this.callKeys.strip(entry)));
+			return { entries, pages };
+		}).finally(() => {
+			if (this.inFlightHistoryLoad === flight) this.inFlightHistoryLoad = null;
+		});
+		// Prevent unhandled rejections if every caller aborts before the shared read settles.
+		flight.promise.catch(() => undefined);
+		this.inFlightHistoryLoad = flight;
+		return flight;
+	}
+
+	/**
+	 * Shares one whole-file full-body recovery load per `(sessionFile, generation)` and serializes it against paged
+	 * history loads so recovery never overlaps another whole-file read of this session's file (senpi#9978).
+	 */
+	private _loadWholeBodies(
+		sessionFile: string,
+		generation: number,
+		signal?: AbortSignal,
+	): Promise<readonly FileEntry[]> {
+		signal?.throwIfAborted();
+		let flight = this.inFlightBodyLoad;
+		// A load that began before an append may have passed the end of the file: it can't answer for that entry.
+		const current = flight?.count === undefined || flight.count === this.fullEntryCount;
+		if (flight === null || flight.sessionFile !== sessionFile || flight.generation !== generation || !current) {
+			const created: {
+				readonly sessionFile: string;
+				readonly generation: number;
+				count: number | undefined;
+				promise: Promise<readonly FileEntry[]>;
+			} = {
+				sessionFile,
+				generation,
+				count: undefined,
+				promise: Promise.resolve([]),
+			};
+			created.promise = this._runExclusiveWholeFileRead(() => {
+				created.count = this.fullEntryCount;
+				return sessionEntryLoader(sessionFile, new EventLoopSlicer());
+			}).finally(() => {
+				if (this.inFlightBodyLoad === created) this.inFlightBodyLoad = null;
+			});
+			created.promise.catch(() => undefined);
+			this.inFlightBodyLoad = created;
+			flight = created;
+		}
+		if (signal === undefined) return flight.promise;
+		return new Promise<readonly FileEntry[]>((resolve, reject) => {
+			if (signal.aborted) {
+				reject(signal.reason);
+				return;
+			}
+			const onAbort = () => reject(signal.reason);
+			signal.addEventListener("abort", onAbort, { once: true });
+			flight.promise.then(
+				(entries) => {
+					signal.removeEventListener("abort", onAbort);
+					resolve(entries);
+				},
+				(error) => {
+					signal.removeEventListener("abort", onAbort);
+					reject(error);
+				},
+			);
+		});
+	}
+
+	/**
+	 * Slices entries appended to the live mirror beyond what a whole-file disk load read, returning `undefined` only
+	 * when the mirror has moved past `diskEntries.length` (for example after a mid-read compaction) or failed boundary
+	 * alignment.
+	 */
+	private _tailBeyondDiskCount(diskEntries: readonly SessionEntry[]): {
+		readonly tail: readonly SessionEntry[];
+		readonly mirror: FileEntry[];
+		readonly coveredLength: number;
+	} | undefined {
+		const diskCount = diskEntries.length;
+		if (diskCount > this.fullEntryCount || diskCount < this.verbatimFromCount) return undefined;
+		const missing = this.fullEntryCount - diskCount;
+		const mirror = this.fileEntries;
+		const coveredLength = mirror.length - missing;
+		if (coveredLength < 0) return undefined;
+		if (diskCount > this.verbatimFromCount) {
+			const boundary = mirror[coveredLength - 1];
+			if (boundary === undefined || boundary.type === "session" || boundary.id !== diskEntries[diskCount - 1]?.id) {
+				return undefined;
+			}
+		}
+		const tail = mirror
+			.slice(coveredLength)
+			.filter((entry): entry is SessionEntry => entry.type !== "session");
+		if (tail.length !== missing) return undefined;
+		if (diskCount === this.verbatimFromCount && diskCount > 0 && tail.length > 0) {
+			if (tail[0]?.id === diskEntries[diskCount - 1]?.id) return undefined;
+		}
+		return { tail, mirror, coveredLength };
+	}
+
+	/**
+	 * The token-bearing entries a read answers with, taken as of the call: the whole history (its first `count` entries)
+	 * or the path from the root to `branch` over it. Resolving it reads the file only when a trimmed mirror's whole history
+	 * is not held; concurrent callers share one single-flight read and extend it from the live mirror tail instead of
+	 * launching overlapping whole-file reads (senpi#9978). Every page index it may meet is handed to the reader first.
+	 */
+	private _historySnapshot(
+		branch: string | undefined,
+		count: number,
+		keep = true,
+	): EntrySnapshot {
+		const held = this._heldHistory();
+		const sessionFile = this.sessionFile;
+		const generation = this.historyGeneration;
+		const pick = (history: readonly SessionEntry[]): readonly SessionEntry[] => {
+			const asOfCall = history.length > count ? history.slice(0, count) : history;
+			if (branch === undefined) return asOfCall;
+			const byId = new Map<string, SessionEntry>();
+			for (const entry of asOfCall) byId.set(entry.id, entry);
+			return this._pathFrom(branch, byId);
+		};
+		if (held !== undefined || sessionFile === undefined) {
+			const history = held ?? this._tokenEntries();
+			return async () => pick(history);
+		}
+		return async (reader) => {
+			for (let attempt = 0; attempt < 2; attempt++) {
+				// Another caller may have populated `pagedHistory` while we were waiting to run.
+				if (this.historyGeneration === generation && this.sessionFile === sessionFile) {
+					const cached = this._heldHistory();
+					if (cached !== undefined) {
+						if (this.pagedHistory?.pages !== undefined) reader.include(this.pagedHistory.pages);
+						return pick(cached);
+					}
+				}
+				const flight = this._loadWholeHistory(sessionFile, generation, keep);
+				const { entries: diskEntries, pages } = await reader.guard(flight.promise);
+				reader.include(pages);
+				let combined: readonly SessionEntry[] = diskEntries;
+				if (this.historyGeneration === generation && this.sessionFile === sessionFile) {
+					const aligned = this._tailBeyondDiskCount(diskEntries);
+					if (aligned !== undefined) {
+						// Kept for subsequent full-history reads even when entries appended during the read (extending via
+						// `coveredLength`), unless `dropMaterializedCaches()` ran after the last `keep = true` request.
+						// A fold (`keep = false`) keeps nothing (senpi#2537): its later calls fold only appended entries.
+						if (
+							flight.keepAtDropGen === this.cacheDropGeneration &&
+							pages.paging &&
+							this.mirrorTrimmed
+						) {
+							this.pagedHistory = {
+								source: aligned.mirror,
+								length: aligned.coveredLength,
+								entries: diskEntries,
+								pages,
+							};
+						}
+						combined = aligned.tail.length > 0 ? [...diskEntries, ...aligned.tail] : diskEntries;
+					}
+				}
+				// The shared read may have reached EOF before this caller's last write. A trim can hide the tail,
+				// and a reload or fork makes the live mirror unsafe to use. Retry once against the captured file.
+				if (combined.length < count && attempt === 0) continue;
+				return pick(combined);
+			}
+			return pick([]);
+		};
+	}
+
+	/** The whole history as held without IO, token-bearing; undefined when a trimmed mirror's must be read from the file. */
+	private _heldHistory(): readonly SessionEntry[] | undefined {
+		if (!this.mirrorTrimmed || !this.sessionFile) return this._tokenEntries();
+		const held = this.pagedHistory;
+		if (held === null || held.source !== this.fileEntries || held.length > this.fileEntries.length) return undefined;
+		const tail = this.fileEntries.slice(held.length).filter((entry): entry is SessionEntry => entry.type !== "session");
+		return [...held.entries, ...tail];
+	}
+
+	/** The snapshot's entries with their bodies, one at a time, through one reader (senpi#3968). */
+	private async *_streamEntries(
+		snapshot: EntrySnapshot,
+		options: ReadOptions,
+		sequential = false,
+	): AsyncGenerator<SessionEntry, void, undefined> {
+		const reader = this._openReader(options, sequential);
+		// Several rows can now resolve without a trip through the filesystem. Keep sockets and timers running.
+		const slicer = sequential ? new EventLoopSlicer() : undefined;
+		try {
+			for (const entry of await snapshot(reader)) {
+				if (slicer?.due) await slicer.yield();
+				const [materialized] = await reader.materialize([entry]);
+				if (materialized !== undefined) yield materialized;
+			}
+			reader.guardSync();
+		} finally {
+			this._closeReader(reader);
+		}
+	}
+
+	/** One awaited read: a reader over the indexes the session's entries may name, closed when `read` settles. */
+	private async _read<T>(options: ReadOptions | undefined, read: (reader: SessionBodyReader) => Promise<T>): Promise<T> {
+		const reader = this._openReader(options);
+		try {
+			return await read(reader);
+		} finally {
+			this._closeReader(reader);
+		}
+	}
+
+	private _openReader(options: ReadOptions | undefined, sequential = false): SessionBodyReader {
+		const { signal, withoutImages } = options ?? {};
+		const sessionFile = this.sessionFile;
+		const generation = this.historyGeneration;
+		const pagers = [this.pages, this.pagedHistory?.pages].filter((pages) => pages !== undefined);
+		const reader = new SessionBodyReader(
+			{
+				residentStore: this.residentStore,
+				pagers,
+				sequential,
+				withoutImages,
+				recover: async (ids, readSignal) => {
+					const found = new Map<string, SessionEntry>();
+					if (sessionFile === undefined) return found;
+					for (const entry of await this._loadWholeBodies(sessionFile, generation, readSignal)) {
+						readSignal.throwIfAborted();
+						if (entry.type !== "session" && ids.has(entry.id)) found.set(entry.id, this.callKeys.strip(entry));
+					}
+					return found;
+				},
+				strip: (entry) => this.callKeys.strip(entry),
+				bind: (entry) => this._bindMessagePositions([entry]),
+			},
+			signal === undefined ? this.disposal.signal : AbortSignal.any([this.disposal.signal, signal]),
+		);
+		this.liveReaders.add(reader);
+		return reader;
+	}
+
+	private _closeReader(reader: SessionBodyReader): void {
+		this.liveReaders.delete(reader);
+		void reader.close();
+	}
+
+	/**
+	 * Drops the session's structural memos: the token-bearing entry list and a trimmed mirror's whole history. They hold
+	 * no paged body (senpi#3968), but a trimmed mirror's whole history costs memory per entry of the file, so it goes when
+	 * the session settles idle; the next full-history read takes it from the file again.
 	 */
 	dropMaterializedCaches(): void {
-		this.entriesCache = null;
-		this.branchCache = null;
 		this.compactEntriesCache = null;
-		this.compactView = null;
-		this.historyView = null;
-		this.compactLookup = null;
-		this.projectionMemo = null;
+		this.pagedHistory = null;
+		this.cacheDropGeneration++;
 	}
 
-	/** Whether a full-history view of a trimmed mirror is held: the whole file's entries, parsed. */
+	/** Whether a trimmed mirror's whole history is held. */
 	holdsMaterializedHistory(): boolean {
-		return this.historyView !== null;
-	}
-
-	/** The view's entries extended by the mirror's new tail, or undefined when it must be rebuilt. */
-	private _extendView(view: MaterializedView | null): SessionEntry[] | undefined {
-		if (view === null || view.source !== this.fileEntries || view.length > this.fileEntries.length) return undefined;
-		if (view.length === this.fileEntries.length) return view.entries;
-		let missing = false;
-		const tail: SessionEntry[] = [];
-		for (const entry of this.fileEntries.slice(view.length)) {
-			if (entry.type === "session") continue;
-			const materialized = this.residentStore.materialize(entry, () => {
-				missing = true;
-				return undefined;
-			}) as SessionEntry;
-			tail.push(materialized);
-		}
-		if (missing) return undefined;
-		this._bindMessagePositions(tail);
-		return [...view.entries, ...tail];
-	}
-
-	/**
-	 * The compact view's materialized entry for each path entry, or undefined when one is not in the
-	 * view. The branch is a subset of the compact view whenever the leaf is in the mirror; sharing its
-	 * objects keeps one materialized copy of the session instead of two (about 20 MB at 50k entries).
-	 */
-	private _fromCompactView(path: readonly SessionEntry[]): SessionEntry[] | undefined {
-		const entries = this._getCompactEntries();
-		let lookup = this.compactLookup;
-		if (
-			lookup === null ||
-			lookup.length > entries.length ||
-			(lookup.length > 0 && lookup.entries[lookup.length - 1] !== entries[lookup.length - 1])
-		) {
-			lookup = { entries, length: 0, map: new Map() };
-		}
-		for (let index = lookup.length; index < entries.length; index++) {
-			const entry = entries[index]!;
-			lookup.map.set(entry.id, entry);
-		}
-		this.compactLookup = { entries, length: entries.length, map: lookup.map };
-		const shared: SessionEntry[] = [];
-		for (const entry of path) {
-			const materialized = lookup.map.get(entry.id);
-			if (materialized === undefined || materialized.parentId !== entry.parentId) return undefined;
-			shared.push(materialized);
-		}
-		return shared;
+		return this.pagedHistory !== null;
 	}
 
 	private _bindMessagePositions(entries: readonly SessionEntry[]): void {
@@ -3069,69 +4351,24 @@ export class SessionManager {
 		}
 	}
 
-	private _materializeEntries(entries: readonly SessionEntry[]): SessionEntry[] {
-		return materializeSessionEntries(entries, {
-			residentStore: this.residentStore,
-			loadHistoryEntries: () => this._loadFullHistoryEntries(),
-			onMaterialized: (entry) => {
-				if (entry.type !== "message") return;
-				const order = this.entryOrdersById.get(entry.id);
-				if (order !== undefined) {
-					this.messageEntryPositions.set(entry.message, { entryId: entry.id, order });
-				}
-			},
-		});
-	}
-
-	private _getCompactEntries(): SessionEntry[] {
-		const extended = this._extendView(this.compactView);
-		if (extended !== undefined) {
-			this.compactView = { source: this.fileEntries, length: this.fileEntries.length, entries: extended };
-			return extended;
-		}
+	/** The mirror's entries without its header, token-bearing (senpi#3968). */
+	private _tokenEntries(): SessionEntry[] {
 		if (this.compactEntriesCache?.mutation !== this.mutationCount) {
 			this.compactEntriesCache = {
 				mutation: this.mutationCount,
 				entries: this.fileEntries.filter((e): e is SessionEntry => e.type !== "session"),
 			};
 		}
-
-		const entries = this.compactEntriesCache.entries;
-		const missingEntryIds = new Set<string>();
-		for (const entry of entries) {
-			this.residentStore.materialize(entry, () => {
-				missingEntryIds.add(entry.id);
-				return undefined;
-			});
-		}
-		if (missingEntryIds.size > 0 && this.sessionFile) {
-			const persistedById = new Map(this._loadFullHistoryEntries().map((entry) => [entry.id, entry]));
-			for (let index = 0; index < entries.length; index++) {
-				const entry = entries[index]!;
-				if (!missingEntryIds.has(entry.id)) continue;
-				const persisted = persistedById.get(entry.id);
-				if (persisted) entries[index] = this.residentStore.externalize(persisted) as SessionEntry;
-			}
-		}
-		const materialized = entries.map((entry) => this.residentStore.materialize(entry) as SessionEntry);
-		this._bindMessagePositions(materialized);
-		this.compactView = { source: this.fileEntries, length: this.fileEntries.length, entries: materialized };
-		return materialized;
-	}
-
-	/** The file's whole history, its persisted call keys taken out like a load does (RULING-126 (1a)). */
-	private _loadFullHistoryEntries(): FileEntry[] {
-		if (!this.sessionFile) return this.fileEntries;
-		return sessionEntryLoader(this.sessionFile).map((entry) => this.callKeys.strip(entry));
+		return this.compactEntriesCache.entries;
 	}
 
 	/**
-	 * Get the session as a tree structure. Returns a shallow defensive copy of all entries.
+	 * Get the session as a tree structure, with every entry's bodies.
 	 * A well-formed session has exactly one root (first entry with parentId === null).
 	 * Orphaned entries (broken parent chain) are also returned as roots.
 	 */
-	getTree(): SessionTreeNode[] {
-		const entries = this.getEntries();
+	async getTree(options?: ReadOptions): Promise<SessionTreeNode[]> {
+		const entries = await this.getEntries(options);
 		const nodeMap = new Map<string, SessionTreeNode>();
 		const roots: SessionTreeNode[] = [];
 
@@ -3188,7 +4425,7 @@ export class SessionManager {
 		if (!this.byId.has(branchFromId)) {
 			throw new Error(`Entry ${branchFromId} not found`);
 		}
-		const from = this.transcriptJournal && this.buildSessionProjection().entries;
+		const from = this.transcriptJournal && this._structuralProjection().entries;
 		this.leafId = branchFromId;
 		this.mutationCount++;
 		this.transcriptJournal?.record({ kind: "leaf", leafId: branchFromId, ...this._branchFlow(from) });
@@ -3200,7 +4437,7 @@ export class SessionManager {
 	 * Use this when navigating to re-edit the first user message.
 	 */
 	resetLeaf(): void {
-		const from = this.transcriptJournal && this.buildSessionProjection().entries;
+		const from = this.transcriptJournal && this._structuralProjection().entries;
 		this.leafId = null;
 		this.mutationCount++;
 		this.transcriptJournal?.record({ kind: "leaf", leafId: null, ...this._branchFlow(from) });
@@ -3234,24 +4471,33 @@ export class SessionManager {
 			usage,
 			fromHook,
 		};
-		const from = this.transcriptJournal && this.buildSessionProjection().entries;
+		const from = this.transcriptJournal && this._structuralProjection().entries;
 		this._appendEntry(entry, undefined, undefined, () => this._branchFlow(from).flow);
 		return entry.id;
 	}
 
 	/** The messages a leaf move took off and put on the active path, when a consumer journals the transcript. */
 	private _branchFlow(from: readonly ProjectedSessionEntry[] | undefined): { flow?: TranscriptFlow } {
-		return from ? { flow: branchFlow(from, this.buildSessionProjection().entries) } : {};
+		if (!from) return {};
+		const flow = branchFlow(from, this._hydratedProjection());
+		if (flow.kind !== "branch") return { flow };
+		return {
+			flow: {
+				...flow,
+				installed: flow.installed.map(({ id, message }) => ({ id, message: this._flowMessage(message) })),
+			},
+		};
 	}
 
 	/**
 	 * Create a new session file containing only the path from root to the specified leaf.
 	 * Useful for extracting a single conversation path from a branched session.
-	 * Returns the new session file path, or undefined if not persisting.
+	 * Returns the new session file path, or undefined if not persisting. The path is read with its bodies first
+	 * (senpi#3968); the session switches to the new file once that read finishes.
 	 */
-	createBranchedSession(leafId: string): string | undefined {
+	async createBranchedSession(leafId: string, options?: ReadOptions): Promise<string | undefined> {
 		const previousSessionFile = this.sessionFile;
-		const path = this.getFullBranch(leafId);
+		const path = await this.getFullBranch(leafId, options);
 		if (path.length === 0) {
 			throw new Error(`Entry ${leafId} not found`);
 		}
@@ -3266,6 +4512,7 @@ export class SessionManager {
 		const pendingLabelIds: string[] = [];
 		let pathParentId: string | null = null;
 		for (const entry of path) {
+			this.callKeys.retain(entry);
 			if (entry.type === "label") {
 				pendingLabelIds.push(entry.id);
 				continue;
@@ -3292,11 +4539,12 @@ export class SessionManager {
 		const newSessionId = createSessionId();
 		const timestamp = new Date().toISOString();
 		const fileTimestamp = timestamp.replace(/[:.]/g, "-");
-		const newSessionFile = join(this.getSessionDir(), `${fileTimestamp}_${newSessionId}.jsonl`);
+		const newSessionFile = join(this.getHomeSessionDir(), `${fileTimestamp}_${newSessionId}.jsonl`);
 
 		const header: SessionHeader = {
 			type: "session",
 			version: CURRENT_SESSION_VERSION,
+			engineVersion: engineBuildIdentity().text,
 			id: newSessionId,
 			timestamp,
 			cwd: this.cwd,
@@ -3332,10 +4580,9 @@ export class SessionManager {
 			}
 
 			reserveSessionWrite(newSessionFile);
-			// Materialize the branched entries while the previous backing is still
-			// readable, then clear: re-externalizing tokenized entries after clear()
-			// would bake sentinel tokens into the new branched JSONL.
-			const branchedEntries = this._materializeEntries([...pathWithoutLabels, ...labelEntries]);
+			// The path was read with its bodies before the store is cleared: re-externalizing tokenized entries after
+			// clear() would bake sentinel tokens into the new branched JSONL.
+			const branchedEntries = [...pathWithoutLabels, ...labelEntries];
 			const previousBlobsDir = this.residentStore.resolvedBlobsDir();
 			this.residentStore.clear();
 			if (previousBlobsDir) {
@@ -3346,16 +4593,17 @@ export class SessionManager {
 			// The branch is a new session: the original's binding never takes its writes (it is imported on a durable open).
 			this.durable = undefined;
 			this.sessionId = newSessionId;
+			this.moveToHomeSessionDir();
 			this.sessionFile = newSessionFile;
 			this.fileEntries = [header, ...branchedEntries.map((entry) => this.residentStore.externalize(entry))];
-			this._buildIndex();
+			runSync(this._buildIndex());
 			this.historyGeneration++;
 			this.mutationCount++;
 
 			// Use the same rule as _persist(): write now if the branched path already
 			// has a conversation, otherwise let _persist() create the file later.
 			if (this._hasConversation()) {
-				this._rewriteFile();
+				this._rewriteFile(0);
 				this.flushed = true;
 			} else {
 				this.flushed = false;
@@ -3380,11 +4628,11 @@ export class SessionManager {
 			labelEntries.push(labelEntry);
 			parentId = labelEntry.id;
 		}
-		const branchedEntries = this._materializeEntries([...pathWithoutLabels, ...labelEntries]);
+		const branchedEntries = [...pathWithoutLabels, ...labelEntries];
 		this.residentStore.clear();
 		this.fileEntries = [header, ...branchedEntries.map((entry) => this.residentStore.externalize(entry))];
 		this.sessionId = newSessionId;
-		this._buildIndex();
+		runSync(this._buildIndex());
 		this.historyGeneration++;
 		this.mutationCount++;
 		this._journalReplace();
@@ -3416,7 +4664,7 @@ export class SessionManager {
 		// The bounded scan is only a discovery optimization. A full load remains
 		// authoritative for legacy files with very large headers or prefixes.
 		const preloadedFileEntries = discovery.needsFullLoad
-			? loadEntriesFromFile(resolvedPath, compactUpdatesEnabled())
+			? loadEntriesFromFile(resolvedPath, compactUpdatesEnabled(), pagerFor(resolvedPath))
 			: undefined;
 		const header = discovery.header ?? headerOf(preloadedFileEntries);
 		const { cwd, dir } = openLocation(resolvedPath, sessionDir, cwdOverride, header);
@@ -3439,7 +4687,7 @@ export class SessionManager {
 		reserveSessionWrite(resolvedPath);
 		const discovery = discoverOpenHeader(resolvedPath, cwdOverride);
 		const preloadedFileEntries = discovery.needsFullLoad
-			? await loadEntriesFromFileAsync(resolvedPath, slicer, compactUpdatesEnabled())
+			? await loadEntriesFromFileAsync(resolvedPath, slicer, compactUpdatesEnabled(), pagerFor(resolvedPath))
 			: undefined;
 		const header = discovery.header ?? headerOf(preloadedFileEntries);
 		const { cwd, dir } = openLocation(resolvedPath, sessionDir, cwdOverride, header);
@@ -3505,15 +4753,17 @@ export class SessionManager {
 		}
 		const sourceEntries = source.entries;
 
+		// Validate the id before creating anything (senpi#5930): the check used to run after the folder was
+		// created, so a trailing-separator id left an empty folder behind.
+		if (options?.id !== undefined) {
+			assertValidSessionId(options.id);
+		}
 		const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(resolvedTargetCwd);
 		if (!existsSync(dir)) {
 			mkdirSync(dir, { recursive: true });
 		}
 
 		// Create new session file with new ID but forked content
-		if (options?.id !== undefined) {
-			assertValidSessionId(options.id);
-		}
 		const newSessionId = options?.id ?? createSessionId();
 		const timestamp = new Date().toISOString();
 		const fileTimestamp = timestamp.replace(/[:.]/g, "-");
@@ -3523,19 +4773,25 @@ export class SessionManager {
 		const newHeader: SessionHeader = {
 			type: "session",
 			version: CURRENT_SESSION_VERSION,
+			engineVersion: engineBuildIdentity().text,
 			id: newSessionId,
 			timestamp,
 			cwd: resolvedTargetCwd,
 			parentSession: resolvedSourcePath,
 		};
 		reserveSessionWrite(newSessionFile);
-		writeFileSync(newSessionFile, `${JSON.stringify(newHeader)}\n`, { flag: "wx" });
+		const release = lockTranscript(newSessionFile);
+		try {
+			writeFileSync(newSessionFile, `${JSON.stringify(newHeader)}\n`, { flag: "wx" });
 
-		// Copy all non-header entries from source
-		for (const entry of sourceEntries) {
-			if (entry.type !== "session") {
-				appendFileSync(newSessionFile, `${JSON.stringify(entry)}\n`);
+			// Copy all non-header entries from source
+			for (const entry of sourceEntries) {
+				if (entry.type !== "session") {
+					appendFileSync(newSessionFile, `${JSON.stringify(entry)}\n`);
+				}
 			}
+		} finally {
+			release();
 		}
 
 		return new SessionManager(resolvedTargetCwd, dir, newSessionFile, true);
@@ -3587,7 +4843,13 @@ export class SessionManager {
 			? (loaded, total, partialSessions) => onProgress(loaded, total, partialSessions?.filter(includeSession))
 			: undefined;
 		const sessions = (await listSessionsFromDir(dir, progress, signal)).filter(includeSession);
-		return sortSessionInfos(sessions);
+		if (filterCwd) return sortSessionInfos(sessions);
+		const listed = new Set(sessions.flatMap((session) => [session.path, session.id]));
+		const shared = await listSharedStoreSessions(
+			(session) => matchesCwd(session.cwd) && !listed.has(session.path) && !listed.has(session.id),
+			signal,
+		);
+		return sortSessionInfos([...sessions, ...shared]);
 	}
 
 	/**
@@ -3625,11 +4887,12 @@ export class SessionManager {
 		const sessionsDir = getSessionsDir();
 
 		try {
-			if (!existsSync(sessionsDir)) return [];
-			const entries = await readdir(sessionsDir, { withFileTypes: true });
-			const dirs = entries
+			const entries = existsSync(sessionsDir) ? await readdir(sessionsDir, { withFileTypes: true }) : [];
+			const projectDirs = entries
 				.filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
 				.map((entry) => join(sessionsDir, entry.name));
+			const storeDirs = new Set((await sharedSessionStoreDirs()).filter((dir) => !projectDirs.includes(dir)));
+			const dirs = [...projectDirs, ...storeDirs];
 
 			// Count total files first for accurate progress
 			let totalFiles = 0;
@@ -3654,8 +4917,17 @@ export class SessionManager {
 				progress?.(loaded, totalFiles, publish ? sortSessionInfos([...partialSessions]) : undefined);
 			};
 			const sessions: SessionInfo[] = [];
+			const ownIds = new Set<string>();
 			for (const [index, dir] of dirs.entries()) {
-				sessions.push(...(await listSessionFilesInDir(dir, dirFiles[index] ?? [], onLoaded, abortSignal)));
+				const fromStore = storeDirs.has(dir);
+				const summaryDir = fromStore ? sharedStoreSummaryDir(dir) : undefined;
+				const listed = await listSessionFilesInDir(dir, dirFiles[index] ?? [], onLoaded, abortSignal, summaryDir);
+				// A store's copy of one of this agent dir's own sessions (same header id) is listed once, as the original.
+				for (const session of listed) {
+					if (!fromStore) ownIds.add(session.id);
+					else if (ownIds.has(session.id)) continue;
+					sessions.push(session);
+				}
 			}
 
 			return sortSessionInfos(sessions);
@@ -3665,3 +4937,17 @@ export class SessionManager {
 		}
 	}
 }
+
+guardAsyncReads(SessionManager.prototype, [
+	"getLeafEntry",
+	"getEntry",
+	"getChildren",
+	"getBranch",
+	"getFullBranch",
+	"buildContextEntries",
+	"buildSessionProjection",
+	"buildSessionContext",
+	"getEntries",
+	"reduceHistory",
+	"getTree",
+]);

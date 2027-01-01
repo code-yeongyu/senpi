@@ -1,3 +1,4 @@
+import { repairOrphanedToolResults } from "@earendil-works/pi-ai";
 import type {
 	AssistantMessageEventStream,
 	Context,
@@ -12,8 +13,7 @@ import { estimateTokens } from "../../../compaction/index.ts";
 import { convertToLlm } from "../../../messages.ts";
 import { BUILTIN_CONTEXT_REDUCTION_OPTIONS, reduceContextMessages } from "../compaction/context-reduction.ts";
 import { getPromptContextWindow } from "../compaction/index.ts";
-import { pruneOldMessagesToBudget } from "../compaction/overflow-retry.ts";
-import { repairOrphanedToolResults } from "../compaction/repair-tool-pairs.ts";
+import { pruneOldMessagesToBudget } from "../../../compaction/overflow-retry.ts";
 
 export const SIDE_QUERY_INSTRUCTION = [
 	"The user is asking a side question about the conversation so far, outside the main task.",
@@ -21,7 +21,7 @@ export const SIDE_QUERY_INSTRUCTION = [
 	"Do not continue any task, do not modify anything, and do not treat this as new work.",
 ].join(" ");
 
-export const DEFAULT_ESTABLISHMENT_TIMEOUT_MS = 30_000;
+const DEFAULT_ESTABLISHMENT_TIMEOUT_MS = 30_000;
 
 export interface SideQueryContextInput {
 	systemPrompt: string;
@@ -72,8 +72,17 @@ export function getSideQueryPromptContextWindow(model: Pick<Model<string>, "cont
 
 export function buildSideQueryContext(input: SideQueryContextInput): Context {
 	const systemPrompt = `${input.systemPrompt}\n\n${SIDE_QUERY_INSTRUCTION}`;
+	// Native web-search replay requires a tool declaration; side queries deliberately have none.
+	const history = input.history.flatMap((message): Message[] => {
+		if (message.role !== "assistant") return [message];
+		const content = message.content.filter(
+			(block) => block.type !== "providerNative" || block.subtype !== "web_search_call",
+		);
+		if (content.length === message.content.length) return [message];
+		return content.length > 0 ? [{ ...message, content }] : [];
+	});
 	const messages = boundSideQueryMessages(
-		[...input.history, { role: "user", content: input.question, timestamp: Date.now() }],
+		[...history, { role: "user", content: input.question, timestamp: Date.now() }],
 		systemPrompt,
 		input.promptContextWindow,
 	);

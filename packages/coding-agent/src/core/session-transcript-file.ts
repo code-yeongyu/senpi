@@ -1,11 +1,6 @@
-import { loadedContentFingerprints } from "./session-file-identity.ts";
+import { captureTranscriptBase, loadedContentFingerprints } from "./session-file-identity.ts";
 import type { FileEntry } from "./session-manager.ts";
-import {
-	captureTranscriptBase,
-	type FileIdentity,
-	type PersistedBase,
-	type TranscriptUnavailableReason,
-} from "./session-transcript-journal.ts";
+import type { FileIdentity, PersistedBase, TranscriptUnavailableReason } from "./session-transcript-journal.ts";
 
 /** One lifecycle's identity and optional loaded base. A superseded asynchronous capture cannot publish. */
 export class TranscriptFile {
@@ -32,7 +27,7 @@ export class TranscriptFile {
 	): void {
 		this.reset();
 		const generation = this.generation;
-		const captured = entries ? captureTranscriptBase(entries) : undefined;
+		const captured = entries ? captureTranscriptBase(entries, identity) : undefined;
 		// A base is anchored by its content as read (RULING-72); entries no capturing read produced cannot be one.
 		const contentFingerprint = entries ? loadedContentFingerprints.get(entries) : undefined;
 		this.ready = identity.then((fileIdentity) => {

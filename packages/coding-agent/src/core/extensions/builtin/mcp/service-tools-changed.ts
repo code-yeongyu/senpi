@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "../../types.ts";
 import { cachedToolsToCatalogEntries, collectToolCatalog, mcpRegistrationIdentity } from "./catalog.ts";
 import { collectServerCatalogForCache, writeMcpCachedServer } from "./catalog-cache.ts";
+import { folderFreeHash } from "./config-identity.ts";
 import type { ResolvedMcpConfig } from "./config-schema.ts";
 import { mapMcpCatalogNames } from "./expose/register.ts";
 import {
@@ -65,8 +66,8 @@ export async function refreshMcpToolsOnListChanged(
 	config: ResolvedMcpConfig,
 	connectOnly: boolean,
 ): Promise<void> {
-	const server = config.servers[entry.name];
-	if (server?.config === undefined || entry.connection.state !== "connected") return;
+	const serverConfig = config.servers[entry.name]?.config;
+	if (serverConfig === undefined || entry.connection.state !== "connected") return;
 	if (entry.isCurrent?.() === false) return;
 	if (entry.credentialsCurrent?.() === false) {
 		await entry.onCredentialsChanged?.();
@@ -82,12 +83,22 @@ export async function refreshMcpToolsOnListChanged(
 	if (connectOnly && entry.startupCatalogClaim?.ownsRegistration() === true) return;
 	try {
 		const registeredCatalog = entry.cachedCatalog;
-		if (entry.connection instanceof SharedMcpLease) {
-			const refreshed = await entry.connection.catalog();
-			if (!ownsCatalog()) return;
-			entry.cachedCatalog = refreshed;
-		}
-		const catalog = await collectToolCatalog(entry.name, entry.connection, server.config, {
+		const catalogIdentity = entry.generationHash ?? entry.configHash;
+		const collect = () =>
+			collectServerCatalogForCache(
+				entry.connection,
+				serverConfig,
+				catalogIdentity,
+				entry.credentialIdentity,
+				folderFreeHash(serverConfig, catalogIdentity, entry.agentDir),
+			);
+		const lease = entry.connection instanceof SharedMcpLease ? entry.connection : undefined;
+		const refreshed = lease ? await lease.catalog() : connectOnly ? undefined : await collect();
+		if (!ownsCatalog()) return;
+		const catalog = await collectToolCatalog(entry.name, entry.connection, serverConfig, {
+			// The change dropped the shared connection's list before any lease heard of it, so what a lease reads here was
+			// listed after the change, once for all of them (oh-my-openagent#18050).
+			listedTools: refreshed?.tools,
 			agentDir: entry.agentDir,
 			outputGuard: config.settings.outputGuard,
 		});
@@ -103,27 +114,30 @@ export async function refreshMcpToolsOnListChanged(
 							entry.name,
 							registeredCatalog,
 							entry.connection,
-							server.config.requestTimeoutMs,
+							serverConfig.requestTimeoutMs,
 							async () => {},
 						),
 					).map(({ name }) => name));
 		const diff = diffMcpToolNames(knownNames, newNames);
-		const identity = mcpRegistrationIdentity(catalog, entry.cachedCatalog);
+		const identity = mcpRegistrationIdentity(catalog, refreshed ?? registeredCatalog);
 		const initial = targets();
 		const stale = connectOnly ? initial.filter((target) => target.registeredIdentity() !== identity) : initial;
+		if (lease && refreshed) {
+			entry.cachedCatalog = refreshed;
+			entry.confirmedCatalog = refreshed;
+		}
+		// Persisting the live catalog is best effort: a failed write is reported after registration, never before it
+		// (senpi#2875).
+		let persistenceFailure: unknown;
 		if (stale.length > 0) {
-			// Registration reads entry.cachedCatalog. A shared lease refreshed it above; nothing else
-			// refreshes a non-shared connection's catalog after its startup connect (#2188).
-			if (!(entry.connection instanceof SharedMcpLease)) {
-				const refreshed = await collectServerCatalogForCache(
-					entry.connection,
-					server.config,
-					entry.generationHash ?? entry.configHash,
-					entry.credentialIdentity,
-				);
+			if (!lease) {
+				const next = refreshed ?? (await collect());
 				if (!ownsCatalog()) return;
-				entry.cachedCatalog = refreshed;
-				await writeMcpCachedServer(entry.agentDir, entry.name, refreshed, ownsCatalog);
+				entry.cachedCatalog = next;
+				entry.confirmedCatalog = next;
+				await writeMcpCachedServer(entry.agentDir, entry.name, next, ownsCatalog).catch((error: unknown) => {
+					persistenceFailure = error;
+				});
 			}
 			if (!ownsCatalog()) return;
 			// Tombstone removed tools BEFORE re-registration so the subsequent
@@ -157,6 +171,11 @@ export async function refreshMcpToolsOnListChanged(
 		}
 		entry.knownToolNames = newNames;
 		entry.lastListChangedDelta = formatMcpListChangedDelta(diff);
+		if (persistenceFailure !== undefined) {
+			throw new Error(`MCP ${entry.name} catalog cache write failed; the refreshed tools are registered`, {
+				cause: persistenceFailure,
+			});
+		}
 	} catch (error) {
 		if (!ownsCatalog()) return;
 		throw error;

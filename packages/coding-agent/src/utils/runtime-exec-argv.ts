@@ -1,3 +1,8 @@
+import { isStartFlag } from "../start-folder.ts";
+
+/** Marks a CLI process that already is the one its launcher wants, so the entry never starts a second copy of itself. */
+export const ISOLATED_CHILD_ENV = "SENPI_CLI_ISOLATED_CHILD";
+
 /**
  * Re-enter a script with the caller's runtime options, not its entry mode.
  * Forwarding eval/print code can execute the embedding caller again and recursively
@@ -10,6 +15,7 @@ export function runtimeExecArgv(
 	const args: string[] = [];
 	for (let index = 0; index < execArgv.length; index++) {
 		const arg = execArgv[index];
+		if (isStartFlag(arg)) continue;
 		if (bun) {
 			// Bun always takes the next token as the code, even when it starts with "-".
 			if (arg === "-e" || arg === "--eval" || arg === "-p" || arg === "--print" || arg === "-pe") {

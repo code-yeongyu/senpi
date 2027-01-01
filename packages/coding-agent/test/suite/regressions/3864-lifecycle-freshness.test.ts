@@ -50,9 +50,9 @@ it("stamps get_state and connection/classic-stdio pushes without changing the sn
 		});
 		expect(fixture.session.lifecycle).toEqual(snapshot);
 		expect(snapshot).not.toHaveProperty("observedAt");
-		const durable = fixture.harness.sessionManager
-			.getEntries()
-			.findLast((entry) => entry.type === "custom" && entry.customType === "session-lifecycle");
+		const durable = (await fixture.harness.sessionManager.getEntries()).findLast(
+			(entry) => entry.type === "custom" && entry.customType === "session-lifecycle",
+		);
 		expect(durable).toMatchObject({ data: { seq: snapshot.seq, epoch: snapshot.epoch } });
 		expect(durable && "data" in durable ? durable.data : undefined).not.toHaveProperty("observedAt");
 		hold.close("consumed");
@@ -74,7 +74,7 @@ it("re-stamps each attach from the cached line without mutating its content or c
 		};
 		const event = { type: "session_lifecycle", sessionId: "root", lifecycle };
 		const line = `${JSON.stringify(event)}\n`;
-		fanout.rememberSnapshot("root", event, line);
+		fanout.rememberSnapshot("root", event);
 		const clock = vi.spyOn(Date, "now").mockReturnValue(FIRST);
 		const deliveries: Record<string, unknown>[] = [];
 		for (const [id, now] of [
@@ -97,7 +97,8 @@ it("re-stamps each attach from the cached line without mutating its content or c
 			...event,
 			lifecycle: { ...lifecycle, observedAt: new Date(SECOND).toISOString() },
 		});
-		expect(fanout.replay["lifecycleSnapshots"].get("root")?.line).toBe(line);
+		const snapshot = fanout.replay["lifecycleSnapshots"].get("root");
+		expect(snapshot?.kind === "record" ? snapshot.text : undefined).toBe(line);
 		expect(event.lifecycle).not.toHaveProperty("observedAt");
 	} finally {
 		await fixture.cleanup();

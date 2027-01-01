@@ -1,39 +1,18 @@
 # packages/protocol
 
-`@earendil-works/pi-protocol` — transport-neutral CBOR wire protocol for remote pi sessions: TypeBox schemas, message codec, byte-stream framing. Consumed by `packages/server` and `packages/client`. Node `>=22.19.0`; only dependency is `typebox`.
+`@earendil-works/pi-protocol` owns message envelopes and framed CBOR, not sockets or service semantics. Export through `src/index.ts`. The [client](../client/AGENTS.md) and server own transport and handshake ordering: the client sends `hello` with `PROTOCOL_VERSION` first.
 
-## STRUCTURE
+## Validation
 
-```text
-src/index.ts        Root barrel; the package's only export
-src/schemas.ts      All TypeBox wire schemas + derived types; PROTOCOL_VERSION
-src/codec.ts        Validate/encode/parse messages; incremental decoders
-src/framing.ts      4-byte big-endian length prefix; FrameDecoder/FrameError
-src/cbor/           CBOR encoder/decoder/options with resource limits
-test/               protocol.test.ts, framing.test.ts, cbor/cbor.test.ts (Vitest)
-```
+- Add fields and derived types in `src/protocol.ts`. Keep TypeBox envelopes strict (`additionalProperties: false`). `call`, `result` and `update` are opaque to TypeBox; [Chord](../chord/AGENTS.md) interprets service payloads.
+- In `src/codec.ts`, `parseClientMessage` and `parseServerMessage` require both TypeBox `Check` and Chord's `isJsonValue` on the entire message. Omit absent optional fields: explicit `undefined` and nonfinite numbers fail the JSON check. Validate before encoding and after CBOR decoding. Cover both directions in `test/protocol.test.ts`.
 
-## INVARIANTS
+## Framing
 
-- Transport-neutral: bytes in, bytes out. No socket/stream code here; callers own the transport. Incremental decoders must tolerate arbitrary fragmentation and coalescing.
-- Wire format: u32 big-endian frame length + one definite-length CBOR item. First client message is always `hello` carrying `PROTOCOL_VERSION`.
-- Every message parse goes through `codec.ts` TypeBox validation (strict objects, `additionalProperties: false`); never trust raw `decodeCbor` output as a message.
-- Resource limits are load-bearing and configurable: frame <=16 MiB (`DEFAULT_MAX_FRAME_LENGTH`), CBOR <=16 MiB bytes / 1M containers / depth 64 (cap 512). Keep them enforced.
-- `JsonValue` recursion uses `Type.Cyclic`; explicit `undefined` optional properties are omitted on wire.
-- Progress events are transient UI hints; never reduce them into authoritative session/server state.
+- `src/framing.ts`: prefix one CBOR payload with its byte length as a big-endian unsigned 32-bit integer. Exercise split and coalesced frames in `test/framing.test.ts`.
+- Call `end()` to detect truncation. Replace a failed `ClientMessageDecoder` or `ServerMessageDecoder`; it cannot resume after malformed input.
+- The codec uses `maxFrameLength` (default 16 MiB) for the CBOR byte limit. `src/cbor/options.ts` defaults to 1,000,000 entries per container and depth 64 (configurable up to 512). Test limits in `test/cbor/cbor.test.ts`.
 
-## WHERE TO LOOK
+## Verification
 
-| Task | Path |
-|---|---|
-| Add/change a message or field | `src/schemas.ts` (+ `test/protocol.test.ts`) |
-| Validation or encode/parse rules | `src/codec.ts` |
-| Frame layout, decoder limits | `src/framing.ts` |
-| CBOR internals / limits | `src/cbor/` |
-| Wire contract prose | `README.md` |
-
-## VALIDATION
-
-- `bun run test` (Vitest `--run`) from this package; `bun run build` to typecheck against the build config.
-- Root `bun run check` after changes.
-- Schema/codec changes ripple to `packages/server` and `packages/client`; run their tests too.
+On a fresh checkout run `bun run build:offline` at the repository root first. In this package run `bun run build` and `bun run test` (Bun-hosted Vitest, already in run mode). For schema or codec changes, also run the client and server suites and root `bun run check`.

@@ -112,20 +112,42 @@ describe("todo rm both-blank bulk clear through registered execute", () => {
 		const text = resultText(result);
 
 		expect(result.details.op).toBe("rm");
-		expect(text).toContain("[auto-corrected]");
-		expect(text).toContain("bulk clear");
+		expect(text).not.toContain("[auto-corrected]");
+		expect(text).not.toContain("**");
 		expect(text).not.toContain('Blank "task"');
 		expect(text).not.toContain("Seed task one");
 		expect(captured.getCurrentPhases()).toEqual([{ name: "Setup", tasks: [] }]);
 		expect(captured.getAppendCalls()).toBe(1);
 	});
 
-	it("still throws the blank-target error for done with both targets blank", async () => {
+	it.each([
+		["task", { op: "rm", task: "" }],
+		["phase", { op: "rm", phase: "" }],
+		["task", { op: "rm", task: "  ", items: [] }],
+	])('refuses rm with only a blank "%s" instead of clearing the list', async (field, args) => {
 		const captured = captureTodoTool(seeded);
-		const error = await executeError(captured.tool, { op: "done", task: "", phase: "" }, captured.context);
+		const error = await executeError(captured.tool, args, captured.context);
 
-		expect(error.message).toContain('Blank "task"');
+		expect(error.message).toContain(`rm got a blank "${field}" and no other target; nothing was removed.`);
+		expect(error.message).toContain('Run: {"op":"view"}');
 		expect(captured.getCurrentPhases()).toEqual(seeded);
 		expect(captured.getAppendCalls()).toBe(0);
+	});
+
+	it("treats done with both targets blank as bare done on the current task", async () => {
+		const captured = captureTodoTool(seeded);
+		const result = await executeTodo(captured.tool, { op: "done", task: "", phase: "" }, captured.context);
+
+		expect(result.details.op).toBe("done");
+		expect(captured.getCurrentPhases()).toEqual([
+			{
+				name: "Setup",
+				tasks: [
+					{ content: "Seed task one", status: "completed" },
+					{ content: "Seed task two", status: "in_progress" },
+				],
+			},
+		]);
+		expect(captured.getAppendCalls()).toBe(1);
 	});
 });

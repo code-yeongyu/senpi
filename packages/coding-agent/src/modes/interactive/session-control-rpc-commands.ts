@@ -76,7 +76,7 @@ export async function runTuiRpcCommand(
 					success: false,
 					error: "unknown_session",
 				};
-			const snapshot = getSnapshot(
+			const snapshot = await getSnapshot(
 				session,
 				{ tail: command.tail, maxBytes: command.maxBytes },
 				{
@@ -238,17 +238,21 @@ async function abort(context: RpcCommandContext, connection: ControlConnection, 
 		return failure(command.id, "abort", STOP_REQUIRES_INTERACTIVE_CLIENT);
 	const { session } = context;
 	return runAbort({ session, by: { connectionId: key }, sessionId: context.attachments.handle }, command, () =>
-		(command.intent === "stop" ? session.stop() : session.abort()).catch((cause: unknown) => {
+		(command.intent === "stop" ? session.stop() : session.abort({ goesOn: true })).catch((cause: unknown) => {
 			// Reported out of band, as on a host; the answer never waits on it.
 			connection.send({ type: "rpc_error", error: String(cause) });
 		}),
 	);
 }
 
-function subscribe(context: RpcCommandContext, connection: ControlConnection, command: Command<"subscribe_sessions">) {
+async function subscribe(
+	context: RpcCommandContext,
+	connection: ControlConnection,
+	command: Command<"subscribe_sessions">,
+) {
 	const { writer } = context.attachments;
 	const key = keyOf(connection);
-	const { answer, activate } = answerSubscribeSessions(command, key, writer.status);
+	const { answer, activate } = await answerSubscribeSessions(command, key, writer.status);
 	if (activate === undefined) return answer;
 	// As on a host: the answer reaches the connection's FIFO before the subscription goes live, so its
 	// snapshot is the first record the client reads for this subscription.

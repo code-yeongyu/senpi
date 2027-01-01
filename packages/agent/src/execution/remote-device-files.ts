@@ -30,12 +30,15 @@ function refusalError(reason: string): DeviceFileError {
 function valueOf(reply: HandReply): JsonValue {
 	switch (reply.kind) {
 		case "settled": {
+			// A file operation's outcome is taken here, by its caller: nothing else holds it.
+			reply.ack();
 			const outcome = fileOutcomeOf(reply.result.details);
 			if (outcome === undefined) throw new DeviceFileError("protocol", "the hand sent no file outcome");
 			if (!outcome.ok) throw new DeviceFileError(outcome.code, outcome.message);
 			return outcome.value;
 		}
 		case "terminal": {
+			reply.ack();
 			const { reason, uncertain } = reply.terminal;
 			throw new DeviceFileError("interrupted", `the operation ended without an outcome (${reason})`, {
 				reason,
@@ -49,6 +52,17 @@ function valueOf(reply: HandReply): JsonValue {
 		case "unreachable":
 			throw new DeviceFileError("hand_unreachable", reply.reason);
 		case "closed":
+			// A sent operation may have run on the hand before it was lost: uncertain, like a hand restart, never retried
+			// as if it had not happened. One never sent had no effect, so the hand is simply unreachable.
+			if (reply.sent)
+				throw new DeviceFileError(
+					"interrupted",
+					"the hand link closed before the operation settled (hand_restarted)",
+					{
+						reason: "hand_restarted",
+						uncertain: true,
+					},
+				);
 			throw new DeviceFileError("hand_unreachable", "the hand link was closed");
 		case "epoch_refused":
 			throw new DeviceFileError("refused_by_policy", `epoch: ${reply.reason}`);

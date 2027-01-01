@@ -127,6 +127,31 @@ describe("Agent queuedInputPort (senpi#3549)", () => {
 		expect(texts(agent.peekQueuedMessages())).toEqual(["later"]);
 	});
 
+	it("gives the whole claim back when the inputs a filter leaves out cannot be released (senpi#10102)", async () => {
+		const retained = user("automatic");
+		const released: string[] = [];
+		const port = loggingPort([]);
+		const agent = new Agent({
+			streamFn: recordingStream([]),
+			queuedInputPort: {
+				...port,
+				// What a failed transaction kept joins the next claim.
+				claim: async (_queue, drain) => [retained, ...drain()],
+				release: async (_queue, messages, giveBack) => {
+					released.push(texts(messages).join("|"));
+					if (released.length === 1) throw new Error("journal unavailable");
+					giveBack.restore();
+				},
+			},
+		});
+		agent.followUp(user("person"));
+
+		await agent.continueWithQueuedMessages({ queuedInputFilter: (message) => message !== retained });
+
+		expect(released).toEqual(["automatic", "automatic|person"]);
+		expect(texts(agent.peekQueuedMessages({ all: true }))).toEqual(["automatic", "person"]);
+	});
+
 	it("marks a run that failed in the port as a local failure, not a provider one (senpi#3866)", async () => {
 		const log: string[] = [];
 		const agent = new Agent({
@@ -318,5 +343,20 @@ describe("Agent queuedInputPort (senpi#3549)", () => {
 		await agent.prompt("first");
 
 		expect(log).toEqual(["request:first", "request:first|later"]);
+	});
+	// senpi#4068: naming a queue removes only from it, so a message can never be moved between queues.
+	it("removes a queued message only from the named queue", () => {
+		const agent = new Agent({ streamFn: recordingStream([]) });
+		const steer = user("steer");
+		const followUp = user("follow-up");
+		agent.steer(steer);
+		agent.followUp(followUp);
+
+		expect(agent.removeQueuedMessage(steer, "followUp")).toBe(false);
+		expect(agent.removeQueuedMessage(followUp, "steer")).toBe(false);
+		expect(texts(agent.peekQueuedMessages({ all: true }))).toEqual(["steer", "follow-up"]);
+		expect(agent.removeQueuedMessage(steer, "steer")).toBe(true);
+		expect(agent.removeQueuedMessage(followUp, "followUp")).toBe(true);
+		expect(agent.hasQueuedMessages()).toBe(false);
 	});
 });

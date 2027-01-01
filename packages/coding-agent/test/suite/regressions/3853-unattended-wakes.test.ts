@@ -2,6 +2,7 @@ import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import { afterEach, expect, it } from "vitest";
 import { SessionManager } from "../../../src/core/session-manager.ts";
 import { createHarness, type Harness } from "../harness.ts";
+import { firstTurnSettled, within } from "./7020-live-park-support.ts";
 
 const harnesses: Harness[] = [];
 afterEach(() => {
@@ -17,6 +18,28 @@ async function unattended(): Promise<Harness> {
 	await h.session.bindExtensions({ mode: "rpc", shutdownHandler: () => {} });
 	return h;
 }
+
+it("a live Desktop release delivers a held monitor notice once through ordinary Resume", async () => {
+	const h = await createHarness();
+	harnesses.push(h);
+	h.setResponses([fauxAssistantMessage("done")]);
+	await h.session.bindExtensions({ mode: "rpc", shutdownHandler: () => {} });
+	h.session.setDesktopStartupHeld(true);
+	await h.session.sendCustomMessage(
+		{ customType: "senpi-monitor:event", content: "finished", display: false },
+		{ triggerTurn: true },
+	);
+	expect(h.session.pausedNoticeCount).toBe(1);
+	expect(h.faux.state.callCount).toBe(0);
+	const turn = firstTurnSettled(h.session);
+	h.session.setDesktopStartupHeld(false);
+	h.session.setDesktopStartupHeld(false);
+	await within(turn, 10_000, "the released monitor notice");
+	await h.session.waitForIdle();
+	expect(h.faux.state.callCount).toBe(1);
+	expect(h.session.pausedNoticeCount).toBe(0);
+	expect(h.session.holds).toEqual([]);
+});
 
 // senpi#3853: every engine source must cross the same admission gate.
 it.each(["senpi-monitor:notification", "senpi-codemode:notification", "goal-continuation"])(
@@ -91,7 +114,8 @@ it("ten wakes from two sources stay held on attach, then Resume runs one turn pe
 	expect(monitor[0]).toMatchObject({ content: "5 automatic monitor wakes held. Latest event:\nlatest 4" });
 });
 
-it("keeps notice custody when the resume-window cap refuses delivery", async () => {
+// senpi#7020: the resume window bounds the automatic turns after a Resume, never the turn the Resume itself releases.
+it("delivers the held completion on Resume even past a full resume window of earlier engine turns", async () => {
 	const h = await unattended();
 	for (let i = 0; i < 8; i++) {
 		h.sessionManager.appendCustomEntry("engine-turn-start", { customType: "senpi-monitor:event", at: Date.now() });
@@ -101,12 +125,12 @@ it("keeps notice custody when the resume-window cap refuses delivery", async () 
 		{ triggerTurn: true },
 	);
 	await h.session.resumeSession();
-	expect(h.faux.state.callCount).toBe(0);
-	expect(h.session.paused).toBe(true);
-	expect(h.session.pausedNoticeCount).toBe(1);
+	expect(h.faux.state.callCount).toBe(1);
+	expect(h.session.paused).toBe(false);
+	expect(h.session.pausedNoticeCount).toBe(0);
 	expect(
 		h.session.messages.filter((m) => m.role === "custom" && m.customType === "senpi-codemode:notification"),
-	).toEqual([]);
+	).toHaveLength(1);
 });
 
 it("retains the held wake count after a second unattended reopen", async () => {
@@ -149,8 +173,7 @@ it("retains the held wake count after a second unattended reopen", async () => {
 	await c.session.bindExtensions({ mode: "rpc", shutdownHandler: () => {} });
 	expect(c.faux.state.callCount).toBe(before);
 	expect(
-		c.sessionManager
-			.getEntries()
+		(await c.sessionManager.getEntries())
 			.filter((e) => e.type === "custom" && e.customType === "session-notice")
 			.map((e) => e.type === "custom" && e.data),
 	).toHaveLength(3);
@@ -171,13 +194,11 @@ it("retains the held wake count after a second unattended reopen", async () => {
 	expect(c.faux.state.callCount - before).toBe(1);
 	expect(c.session.holds).toEqual([]);
 	expect(
-		c.sessionManager
-			.getEntries()
-			.findLast(
-				(entry) =>
-					entry.type === "custom" &&
-					entry.customType === "session-hold" &&
-					(entry.data as { op?: string }).op === "release",
-			),
+		(await c.sessionManager.getEntries()).findLast(
+			(entry) =>
+				entry.type === "custom" &&
+				entry.customType === "session-hold" &&
+				(entry.data as { op?: string }).op === "release",
+		),
 	).toMatchObject({ data: { keys: ["unattended", "unattended:park"] } });
 });

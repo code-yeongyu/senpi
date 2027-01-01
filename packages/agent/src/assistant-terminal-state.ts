@@ -23,6 +23,25 @@ const EMPTY_USAGE = {
 
 type TerminalAssistantMessageEvent = Extract<AssistantMessageEvent, { type: "done" | "error" }>;
 
+/**
+ * The reason a session passes when its compaction stops the running turn to rebuild the context. The terminal message
+ * carries `abortSource: "compaction"` and this neutral text; it claims no resume, which only an admitted continuation
+ * shows (senpi#4172).
+ */
+export class CompactionAbortError extends Error {
+	constructor() {
+		super("Paused to compact the conversation");
+		this.name = "CompactionAbortError";
+	}
+}
+
+/** The `abortSource` an abort reason owns: the provider retry watchdog, or the session's compaction. */
+export function ownedAbortSource(error: unknown): { abortSource: "provider" | "compaction" } | Record<string, never> {
+	if (error instanceof ProviderRetryWatchdogAbortError) return { abortSource: "provider" };
+	if (error instanceof CompactionAbortError) return { abortSource: "compaction" };
+	return {};
+}
+
 export class ProviderRetryWatchdogAbortError extends Error {
 	readonly providerCause: string;
 
@@ -66,6 +85,11 @@ export function settleStopReason(message: AssistantMessage): AssistantMessage {
 
 export function shouldTerminateAssistantTurn(message: AssistantMessage): boolean {
 	return message.stopReason === "error" || message.stopReason === "aborted" || isClassifierRefusal(message);
+}
+
+/** Ends one provider response as a completed reply; the run it belongs to goes on (senpi#10148). */
+export class ResponseEndedError extends Error {
+	override readonly name = "ResponseEndedError";
 }
 
 export function isStreamIdleTimeoutError(error: unknown): boolean {
@@ -118,7 +142,7 @@ export function createTerminalFailureAssistantMessage(
 		stopReason: reason,
 		errorMessage: errorMessage || (reason === "aborted" ? "Request was aborted" : "Error"),
 		...(providerDiagnostic === undefined ? {} : { providerDiagnostic }),
-		...(error instanceof ProviderRetryWatchdogAbortError ? { abortSource: "provider" as const } : {}),
+		...ownedAbortSource(error),
 		timestamp: partialMessage?.timestamp ?? Date.now(),
 	};
 	// A thrown provider error never passed the stream boundary: classify and redact it the same way (senpi#4282).

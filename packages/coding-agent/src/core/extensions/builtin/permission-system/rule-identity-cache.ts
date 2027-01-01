@@ -1,4 +1,5 @@
 import * as path from "node:path";
+import { noticeText } from "./notice-text.ts";
 import type { PermissionEventEmitter } from "./events.ts";
 import type { CanonicalRule } from "./path-identity.ts";
 import type { PathIdentityResolver } from "./path-identity-host.ts";
@@ -114,7 +115,7 @@ export class RuleIdentityCache {
 				}
 				identity.entry = "literal-only";
 				if (code !== "EUNAVAILABLE")
-					console.warn(`permission: rule ${pattern} keeps literal matching only (${code})`);
+					console.warn(`permission: rule ${noticeText(pattern)} keeps literal matching only (${code})`);
 			});
 		identity.fill = fill;
 		return identity;
@@ -167,21 +168,35 @@ export class RuleIdentityCache {
 		}
 	}
 
+	private covers(rule: Rule, permission: string, rulePermission?: string): boolean {
+		return (
+			Wildcard.match(permission, rule.permission) ||
+			(rulePermission !== undefined && Wildcard.match(rulePermission, rule.permission))
+		);
+	}
+
 	/** DENY rules of the class whose identity form is timed out or behind an open breaker (T(P) of 6.5.1). */
-	timedOutDenies(permission: string): Rule[] {
+	timedOutDenies(permission: string, rulePermission?: string): Rule[] {
 		return this.pathRules().filter(
 			(rule) =>
 				rule.action === "deny" &&
-				Wildcard.match(permission, rule.permission) &&
+				this.covers(rule, permission, rulePermission) &&
 				this.stateOf(rule.pattern) === "timed-out",
 		);
 	}
 
+	/** DENY and ASK path rules of the class: what a request reaching through an alias must still meet. */
+	guardedRules(permission: string, rulePermission?: string): Rule[] {
+		return this.pathRules().filter(
+			(rule) => rule.action !== "allow" && this.covers(rule, permission, rulePermission),
+		);
+	}
+
 	/** Await every pending lazy fill a decision of this class needs; sync when nothing is pending. */
-	settleRules(permission: string): Promise<void> | undefined {
+	settleRules(permission: string, rulePermission?: string): Promise<void> | undefined {
 		const pending: Promise<void>[] = [];
 		for (const rule of this.pathRules()) {
-			if (!Wildcard.match(permission, rule.permission)) continue;
+			if (!this.covers(rule, permission, rulePermission)) continue;
 			const identity = this.fillRule(rule.pattern, false);
 			if (identity.fill) pending.push(identity.fill);
 		}

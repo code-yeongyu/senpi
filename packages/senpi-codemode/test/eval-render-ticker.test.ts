@@ -1,9 +1,12 @@
+import { TICKER_GRID_MS, tickerClock } from "@code-yeongyu/senpi";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderEvalResult } from "../src/tool/render.ts";
 import type { EvalToolDetails } from "../src/tool/types.ts";
 import { evalResult, renderLines, resultContext } from "./eval-render-fixtures.ts";
 
 const T0 = 1_000_000;
+const SPINNER_GLYPHS = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+const SPINNER_GLYPH = new RegExp(`[${SPINNER_GLYPHS}]`, "u");
 
 function detailsWithStatus(status: "running" | "detached" | "complete"): EvalToolDetails {
 	return {
@@ -47,11 +50,50 @@ describe("eval result live ticker", () => {
 		const initial = renderLines(component)[0];
 
 		vi.advanceTimersByTime(100);
+		renderEvalResult(
+			evalResult(detailsWithStatus("complete"), "done"),
+			{ expanded: false, isPartial: false },
+			undefined,
+			resultContext({ now: T0, lastComponent: component }),
+		);
 
 		expect(frames).toHaveLength(1);
 		expect(frames[0]).not.toBe(initial);
 		expect(frames[0]).toContain("running");
 		expect(frames[0]).toContain("<1s");
+	});
+
+	it("paints every spinner glyph of a running cell once, on a shared clock grid that its frames do not line up with", () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(T0);
+		const shimmer = tickerClock.every(TICKER_GRID_MS, () => {});
+		vi.advanceTimersByTime(20);
+		const running = detailsWithStatus("running");
+		// The cell started 90 ms before its row renders, so its 100 ms spinner frames fall 10 ms after each render tick.
+		const startedEarlier = {
+			...running,
+			cells: running.cells?.map((cell) => ({ ...cell, startedAt: Date.now() - 90 })),
+		};
+		const glyphs: string[] = [];
+		const component = renderEvalResult(
+			evalResult(startedEarlier, "running"),
+			{ expanded: false, isPartial: true },
+			undefined,
+			resultContext({
+				invalidate: () => glyphs.push(SPINNER_GLYPH.exec(renderLines(component)[0] ?? "")?.[0] ?? ""),
+			}),
+		);
+		vi.advanceTimersByTime(2_000);
+		renderEvalResult(
+			evalResult(detailsWithStatus("complete"), "done"),
+			{ expanded: false, isPartial: false },
+			undefined,
+			resultContext({ now: T0, lastComponent: component }),
+		);
+		shimmer.stop();
+
+		expect(glyphs).toHaveLength(20);
+		for (const [index, glyph] of glyphs.entries()) expect(glyph).toBe(SPINNER_GLYPHS[(index + 1) % 10]);
 	});
 
 	it("does not arm the repaint ticker for a detached cell card", () => {

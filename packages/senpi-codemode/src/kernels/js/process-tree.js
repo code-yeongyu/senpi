@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { killWindowsTree, listWindowsRows } from "./windows-tree-kill.js";
-import { signalUnjudged as signal } from "./worker-kill-guard.js";
+import { signalUnjudged as signal, spawnAsEngine } from "./worker-kill-guard.js";
 
 // Plain JS (with process-tree.d.ts) because the worker runtime imports it and
 // worker files cannot import TypeScript; the host imports the same module so a
@@ -97,7 +97,7 @@ export async function terminateProcessTrees(roots, options) {
 	if (liveRoots.length === 0) return;
 	if (process.platform === "win32") {
 		const listing = listWindowsRows();
-		for (const pid of liveRoots) await killWindowsTree(pid, listing);
+		for (const pid of liveRoots) await killWindowsTree(pid, { listing, report: options.report });
 		return;
 	}
 	const table = await readProcessTable();
@@ -193,8 +193,10 @@ async function withoutZombies(pids) {
 // `ps -p` exits non-zero when any listed pid is gone but still prints the rest.
 function ps(args, options = {}) {
 	return new Promise((resolve) => {
-		cleanupExecFile("ps", args, { maxBuffer: PS_MAX_BUFFER, windowsHide: true, ...options }, (_error, output) =>
-			resolve(typeof output === "string" ? output : String(output ?? "")),
+		spawnAsEngine(() =>
+			cleanupExecFile("ps", args, { maxBuffer: PS_MAX_BUFFER, windowsHide: true, ...options }, (_error, output) =>
+				resolve(typeof output === "string" ? output : String(output ?? "")),
+			),
 		);
 	});
 }

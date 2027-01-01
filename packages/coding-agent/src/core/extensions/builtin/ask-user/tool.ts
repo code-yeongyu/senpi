@@ -1,6 +1,6 @@
+import { inputSenderOfSurface, markInputSurface } from "../../../client-message-identity.ts";
 import { releaseQuestionInput } from "../../../question-input.ts";
 import type { ExtensionAPI, ExtensionContext, QuestionCancelOrigin, ToolDefinition } from "../../types.ts";
-import { WAKE_SOURCE_STATE_EVENT, type WakeSourceStateEvent } from "../monitor-state-event.ts";
 import {
 	AskUserEscapeResidueError,
 	type EscapeResidueRetry,
@@ -15,6 +15,7 @@ import {
 	formatResultDetails,
 	formatUserMessage,
 	showsPartialAnswers,
+	askUserAnswerDetails,
 } from "./format.ts";
 import {
 	ASK_USER_ASKED_EVENT,
@@ -22,9 +23,11 @@ import {
 	ASK_USER_SETTLEMENT_ENTRY,
 	type AskUserAskedEvent,
 	type AskUserQuestionEntry,
+	type AskUserSettlementEntry,
 	emitAskUserClosed,
 	emitAskUserNotification,
 } from "./notify.ts";
+import { emitQuestionBlocked, emitWake } from "./open-state.ts";
 import { createPendingQuestion } from "./pending.ts";
 import {
 	getPendingQuestions,
@@ -32,7 +35,9 @@ import {
 	queueQuestionOutcome,
 	registerPendingQuestion,
 } from "./registry.ts";
+import { ANSWER_REQUIRED } from "./params.ts";
 import { renderCall, renderResult } from "./render.ts";
+import { saveQuestion } from "./saved-question.ts";
 import {
 	AskUserSchemaError,
 	type AskUserVariant,
@@ -41,7 +46,9 @@ import {
 	type QuestionRequest,
 	type QuestionResponse,
 	toCanonical,
+	withPresentNames,
 } from "./schema.ts";
+import { IMAGE_ONLY_ANSWER, QuestionAnsweredByMessage, TYPED_MESSAGE, typedMessageImages } from "./typed-message.ts";
 
 export interface AskUserState {
 	timedOut: boolean;
@@ -66,8 +73,20 @@ function result(
 					text ??
 					formatModelAnswer(response, request.requestId, request.questions, request.required === true).text,
 			},
+			...(typedMessageImages.get(response) ?? []),
 		],
 		details: formatResultDetails(variant, response, request.requestId, request.questions, request.required === true),
+	};
+}
+/** The durable outcome of a question: a gating one that ends without a full answer refuses its action. */
+export function settlementOf(request: QuestionRequest, response: QuestionResponse): AskUserSettlementEntry {
+	const answered =
+		response.resolvedBy === TYPED_MESSAGE ||
+		((response.status === "answered" || response.status === "comment-submitted") && response.unanswered.length === 0);
+	return {
+		requestId: request.requestId,
+		status: response.status,
+		...(request.required === true && !answered ? { rejected: true } : {}),
 	};
 }
 /**
@@ -85,27 +104,22 @@ export function deliverAnswer(
 	request: QuestionRequest,
 	response: QuestionResponse,
 	variant: "codex" | "claude",
+	/** A restored question that gates an action has no tool result to refuse it, so a cancel is delivered as well. */
+	refusesCancelled = false,
 ): void {
-	if (response.status === "cancelled" && !showsPartialAnswers(response)) return;
+	if (response.status === "cancelled" && !refusesCancelled && !showsPartialAnswers(response)) return;
 	const content = formatUserMessage(response, request.requestId, request.questions, request.required === true);
-	const options = { deliverAs: ctx.isIdle() ? ("followUp" as const) : ("steer" as const) };
+	// The agent asked for this answer: it goes ahead of anything the user queued meanwhile (senpi#3785).
+	// The origin marks the frame as an engine answer, unlike identical text a user typed (senpi#3888).
+	const options = {
+		deliverAs: ctx.isIdle() ? ("followUp" as const) : ("steer" as const),
+		ahead: true,
+		details: askUserAnswerDetails(request.requestId),
+	};
 	if (response.status === "answered" || response.status === "comment-submitted") releaseQuestionInput(ctx);
-	pi.sendUserMessage(content, options);
+	pi.sendUserMessage(content, markInputSurface(options, inputSenderOfSurface(response)));
 	if (response.status === "cancelled") return;
 	void emitAskUserNotification(pi, ctx, request, response, variant);
-}
-function emitWake(pi: Pick<ExtensionAPI, "events">, sessionId: string) {
-	const entries = getPendingQuestions(sessionId).filter((e) => !e.request.waitForAnswer);
-	const event: WakeSourceStateEvent = {
-		source: "ask-user",
-		activeCount: entries.length,
-		items: entries.map((e) => ({
-			id: e.request.requestId,
-			deadlineAtMs: e.pending.deadlineAtMs,
-			description: e.request.questions.map((q) => q.header).join(", "),
-		})),
-	};
-	pi.events.emit(WAKE_SOURCE_STATE_EVENT, event);
 }
 export function startQuestion(
 	initialPi: Pick<ExtensionAPI, "sendUserMessage" | "events" | "appendEntry">,
@@ -114,7 +128,7 @@ export function startQuestion(
 	signal: AbortSignal | undefined,
 	initialState: AskUserState,
 	variant: "codex" | "claude",
-	{ resuming = false }: { resuming?: boolean } = {},
+	{ resuming = false, askedAtMs }: { resuming?: boolean; askedAtMs?: number } = {},
 ) {
 	let pi = initialPi;
 	let ctx = initialCtx;
@@ -143,12 +157,13 @@ export function startQuestion(
 		response: QuestionResponse,
 	) => {
 		emitAskUserClosed(ownerPi, request.requestId, response);
-		if (!request.waitForAnswer)
-			ownerPi.appendEntry(ASK_USER_SETTLEMENT_ENTRY, {
-				requestId: request.requestId,
-				status: response.status,
-			});
-		if (!request.waitForAnswer || resuming) deliverAnswer(ownerPi, ownerCtx, request, response, variant);
+		// A gating question restored after a restart has no tool result to end it, so its outcome is recorded here too.
+		// The session closing is no outcome: the next open shows it again.
+		const endsRestored = resuming && request.required === true && response.cancelOrigin !== "session_closed";
+		if (!request.waitForAnswer || endsRestored)
+			ownerPi.appendEntry(ASK_USER_SETTLEMENT_ENTRY, settlementOf(request, response));
+		if (!request.waitForAnswer || resuming)
+			deliverAnswer(ownerPi, ownerCtx, request, response, variant, endsRestored);
 	};
 	const finish = (response: QuestionResponse) => {
 		if (settled) return;
@@ -174,13 +189,16 @@ export function startQuestion(
 		// bridge that is still waiting learns the outcome only from this abort.
 		// Carry the resolved status as the abort reason: a bare abort reads as a
 		// dismissal, and the RPC bridge would broadcast a timeout as "cancelled".
-		const abortReason: QuestionResponse["status"] = response.status;
+		// A typed message answered without the UI, so the UI gets the whole response.
+		const abortReason: QuestionResponse["status"] | QuestionAnsweredByMessage =
+			response.resolvedBy === TYPED_MESSAGE ? new QuestionAnsweredByMessage(response) : response.status;
 		controller.abort(abortReason);
 	};
 	const pending = createPendingQuestion({
 		request,
 		now: Date.now,
 		idleTimeoutMs: request.timeoutMs,
+		...(askedAtMs === undefined ? {} : { askedAtMs }),
 		onTimeout: finish,
 	});
 	const cancel = (origin: QuestionCancelOrigin, message?: string, reportDetachedLoss = false) => {
@@ -217,22 +235,30 @@ export function startQuestion(
 			if (attached || settled) return;
 			attached = true;
 			controller = new AbortController();
+			// A reload gives listeners a fresh bus view: re-publish what this question holds open (senpi#1146).
+			if (!request.waitForAnswer) emitWake(pi, sessionId);
+			emitQuestionBlocked(pi, request);
 			attach();
+		},
+		answerWithMessage(text, images) {
+			if (settled || !request.waitForAnswer) return false;
+			const comment = text.trim() || (images?.length ? IMAGE_ONLY_ANSWER : "");
+			if (!comment) return false;
+			const response = pending.submit(draft.answers, comment, TYPED_MESSAGE);
+			if (response === false || response.resolvedBy !== TYPED_MESSAGE) return false;
+			if (images?.length) typedMessageImages.set(response, images);
+			finish(response);
+			return true;
 		},
 	});
 	pi.appendEntry<AskUserQuestionEntry>(ASK_USER_QUESTION_ENTRY, {
 		requestId: request.requestId,
 		headers: request.questions.map((question) => question.header),
+		asked: saveQuestion(request, askedAtMs ?? Date.now()),
 	});
 	if (!request.waitForAnswer) emitWake(pi, sessionId);
 	pi.events.emit(ASK_USER_ASKED_EVENT, { ctx, request, variant } satisfies AskUserAskedEvent);
-	const first = request.questions[0];
-	pi.events.emit("herdr:blocked", {
-		active: true,
-		label: first ? `${first.header} - ${first.question}` : "Question",
-		id: request.requestId,
-		kind: "question",
-	});
+	emitQuestionBlocked(pi, request);
 	signal?.addEventListener("abort", abort, { once: true });
 	let draft: { answers: QuestionResponse["answers"]; comment?: string } = { answers: {} };
 	const opts: QuestionDialogOptions = {
@@ -240,7 +266,7 @@ export function startQuestion(
 		signal: controller.signal,
 		// A resumed question delivers its answer as a user message (deliverAnswer), like an async one.
 		deliver: request.waitForAnswer && !resuming ? "tool-result" : "user-message",
-		hardDeadlineAtMs: Date.now() + 7_200_000,
+		hardDeadlineAtMs: (askedAtMs ?? Date.now()) + 7_200_000,
 		getDeadlineAtMs: () => pending.deadlineAtMs,
 		onProgress: (progress) => {
 			draft = { ...draft, ...progress, answers: progress.answers ?? draft.answers };
@@ -302,8 +328,11 @@ export function startQuestion(
 					...opts,
 					signal: controller.signal,
 					// The first attachment owns the whole budget; a re-attachment inherits what the
-					// authoritative idle timer has left, so a reload cannot hand the question a fresh one.
-					timeout: currentGeneration === 0 ? request.timeoutMs : pending.remainingMs(Date.now()),
+					// authoritative idle timer has left, so neither a reload nor a restart hands the question a fresh one.
+					timeout:
+						currentGeneration === 0 && askedAtMs === undefined
+							? request.timeoutMs
+							: pending.remainingMs(Date.now()),
 					initialDraft: draft,
 					onProgress: (progress) => {
 						if (attached && generation === currentGeneration) opts.onProgress(progress);
@@ -340,10 +369,10 @@ export function createAskUserTool(variant: AskUserVariant, pi: ExtensionAPI, sta
 		allowLazyActivation: false,
 		parameters: variant === "codex" ? CODEX_PARAMS : CLAUDE_PARAMS,
 		promptSnippet: "Ask a material question, explicitly choosing whether to wait or receive the answer later.",
-		description: `${opener} Set ${flag} true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set ${flag} false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set required true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents.${variant === "claude" ? " Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option." : ""} Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).`,
+		description: `${opener} Set ${flag} true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set ${flag} false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set ${ANSWER_REQUIRED[variant]} true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents.${variant === "claude" ? " Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option." : ""} Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).`,
 		prepareArguments(args) {
 			toCanonical(variant, args);
-			return args;
+			return withPresentNames(variant, args as Record<string, unknown>);
 		},
 		async execute(toolCallId, params, signal, _onUpdate, ctx) {
 			let request: QuestionRequest;

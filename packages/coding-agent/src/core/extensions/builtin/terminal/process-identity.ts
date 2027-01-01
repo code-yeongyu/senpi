@@ -1,5 +1,9 @@
+import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { uptime as osUptimeSeconds } from "node:os";
 import { workerData } from "node:worker_threads";
+import { sameProcessStartMs } from "../../../../utils/process-identity.ts";
+import { exactStartOf } from "../../../../utils/process-start-identity.ts";
 
 export {
 	PROCESS_START_TOLERANCE_MS,
@@ -7,15 +11,65 @@ export {
 } from "../../../../utils/process-identity.ts";
 
 /**
- * Two boot instants further apart than this belong to different boots. `os.uptime()` is
- * integral seconds on every platform, and a laptop's sleep is accounted in uptime, so the
- * only drift left is sub-second rounding on either side.
+ * Two boot instants further apart than this belong to different boots. Where the kernel's boot record is readable two
+ * processes read the same value; on the `now - os.uptime()` fallback a laptop's sleep is accounted in uptime, so the
+ * only drift left there is whole-second rounding on either side.
  */
 export const BOOT_INSTANT_TOLERANCE_MS = 120_000;
 
 const wholeSeconds = (ms: number): number => Math.round(ms / 1000) * 1000;
 
-export function processBootAtMs(now: () => number = Date.now): number {
+/**
+ * The kernel's own boot instant in epoch seconds: `btime` in `/proc/stat` on Linux, `kern.boottime` on macOS. It
+ * is one recorded value, not `now - uptime`, so two reads agree to the second however they straddle an uptime tick
+ * (senpi#3152), and a wall-clock step moves it for every process alike. Undefined where neither is readable.
+ */
+async function readKernelBootEpochSeconds(platform: NodeJS.Platform): Promise<number | undefined> {
+	try {
+		if (platform === "linux") {
+			const match = /^btime (\d+)$/m.exec(await readFile("/proc/stat", "utf8"));
+			return match ? Number(match[1]) : undefined;
+		}
+		if (platform === "darwin") {
+			const raw = await new Promise<string>((resolve, reject) => {
+				execFile(
+					"/usr/sbin/sysctl",
+					["-n", "kern.boottime"],
+					{ encoding: "utf8", timeout: 2_000 },
+					(error, stdout) => (error ? reject(error) : resolve(stdout)),
+				);
+			});
+			const match = /sec = (\d+)/.exec(raw);
+			return match ? Number(match[1]) : undefined;
+		}
+	} catch {}
+	return undefined;
+}
+
+/**
+ * The kernel's boot record, read once per process and platform: it cannot change while the machine is up. The read
+ * is asynchronous (darwin spawns `sysctl`), so one session never blocks the shared host on it, and every later caller
+ * awaits the same promise. A read that found no value is dropped, so the next call reads again; the uptime fallback is
+ * computed on every read.
+ */
+const kernelBootRecords = new Map<NodeJS.Platform, Promise<number | undefined>>();
+function kernelBootEpochSeconds(platform: NodeJS.Platform): Promise<number | undefined> {
+	const known = kernelBootRecords.get(platform);
+	if (known !== undefined) return known;
+	const read = readKernelBootEpochSeconds(platform).then((seconds) => {
+		if (seconds === undefined) kernelBootRecords.delete(platform);
+		return seconds;
+	});
+	kernelBootRecords.set(platform, read);
+	return read;
+}
+
+export async function processBootAtMs(
+	now: () => number = Date.now,
+	platform: NodeJS.Platform = process.platform,
+): Promise<number> {
+	const bootSeconds = await kernelBootEpochSeconds(platform);
+	if (bootSeconds !== undefined) return bootSeconds * 1000;
 	return wholeSeconds(now() - osUptimeSeconds() * 1000);
 }
 
@@ -45,6 +99,76 @@ export function ownProcessStartedAtMs(now?: () => number): number {
 export function sameBoot(bootAtMs: number, otherBootAtMs: number | undefined): boolean {
 	if (otherBootAtMs === undefined || !Number.isFinite(otherBootAtMs)) return false;
 	return Math.abs(bootAtMs - otherBootAtMs) <= BOOT_INSTANT_TOLERANCE_MS;
+}
+
+/** What a record says about the process that wrote it. */
+export interface RecordedProcess {
+	readonly pid: number;
+	readonly processStartedAtMs: number;
+	readonly bootAtMs?: number;
+	/** The start as the kernel stamps it (`utils/process-start-identity.ts`); absent in records of older builds. */
+	readonly exactStart?: string;
+}
+
+/**
+ * Whether a process observed to have started at `observedMs` is the recorded one, for a record without an exact start.
+ * Linux derives an observed start from the wall clock, so setting the clock moves it, and the boot instant with it, away
+ * from the record (senpi#9680). Measured from the boot the start stays the same, however far the clock was set.
+ */
+export async function sameRecordedStart(
+	recorded: RecordedProcess,
+	observedMs: number,
+	read: OwnBootReader = ownBootAtMs,
+): Promise<boolean> {
+	return sameProcessStartMs(recorded.processStartedAtMs, observedMs) || sameStartSinceBoot(recorded, observedMs, read);
+}
+
+/** The same comparison measured from the boot alone, for a record whose boot instant is not this boot's. */
+export async function sameStartSinceBoot(
+	recorded: RecordedProcess,
+	observedMs: number,
+	read: OwnBootReader = ownBootAtMs,
+): Promise<boolean> {
+	if (recorded.bootAtMs === undefined) return false;
+	const bootAtMs = await read({ fresh: true });
+	return sameProcessStartMs(recorded.processStartedAtMs - recorded.bootAtMs, observedMs - bootAtMs);
+}
+
+/** This process as its records name it, so that another process can later tell it from any other with its pid. */
+export async function ownProcessRecord(): Promise<RecordedProcess & { readonly bootAtMs: number }> {
+	const exactStart = await exactStartOf(process.pid);
+	return {
+		pid: process.pid,
+		bootAtMs: await processBootAtMs(),
+		processStartedAtMs: ownProcessStartedAtMs(),
+		...(exactStart !== undefined && { exactStart }),
+	};
+}
+
+/**
+ * This process's boot instant: the cached kernel record, or with `fresh` a new read of it that replaces the cache. The
+ * kernel's recorded boot instant moves with a wall-clock step, so a value cached before a step can be stale.
+ */
+export type OwnBootReader = (options?: { readonly fresh?: boolean }) => Promise<number>;
+
+export const ownBootAtMs: OwnBootReader = (options) => {
+	if (options?.fresh === true) kernelBootRecords.delete(process.platform);
+	return processBootAtMs();
+};
+
+/**
+ * Whether `otherBootAtMs` belongs to this machine's current boot. A 'different boot' verdict on the cached record is
+ * checked once more against a fresh read before it stands: after a wall-clock step past the tolerance the cache is
+ * stale while a live peer recorded the moved instant, and calling that peer's lock or claim stale would let a second
+ * owner in.
+ */
+export async function sameBootAsOwn(
+	otherBootAtMs: number | undefined,
+	read: OwnBootReader = ownBootAtMs,
+): Promise<boolean> {
+	if (otherBootAtMs === undefined || !Number.isFinite(otherBootAtMs)) return false;
+	if (sameBoot(await read(), otherBootAtMs)) return true;
+	return sameBoot(await read({ fresh: true }), otherBootAtMs);
 }
 
 export interface ChildProcessIdentity {

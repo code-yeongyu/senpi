@@ -7,14 +7,28 @@
  */
 
 import {
+	type AssistantMessage,
 	describeProviderFailureForUser,
+	describeTransportFailureForUser,
 	type ImageContent,
-	stripTurnRetrySuppressionPrefix,
+	isClassifierRefusal,
+	providerErrorDetail,
+	providerTransportReason,
 } from "@earendil-works/pi-ai";
 import type { AgentSessionRuntime } from "../core/agent-session-runtime.ts";
+import { switchToUnheldSession } from "../core/foreign-session-holders.ts";
+import type { PromptMedia } from "../core/tools/media-file.ts";
+import {
+	describeExtensionError,
+	displayDebugLogPath,
+	extensionErrorNoticeLines,
+} from "../core/extensions/error-notice.ts";
 import { flushRawStdout, waitForRawStdoutBackpressure, writeRawStdout } from "../core/output-guard.ts";
 import { describeFallbackExhaustion } from "../core/retry-fallback/exhaustion.ts";
 import { usageLimitCause, usageLimitScope } from "../core/retry-fallback/usage-limit.ts";
+import { waitingUntilText } from "../core/retry-wait.ts";
+import { createSessionLogger } from "../core/session-log.ts";
+import { formatUsageLimitResetMarker, usageLimitResetsAt } from "../core/usage-limit-reset-marker.ts";
 import { killTrackedDetachedChildren } from "../utils/shell.ts";
 import { toJsonEvent } from "./json-event.ts";
 import { formatProviderNativeBody, formatProviderNativeSummary } from "./provider-native-rendering.ts";
@@ -31,6 +45,7 @@ export interface PrintModeOptions {
 	initialMessage?: string;
 	/** Images to attach to the initial message */
 	initialImages?: ImageContent[];
+	initialContent?: PromptMedia[];
 }
 
 /**
@@ -42,6 +57,8 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 	let session = runtimeHost.session;
 	let unsubscribe: (() => void) | undefined;
 	let unsubscribeBackpressure: (() => void) | undefined;
+	// A declined reply leaves the session's messages, so it is remembered here until another reply follows it.
+	let declined: AssistantMessage | undefined;
 	let disposed = false;
 	const signalCleanupHandlers: Array<() => void> = [];
 
@@ -117,23 +134,27 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 					return { cancelled: result.cancelled, unchanged: result.unchanged, entryId: result.entryId };
 				},
 				switchSession: async (sessionPath, switchOptions) => {
-					return runtimeHost.switchSession(sessionPath, switchOptions);
+					return switchToUnheldSession(sessionPath, () => runtimeHost.switchSession(sessionPath, switchOptions));
 				},
 				reload: async () => {
 					await session.reload();
 				},
 			},
 			onError: (err) => {
-				console.error(`Extension error (${err.extensionPath}): ${err.error}`);
+				console.error(
+					extensionErrorNoticeLines(describeExtensionError(err, { logPath: displayDebugLogPath() })).join("\n"),
+				);
 			},
 		});
 
 		unsubscribe?.();
 		unsubscribeBackpressure?.();
 		unsubscribe = session.subscribe((event) => {
-			if (event.type === "retry_fallback_applied") {
+			if (event.type === "message_end" && event.message.role === "assistant") {
+				declined = isClassifierRefusal(event.message) ? event.message : undefined;
+			} else if (event.type === "retry_fallback_applied") {
 				console.error(
-					`Model fallback: ${event.from} -> ${event.to} (${usageLimitCause(event.from, event.limit) ?? event.reason})`,
+					`Model fallback: ${event.from} -> ${event.to} (${usageLimitCause(event.from, event.limit) ?? event.reason}${event.scope === "turn" ? ", this turn only" : ""})`,
 				);
 			} else if (event.type === "retry_fallback_exhausted") {
 				console.error(
@@ -142,9 +163,20 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 				for (const refusal of event.refusals ?? []) {
 					console.error(`Model fallback refused ${refusal.model}: ${refusal.detail}`);
 				}
+			} else if (event.type === "retry_fallback_unavailable") {
+				console.error(
+					`Model fallback unavailable: ${event.model} hit a usage limit and no fallback chain governs it`,
+				);
 			} else if (event.type === "retry_fallback_reverted") {
 				const cause = event.cause === "fallback-unusable" ? ` (${event.from} cannot serve right now)` : "";
 				console.error(`Model fallback reverted: ${event.from} -> ${event.to}${cause}`);
+			} else if (event.type === "auto_retry_start") {
+				const waiting = waitingUntilText(event.delayMs);
+				if (waiting !== undefined) {
+					console.error(
+						`${waiting}, then retrying (${event.attempt}/${event.maxAttempts}): ${providerTransportReason(event.errorMessage) ?? providerErrorDetail(event.errorMessage)}`,
+					);
+				}
 			}
 			if (mode === "json") {
 				writeRawStdout(`${JSON.stringify(toJsonEvent(event))}\n`);
@@ -169,7 +201,11 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 		await rebindSession();
 
 		if (initialMessage) {
-			await session.prompt(initialMessage, { images: initialImages, sessionTitlePrompt: false });
+			await session.prompt(initialMessage, {
+				images: initialImages,
+				content: options.initialContent,
+				sessionTitlePrompt: false,
+			});
 		}
 
 		for (const message of messages) {
@@ -178,11 +214,15 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 
 		await session.waitForSettledSessionWork();
 
-		const lastMessage = session.state.messages.findLast((message) => message.role === "assistant");
+		const lastMessage = declined ?? session.state.messages.findLast((message) => message.role === "assistant");
 		const failed =
 			lastMessage?.role === "assistant" &&
 			(lastMessage.stopReason === "error" || lastMessage.stopReason === "aborted");
 		const exitCode = failed ? 1 : 0;
+		// senpi#8793: a parent schedule runner pauses a recurring job until a usage limit this turn hit resets.
+		const resetsAt =
+			failed && lastMessage?.role === "assistant" ? usageLimitResetsAt(lastMessage, Date.now()) : undefined;
+		if (resetsAt !== undefined) console.error(formatUsageLimitResetMarker(resetsAt));
 
 		if (mode === "text") {
 			if (lastMessage?.role === "assistant") {
@@ -192,15 +232,15 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 					// on the message; stderr gets the plain-language version instead.
 					const described =
 						assistantMsg.errorCause?.type === "usage_limit" && assistantMsg.errorCause.scope === "account"
-							? assistantMsg.errorMessage
+							? assistantMsg.errorMessage && providerErrorDetail(assistantMsg.errorMessage)
 							: describeProviderFailureForUser(assistantMsg.errorMessage, {
 									model: `${assistantMsg.provider}/${assistantMsg.model}`,
 									usageLimit: usageLimitScope(assistantMsg),
+									suppressed: assistantMsg.content.some((part) => part.type === "toolCall"),
 								});
 					console.error(
 						described ??
-							(stripTurnRetrySuppressionPrefix(assistantMsg.errorMessage ?? "") ||
-								`Request ${assistantMsg.stopReason}`),
+							(providerErrorDetail(assistantMsg.errorMessage ?? "") || `Request ${assistantMsg.stopReason}`),
 					);
 				} else {
 					for (const content of assistantMsg.content) {
@@ -217,7 +257,12 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 
 		return exitCode;
 	} catch (error: unknown) {
-		console.error(error instanceof Error ? error.message : String(error));
+		const raw = error instanceof Error ? error.message : String(error);
+		const display = describeTransportFailureForUser(raw) ?? providerErrorDetail(raw);
+		if (display !== raw) {
+			createSessionLogger(session.agentDir, { mirrorToStderr: false }).warn("print_error", { error: raw });
+		}
+		console.error(display);
 		return 1;
 	} finally {
 		for (const cleanup of signalCleanupHandlers) {

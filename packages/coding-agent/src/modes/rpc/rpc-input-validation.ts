@@ -1,7 +1,12 @@
 import { isBrowserEngine } from "../../core/browser-engine.ts";
 import { clientMessageIdentitySchema } from "../../core/client-message-identity.ts";
+import { SESSION_CONTROL_DELIVERY_TYPE } from "../../core/extensions/session-control-types.ts";
+import { HELD_INPUT_ENTRY } from "../../core/held-inputs.ts";
+import { PENDING_INPUT_TRANSITION } from "../../core/pending-input-store.ts";
+import { isTelemetryConsent } from "../../core/telemetry-consent.ts";
 import { MAX_TOOL_BARRIER_ID_LENGTH, toolBarrierSpecError } from "../../core/tool-barrier.ts";
 import { admitExternalMessageFieldError } from "./admit-external-message-wire.ts";
+import { CLIENT_ADMISSION_ENTRY, HOST_MINTED_ID_PREFIX } from "./client-admission-record.ts";
 import { validatePauseCommand } from "./pause-command-validation.ts";
 
 export const MAX_RPC_MESSAGE_CHARACTERS = 1_000_000;
@@ -46,10 +51,55 @@ function validBaseEntry(entry: Record<string, unknown>): boolean {
 	);
 }
 
+/** The authenticated author of a delivery can only come through external admission. */
+function claimsDeliveryAuthor(value: unknown): boolean {
+	if (typeof value !== "object" || value === null || !("customType" in value)) return false;
+	if (value.customType !== SESSION_CONTROL_DELIVERY_TYPE || !("details" in value)) return false;
+	const details = value.details;
+	if (typeof details !== "object" || details === null || !("sender" in details)) return false;
+	const sender = details.sender;
+	return typeof sender === "object" && sender !== null && ("id" in sender || "label" in sender);
+}
+
+function claimsInputMetadata(value: unknown): boolean {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		("inputAttribution" in value ||
+			"inputSender" in value ||
+			"inputProof" in value ||
+			"inputText" in value ||
+			"inputUnchanged" in value)
+	);
+}
+
+function carriesDeliveryAuthor(record: unknown): boolean {
+	return typeof record === "object" && record !== null && "message" in record && claimsDeliveryAuthor(record.message);
+}
+
+/** Reject client claims before replay makes them indistinguishable from host-written metadata. */
+function claimsStoredInputMetadata(customType: string, data: unknown): boolean {
+	if (typeof data !== "object" || data === null) return false;
+	if (customType === "work-custody") return "payload" in data && carriesDeliveryAuthor(data.payload);
+	if (customType === "session-notice") {
+		return (
+			carriesDeliveryAuthor(data) ||
+			("notices" in data && Array.isArray(data.notices) && data.notices.some(carriesDeliveryAuthor))
+		);
+	}
+	if (customType === HELD_INPUT_ENTRY) return claimsInputMetadata(data);
+	if (customType === CLIENT_ADMISSION_ENTRY) return "prepared" in data && claimsInputMetadata(data.prepared);
+	if (customType !== PENDING_INPUT_TRANSITION) return false;
+	return (
+		("input" in data && claimsInputMetadata(data.input)) ||
+		("batch" in data && Array.isArray(data.batch) && data.batch.some(claimsInputMetadata))
+	);
+}
+
 function validSessionEntry(entry: unknown): boolean {
 	if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return false;
 	const value = entry as Record<string, unknown>;
-	if (!validBaseEntry(value)) return false;
+	if (!validBaseEntry(value) || claimsInputMetadata(value) || claimsDeliveryAuthor(value)) return false;
 	switch (value.type) {
 		case "message": {
 			const message = value.message;
@@ -74,7 +124,7 @@ function validSessionEntry(entry: unknown): boolean {
 		case "branch_summary":
 			return typeof value.fromId === "string" && typeof value.summary === "string";
 		case "custom":
-			return typeof value.customType === "string";
+			return typeof value.customType === "string" && !claimsStoredInputMetadata(value.customType, value.data);
 		case "custom_message":
 			return (
 				typeof value.customType === "string" && validContent(value.content) && typeof value.display === "boolean"
@@ -96,6 +146,14 @@ export function rpcCommandPayloadError(command: unknown): string | undefined {
 		!clientMessageIdentitySchema.safeParse(value).success
 	) {
 		return "clientMessageId and clientTurnId must be non-empty strings of at most 256 characters.";
+	}
+	// The host mints ids under this prefix and never echoes them back, so a client id must not borrow it (senpi#8533).
+	if (
+		(value.type === "prompt" || value.type === "steer" || value.type === "follow_up") &&
+		typeof value.clientMessageId === "string" &&
+		value.clientMessageId.startsWith(HOST_MINTED_ID_PREFIX)
+	) {
+		return `clientMessageId must not start with "${HOST_MINTED_ID_PREFIX}", which is reserved for host-minted ids.`;
 	}
 	if (
 		(value.type === "prompt" || value.type === "steer" || value.type === "follow_up") &&
@@ -151,11 +209,27 @@ export function rpcCommandPayloadError(command: unknown): string | undefined {
 	) {
 		return "path must be a non-empty string of at most 4096 characters.";
 	}
+	if (
+		value.type === "set_client_info" &&
+		value.client_id !== undefined &&
+		!(typeof value.client_id === "string" && value.client_id.length >= 1 && value.client_id.length <= 256)
+	) {
+		return "client_id must be a string of 1 to 256 characters.";
+	}
+	if (value.type === "park_session" && value.ownerEvents !== undefined && typeof value.ownerEvents !== "boolean") {
+		return "ownerEvents must be a boolean.";
+	}
 	if (value.type === "unload_session") {
 		if (value.children !== undefined && value.children !== "refuse" && value.children !== "detach")
 			return 'children must be "refuse" or "detach".';
-		for (const flag of ["interrupt", "clearQueue", "force"] as const)
+		if (value.deliveries !== undefined && value.deliveries !== "refuse")
+			return 'deliveries must be "refuse"; omit it to hand unwritten deliveries back on an interrupt.';
+		for (const flag of ["interrupt", "clearQueue", "force", "graceful", "dryRun"] as const)
 			if (value[flag] !== undefined && typeof value[flag] !== "boolean") return `${flag} must be a boolean.`;
+		if (value.waitMs !== undefined && !(Number.isSafeInteger(value.waitMs) && Number(value.waitMs) > 0))
+			return "waitMs must be a positive integer of milliseconds.";
+		if (value.graceful === true && value.interrupt === true)
+			return "graceful and interrupt exclude each other: a graceful close never interrupts the turn.";
 	}
 	if (
 		(value.type === "steer" || value.type === "follow_up") &&
@@ -200,6 +274,8 @@ export function rpcCommandPayloadError(command: unknown): string | undefined {
 	if (value.type === "append_user_message" && !validContent(value.content)) {
 		return "append_user_message content must be a string or text/image content array.";
 	}
+	if (value.type === "send_custom_message" && claimsDeliveryAuthor(value))
+		return "A custom message cannot supply an authenticated delivery author.";
 	if (value.type === "append_session_entry" && !validSessionEntry(value.entry)) {
 		return "append_session_entry entry is malformed.";
 	}
@@ -283,6 +359,25 @@ export function sessionBrowserEngineError(value: unknown): string | undefined {
 	return `browserEngine must be "connected", "builtin" or "none".`;
 }
 
+/** Detail for a bare telemetry answer (`set_telemetry_consent.consent`) the host refuses. */
+export function sessionTelemetryConsentError(value: unknown): string | undefined {
+	if (isTelemetryConsent(value)) return undefined;
+	return `consent must be "granted", "declined" or "unanswered".`;
+}
+
+/** Detail for a telemetry answer (`open_session.telemetry`, `attach_session.telemetry`) the host refuses. */
+export function sessionTelemetryError(value: unknown): string | undefined {
+	if (value === undefined) return undefined;
+	if (
+		typeof value === "object" &&
+		value !== null &&
+		Object.keys(value).length === 1 &&
+		isTelemetryConsent((value as { consent?: unknown }).consent)
+	)
+		return undefined;
+	return `telemetry must be { consent: "granted" | "declined" | "unanswered" }.`;
+}
+
 const MAX_RETRY_FALLBACK_CHAINS = 32;
 const MAX_RETRY_FALLBACK_ENTRIES = 32;
 const MAX_RETRY_FALLBACK_SELECTOR_LENGTH = 512;
@@ -295,10 +390,20 @@ const MAX_RETRY_FALLBACK_SELECTOR_LENGTH = 512;
  */
 export function sessionRetryFallbackError(value: unknown): string | undefined {
 	if (value === undefined) return undefined;
-	const shape = "retryFallback must be { modelFallback: boolean, fallbackChains: Record<string, string[]> }.";
+	const shape =
+		"retryFallback must be { modelFallback: boolean, fallbackChains: Record<string, string[]>, modelConfigFallback?: boolean }.";
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return shape;
 	const record = value as Record<string, unknown>;
 	if (typeof record.modelFallback !== "boolean") return shape;
+	if (record.modelConfigFallback !== undefined && typeof record.modelConfigFallback !== "boolean") return shape;
+	const reasons = record.retryReasons;
+	if (
+		reasons !== undefined &&
+		(!Array.isArray(reasons) ||
+			reasons.length > 3 ||
+			reasons.some((reason) => !["rate_limit", "overloaded", "server_error"].includes(reason)))
+	)
+		return "retryFallback.retryReasons must list rate_limit, overloaded or server_error.";
 	const chains = record.fallbackChains;
 	if (typeof chains !== "object" || chains === null || Array.isArray(chains)) return shape;
 	const entries = Object.entries(chains as Record<string, unknown>);

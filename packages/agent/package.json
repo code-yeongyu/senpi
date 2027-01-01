@@ -1,6 +1,6 @@
 {
 	"name": "@earendil-works/pi-agent-core",
-	"version": "2026.11.12",
+	"version": "2027.1.1-4",
 	"description": "General-purpose agent with transport abstraction, state management, and attachment support",
 	"type": "module",
 	"main": "./dist/index.js",
@@ -17,6 +17,10 @@
 		"./conformance": {
 			"types": "./dist/conformance/index.d.ts",
 			"import": "./dist/conformance/index.js"
+		},
+		"./read-folders": {
+			"types": "./dist/read-folders.d.ts",
+			"import": "./dist/read-folders.js"
 		},
 		"./harness/context": {
 			"types": "./dist/harness/context.d.ts",
@@ -42,6 +46,12 @@
 			"types": "./dist/harness/session/testing/index.d.ts",
 			"import": "./dist/harness/session/testing/index.js"
 		},
+		"./harness/compaction/chunks/*": {
+			"types": "./dist/harness/compaction/chunks/*.d.ts",
+			"bun": "./src/harness/compaction/chunks/*.ts",
+			"node": "./src/harness/compaction/chunks/*.js",
+			"import": "./dist/harness/compaction/chunks/*.js"
+		},
 		"./testing/win32-sim": {
 			"types": "./dist/testing/win32-sim.d.ts",
 			"import": "./dist/testing/win32-sim.js"
@@ -58,9 +68,9 @@
 		"clean": "shx rm -rf dist",
 		"generate-telemetry-docs": "node scripts/generate-telemetry-docs.ts",
 		"check:telemetry-docs": "node scripts/generate-telemetry-docs.ts --check",
-		"build": "tsc -p tsconfig.build.json",
+		"build": "node ../../scripts/tsc.mjs -p tsconfig.build.json",
 		"pack:conformance": "bun scripts/pack-conformance-archive.ts",
-		"check:conformance-archive": "tsc --noEmit -p scripts/tsconfig.json",
+		"check:conformance-archive": "node ../../scripts/tsc.mjs --noEmit -p scripts/tsconfig.json",
 		"bench:session:timing": "vitest bench --config vitest.benchmark.config.ts",
 		"bench:session:memory": "tsx --tsconfig benchmark/tsconfig.json benchmark/session/loaded-footprint.ts",
 		"bench:session:allocations": "tsx --tsconfig benchmark/tsconfig.json benchmark/session/allocation-profile.ts",
@@ -72,11 +82,11 @@
 	},
 	"dependencies": {
 		"@earendil-works/chord": "0.99.1",
-		"@earendil-works/pi-ai": "^2026.11.12",
-		"@earendil-works/pi-telemetry": "^2026.11.12",
+		"@earendil-works/pi-ai": "^2027.1.1-4",
+		"@earendil-works/pi-telemetry": "^2027.1.1-4",
 		"diff": "9.0.0",
-		"ignore": "7.0.9",
-		"typebox": "1.3.34",
+		"ignore": "7.0.18",
+		"typebox": "1.4.11",
 		"web-tree-sitter": "0.27.0",
 		"yaml": "2.9.1"
 	},
@@ -98,12 +108,12 @@
 		"node": ">=24.0.0"
 	},
 	"devDependencies": {
-		"@types/bun": "1.4.4",
-		"@types/node": "26.6.2",
+		"@types/bun": "1.5.0",
+		"@types/node": "26.6.12",
 		"@vscode/tree-sitter-wasm": "0.3.1",
-		"@vitest/coverage-v8": "5.0.1",
-		"typescript": "7.0.2",
-		"vitest": "5.0.1"
+		"@vitest/coverage-v8": "5.1.2",
+		"typescript": "7.1.2",
+		"vitest": "5.1.2"
 	},
 	"private": true
 }

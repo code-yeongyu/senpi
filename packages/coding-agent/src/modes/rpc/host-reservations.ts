@@ -12,15 +12,20 @@
  * rather than trusted. The failure mode is therefore "a reopen waits ~2s for a live writer to
  * finish", never "a session file can never be opened again".
  *
- * Liveness alone was not enough evidence. A generation that lost the socket stays alive holding
- * retained sessions nobody is attached to, and its claims then refused every reopen of those files
- * for as long as the process existed (#1893). So a claim counts while its owner is the generation
- * the pointer names, or while the owner still has a client attached to that session - and a
- * superseded, attachment-less claim is reclaimable, because the generation that made it has been
- * asked to drain and parks that session as it settles.
+ * Liveness alone was not enough evidence for an older claim. A generation that lost the socket stayed
+ * alive holding retained sessions nobody was attached to, and its claims then refused every reopen of
+ * those files for as long as the process existed (#1893). So a claim without the strict-transfer
+ * contract counts while its owner is the generation the pointer names, or while the owner still has a
+ * client attached to that session.
+ *
+ * Attachments are no evidence that a session is quiet: a retained lane runs its turns with no client
+ * attached, and a drain parks every idle session at once, so what a draining generation still holds is
+ * exactly what it is still writing (senpi#7098). A claim this host publishes therefore carries
+ * `strict_transfer: true` and stands for as long as its owner runs; the owner removes it itself once
+ * the session parks or closes.
  */
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	processIsLive,
@@ -36,6 +41,7 @@ import {
 	type HostDaemonDirectory,
 	hostDaemonDirectoryPaths,
 } from "./host-daemon-paths.ts";
+import { makeEndpointSubdirectory } from "./host-generation-paths.ts";
 import { parseJson, readFileOrUndefined } from "./host-daemon-state.ts";
 import { generationHeartbeatStopped } from "./host-stalled-evidence.ts";
 import { logUnknownHostIdentity } from "./host-supervisor-log.ts";
@@ -53,6 +59,8 @@ export interface SessionPathOwner {
 	readonly attached?: boolean;
 	/** Whether the owner is the generation the pointer names. Answered on read, never stored. */
 	readonly current?: boolean;
+	/** The owner removes this claim itself when the session leaves it, so it stands while the owner runs. */
+	readonly strict_transfer?: true;
 }
 
 export interface SessionPathReservations {
@@ -106,6 +114,67 @@ export function createEndpointReservations(host: {
 	});
 }
 
+/** The live processes of this endpoint's own generations: the reservation owners and host children, by start time. */
+export async function daemonHolderPids(
+	paths: HostDaemonDirectory,
+	observedStarts?: ReadonlyMap<number, number | undefined>,
+): Promise<readonly number[]> {
+	const dir = paths.reservationsDir;
+	const candidates = (await readSessionPathClaims(dir)).map(({ owner }) => owner);
+	const generations = await readdir(paths.generationsDir, { withFileTypes: true }).catch(() => []);
+	for (const generation of generations) {
+		if (!generation.isDirectory()) continue;
+		const record = parseJson(
+			await readFileOrUndefined(join(paths.generationsDir, generation.name, "host-child.pid")),
+		);
+		if (typeof record?.pid !== "number") continue;
+		candidates.push({
+			pid: record.pid,
+			processStartTime: typeof record.processStartTime === "string" ? record.processStartTime : null,
+			instanceId: generation.name,
+			sessionPath: "",
+		});
+	}
+	const byPid = new Map<number, SessionPathOwner[]>();
+	for (const owner of candidates) {
+		if (owner.pid === process.pid) continue;
+		const owners = byPid.get(owner.pid) ?? [];
+		owners.push(owner);
+		byPid.set(owner.pid, owners);
+	}
+	const live = await Promise.all(
+		[...byPid].map(async ([pid, owners]) => {
+			if (!processIsLive(pid)) return undefined;
+			if (observedStarts) {
+				// Only foreign-looking holders need family classification. Their bounded OS
+				// probes were already done by lease validation at this command's admission.
+				if (!observedStarts.has(pid)) return undefined;
+				const observed = observedStarts.get(pid);
+				return owners.some((owner) => {
+					if (owner.processStartTime === null) return false;
+					return sameProcessStartMs(processStartTimeMs(owner.processStartTime), observed);
+				})
+					? pid
+					: undefined;
+			}
+			const current = await readProcessStartTime(pid, process.platform, 1_000).catch(() => undefined);
+			// Recorded identities may carry an explicit UTC tag (host-child.pid, #3054); the probe
+			// reads in UTC too (senpi#3067 L1), and legacy local-format records still parse as
+			// local time: compare the parsed instant, never the raw text.
+			const observed = current === undefined ? undefined : processStartTimeMs(current);
+			return observed !== undefined &&
+				owners.some(
+					(owner) =>
+						owner.processStartTime !== null &&
+						sameProcessStartMs(processStartTimeMs(owner.processStartTime), observed),
+				)
+				? pid
+				: undefined;
+		}),
+	);
+	return [...new Set(live.filter((value): value is number => value !== undefined))];
+}
+
 export function createSessionPathReservations(options: {
 	/** This endpoint's daemon directory: the claims live in it, and so does the pointer they are read against. */
 	readonly daemonDir: string;
@@ -132,9 +201,11 @@ export function createSessionPathReservations(options: {
 			processStartTime: await startTime,
 			sessionPath,
 			attached,
+			strict_transfer: true,
 		};
 		const file = reservationFile(dir, sessionPath);
-		await mkdir(dir, { recursive: true, mode: 0o700 });
+		// Never recreates a collected endpoint (senpi#7564): the claim then fails and is reported by its caller.
+		await makeEndpointSubdirectory(dir);
 		// Written aside and renamed in: a reader never sees half a claim.
 		const staging = `${file}.${pid}.tmp`;
 		await writeFile(staging, `${JSON.stringify(owner)}\n`, { mode: 0o600 });
@@ -147,59 +218,8 @@ export function createSessionPathReservations(options: {
 		await rename(staging, file);
 	};
 	return {
-		async holderPids(observedStarts?: ReadonlyMap<number, number | undefined>): Promise<readonly number[]> {
-			const candidates = (await readSessionPathClaims(dir)).map(({ owner }) => owner);
-			const generations = await readdir(paths.generationsDir, { withFileTypes: true }).catch(() => []);
-			for (const generation of generations) {
-				if (!generation.isDirectory()) continue;
-				const record = parseJson(
-					await readFileOrUndefined(join(paths.generationsDir, generation.name, "host-child.pid")),
-				);
-				if (typeof record?.pid !== "number") continue;
-				candidates.push({
-					pid: record.pid,
-					processStartTime: typeof record.processStartTime === "string" ? record.processStartTime : null,
-					instanceId: generation.name,
-					sessionPath: "",
-				});
-			}
-			const byPid = new Map<number, SessionPathOwner[]>();
-			for (const owner of candidates) {
-				if (owner.pid === process.pid) continue;
-				const owners = byPid.get(owner.pid) ?? [];
-				owners.push(owner);
-				byPid.set(owner.pid, owners);
-			}
-			const live = await Promise.all(
-				[...byPid].map(async ([pid, owners]) => {
-					if (!processIsLive(pid)) return undefined;
-					if (observedStarts) {
-						// Only foreign-looking holders need family classification. Their bounded OS
-						// probes were already done by lease validation at this command's admission.
-						if (!observedStarts.has(pid)) return undefined;
-						const observed = observedStarts.get(pid);
-						return owners.some((owner) => {
-							if (owner.processStartTime === null) return false;
-							return sameProcessStartMs(processStartTimeMs(owner.processStartTime), observed);
-						})
-							? pid
-							: undefined;
-					}
-					const current = await readProcessStartTime(pid, process.platform, 1_000).catch(() => undefined);
-					// Recorded identities may carry an explicit UTC tag (host-child.pid, #3054) while this probe
-					// reads the local form: compare the parsed instant, never the raw text.
-					const observed = current === undefined ? undefined : processStartTimeMs(current);
-					return observed !== undefined &&
-						owners.some(
-							(owner) =>
-								owner.processStartTime !== null &&
-								sameProcessStartMs(processStartTimeMs(owner.processStartTime), observed),
-						)
-						? pid
-						: undefined;
-				}),
-			);
-			return [...new Set(live.filter((value): value is number => value !== undefined))];
+		holderPids(observedStarts?: ReadonlyMap<number, number | undefined>): Promise<readonly number[]> {
+			return daemonHolderPids(paths, observedStarts);
 		},
 		async claim(sessionPath: string, attached = true): Promise<SessionPathOwner | undefined> {
 			const existing = await readOwner(reservationFile(dir, sessionPath));
@@ -272,11 +292,13 @@ export async function readSessionPathClaims(dir: string): Promise<readonly Sessi
 /**
  * The claim that STANDS against a new open, or nothing when this path may be taken over.
  *
- * A claim is honored while its owner is the generation serving the socket, or while that owner
- * still has a client attached to the session - those are the two cases where somebody is really
- * writing the file. A superseded owner that published `attached: false` is draining (or should
- * be), so its claim is released rather than obeyed. A claim without the flag predates it and is
- * honored, so a running older generation is never reclaimed from.
+ * A strict-transfer claim is honored while its owner runs: its owner drops it when the session parks or
+ * closes, so a claim still on disk is a session that owner is still running (senpi#7098).
+ *
+ * An older claim is honored while its owner is the generation serving the socket, or while that owner
+ * still has a client attached to the session. A superseded older owner that published `attached: false`
+ * is draining (or should be), so its claim is released rather than obeyed. A claim without the flag
+ * predates it and is honored, so a running older generation is never reclaimed from.
  *
  * A superseded owner whose identity cannot be PROVEN - no start time was recorded, or none can be read
  * now - needs one more piece of evidence before it may block an open (#3652). On Windows a terminated
@@ -293,7 +315,9 @@ async function standingOwner(owner: SessionPathOwner, paths: HostDaemonDirectory
 	const current = (await currentInstanceId(paths.pointerFile)) === owner.instanceId;
 	if (!current && identity === "unproven" && (await heartbeatStopped(paths, owner.instanceId)))
 		return { kind: "presumed_done" };
-	return current || owner.attached !== false ? { kind: "stands", owner: { ...owner, current } } : { kind: "released" };
+	return current || owner.strict_transfer === true || owner.attached !== false
+		? { kind: "stands", owner: { ...owner, current } }
+		: { kind: "released" };
 }
 
 /**
@@ -327,7 +351,10 @@ async function readOwner(file: string): Promise<SessionPathOwner | undefined> {
 		return undefined;
 	}
 	if (typeof parsed !== "object" || parsed === null) return undefined;
-	const { instanceId, pid, processStartTime, sessionPath, attached, host_socket } = parsed as Record<string, unknown>;
+	const { instanceId, pid, processStartTime, sessionPath, attached, host_socket, strict_transfer } = parsed as Record<
+		string,
+		unknown
+	>;
 	if (typeof instanceId !== "string" || typeof pid !== "number" || typeof sessionPath !== "string") return undefined;
 	return {
 		instanceId,
@@ -336,6 +363,7 @@ async function readOwner(file: string): Promise<SessionPathOwner | undefined> {
 		sessionPath,
 		...(typeof host_socket === "string" ? { host_socket } : {}),
 		...(typeof attached === "boolean" ? { attached } : {}),
+		...(strict_transfer === true ? { strict_transfer } : {}),
 	};
 }
 

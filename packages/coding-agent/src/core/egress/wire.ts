@@ -32,7 +32,9 @@ export const WIRE_STREAM_OPTION_KEYS = [
 	"affinitySessionId",
 	"cacheRetention",
 	"deferred",
+	"ephemeralSession",
 	"extraBody",
+	"forkSession",
 	"maxRetries",
 	"maxRetryDelayMs",
 	"maxTokens",
@@ -42,6 +44,7 @@ export const WIRE_STREAM_OPTION_KEYS = [
 	"samplingParams",
 	"serviceTier",
 	"sessionAffinityKey",
+	"sessionGrants",
 	"sessionId",
 	"streamKind",
 	"temperature",
@@ -245,8 +248,6 @@ export interface HookModelRequestReply {
 	/** The messages and notices the hooks sent during the call, as on every loop-hook reply (S33). Absent: none. */
 	readonly sent?: readonly WireJson[];
 	readonly notices?: readonly WireJson[];
-	/** Late messages and notices the hand dropped past its per-session bound. Absent: none. */
-	readonly droppedLate?: number;
 }
 
 export interface HandSessionAdvertisement {

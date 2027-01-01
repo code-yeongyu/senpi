@@ -13,6 +13,7 @@ import {
 	realpath,
 	rename,
 	rm,
+	stat,
 	writeFile,
 } from "node:fs/promises";
 import { homedir, constants as osConstants, tmpdir } from "node:os";
@@ -36,11 +37,15 @@ import {
 	toError,
 } from "../types.ts";
 import { OutputCapture } from "../utils/output-capture.ts";
+import { type BundledShellLocator, getShellConfig, getShellEnv } from "./shell-config.ts";
 import { listWindowsProcessRowsSync, type WindowsProcessRow, windowsTreeKillArgs } from "./windows-process-tree.ts";
+import { shellInvocation, wslLauncherFailed } from "./windows-bash.ts";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const MAX_TIMEOUT_SECONDS = MAX_TIMEOUT_MS / 1000;
 const EXIT_STDIO_GRACE_MS = 100;
+/** Chunks stop re-arming the grace this long after `exit`: a program left with `&` can print forever (senpi#10202). */
+const EXIT_STDIO_REARM_MS = 750;
 const SPILL_HIGH_WATER_MARK = 8 * 1024 * 1024;
 
 type SpillChunk = string | Uint8Array;
@@ -134,15 +139,6 @@ function abortResult<TValue>(signal: AbortSignal | undefined, path?: string): Re
 	return signal?.aborted ? err(new FileError("aborted", "aborted", path)) : undefined;
 }
 
-async function pathExists(path: string): Promise<boolean> {
-	try {
-		await access(path, constants.F_OK);
-		return true;
-	} catch {
-		return false;
-	}
-}
-
 async function runCommand(
 	command: string,
 	args: string[],
@@ -176,88 +172,6 @@ async function runCommand(
 			resolve({ stdout, status });
 		});
 	});
-}
-
-async function findBashOnPath(): Promise<string | null> {
-	const result =
-		process.platform === "win32"
-			? await runCommand("where", ["bash.exe"], 5000)
-			: await runCommand("which", ["bash"], 5000);
-	if (result.status !== 0 || !result.stdout) return null;
-	const firstMatch = result.stdout.trim().split(/\r?\n/)[0];
-	return firstMatch && (await pathExists(firstMatch)) ? firstMatch : null;
-}
-
-interface ShellConfig {
-	shell: string;
-	args: string[];
-	commandTransport?: "argv" | "stdin";
-}
-
-function isLegacyWslBashPath(path: string): boolean {
-	const normalized = path.replace(/\//g, "\\").toLowerCase();
-	return /^[a-z]:\\windows\\(?:system32|sysnative)\\bash\.exe$/.test(normalized);
-}
-
-function getBashShellConfig(shell: string): ShellConfig {
-	return isLegacyWslBashPath(shell) ? { shell, args: ["-s"], commandTransport: "stdin" } : { shell, args: ["-c"] };
-}
-
-async function getShellConfig(customShellPath?: string): Promise<Result<ShellConfig, ExecutionError>> {
-	if (customShellPath) {
-		if (await pathExists(customShellPath)) {
-			return ok(getBashShellConfig(customShellPath));
-		}
-		return err(new ExecutionError("shell_unavailable", `Custom shell path not found: ${customShellPath}`));
-	}
-	if (process.platform === "win32") {
-		const candidates: string[] = [];
-		const programFiles = process.env.ProgramFiles;
-		if (programFiles) candidates.push(`${programFiles}\\Git\\bin\\bash.exe`);
-		const programFilesX86 = process.env["ProgramFiles(x86)"];
-		if (programFilesX86) candidates.push(`${programFilesX86}\\Git\\bin\\bash.exe`);
-		for (const candidate of candidates) {
-			if (await pathExists(candidate)) {
-				return ok(getBashShellConfig(candidate));
-			}
-		}
-		const bashOnPath = await findBashOnPath();
-		if (bashOnPath) {
-			return ok(getBashShellConfig(bashOnPath));
-		}
-		return err(
-			new ExecutionError(
-				"shell_unavailable",
-				`No bash shell found. Options:\n` +
-					`  1. Install Git for Windows: https://git-scm.com/download/win\n` +
-					`  2. Add your bash to PATH (Cygwin, MSYS2, etc.)\n` +
-					"  3. Configure an explicit shellPath\n\n" +
-					`Searched Git Bash in:\n${candidates.map((path) => `  ${path}`).join("\n")}`,
-			),
-		);
-	}
-
-	if (await pathExists("/bin/bash")) {
-		return ok(getBashShellConfig("/bin/bash"));
-	}
-	const bashOnPath = await findBashOnPath();
-	if (bashOnPath) {
-		return ok(getBashShellConfig(bashOnPath));
-	}
-	return ok({ shell: "sh", args: ["-c"] });
-}
-
-function getShellEnv(
-	baseEnv?: NodeJS.ProcessEnv,
-	extraEnv?: Record<string, string>,
-	inheritEnv = true,
-): NodeJS.ProcessEnv {
-	if (!inheritEnv) return { ...extraEnv };
-	return {
-		...process.env,
-		...baseEnv,
-		...extraEnv,
-	};
 }
 
 /**
@@ -371,6 +285,7 @@ function waitForChildProcess(
 	return new Promise((resolvePromise, reject) => {
 		let settled = false;
 		let exited = false;
+		let rearmUntil = 0;
 		let exitCode: number | null = null;
 		let exitSignal: NodeJS.Signals | null = null;
 		let postExitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -406,7 +321,7 @@ function waitForChildProcess(
 			}, EXIT_STDIO_GRACE_MS);
 		};
 		const onData = (): void => {
-			if (exited && !settled) armIdleTimer();
+			if (exited && !settled && performance.now() < rearmUntil) armIdleTimer();
 		};
 		const onStdoutEnd = (): void => {
 			stdoutEnded = true;
@@ -424,6 +339,7 @@ function waitForChildProcess(
 		};
 		const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
 			exited = true;
+			rearmUntil = performance.now() + EXIT_STDIO_REARM_MS;
 			exitCode = code;
 			exitSignal = signal;
 			maybeFinalizeAfterExit();
@@ -516,12 +432,20 @@ export class NodeExecutionEnv implements ExecutionEnv {
 	cwd: string;
 	private shellPath?: string;
 	private shellEnv?: NodeJS.ProcessEnv;
+	private locateBundled?: BundledShellLocator;
 	private activeChildPids = new Set<number>();
 
-	constructor(options: { cwd: string; shellPath?: string; shellEnv?: NodeJS.ProcessEnv }) {
+	constructor(options: {
+		cwd: string;
+		shellPath?: string;
+		shellEnv?: NodeJS.ProcessEnv;
+		/** Finds the bundled Windows shell; without it only installed shells are used. */
+		locateBundled?: BundledShellLocator;
+	}) {
 		this.cwd = options.cwd;
 		this.shellPath = options.shellPath;
 		this.shellEnv = options.shellEnv;
+		this.locateBundled = options.locateBundled;
 	}
 
 	async absolutePath(path: string, _context: Context): Promise<Result<string, FileError>> {
@@ -544,8 +468,10 @@ export class NodeExecutionEnv implements ExecutionEnv {
 		const timeoutMs = timeoutMsResult.value;
 
 		const cwd = options?.cwd ? resolvePath(this.cwd, options.cwd) : this.cwd;
-		const shellConfig = await getShellConfig(this.shellPath);
+		const shellConfig = await getShellConfig(runCommand, this.shellPath, undefined, this.locateBundled);
 		if (!shellConfig.ok) return shellConfig;
+		const failureHint = shellConfig.value.failureHint;
+		const withFailureHint = (message: string) => (failureHint === undefined ? message : `${message}\n${failureHint}`);
 		try {
 			await access(cwd, constants.F_OK);
 		} catch (error) {
@@ -687,26 +613,22 @@ export class NodeExecutionEnv implements ExecutionEnv {
 			};
 
 			try {
-				const commandFromStdin = shellConfig.value.commandTransport === "stdin";
-				child = spawn(
-					shellConfig.value.shell,
-					commandFromStdin ? shellConfig.value.args : [...shellConfig.value.args, command],
-					{
-						cwd,
-						detached: process.platform !== "win32",
-						env: getShellEnv(this.shellEnv, options?.env, options?.inheritEnv),
-						stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],
-						windowsHide: true,
-					},
-				);
+				const { args, env: commandEnv, stdin } = shellInvocation(shellConfig.value, command);
+				child = spawn(shellConfig.value.shell, args, {
+					cwd,
+					detached: process.platform !== "win32",
+					env: { ...getShellEnv(this.shellEnv, options?.env, options?.inheritEnv), ...commandEnv },
+					stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+					windowsHide: true,
+				});
 				if (child.pid) this.activeChildPids.add(child.pid);
-				if (commandFromStdin) {
+				if (stdin !== undefined) {
 					child.stdin?.on("error", () => {});
-					child.stdin?.end(command);
+					child.stdin?.end(stdin);
 				}
 			} catch (error) {
 				const cause = toError(error);
-				settle(err(new ExecutionError("spawn_error", cause.message, cause)));
+				settle(err(new ExecutionError("spawn_error", withFailureHint(cause.message), cause)));
 				return;
 			}
 
@@ -804,11 +726,15 @@ export class NodeExecutionEnv implements ExecutionEnv {
 						settle(err(spillError));
 						return;
 					}
-					const output = capture.snapshot();
 					// A process killed by a signal (e.g. OOM killer) has no exit code; map it
 					// to the conventional 128 + signal number so callers do not mistake it
 					// for a successful exit.
 					const exitCode = code ?? (exitSignal ? 128 + (osConstants.signals[exitSignal] ?? 0) : 1);
+					if (failureHint !== undefined && wslLauncherFailed(exitCode, capture.snapshot().text)) {
+						capture.push(`\n${failureHint}\n`);
+						capture.flush();
+					}
+					const output = capture.snapshot();
 					settle(
 						ok({
 							exitCode,
@@ -818,7 +744,7 @@ export class NodeExecutionEnv implements ExecutionEnv {
 						}),
 					);
 				},
-				(error: Error) => settle(err(new ExecutionError("spawn_error", error.message, error))),
+				(error: Error) => settle(err(new ExecutionError("spawn_error", withFailureHint(error.message), error))),
 			);
 		});
 	}
@@ -951,6 +877,7 @@ export class NodeExecutionEnv implements ExecutionEnv {
 		try {
 			const entries = await readdir(resolved, { withFileTypes: true });
 			const infos: FileInfo[] = [];
+			let skippedMissing = false;
 			for (const entry of entries) {
 				const loopAbort = abortResult<FileInfo[]>(signal, resolved);
 				if (loopAbort) return loopAbort;
@@ -961,8 +888,22 @@ export class NodeExecutionEnv implements ExecutionEnv {
 				} catch (error) {
 					// Another process can remove an entry after readdir listed it (a released lock
 					// directory, a renamed staging file); the listing omits it as if readdir had run later.
-					if (isNodeError(error) && error.code === "ENOENT") continue;
+					if (isNodeError(error) && error.code === "ENOENT") {
+						skippedMissing = true;
+						continue;
+					}
 					return err(toFileError(error, entryPath));
+				}
+			}
+			if (skippedMissing) {
+				// The listed directory itself may have been removed mid-call, in which case every
+				// remaining lstat reported ENOENT and the listing above is partial. Re-check the
+				// directory so a removed directory fails with not_found, as a later readdir would. stat
+				// follows a symlink as readdir did, so a link left dangling by the removal also fails.
+				try {
+					await stat(resolved);
+				} catch (error) {
+					return err(toFileError(error, resolved));
 				}
 			}
 			return ok(infos);

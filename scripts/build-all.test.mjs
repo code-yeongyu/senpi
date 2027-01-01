@@ -36,6 +36,7 @@ describe("build-all", () => {
 			"packages/pty",
 			"packages/telemetry",
 			"packages/protocol",
+			"packages/realm-registry",
 			"packages/ai",
 			"packages/client",
 			"packages/machine-ops",
@@ -45,6 +46,9 @@ describe("build-all", () => {
 			"packages/server",
 		]);
 		assert.ok(index("packages/ai") > index("packages/telemetry"));
+		assert.ok(index("packages/ai") > index("packages/realm-registry"));
+		assert.ok(index("packages/machine-ops") > index("packages/realm-registry"));
+		assert.ok(index("packages/coding-agent") > index("packages/realm-registry"));
 		assert.ok(index("packages/agent") > index("packages/ai"));
 		assert.ok(index("packages/client") > index("packages/protocol"));
 		assert.ok(index("packages/session-backends/sqlite-node") > index("packages/agent"));
@@ -90,7 +94,13 @@ describe("build-all", () => {
 
 		// Then
 		assert.equal(packageJson.name, "@earendil-works/pi-pty");
-		assert.deepEqual(phaseOne, ["packages/tui", "packages/pty", "packages/telemetry", "packages/protocol"]);
+		assert.deepEqual(phaseOne, [
+			"packages/tui",
+			"packages/pty",
+			"packages/telemetry",
+			"packages/protocol",
+			"packages/realm-registry",
+		]);
 		assert.deepEqual(BUILD_PHASES[0], ["packages/chord"]);
 	});
 
@@ -145,7 +155,7 @@ describe("build-all", () => {
 		// Then
 		assert.equal(scripts.prebuild, undefined);
 		assert.doesNotMatch(buildScript, /generate-models/);
-		assert.match(buildScript, /^tsgo -p tsconfig\.build\.json/);
+		assert.match(buildScript, /^node \.\.\/\.\.\/scripts\/tsc\.mjs -p tsconfig\.build\.json/);
 		assert.match(buildScript, /shx chmod \+x dist\/cli\.js/);
 		assert.match(buildScript, /shx cp -r src\/providers\/data dist\/providers\/data$/);
 		assert.match(scripts["generate-models"], /generate-models\.ts/);

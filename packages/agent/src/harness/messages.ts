@@ -51,6 +51,12 @@ export interface CompactionSummaryMessage {
 	tokensBefore: number;
 	details?: unknown;
 	timestamp: number;
+	/** The reply language the user's messages before the compaction established (omo#11527). */
+	userLanguage?: string;
+	/** Whether the user explicitly asked for userLanguage, rather than writing in it. */
+	userLanguageRequested?: boolean;
+	/** How many of the usage-reporting answers projected after the summary are older than it. */
+	retainedAnswers?: number;
 }
 
 declare module "../types.ts" {
@@ -156,6 +162,7 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 						content: [
 							{ type: "text" as const, text: COMPACTION_SUMMARY_PREFIX + m.summary + COMPACTION_SUMMARY_SUFFIX },
 						],
+						...(m.retainedAnswers === undefined ? {} : { retainedAnswers: m.retainedAnswers }),
 						timestamp: m.timestamp,
 					};
 				case "system":

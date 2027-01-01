@@ -2,11 +2,17 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { access } from "node:fs/promises";
 import { dirname, extname, join } from "node:path";
 import { isBunBinary } from "../../../config.ts";
+import { type OwnFolder, startIn } from "../../../start-folder.ts";
 import { runtimeExecArgv } from "../../../utils/runtime-exec-argv.ts";
 import { resolveCliMainPathAsync } from "../host-cli-entry.ts";
 import { TOOL_CHILD_ROLE_ENV } from "./channel.ts";
 import { TOOL_CHILD_GENERATION_ENV } from "./entry.ts";
-import { TOOL_CHILD_LEDGER_ENV, TOOL_CHILD_REENTRY_ENV, TOOL_CHILD_REFS_ROOT_ENV } from "./launch-env-names.ts";
+import {
+	TOOL_CHILD_JOB_ENV,
+	TOOL_CHILD_LEDGER_ENV,
+	TOOL_CHILD_REENTRY_ENV,
+	TOOL_CHILD_REFS_ROOT_ENV,
+} from "./launch-env-names.ts";
 
 export interface ToolChildCommand {
 	readonly command: string;
@@ -40,12 +46,16 @@ export function spawnToolChild(options: {
 	readonly env: NodeJS.ProcessEnv;
 	readonly command: ToolChildCommand;
 	readonly cwd: string;
+	/** `findOwnFolder` of the command, looked up before: this runs where nothing may block. */
+	readonly folder: OwnFolder | undefined;
 	/** Where both sides write payload references (`<root>/<generation>/`); the server owns and tears it down. */
 	readonly refsRoot: string;
 	/** This generation's ledger: the child sweeps the owned groups it names if its host disappears. */
 	readonly ledgerPath: string;
+	/** Windows: the name the server gives this generation's Job Object (the launch shim opens it by name). */
+	readonly jobName?: string;
 }): ChildProcess {
-	return spawn(options.command.command, [...options.command.args], {
+	const start = startIn(options.folder, options.command.args, {
 		cwd: options.cwd,
 		env: {
 			...options.env,
@@ -56,7 +66,11 @@ export function spawnToolChild(options: {
 			// How to re-enter this engine: the Windows launch shim is started the same way the child was.
 			[TOOL_CHILD_REENTRY_ENV]: JSON.stringify(options.command),
 			[TOOL_CHILD_LEDGER_ENV]: options.ledgerPath,
+			...(options.jobName === undefined ? {} : { [TOOL_CHILD_JOB_ENV]: options.jobName }),
 		},
+	});
+	return spawn(options.command.command, start.args, {
+		...start.options,
 		// POSIX: the child leads its own group, so its whole tree can be signalled as one. Windows: the job is the handle.
 		detached: process.platform !== "win32",
 		stdio: ["ignore", "pipe", "pipe"],

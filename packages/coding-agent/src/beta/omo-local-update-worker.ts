@@ -13,6 +13,7 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { detectInstallMethod } from "../config.ts";
+import { startInOwnFolder } from "../start-folder.ts";
 import { runtimeExecArgv } from "../utils/runtime-exec-argv.ts";
 
 export interface OmoLocalWorkerSpawnRequest {
@@ -26,7 +27,7 @@ export type OmoLocalWorkerSpawnOutcome =
 
 export type OmoLocalSpawnWorker = (request: OmoLocalWorkerSpawnRequest) => OmoLocalWorkerSpawnOutcome;
 
-export function omoLocalUpdateWorkerLogPath(agentDir: string): string {
+function omoLocalUpdateWorkerLogPath(agentDir: string): string {
 	return join(agentDir, "omo-local-update", "worker.log");
 }
 
@@ -47,9 +48,10 @@ export const defaultSpawnWorker: OmoLocalSpawnWorker = (request) => {
 		mkdirSync(dirname(logPath), { recursive: true });
 		const logFd = openSync(logPath, "w");
 		try {
-			const child = spawn(process.execPath, workerCommandArgs(request.force), {
+			const start = startInOwnFolder(process.execPath, workerCommandArgs(request.force), { env: process.env });
+			const child = spawn(process.execPath, start.args, {
 				detached: true,
-				env: process.env,
+				...start.options,
 				stdio: ["ignore", logFd, logFd],
 				// senpi#3965: bun.exe is a console-subsystem exe; without this the
 				// detached worker flashes an empty "bun" console window on Windows.

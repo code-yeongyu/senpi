@@ -1,6 +1,10 @@
 import type { ChildProcess } from "node:child_process";
+import type { Readable } from "node:stream";
+import { setImmediate } from "node:timers";
 
 const EXIT_STDIO_GRACE_MS = 250;
+/** Chunks stop re-arming the grace this long after `exit`, so the wait ends at most a second after it. */
+const EXIT_STDIO_REARM_MS = 750;
 const ABORT_EXIT_GRACE_MS = 5000;
 
 export interface WaitForChildProcessOptions {
@@ -11,8 +15,21 @@ export interface WaitForChildProcessOptions {
 	 * the process exits, or after `abortExitGraceMs` if it never does.
 	 */
 	signal?: AbortSignal;
+	/** Where the child writes its status, a line, when it answers before it exits. */
+	answer?: Readable;
+	/** Called when the wait ends although a descendant is still writing: what it writes from then on is thrown away. */
+	onOutputCut?: () => void;
 	/** Post-abort deadline for `exit` before resolving anyway. Default 5s. */
 	abortExitGraceMs?: number;
+}
+
+/** Keep an inherited pipe empty for whoever still writes to it, without holding this process or telling anyone. */
+function readOn(stream: Readable & { unref?: () => void }): void {
+	if (stream.destroyed || stream.readableEnded) return;
+	stream.removeAllListeners("data");
+	stream.on("error", () => {});
+	stream.resume();
+	stream.unref?.();
 }
 
 /**
@@ -24,7 +41,11 @@ export interface WaitForChildProcessOptions {
  * (earendil-works/pi#5303). Instead, after `exit` we wait for the pipes to fall idle:
  * the grace timer is re-armed on every chunk, so an actively writing descendant keeps
  * us reading, while a quiet inherited handle (e.g. a Windows daemonized descendant
- * that never lets `close` fire) still releases us after the grace elapses.
+ * that never lets `close` fire) still releases us after the grace elapses. A program left with `&` can print forever,
+ * so the re-arming has an end (senpi#10202). Whatever the child itself wrote is in the pipe when it exits, and is read
+ * long before that.
+ *
+ * A pipe that a descendant still holds is read on and thrown away: closing it would end that program at its next line.
  *
  * When `options.signal` aborts, the caller has killed the process and
  * abandoned its output: tail preservation ends, the pipes are destroyed, and
@@ -39,6 +60,9 @@ export function waitForChildProcess(child: ChildProcess, options?: WaitForChildP
 		let postExitTimer: NodeJS.Timeout | undefined;
 		let abortGraceTimer: NodeJS.Timeout | undefined;
 		let detachAbortListener: (() => void) | undefined;
+		let answered = "";
+		let rearmUntil = 0;
+		let writesOn = false;
 		let stdoutEnded = child.stdout === null;
 		let stderrEnded = child.stderr === null;
 
@@ -55,6 +79,7 @@ export function waitForChildProcess(child: ChildProcess, options?: WaitForChildP
 				detachAbortListener();
 				detachAbortListener = undefined;
 			}
+			options?.answer?.removeListener("data", onAnswer);
 			child.removeListener("error", onError);
 			child.removeListener("exit", onExit);
 			child.removeListener("close", onClose);
@@ -68,8 +93,8 @@ export function waitForChildProcess(child: ChildProcess, options?: WaitForChildP
 			if (settled) return;
 			settled = true;
 			cleanup();
-			child.stdout?.destroy();
-			child.stderr?.destroy();
+			for (const stream of [child.stdout, child.stderr]) if (stream !== null) readOn(stream);
+			options?.answer?.destroy();
 			resolve(code);
 		};
 
@@ -82,13 +107,23 @@ export function waitForChildProcess(child: ChildProcess, options?: WaitForChildP
 
 		const armIdleTimer = () => {
 			if (postExitTimer) clearTimeout(postExitTimer);
-			postExitTimer = setTimeout(() => finalize(exitCode), EXIT_STDIO_GRACE_MS);
+			// The turn of the event loop in between reads what is in the pipe, also when the machine was too busy before.
+			postExitTimer = setTimeout(
+				() =>
+					setImmediate(() => {
+						if (writesOn && !settled) options?.onOutputCut?.();
+						finalize(exitCode);
+					}),
+				EXIT_STDIO_GRACE_MS,
+			);
 		};
 
 		const onData = () => {
 			// Output is still arriving after exit; defer finalizing so we don't
 			// destroy the stream mid-write and truncate the tail.
-			if (exited && !settled) armIdleTimer();
+			if (!exited || settled) return;
+			if (performance.now() < rearmUntil) armIdleTimer();
+			else writesOn = true;
 		};
 
 		const onStdoutEnd = () => {
@@ -111,10 +146,16 @@ export function waitForChildProcess(child: ChildProcess, options?: WaitForChildP
 		const onExit = (code: number | null) => {
 			exited = true;
 			exitCode = code;
+			rearmUntil = performance.now() + EXIT_STDIO_REARM_MS;
 			maybeFinalizeAfterExit();
 			if (!settled) {
 				armIdleTimer();
 			}
+		};
+
+		const onAnswer = (chunk: Buffer) => {
+			answered += chunk.toString();
+			if (!exited && /^\d+\n/.test(answered)) onExit(Number.parseInt(answered, 10));
 		};
 
 		const onClose = (code: number | null) => {
@@ -140,6 +181,7 @@ export function waitForChildProcess(child: ChildProcess, options?: WaitForChildP
 		child.stderr?.once("end", onStderrEnd);
 		child.stdout?.on("data", onData);
 		child.stderr?.on("data", onData);
+		options?.answer?.on("data", onAnswer);
 		child.once("error", onError);
 		child.once("exit", onExit);
 		child.once("close", onClose);

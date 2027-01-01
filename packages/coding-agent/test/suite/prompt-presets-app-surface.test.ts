@@ -16,11 +16,15 @@ import { createHarness, type Harness } from "./harness.ts";
 // replies in a chat UI relies on: no routing-line mandate, and tool/hook feedback
 // stays with the agent. The chat surface (a chat bridge, senpi#2398) keeps every app
 // rule and also drops the handoff block. The terminal surface keeps the routing line.
+// A preset whose core defines no handoff block (senpi#6979, senpi#7100) renders none on any surface.
 const ROUTING_LINE_SENTINEL = "I read this as";
+// gemini-4-neon asks for a short line in the user's language instead of the English template (senpi#8279).
+const NEON_ROUTING_LINE_SENTINEL = "Open a turn that starts new work with one line";
 const FEEDBACK_GUIDANCE = /tool and hook feedback/i;
 const COVERED_BY_EVIDENCE = "covered by the evidence that did run";
 const HANDOFF_TEMPLATE = [/Ask: \[/, /For you:/, /Now: \[/, /handoff block/i];
 const HANDOFF_SLOT = /For you|You need/;
+const BLOCKLESS_PRESETS = ["gpt-6.3", "gpt-6.2", "deepseek-v4-1-flash"] as const satisfies readonly PromptPresetName[];
 const UNRUN_CHECK_REPORTING =
 	/flag the unverified explicitly|could not (verify|run)|cannot run, say so|what you could not and why/i;
 
@@ -68,6 +72,7 @@ describe("prompt surface contract", () => {
 			const text = render(prompt, surface);
 
 			expect(text).not.toContain(ROUTING_LINE_SENTINEL);
+			expect(text).not.toContain(NEON_ROUTING_LINE_SENTINEL);
 			expect(text).not.toMatch(/routing line/i);
 			expect(text).not.toMatch(/declared stop condition/i);
 			expect(text).toContain("## Intent Gate");
@@ -91,7 +96,15 @@ describe("prompt surface contract", () => {
 
 		for (const pattern of HANDOFF_TEMPLATE) expect(chat).not.toMatch(pattern);
 		expect(chat).not.toMatch(HANDOFF_SLOT);
-		expect(render(prompt, "app")).toMatch(HANDOFF_SLOT);
+		const blockless = BLOCKLESS_PRESETS.some((name) => name === prompt);
+		expect(HANDOFF_SLOT.test(render(prompt, "app"))).toBe(!blockless);
+	});
+
+	it.each(BLOCKLESS_PRESETS)("%s asks for no handoff block on the terminal surface either", (prompt) => {
+		const terminal = render(prompt, "terminal");
+
+		for (const pattern of HANDOFF_TEMPLATE) expect(terminal).not.toMatch(pattern);
+		expect(terminal).not.toMatch(HANDOFF_SLOT);
 	});
 
 	// senpi#2714: the model copies a format example as the shape of its reply, so a format line written as a
@@ -108,7 +121,7 @@ describe("prompt surface contract", () => {
 
 	it.each(PROMPTS)("%s on the terminal surface keeps the routing line", (prompt) => {
 		for (const text of [render(prompt), render(prompt, "terminal")]) {
-			expect(text).toContain(ROUTING_LINE_SENTINEL);
+			expect(text).toContain(prompt === "gemini-4-neon" ? NEON_ROUTING_LINE_SENTINEL : ROUTING_LINE_SENTINEL);
 			expect(text).not.toMatch(FEEDBACK_GUIDANCE);
 		}
 	});

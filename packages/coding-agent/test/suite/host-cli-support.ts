@@ -14,10 +14,11 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { Socket } from "node:net";
 import { join } from "node:path";
-import { probeHost } from "../../src/modes/rpc/host-probe.ts";
 import { stopHost } from "../../src/modes/rpc/host-stop.ts";
 import { reapProcessesUnder, waitForPidGone } from "../helpers/spawned-host-reaper.ts";
 import { waitForWindowsDaemonExit } from "../helpers/windows-daemon-exit.ts";
+import { probeSandboxHost } from "../helpers/rpc-sandbox-host.ts";
+import { windowsSystemEnvironment } from "../support/windows-system-env.ts";
 
 const cliEntry = join(import.meta.dirname, "..", "..", "src", "cli.ts");
 const sandboxes: HostCliSandbox[] = [];
@@ -50,8 +51,9 @@ export async function hostCliSandbox(label: string): Promise<HostCliSandbox> {
 		ownedPids: new Set<number>(),
 	};
 	sandboxes.push(sandbox);
-	await mkdir(sandbox.agentDir, { recursive: true });
-	await mkdir(sandbox.specDir, { recursive: true });
+	// The host refuses a key root writable by group or others, so the fixture owns its mode (senpi#4541).
+	await mkdir(sandbox.agentDir, { recursive: true, mode: 0o700 });
+	await mkdir(sandbox.specDir, { recursive: true, mode: 0o700 });
 	return sandbox;
 }
 
@@ -120,7 +122,7 @@ export function runHostCli(
 			PATH: process.env.PATH ?? "",
 			HOME: process.env.HOME ?? "",
 			...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}),
-			...systemEnvironment(),
+			...windowsSystemEnvironment(),
 			SENPI_CODING_AGENT_DIR: sandbox.agentDir,
 			SENPI_RUNTIME: "bun",
 			PI_OFFLINE: "1",
@@ -168,28 +170,6 @@ export function runHostCli(
 		});
 }
 
-/**
- * win32 wiring the SPAWNED CLI itself cannot run without (its runtime resolves `SystemRoot` before
- * any of this code runs). Listed here rather than taken from the production allowlist, so the input
- * of the environment-scope case stays independent of the rule that case is about.
- */
-function systemEnvironment(): Record<string, string> {
-	if (process.platform !== "win32") return {};
-	const names = [
-		"SystemRoot",
-		"SystemDrive",
-		"windir",
-		"ComSpec",
-		"PATHEXT",
-		"TEMP",
-		"TMP",
-		"USERPROFILE",
-		"APPDATA",
-		"LOCALAPPDATA",
-	];
-	return Object.fromEntries(names.flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])));
-}
-
 /** The one JSON line the CLI contract promises: exactly one, and nothing else on stdout. */
 export function onlyJsonLine(result: HostCliResult): Record<string, unknown> {
 	const lines = result.stdout.split("\n").filter((line) => line.length > 0);
@@ -225,14 +205,18 @@ export async function startFixtureHost(
 	fixtureChildren.set(child, once(child, "close"));
 	if (child.pid === undefined) throw new Error("fixture host did not spawn");
 	child.unref();
-	await awaitAnswer(sandbox.socket);
+	await awaitAnswer(sandbox);
 	return child.pid;
 }
 
-async function awaitAnswer(socket: string, timeoutMs = 20_000): Promise<void> {
+async function awaitAnswer(
+	sandbox: { readonly agentDir: string; readonly socket: string },
+	timeoutMs = 20_000,
+): Promise<void> {
+	const socket = sandbox.socket;
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() <= deadline) {
-		if (await probeHost({ socket, timeoutMs: 1_000 })) return;
+		if (await probeSandboxHost(sandbox, { timeoutMs: 1_000 })) return;
 		await new Promise((resolve) => setTimeout(resolve, 20));
 	}
 	throw new Error(`no host answered on ${socket} within ${timeoutMs}ms`);

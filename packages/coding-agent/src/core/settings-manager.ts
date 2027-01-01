@@ -23,11 +23,17 @@ import { createHash, randomUUID } from "crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
 import { mkdir, readFile, rename, rm, writeFile } from "fs/promises";
 import { homedir } from "os";
-import { dirname, join } from "path";
-import lockfile from "proper-lockfile";
+import { dirname, join, relative } from "path";
+import {
+	isLaunchTrustRefused,
+	isPersonTrustedFolder,
+	isPersonTrustUnsettled,
+	personTrustsFolder,
+	settlePersonTrust,
+} from "./session-project-trust.ts";
 import { isDeepStrictEqual } from "util";
-import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
-import { findNearestParentConfigDir } from "../nearest-parent-config.ts";
+import { assertSettingsWriteAllowedInTests, getAgentDir } from "../config.ts";
+import { resolveProjectSettingsDirectory, resolveProjectSettingsSource } from "./trust-gated-content.ts";
 import { normalizePath, resolvePath } from "../utils/paths.ts";
 import { envValue } from "./brand.ts";
 import type { CompactionModelSelector, CompactionSettings } from "./compaction-settings-access.ts";
@@ -39,12 +45,13 @@ import {
 import { type ResolvedCompactionSettings, resolveCompactionSettings } from "./compaction-settings-resolver.ts";
 import type { ContextFileLimits } from "./context-files.ts";
 import type { SkillCatalogLimits } from "./skills-prompt.ts";
+import { type InstructionScope, type InstructionScopeSettings, resolveInstructionScope } from "./instruction-scope.ts";
 import {
 	MAX_ENGINE_TURNS_PER_RESUME_WINDOW,
 	MAX_ENGINE_TURNS_PER_USER_INPUT,
 	MAX_TOOL_FREE_ENGINE_TURNS_PER_WINDOW,
 } from "./engine-turn-limit.ts";
-import { type HeldFileLock, lockWithLossHandling } from "./file-lock.ts";
+import { type HeldFileLock, lockStoreSync, lockWithLossHandling } from "./file-lock.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS, parseHttpIdleTimeoutMs } from "./http-dispatcher.ts";
 import {
 	CredentialStoreBusyError,
@@ -63,6 +70,8 @@ import {
 import type { RetryPolicyOverride } from "./retry-fallback/profile-override.ts";
 import { validateRetryProviderOverrides } from "./retry-fallback/profile-override.ts";
 import {
+	DEFAULT_MAX_SAME_MODEL_WAIT_MS,
+	type FallbackRevertPolicy,
 	type ResolvedHintPolicySettings,
 	type ResolvedRetryFallbackSettings,
 	type RetrySettings as RetrySettingsConfig,
@@ -70,9 +79,15 @@ import {
 	resolveHintPolicySettings,
 	resolveRetryFallbackSettings,
 } from "./retry-fallback/settings.ts";
+import { executableSettingPathsIn, readSavedProjectTrust, withoutSettingPaths } from "./project-executable-settings.ts";
+import { ProjectTrustFolder } from "./project-trust-folder.ts";
+import { type SavedProjectTrust, savedTrustOf } from "./trust-manager.ts";
 import { parseSettingsJson } from "./settings-json.ts";
 import { withoutOverride } from "./settings-overrides.ts";
+import { misplacedSettingsKeyWarnings } from "./settings-misplaced-keys.ts";
+import { dropInvalidResourceLists } from "./settings-resource-lists.ts";
 import { removeRetiredSettingsKeys, writeRawScopedSettings } from "./settings-retired-keys.ts";
+import { exists, type FolderProbe, runSync, type Walk } from "./trust-walk.ts";
 import {
 	ASK_USER_DEFAULT_TIMEOUT_MINUTES,
 	ASK_USER_MAX_TIMEOUT_MINUTES,
@@ -120,6 +135,12 @@ export const DEFAULT_PROVIDER_STREAM_RETRY_TIMEOUT_MS = 30_000;
  * non-streaming request, well short of the 60-minute turn inactivity lease.
  */
 const DEFAULT_STREAM_KEEP_ALIVE_TIMEOUT_MS = 900_000;
+/**
+ * How long a provider request may receive no bytes at all on a route that sends keep-alives while the model thinks
+ * (senpi#4608). About the 70 s WebSockets get from their ping liveness (senpi#1652).
+ */
+const DEFAULT_TRANSPORT_SILENCE_TIMEOUT_MS = 60_000;
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 /** Warn threshold for a single `session_shutdown` extension handler. */
 export const DEFAULT_SESSION_SHUTDOWN_HANDLER_WARN_MS = 2_000;
@@ -160,6 +181,7 @@ const THINKING_LEVEL_VALUES: ReadonlySet<string> = new Set<ThinkingLevel>([
 	"high",
 	"xhigh",
 	"max",
+	"persistent",
 ]);
 
 const MODEL_SERVICE_TIER_VALUES: ReadonlySet<string> = new Set<ModelServiceTier>(["auto", "flex", "priority"]);
@@ -219,8 +241,7 @@ export interface Settings {
 	followUpMode?: "all" | "one-at-a-time";
 	theme?: string;
 	compaction?: CompactionSettings & { model?: string };
-	contextFiles?: ContextFileLimits;
-	/** Caps for the rendered skills catalog; see docs/settings.md "Context Files and Skills". */
+	contextFiles?: ContextFileLimits & InstructionScopeSettings;
 	skillCatalog?: SkillCatalogLimits;
 	branchSummary?: BranchSummarySettings;
 	retry?: RetrySettingsConfig;
@@ -238,6 +259,7 @@ export interface Settings {
 	defaultProjectTrust?: DefaultProjectTrust; // default: "ask"; global setting only
 	shellCommandPrefix?: string; // Prefix prepended to every bash command (e.g., "shopt -s expand_aliases" for alias support)
 	tools?: { bash?: { redactSecretsInOutput?: boolean } }; // default: false; output only
+	credentialProxy?: { credentials?: unknown[] }; // global setting only; validated by core/credential-proxy/declarations.ts
 	npmCommand?: string[]; // Command used for npm package lookup/install operations, argv-style (e.g., ["mise", "exec", "node@20", "--", "npm"])
 	collapseChangelog?: boolean; // Show condensed changelog after update (use /changelog for full)
 	enableInstallTelemetry?: boolean; // default: true - anonymous version/update ping after changelog-detected updates
@@ -469,10 +491,23 @@ export function __setSelfWriteTrackerClockForTests(clock: (() => number) | undef
 	selfWriteClock = clock ?? Date.now;
 }
 
-function getSettingsDirectory(cwd: string, agentDir: string, scope: SettingsScope, homeDir: string): string {
+/**
+ * omo#15455: `contextFiles.stopAt` bounds the project-settings walk like every other upward walk. A caller without
+ * loaded settings gets the environment's boundary; the settings manager passes the one its global settings name.
+ */
+function environmentStopAt(agentDir: string, homeDir: string): string | undefined {
+	return resolveInstructionScope({ agentDir, env: process.env, homeDir }).stopAt;
+}
+
+function getSettingsDirectory(
+	cwd: string,
+	agentDir: string,
+	scope: SettingsScope,
+	homeDir: string,
+	stopAt: string | undefined = environmentStopAt(agentDir, homeDir),
+): string {
 	if (scope === "global") return resolvePath(agentDir);
-	const resolvedCwd = resolvePath(cwd);
-	return findNearestParentConfigDir(resolvedCwd, homeDir, CONFIG_DIR_NAME) ?? join(resolvedCwd, CONFIG_DIR_NAME);
+	return resolveProjectSettingsDirectory(cwd, homeDir, stopAt);
 }
 
 /** Resolve the existing settings source, preferring JSONC when both formats exist. */
@@ -481,21 +516,23 @@ export function resolveSettingsSource(
 	agentDir: string,
 	scope: SettingsScope,
 	homeDir: string = homedir(),
+	stopAt?: string,
 ): SettingsSourceSelection | undefined {
-	const directory = getSettingsDirectory(cwd, agentDir, scope, homeDir);
+	if (scope === "project") {
+		return resolveProjectSettingsSource(cwd, homeDir, stopAt ?? environmentStopAt(agentDir, homeDir));
+	}
+	return runSync(settingsSourceIn(getSettingsDirectory(cwd, agentDir, scope, homeDir), scope));
+}
+
+/** The settings file one folder selects: `settings.jsonc` wins over `settings.json`. */
+function* settingsSourceIn(
+	directory: string,
+	scope: SettingsScope,
+): Walk<SettingsSourceSelection | undefined, FolderProbe> {
 	const jsoncPath = join(directory, "settings.jsonc");
-	if (existsSync(jsoncPath)) {
-		return {
-			path: jsoncPath,
-			format: "jsonc",
-			reason: "explicit-jsonc",
-			scope,
-		};
-	}
+	if (yield* exists(jsoncPath)) return { path: jsoncPath, format: "jsonc", reason: "explicit-jsonc", scope };
 	const jsonPath = join(directory, "settings.json");
-	if (existsSync(jsonPath)) {
-		return { path: jsonPath, format: "json", reason: "json-only", scope };
-	}
+	if (yield* exists(jsonPath)) return { path: jsonPath, format: "json", reason: "json-only", scope };
 	return undefined;
 }
 
@@ -517,12 +554,41 @@ export function getInMemorySettingsPath(scope: SettingsScope): string {
 	return scope === "global" ? "/__senpi_in_memory__/settings.json" : "/__senpi_in_memory__/.senpi/settings.json";
 }
 
+/**
+ * Why project content may or may not be read: "decided" (a saved yes, `--approve`, Full access, an extension or an
+ * RPC decision), "vacuous" (nothing gated was found, so nothing was asked and nothing project-scoped is read), or
+ * "untrusted". Only "decided" reads project content.
+ */
+export type ProjectTrustBasis = "decided" | "vacuous" | "untrusted";
+
 export interface SettingsManagerCreateOptions {
+	/**
+	 * The person's trust decision for the project: `true` or `false` only from a real decision (the trust prompt, a saved
+	 * folder decision, `--approve`/`--no-approve`, `defaultProjectTrust`). Absent means no decision:
+	 * the project file is still read, but the project is untrusted unless `create()` finds a decision saved for the folder
+	 * (senpi#8324).
+	 */
 	projectTrusted?: boolean;
-	/** The project trust exists only because the session runs Full access (senpi#3414): leaving it withdraws the trust. */
-	trustFromFullAccess?: boolean;
 	/** The launch named the project trust explicitly (`--approve`/`--no-approve`): nothing in the session may change it. */
 	projectTrustLocked?: boolean;
+	/**
+	 * The folder held nothing gated when the session opened, so nothing was asked and nobody decided: the trust is "vacuous".
+	 * Overrides `projectTrusted` with `false` (nothing project-scoped is read); gated content that appears later needs a
+	 * decision (`needsProjectTrustDecision`).
+	 */
+	projectTrustVacuous?: boolean;
+	/**
+	 * What the trust store held for the folder when `projectTrusted` was decided (`null`: nothing saved). A "Do not trust"
+	 * saved after that withdraws the trust at the next gated action; one already saved then does not. A manager given no
+	 * `projectTrusted` takes the read that decides its saved trust as the basis. One given a decision without a basis
+	 * reads nothing at creation (a throwaway reader, not a session's gate): its first look at the store is the basis.
+	 */
+	projectTrustBasis?: SavedProjectTrust;
+}
+
+/** The decision a create option set names: a vacuous trust is `false`, whatever `projectTrusted` says. */
+function projectTrustedOf(options: SettingsManagerCreateOptions): boolean | undefined {
+	return options.projectTrustVacuous === true ? false : options.projectTrusted;
 }
 
 /** The project settings file as stored, read whether or not the project is trusted (reading runs nothing). */
@@ -539,6 +605,8 @@ export interface SettingsStorage {
 	withStateLock?(fn: (current: string | undefined) => string | undefined): void;
 	withStateLockAsync?(fn: (current: string | undefined) => string | undefined): Promise<void>;
 	tryWithStateLock?(fn: (current: string | undefined) => string | undefined): boolean;
+	/** omo#15455: the global settings' `contextFiles`, read before the project source is chosen. */
+	useInstructionSettings?(settings: InstructionScopeSettings | undefined): void;
 	/**
 	 * The same locked read-modify-write without blocking the caller's thread while another writer
 	 * holds the lock. Queued saves use it when present; `withLock` stays for synchronous callers.
@@ -553,19 +621,29 @@ export interface SettingsStorage {
 	selectSource?(scope: SettingsScope): SettingsSourceSelection | undefined;
 }
 
+export type SettingsErrorKind = "load" | "notice";
+
 export interface SettingsError {
 	scope: SettingsScope;
 	path?: string;
 	error: Error;
+	/** A notice reports a setting that was read and ignored; a load failure blocks tools that depend on it. */
+	kind: SettingsErrorKind;
 }
 
 type SettingsPaths = Partial<Record<SettingsScope, string>>;
 
-function toSettingsError(scope: SettingsScope, error: unknown, path?: string): SettingsError {
+function toSettingsError(
+	scope: SettingsScope,
+	error: unknown,
+	path?: string,
+	kind: SettingsErrorKind = "load",
+): SettingsError {
 	return {
 		scope,
 		...(path ? { path } : {}),
 		error: error instanceof Error ? error : new Error(String(error)),
+		kind,
 	};
 }
 
@@ -577,6 +655,7 @@ export class FileSettingsStorage implements SettingsStorage {
 	private readonly cwd: string;
 	private readonly agentDir: string;
 	private readonly homeDir: string;
+	private projectStopAt: string | undefined;
 
 	constructor(cwd: string, agentDir: string, homeDir: string = homedir()) {
 		this.cwd = cwd;
@@ -584,12 +663,24 @@ export class FileSettingsStorage implements SettingsStorage {
 		this.homeDir = homeDir;
 		this.globalSettingsPath = getSettingsPath(cwd, agentDir, "global", homeDir);
 		this.projectSettingsPath = getSettingsPath(cwd, agentDir, "project", homeDir);
+		this.projectStopAt = environmentStopAt(agentDir, homeDir);
+	}
+
+	useInstructionSettings(settings: InstructionScopeSettings | undefined): void {
+		this.projectStopAt = resolveInstructionScope({
+			...(settings === undefined ? {} : { settings }),
+			agentDir: this.agentDir,
+			env: process.env,
+			homeDir: this.homeDir,
+		}).stopAt;
 	}
 
 	selectSource(scope: SettingsScope): SettingsSourceSelection | undefined {
-		const source = resolveSettingsSource(this.cwd, this.agentDir, scope, this.homeDir);
+		const stopAt = scope === "project" ? this.projectStopAt : undefined;
+		const source = resolveSettingsSource(this.cwd, this.agentDir, scope, this.homeDir, stopAt);
 		const path =
-			source?.path ?? join(getSettingsDirectory(this.cwd, this.agentDir, scope, this.homeDir), "settings.json");
+			source?.path ??
+			join(getSettingsDirectory(this.cwd, this.agentDir, scope, this.homeDir, stopAt), "settings.json");
 		if (scope === "global") this.globalSettingsPath = path;
 		else this.projectSettingsPath = path;
 		return source;
@@ -597,7 +688,7 @@ export class FileSettingsStorage implements SettingsStorage {
 
 	private tryAcquireLockSync(path: string): () => void {
 		try {
-			return lockfile.lockSync(path, { ...FILE_STORAGE_LOCK_OPTIONS, retries: 0 });
+			return lockStoreSync(path, { ...FILE_STORAGE_LOCK_OPTIONS, retries: 0 });
 		} catch (error) {
 			if (isLockError(error)) throw new SettingsLockBusy();
 			throw error;
@@ -609,7 +700,7 @@ export class FileSettingsStorage implements SettingsStorage {
 		let attempt = 0;
 		while (true) {
 			try {
-				return lockfile.lockSync(path, { ...FILE_STORAGE_LOCK_OPTIONS, retries: 0 });
+				return lockStoreSync(path, { ...FILE_STORAGE_LOCK_OPTIONS, retries: 0 });
 			} catch (error) {
 				if (!isLockError(error)) throw error;
 				const waitedMs = Date.now() - startedAt;
@@ -686,6 +777,7 @@ export class FileSettingsStorage implements SettingsStorage {
 		const current = await readCurrent();
 		let next = fn(current);
 		if (next === undefined) return;
+		assertSettingsWriteAllowedInTests(path);
 		await mkdir(dirname(path), { recursive: true });
 		const lock = await this.acquireLockWithRetry(path);
 		try {
@@ -755,6 +847,7 @@ export class FileSettingsStorage implements SettingsStorage {
 		if (next === undefined) {
 			return;
 		}
+		assertSettingsWriteAllowedInTests(path);
 		// Only create directory when we actually need to write
 		if (!existsSync(dir)) {
 			mkdirSync(dir, { recursive: true });
@@ -810,11 +903,27 @@ export class InMemorySettingsStorage implements SettingsStorage {
 }
 
 export class SettingsManager {
+	readonly getInstallationDeviceId = (): string => this.getOrCreateDeviceId();
 	private storage: SettingsStorage;
 	private globalSettings: Settings;
 	private projectSettings: Settings;
 	private settings: Settings;
-	private projectTrusted: boolean;
+	/** The decision the manager was given; `undefined` is no decision, which is untrusted (senpi#8324). */
+	private projectTrusted: boolean | undefined;
+	/**
+	 * Set by `create()` without a trust decision: the project keys that name an executable follow the decision saved for
+	 * this folder on every read of the project file, not only the first (senpi#6362, #7635).
+	 */
+	private savedTrustFolder: { readonly cwd: string; readonly agentDir: string } | undefined;
+	/** The folder this manager reads settings for; absent only for snapshot and in-memory managers. */
+	private trustStoreFolder: { readonly cwd: string; readonly agentDir: string } | undefined;
+	/**
+	 * What is saved for the folder, as last learned: from the opener (main and the loopless runtime pass the worktree-aware
+	 * word), a look at the store, or a withdrawal. `undefined`: not known.
+	 */
+	private savedProjectTrust: SavedProjectTrust | undefined;
+	/** Set by `create()`: the folder this manager decides trust for, with the cached facts that withdraw that trust. */
+	private trustFolder: ProjectTrustFolder | undefined;
 	/** CLI/SDK overrides (`applyOverrides`): never persisted, re-applied on every recompute. */
 	private runtimeOverrides: Settings = {};
 	private modifiedFields = new Set<keyof Settings>(); // Track global fields modified during session
@@ -825,6 +934,7 @@ export class SettingsManager {
 	private projectSettingsLoadError: Error | null = null; // Track if project settings file had parse errors
 	private writeQueue: Promise<void> = Promise.resolve();
 	private errors: SettingsError[];
+	private loadFailures: SettingsError[];
 	private settingsPaths: SettingsPaths;
 	private selectedSources = new Map<SettingsScope, SettingsSourceSelection>();
 	private sourceListeners: SettingsSourceListener[] = [];
@@ -836,8 +946,8 @@ export class SettingsManager {
 		initialProject: Settings,
 		globalLoadError: Error | null = null,
 		projectLoadError: Error | null = null,
-		initialErrors: SettingsError[] = [],
-		projectTrusted = true,
+		initialErrors: SettingsError[],
+		projectTrusted: boolean | undefined,
 		initialSources: readonly SettingsSourceSelection[] = [],
 		settingsPaths: SettingsPaths = {},
 	) {
@@ -848,6 +958,7 @@ export class SettingsManager {
 		this.globalSettingsLoadError = globalLoadError;
 		this.projectSettingsLoadError = projectLoadError;
 		this.errors = [...initialErrors];
+		this.loadFailures = initialErrors.filter((entry) => entry.kind !== "notice");
 		this.settingsPaths = settingsPaths;
 		for (const source of initialSources) this.selectedSources.set(source.scope, source);
 		this.settings = deepMergeSettings(this.globalSettings, this.projectSettings);
@@ -859,13 +970,46 @@ export class SettingsManager {
 		agentDir: string = getAgentDir(),
 		options: SettingsManagerCreateOptions = {},
 	): SettingsManager {
-		const storage = new FileSettingsStorage(cwd, agentDir);
-		return SettingsManager.fromStorage(storage, options);
+		// senpi#6362: settings that name an executable or a command line are honoured only from global settings or a
+		// trusted project. A reader that passes no trust decision gets the one the person saved for this folder, each
+		// time the project file is read (senpi#7635).
+		const savedTrustFolder = projectTrustedOf(options) === undefined ? { cwd, agentDir } : undefined;
+		// One synchronous read at most: a reader without a decision reads the saved one, and that read is also the basis a
+		// later "Do not trust" is compared with. A given decision reads nothing here: per-turn readers create one.
+		const entry = savedTrustFolder === undefined ? undefined : readSavedProjectTrust(cwd, agentDir);
+		const saved = entry === undefined ? undefined : savedTrustOf(entry);
+		if (entry !== undefined) settlePersonTrust(cwd, agentDir, entry);
+		const manager = SettingsManager.build(
+			new FileSettingsStorage(cwd, agentDir),
+			options,
+			savedTrustFolder,
+			// A store that can't be read saves nothing, and isn't read a second time.
+			savedTrustFolder === undefined ? undefined : (saved ?? null),
+			{ cwd, agentDir },
+		);
+		const readBasis = savedTrustFolder === undefined ? undefined : (saved ?? "unreadable");
+		manager.trustFolder = new ProjectTrustFolder(
+			cwd,
+			agentDir,
+			options.projectTrustVacuous === true,
+			options.projectTrustBasis === undefined ? readBasis : options.projectTrustBasis,
+		);
+		return manager;
 	}
 
-	/** Create a SettingsManager from an arbitrary storage backend */
+	/** Create a SettingsManager from an arbitrary storage backend; no `projectTrusted` means an untrusted project. */
 	static fromStorage(storage: SettingsStorage, options: SettingsManagerCreateOptions = {}): SettingsManager {
-		const projectTrusted = options.projectTrusted ?? true;
+		return SettingsManager.build(storage, options, undefined);
+	}
+
+	private static build(
+		storage: SettingsStorage,
+		options: SettingsManagerCreateOptions,
+		savedTrustFolder: SettingsManager["savedTrustFolder"],
+		saved?: SavedProjectTrust,
+		trustStoreFolder?: { readonly cwd: string; readonly agentDir: string },
+	): SettingsManager {
+		const projectTrusted = projectTrustedOf(options);
 		const initialSources: SettingsSourceSelection[] = [];
 		const settingsPaths: SettingsPaths = {};
 		const globalSource = storage.selectSource?.("global");
@@ -873,13 +1017,14 @@ export class SettingsManager {
 			initialSources.push(globalSource);
 			settingsPaths.global = globalSource.path;
 		}
-		const globalLoad = SettingsManager.tryLoadFromStorage(storage, "global");
-		const projectSource = projectTrusted ? storage.selectSource?.("project") : undefined;
+		const globalLoad = SettingsManager.tryLoadFromStorage(storage, "global", settingsPaths.global);
+		storage.useInstructionSettings?.(globalLoad.settings.contextFiles);
+		const projectSource = projectTrusted !== false ? storage.selectSource?.("project") : undefined;
 		if (projectSource) {
 			initialSources.push(projectSource);
 			settingsPaths.project = projectSource.path;
 		}
-		const projectLoad = SettingsManager.tryLoadFromStorage(storage, "project", projectTrusted);
+		const projectLoad = SettingsManager.tryLoadProject(storage, projectTrusted, settingsPaths.project);
 		const initialErrors: SettingsError[] = [];
 		if (globalLoad.error) {
 			initialErrors.push(toSettingsError("global", globalLoad.error, settingsPaths.global));
@@ -887,6 +1032,10 @@ export class SettingsManager {
 		if (projectLoad.error) {
 			initialErrors.push(toSettingsError("project", projectLoad.error, settingsPaths.project));
 		}
+		for (const warning of globalLoad.warnings)
+			initialErrors.push(toSettingsError("global", warning, settingsPaths.global));
+		for (const warning of projectLoad.warnings)
+			initialErrors.push(toSettingsError("project", warning, settingsPaths.project));
 
 		const manager = new SettingsManager(
 			storage,
@@ -899,9 +1048,83 @@ export class SettingsManager {
 			initialSources,
 			settingsPaths,
 		);
-		manager.trustFromFullAccess = options.trustFromFullAccess === true;
 		manager.projectTrustLocked = options.projectTrustLocked === true;
+		manager.savedTrustFolder = savedTrustFolder;
+		manager.trustStoreFolder = trustStoreFolder;
+		manager.savedProjectTrust = options.projectTrustBasis;
+		if (manager.dropUntrustedProjectKeys(saved))
+			manager.settings = deepMergeSettings(manager.globalSettings, manager.projectSettings);
 		return manager;
+	}
+
+	/** The project file as loaded for a decision: nothing when the project was declined, read otherwise. */
+	private static tryLoadProject(
+		storage: SettingsStorage,
+		projectTrusted: boolean | undefined,
+		path: string | undefined,
+	): { settings: Settings; error: Error | null; warnings: Error[] } {
+		return projectTrusted === false
+			? { settings: {}, error: null, warnings: [] }
+			: SettingsManager.tryLoadFromStorage(storage, "project", path);
+	}
+
+	/**
+	 * Whether the person decided to trust this folder. Unlike `isProjectTrusted()`, a permission mode or a default never
+	 * makes this true. For a manager given no decision, which follows the saved one; it reads nothing itself. Ask
+	 * `isProjectTrusted()` first: that takes in what was saved since.
+	 */
+	isProjectTrustedByPerson(): boolean {
+		const folder = this.trustStoreFolder;
+		// Settings that live in no folder belong to whoever embeds senpi, and so does the word on their project.
+		if (folder === undefined) return this.projectTrusted === true;
+		return personTrustsFolder(folder.cwd, folder.agentDir, this.savedProjectTrust);
+	}
+
+	/**
+	 * Drops the project keys that name a program or choose a built-in extension unless the person trusted the folder
+	 * (`personTrustsFolder`: a plain trust flag from a parent, a default or a preset doesn't count), and reports them
+	 * together as one notice (senpi#6362). Runs after every read of the project file (senpi#7635, #8324) with what is
+	 * `saved` where the caller just learned it; true when it dropped any. A snapshot manager already holds settings its
+	 * source manager filtered, so it keeps them.
+	 */
+	private dropUntrustedProjectKeys(saved?: SavedProjectTrust): boolean {
+		const folder = this.trustStoreFolder;
+		const keys = executableSettingPathsIn(this.projectSettings);
+		if (saved !== undefined) this.savedProjectTrust = saved;
+		// The store is read only where a saved yes would decide: for a reader without a decision, which follows it, once after
+		// this process saved something that may end the yes it remembers, and for these keys when neither the opener nor this
+		// process knows of one.
+		else if (
+			folder !== undefined &&
+			(this.savedTrustFolder !== undefined ||
+				isPersonTrustUnsettled(folder.cwd, folder.agentDir) ||
+				(keys.length > 0 &&
+					this.savedProjectTrust === undefined &&
+					!isPersonTrustedFolder(folder.cwd, folder.agentDir)))
+		) {
+			const entry = readSavedProjectTrust(folder.cwd, folder.agentDir);
+			this.savedProjectTrust = savedTrustOf(entry ?? null);
+			if (entry !== undefined) settlePersonTrust(folder.cwd, folder.agentDir, entry);
+		}
+		if (keys.length === 0) return false;
+		if (folder === undefined) {
+			if (this.projectTrusted !== undefined) return false;
+		} else if (personTrustsFolder(folder.cwd, folder.agentDir, this.savedProjectTrust)) {
+			return false;
+		}
+		this.projectSettings = withoutSettingPaths(this.projectSettings, keys);
+		// Named as the project knows it: the notice reaches every surface that shows settings errors (senpi#7633).
+		const file =
+			folder === undefined
+				? (this.settingsPaths.project ?? "project settings")
+				: relative(folder.cwd, getSettingsPath(folder.cwd, folder.agentDir, "project"));
+		const listed = keys.length === 1 ? keys[0] : `${keys.slice(0, -1).join(", ")} and ${keys[keys.length - 1] ?? ""}`;
+		const notice =
+			keys.length === 1
+				? `project setting ${listed} in ${file} is ignored because you haven't trusted this project. Type /trust and restart, or start with --approve for this run.`
+				: `project settings ${listed} in ${file} are ignored because you haven't trusted this project. Type /trust and restart, or start with --approve for this run.`;
+		this.errors.push(toSettingsError("project", new Error(notice), undefined, "notice"));
+		return true;
 	}
 
 	/** Create an in-memory SettingsManager (no file I/O) */
@@ -909,14 +1132,11 @@ export class SettingsManager {
 		const storage = new InMemorySettingsStorage();
 		const initialSettings = SettingsManager.migrateSettings(structuredClone(settings) as Record<string, unknown>);
 		storage.withLock("global", () => JSON.stringify(initialSettings, null, 2));
+		// The caller's to trust: without `projectTrusted` the project scope is untrusted, like any manager given no decision.
 		return SettingsManager.fromStorage(storage, options);
 	}
 
-	private static loadFromStorage(storage: SettingsStorage, scope: SettingsScope, projectTrusted = true): Settings {
-		if (scope === "project" && !projectTrusted) {
-			return {};
-		}
-
+	private static loadFromStorage(storage: SettingsStorage, scope: SettingsScope): Settings {
 		let content: string | undefined;
 		storage.withLock(scope, (current) => {
 			content = current;
@@ -937,15 +1157,17 @@ export class SettingsManager {
 	private static tryLoadFromStorage(
 		storage: SettingsStorage,
 		scope: SettingsScope,
-		projectTrusted = true,
-	): { settings: Settings; error: Error | null } {
+		path: string | undefined,
+	): { settings: Settings; error: Error | null; warnings: Error[] } {
 		try {
-			return {
-				settings: SettingsManager.loadFromStorage(storage, scope, projectTrusted),
-				error: null,
-			};
+			const settings = SettingsManager.loadFromStorage(storage, scope);
+			const warnings = [
+				...dropInvalidResourceLists(settings, path ?? `${scope} settings`),
+				...misplacedSettingsKeyWarnings(settings),
+			];
+			return { settings, error: null, warnings };
 		} catch (error) {
-			return { settings: {}, error: error as Error };
+			return { settings: {}, error: error as Error, warnings: [] };
 		}
 	}
 
@@ -1094,6 +1316,15 @@ export class SettingsManager {
 		return structuredClone(this.projectSettings);
 	}
 
+	/** Read one layer for the permission system without copying unrelated rules on every state request. */
+	getRawPermissionPreset(scope: SettingsScope): unknown {
+		const settings = scope === "global" ? this.globalSettings : this.projectSettings;
+		if (!("permissionPreset" in settings)) return undefined;
+		const value = settings.permissionPreset;
+		// A malformed preset can be an object. Keep it isolated for the caller's validation.
+		return typeof value === "string" ? value : structuredClone(value);
+	}
+
 	/**
 	 * `contextFiles.globalPath` from the user's own layers only: session overrides, then global
 	 * settings. A project's `.senpi/settings.json` never redirects the user's global context file
@@ -1101,6 +1332,27 @@ export class SettingsManager {
 	 */
 	getGlobalContextFilePath(): string | undefined {
 		return this.runtimeOverrides.contextFiles?.globalPath ?? this.globalSettings.contextFiles?.globalPath;
+	}
+
+	/**
+	 * Where instruction files may come from (omo#15455): the environment first, then
+	 * `contextFiles.agentDirOnly` / `contextFiles.stopAt` from session overrides and global settings. A
+	 * project's settings are skipped, like `globalPath`: a project never decides where the user's own
+	 * instructions come from.
+	 */
+	getInstructionScope(agentDir: string, env: NodeJS.ProcessEnv = process.env): InstructionScope {
+		const overrides = this.runtimeOverrides.contextFiles;
+		const global = this.globalSettings.contextFiles;
+		const agentDirOnly = overrides?.agentDirOnly ?? global?.agentDirOnly;
+		const stopAt = overrides?.stopAt ?? global?.stopAt;
+		return resolveInstructionScope({
+			settings: {
+				...(agentDirOnly === undefined ? {} : { agentDirOnly }),
+				...(stopAt === undefined ? {} : { stopAt }),
+			},
+			agentDir,
+			env,
+		});
 	}
 
 	/** The project settings file at `path` as stored: parsed and migrated like a load, but never gated by trust. */
@@ -1170,11 +1422,11 @@ export class SettingsManager {
 		for (const listener of this.providerSettingsListeners) listener();
 	}
 
-	getPromptCacheGoalBackstopMaxSeconds(): number {
+	/** The period the user set, or `undefined`: the goal then picks its own and may let a quiet wait grow. */
+	getPromptCacheGoalBackstopMaxSeconds(): number | undefined {
 		return (
 			this.projectSettings.promptCache?.goalBackstopMaxSeconds ??
-			this.globalSettings.promptCache?.goalBackstopMaxSeconds ??
-			270
+			this.globalSettings.promptCache?.goalBackstopMaxSeconds
 		);
 	}
 
@@ -1242,9 +1494,10 @@ export class SettingsManager {
 			: undefined;
 	}
 
-	getTodoFirstTurnPlan(): TodoFirstTurnPlan {
+	/** The user's `todo.firstTurnPlan`, else `fallback`: the default the active prompt preset declares. */
+	getTodoFirstTurnPlan(fallback: TodoFirstTurnPlan = "force"): TodoFirstTurnPlan {
 		const configured = this.settings.todo?.firstTurnPlan;
-		return configured === "remind" || configured === "off" ? configured : "force";
+		return configured === "force" || configured === "remind" || configured === "off" ? configured : fallback;
 	}
 
 	getTodoTurnEndBackstop(): boolean {
@@ -1252,8 +1505,57 @@ export class SettingsManager {
 		return typeof configured === "boolean" ? configured : true;
 	}
 
+	/**
+	 * True only when project trust is DECIDED: the one given, else the one saved for the folder (`create()`); never a
+	 * default, and never a vacuous trust. The one answer every reader of project content consults. Answers from the cache
+	 * without touching the disk; a gated action awaits `refreshProjectTrust()` instead. While the last look at the trust
+	 * store failed, only a trust the launch named holds.
+	 */
 	isProjectTrusted(): boolean {
-		return this.projectTrusted;
+		this.withdrawStaleTrust();
+		if (this.trustFolder?.unreadable === true && !this.projectTrustLocked) return false;
+		return this.projectTrusted ?? (this.savedProjectTrust === true && !isLaunchTrustRefused());
+	}
+
+	/**
+	 * The trust decision read fresh, asynchronously: the trust store is read again when any process wrote it since the
+	 * last look. Run at reload and at every turn start, and awaited by every action project trust gates.
+	 */
+	async refreshProjectTrust(): Promise<boolean> {
+		await this.trustFolder?.refreshStore();
+		return this.isProjectTrusted();
+	}
+
+	/**
+	 * Withdraws, from the cache alone, a trust a "Do not trust" or `no_inherit` ends (saved in this process, or found saved
+	 * by another one at the last `refreshProjectTrust()`). A launch flag's trust is never withdrawn. It is also the decision
+	 * a vacuous trust waited for: the folder is untrusted from then on, and nothing more is written into it.
+	 */
+	private withdrawStaleTrust(): void {
+		const folder = this.trustFolder;
+		if (folder === undefined) return;
+		const withdrawal = folder.takeStoreWithdrawal();
+		if (withdrawal === undefined) return;
+		folder.decided();
+		settlePersonTrust(folder.cwd, folder.agentDir, withdrawal);
+		if (this.dropUntrustedProjectKeys(savedTrustOf(withdrawal))) this.updateSettings(this.mergedSettings());
+		if (this.projectTrusted === true && !this.projectTrustLocked) this.applyProjectTrusted(false);
+	}
+
+	/** Why project content is or is not read: "vacuous" until a decision, else from `isProjectTrusted()`. */
+	getProjectTrustBasis(): ProjectTrustBasis {
+		// Read first: a withdrawal it takes ends a vacuous trust.
+		const trusted = this.isProjectTrusted();
+		if (this.trustFolder?.vacuous === true) return "vacuous";
+		return trusted ? "decided" : "untrusted";
+	}
+
+	/**
+	 * True while the session's trust is "vacuous" (its folder held nothing gated at open, so nothing was asked and
+	 * nothing project-scoped is read) and the folder now holds gated content: a decision is needed.
+	 */
+	async needsProjectTrustDecision(): Promise<boolean> {
+		return (await this.trustFolder?.probe()) === true;
 	}
 
 	private projectTrustLocked = false;
@@ -1263,21 +1565,6 @@ export class SettingsManager {
 		return this.projectTrustLocked;
 	}
 
-	/**
-	 * True when this session's project trust came only from its Full access preset (never asked, never
-	 * saved): leaving Full access withdraws it, and going back restores it (senpi#3414, #3420).
-	 */
-	private trustFromFullAccess = false;
-
-	isTrustFromFullAccess(): boolean {
-		return this.trustFromFullAccess && this.projectTrusted;
-	}
-
-	/** True when a Full-access-only trust was withdrawn in this session and Full access may restore it. */
-	canRestoreFullAccessTrust(): boolean {
-		return this.trustFromFullAccess && !this.projectTrusted;
-	}
-
 	/** Counts project-trust changes; a reload compares it before installing what it loaded (#3420). */
 	private trustEpoch = 0;
 
@@ -1285,13 +1572,22 @@ export class SettingsManager {
 		return this.trustEpoch;
 	}
 
+	/** A trust decision: the session's trust is no longer vacuous. */
 	setProjectTrusted(trusted: boolean): void {
+		this.trustFolder?.decided();
+		// A decision against what this manager last learned to be saved is newer than that.
+		if (trusted !== (this.savedProjectTrust === true)) this.savedProjectTrust = undefined;
+		this.applyProjectTrusted(trusted);
+	}
+
+	private applyProjectTrusted(trusted: boolean): void {
 		if (this.projectTrusted === trusted) {
 			return;
 		}
 
 		this.projectTrusted = trusted;
 		this.trustEpoch += 1;
+		this.clearLoadFailures("project");
 		this.modifiedProjectFields.clear();
 		this.modifiedProjectNestedFields.clear();
 
@@ -1303,22 +1599,27 @@ export class SettingsManager {
 		}
 
 		this.selectAndPublishSource("project");
-		const projectLoad = SettingsManager.tryLoadFromStorage(this.storage, "project", trusted);
+		const projectLoad = SettingsManager.tryLoadProject(this.storage, trusted, this.selectedPath("project"));
 		this.projectSettings = projectLoad.settings;
 		this.projectSettingsLoadError = projectLoad.error;
 		if (projectLoad.error) {
 			this.recordError("project", projectLoad.error);
 		}
+		for (const warning of projectLoad.warnings) this.recordError("project", warning);
+		this.dropUntrustedProjectKeys();
 		this.updateSettings(this.mergedSettings());
 	}
 
 	async reload(): Promise<void> {
 		await this.writeQueue;
+		await this.refreshProjectTrust();
 		this.selectAndPublishSource("global");
-		const globalLoad = SettingsManager.tryLoadFromStorage(this.storage, "global");
+		const globalLoad = SettingsManager.tryLoadFromStorage(this.storage, "global", this.selectedPath("global"));
+		this.clearLoadFailures("global");
 		if (!globalLoad.error) {
 			this.globalSettings = globalLoad.settings;
 			this.globalSettingsLoadError = null;
+			for (const warning of globalLoad.warnings) this.recordError("global", warning);
 		} else {
 			this.globalSettingsLoadError = globalLoad.error;
 			this.recordError("global", globalLoad.error);
@@ -1329,11 +1630,20 @@ export class SettingsManager {
 		this.modifiedProjectFields.clear();
 		this.modifiedProjectNestedFields.clear();
 
-		if (this.projectTrusted) this.selectAndPublishSource("project");
-		const projectLoad = SettingsManager.tryLoadFromStorage(this.storage, "project", this.projectTrusted);
+		if (this.projectTrusted !== false) this.selectAndPublishSource("project");
+		const projectLoad = SettingsManager.tryLoadProject(
+			this.storage,
+			this.projectTrusted,
+			this.selectedPath("project"),
+		);
+		this.clearLoadFailures("project");
 		if (!projectLoad.error) {
 			this.projectSettings = projectLoad.settings;
 			this.projectSettingsLoadError = null;
+			for (const warning of projectLoad.warnings) this.recordError("project", warning);
+			// The look above is what a reader without a decision follows. Nothing saved says nothing against a decision given.
+			const saved = this.trustFolder?.saved;
+			this.dropUntrustedProjectKeys(this.savedTrustFolder === undefined ? (saved ?? undefined) : saved);
 		} else {
 			this.projectSettingsLoadError = projectLoad.error;
 			this.recordError("project", projectLoad.error);
@@ -1352,6 +1662,10 @@ export class SettingsManager {
 			const index = this.sourceListeners.indexOf(listener);
 			if (index !== -1) this.sourceListeners.splice(index, 1);
 		};
+	}
+
+	private selectedPath(scope: SettingsScope): string | undefined {
+		return this.selectedSources.get(scope)?.path ?? this.settingsPaths[scope];
 	}
 
 	private selectAndPublishSource(scope: SettingsScope): void {
@@ -1399,15 +1713,19 @@ export class SettingsManager {
 		}
 	}
 
+	// Writing is the person's own action in the session, not trust in the file's contents: only a declined project refuses
+	// it, as before (senpi#7635).
 	private assertProjectTrustedForWrite(): void {
-		if (!this.projectTrusted) {
+		if (this.projectTrusted === false) {
 			throw new Error("Project is not trusted; refusing to write project settings");
 		}
 	}
 
 	private recordError(scope: SettingsScope, error: unknown): void {
 		const normalizedError = error instanceof Error ? error : new Error(String(error));
-		this.errors.push(toSettingsError(scope, normalizedError, this.settingsPaths[scope]));
+		const entry = toSettingsError(scope, normalizedError, this.settingsPaths[scope]);
+		this.errors.push(entry);
+		if (entry.kind !== "notice") this.loadFailures.push(entry);
 	}
 
 	private clearModifiedScope(scope: SettingsScope): void {
@@ -1569,6 +1887,47 @@ export class SettingsManager {
 		const drained = [...this.errors];
 		this.errors = [];
 		return drained;
+	}
+
+	/** True when this manager read the project settings file; a declined project stays unread. */
+	hasLoadedProjectSettings(): boolean {
+		return this.trustStoreFolder !== undefined && this.projectTrusted !== false;
+	}
+
+	isForFolder(cwd: string, agentDir?: string): boolean {
+		const folder = this.trustStoreFolder;
+		if (folder === undefined) return false;
+		return (
+			resolvePath(folder.cwd) === resolvePath(cwd) &&
+			(agentDir === undefined || resolvePath(folder.agentDir) === resolvePath(agentDir))
+		);
+	}
+
+	/** Tells the person about project content this session leaves alone, beside the ignored settings. */
+	addProjectNotice(message: string): void {
+		this.errors.push(toSettingsError("project", new Error(message), undefined, "notice"));
+	}
+
+	/** Notices are consumed separately so a diagnostics drain cannot swallow one a rules guard must show. */
+	drainNotices(): SettingsError[] {
+		const notices = this.errors.filter((entry) => entry.kind === "notice");
+		this.errors = this.errors.filter((entry) => entry.kind !== "notice");
+		return notices;
+	}
+
+	drainLoadErrors(): SettingsError[] {
+		const failures = this.errors.filter((entry) => entry.kind !== "notice");
+		this.errors = this.errors.filter((entry) => entry.kind === "notice");
+		return failures;
+	}
+
+	/** Load failures of the current files, also after diagnostics drained the one-shot list. */
+	getLoadFailures(): SettingsError[] {
+		return [...this.loadFailures];
+	}
+
+	private clearLoadFailures(scope: SettingsScope): void {
+		this.loadFailures = this.loadFailures.filter((entry) => entry.scope !== scope);
 	}
 
 	getLastChangelogVersion(): string | undefined {
@@ -1752,6 +2111,30 @@ export class SettingsManager {
 		) as ModelServiceTier | undefined;
 	}
 
+	/** `/fast` and other sessions write through separate managers. Read only their published state, without a reload. */
+	async readModelServiceTier(provider: string, modelId: string): Promise<ModelServiceTier | undefined> {
+		if (!this.storage.withStateLockAsync) return this.getModelServiceTier(provider, modelId);
+		const key = modelMemoryKey(provider, modelId);
+		if (Object.hasOwn(this.projectSettings.modelServiceTiers ?? {}, key)) {
+			return this.getModelServiceTier(provider, modelId);
+		}
+		let content: string | undefined;
+		try {
+			await this.storage.withStateLockAsync((current) => {
+				content = current;
+				return undefined;
+			});
+			if (!content) return undefined;
+			const state = SettingsManager.migrateSettings(parseSettingsJson(content));
+			return readModelMemoryEntry(state.modelServiceTiers, key, MODEL_SERVICE_TIER_VALUES) as
+				| ModelServiceTier
+				| undefined;
+		} catch (error) {
+			this.recordError("global", error);
+			return this.getModelServiceTier(provider, modelId);
+		}
+	}
+
 	/** Remember (or with `undefined`, forget) this model's service tier in GLOBAL settings. */
 	setModelServiceTier(provider: string, modelId: string, tier: ModelServiceTier | undefined): void {
 		const key = modelMemoryKey(provider, modelId);
@@ -1827,6 +2210,10 @@ export class SettingsManager {
 		return this.settings.branchSummary?.skipPrompt ?? false;
 	}
 
+	getPolicyRefusalRecovery(): boolean {
+		return this.settings.retry?.policyRefusalRecovery === true;
+	}
+
 	getRetryEnabled(): boolean {
 		return this.settings.retry?.enabled ?? true;
 	}
@@ -1843,6 +2230,17 @@ export class SettingsManager {
 	/** True when the user explicitly configured retry.maxAgentDelayMs in settings (not the shipped default). */
 	isRetryMaxAgentDelayMsConfigured(): boolean {
 		return this.settings.retry?.maxAgentDelayMs !== undefined;
+	}
+
+	/**
+	 * Provider attempt time one turn may spend on one model's failed attempts before trying the
+	 * fallback chain (senpi#9420). `retry.maxSameModelWaitMs`; 0 disables the cap.
+	 */
+	getSameModelRetryBudgetMs(): number {
+		const configured = this.settings.retry?.maxSameModelWaitMs;
+		return typeof configured === "number" && Number.isFinite(configured) && configured >= 0
+			? configured
+			: DEFAULT_MAX_SAME_MODEL_WAIT_MS;
 	}
 
 	getRetrySettings(): {
@@ -1938,7 +2336,7 @@ export class SettingsManager {
 		this.save();
 	}
 
-	setFallbackRevertPolicy(policy: "cooldown-expiry" | "never"): void {
+	setFallbackRevertPolicy(policy: FallbackRevertPolicy): void {
 		if (!this.globalSettings.retry) {
 			this.globalSettings.retry = {};
 		}
@@ -2194,6 +2592,18 @@ export class SettingsManager {
 		return DEFAULT_STREAM_KEEP_ALIVE_TIMEOUT_MS;
 	}
 
+	/**
+	 * Bound on a provider request that receives no bytes at all, enforced on routes known to send keep-alives.
+	 * `retry.provider.transportSilenceTimeoutMs` overrides the 60-second default; 0 disables it.
+	 */
+	getAgentTransportSilenceTimeoutMs(): number | undefined {
+		const explicit = this.settings.retry?.provider?.transportSilenceTimeoutMs;
+		if (explicit !== undefined) {
+			return explicit > 0 ? explicit : undefined;
+		}
+		return DEFAULT_TRANSPORT_SILENCE_TIMEOUT_MS;
+	}
+
 	getWebSocketConnectTimeoutMs(): number | undefined {
 		return parseTimeoutSetting(this.settings.websocketConnectTimeoutMs, "websocketConnectTimeoutMs");
 	}
@@ -2278,6 +2688,12 @@ export class SettingsManager {
 
 	getTipsEnabled(): boolean {
 		return this.settings.tips ?? true;
+	}
+
+	setTipsEnabled(enabled: boolean): void {
+		this.globalSettings.tips = enabled;
+		this.markModified("tips");
+		this.save();
 	}
 
 	getReducedMotion(): boolean {
@@ -2386,16 +2802,19 @@ export class SettingsManager {
 
 	/**
 	 * Stable ID of this installation, e.g. sent to OpenAI as its agent host ID.
-	 * Created on first use. Project settings are ignored so a committed project
-	 * settings file cannot give every clone the same ID.
+	 * Created on first use, and replaced when the stored value is not a v4 UUID (Sign in with ChatGPT refuses any
+	 * other shape). Project settings are ignored so a committed project settings file cannot give every clone the
+	 * same ID. The standalone `pi-ai` CLI keeps its own ID under `~/.senpi/ai/device-id` on purpose: it is a
+	 * separate package that loads no coding-agent settings, so it registers as a separate installation (senpi#5107).
 	 */
 	getOrCreateDeviceId(): string {
-		if (!this.globalSettings.deviceId) {
-			this.globalSettings.deviceId = randomUUID();
-			this.markModified("deviceId");
-			this.save();
-		}
-		return this.globalSettings.deviceId;
+		const stored = this.globalSettings.deviceId;
+		if (typeof stored === "string" && UUID_V4.test(stored)) return stored;
+		const deviceId = randomUUID();
+		this.globalSettings.deviceId = deviceId;
+		this.markModified("deviceId");
+		this.save();
+		return deviceId;
 	}
 
 	getPackages(): PackageSource[] {
@@ -2436,6 +2855,11 @@ export class SettingsManager {
 		this.updateProjectSettings("extensions", (settings) => {
 			settings.extensions = paths;
 		});
+	}
+
+	getSkillCatalogLimits(): SkillCatalogLimits | undefined {
+		const limits = this.settings.skillCatalog;
+		return limits && { ...limits };
 	}
 
 	getSkillPaths(): string[] {

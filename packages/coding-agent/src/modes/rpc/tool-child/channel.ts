@@ -36,7 +36,7 @@ export interface ToolChildChannel {
 	close(): void;
 }
 
-export function wrapChannelSocket(socket: Socket): ToolChildChannel {
+function wrapChannelSocket(socket: Socket): ToolChildChannel {
 	const decoder = new FrameDecoder();
 	const listeners: Array<(message: ToolChildMessage) => void> = [];
 	// Frames that arrive before anyone listens (a child's `hello` races the server's subscription) wait here.
@@ -52,19 +52,33 @@ export function wrapChannelSocket(socket: Socket): ToolChildChannel {
 		socket.destroy();
 		settle(next);
 	};
+	const dispatch = (message: ToolChildMessage): void => {
+		for (const listener of [...listeners]) {
+			try {
+				listener(message);
+			} catch (error) {
+				process.stderr.write(
+					`tool-child: channel listener failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,
+				);
+			}
+		}
+	};
 	socket.on("data", (chunk: Buffer) => {
 		if (reason !== undefined) return;
+		let messages: ToolChildMessage[];
 		try {
-			for (const message of decoder.push(chunk)) {
-				if (listeners.length === 0) early.push(message);
-				else for (const listener of listeners) listener(message);
-			}
+			messages = decoder.push(chunk);
 		} catch (error) {
 			finish(
 				error instanceof ToolChildCodecError
 					? { kind: "codec", code: error.code }
 					: { kind: "error", message: String(error) },
 			);
+			return;
+		}
+		for (const message of messages) {
+			if (listeners.length === 0) early.push(message);
+			else dispatch(message);
 		}
 	});
 	socket.on("end", () => {
@@ -85,7 +99,7 @@ export function wrapChannelSocket(socket: Socket): ToolChildChannel {
 		send: (message) => reason === undefined && socket.write(encodeFrame(message)),
 		onMessage: (listener) => {
 			listeners.push(listener);
-			for (const message of early.splice(0)) listener(message);
+			for (const message of early.splice(0)) dispatch(message);
 			return () => {
 				const index = listeners.indexOf(listener);
 				if (index >= 0) listeners.splice(index, 1);

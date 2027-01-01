@@ -8,23 +8,30 @@ import { type AnthropicToolSearchTarget, supportsAnthropicNativeToolSearch } fro
 // scope because it requires a provider-layer seam.
 
 export const ANTHROPIC_TOOL_SEARCH_TYPE = "tool_search_tool_bm25_20251119";
-export const ANTHROPIC_TOOL_SEARCH_NAME = "tool_search_tool_bm25";
+const ANTHROPIC_TOOL_SEARCH_NAME = "tool_search_tool_bm25";
 /** Anthropic caps a request at 10k tools; beyond that native search is invalid. */
-export const ANTHROPIC_MAX_TOOLS = 10000;
+const ANTHROPIC_MAX_TOOLS = 10000;
 
-type McpNativeToolSearchGate = () => boolean;
+interface McpNativeToolSearchGate {
+	read?: () => boolean;
+}
 
 const scopedMcpNativeToolSearchGate = new AsyncLocalStorage<McpNativeToolSearchGate>();
-let mcpNativeToolSearchGate: McpNativeToolSearchGate = () => false;
+let mcpNativeToolSearchGate: McpNativeToolSearchGate = {};
 
 /** Bind the MCP-owned user setting without moving MCP configuration into the shared builtin. */
-export function installMcpNativeToolSearchGate(gate: McpNativeToolSearchGate): void {
+export function installMcpNativeToolSearchGate(read: () => boolean): () => void {
+	const gate: McpNativeToolSearchGate = { read };
 	mcpNativeToolSearchGate = gate;
 	scopedMcpNativeToolSearchGate.enterWith(gate);
+	// Earlier async contexts can outlive the extension, even when another load owns the fallback.
+	return () => {
+		delete gate.read;
+	};
 }
 
 export function isMcpNativeToolSearchEnabled(): boolean {
-	return (scopedMcpNativeToolSearchGate.getStore() ?? mcpNativeToolSearchGate)();
+	return (scopedMcpNativeToolSearchGate.getStore() ?? mcpNativeToolSearchGate).read?.() ?? false;
 }
 
 export interface NativeToolDefinition {

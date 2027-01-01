@@ -93,7 +93,14 @@ const ModelInputLimitsSchema = Type.Object({
 	),
 });
 
+// Each union member allows extra keys. A gzip flag checked only in the Anthropic
+// branch could still pass through either of the other branches as a truthy string.
+function requestBodyCompatFields() {
+	return { supportsGzipRequestBody: Type.Optional(Type.Boolean()) };
+}
+
 const OpenAICompletionsCompatSchema = Type.Object({
+	...requestBodyCompatFields(),
 	supportsWebSearch: Type.Optional(Type.Boolean()),
 	supportsStore: Type.Optional(Type.Boolean()),
 	supportsDeveloperRole: Type.Optional(Type.Boolean()),
@@ -126,6 +133,7 @@ const OpenAICompletionsCompatSchema = Type.Object({
 	vercelGatewayRouting: Type.Optional(VercelGatewayRoutingSchema),
 	zaiToolStream: Type.Optional(Type.Boolean()),
 	supportsStrictMode: Type.Optional(Type.Boolean()),
+	mixedStrictTools: Type.Optional(Type.Boolean()),
 	toolCallFormat: Type.Optional(Type.String()),
 	sendSessionAffinityHeaders: Type.Optional(Type.Boolean()),
 	deferredToolsMode: Type.Optional(Type.Literal("kimi")),
@@ -137,6 +145,7 @@ const OpenAICompletionsCompatSchema = Type.Object({
 });
 
 const OpenAIResponsesCompatSchema = Type.Object({
+	...requestBodyCompatFields(),
 	webSearchToolType: Type.Optional(Type.Union([Type.Literal("web_search"), Type.Literal("web_search_preview")])),
 	supportsDeveloperRole: Type.Optional(Type.Boolean()),
 	sessionAffinityFormat: Type.Optional(
@@ -151,6 +160,7 @@ const OpenAIResponsesCompatSchema = Type.Object({
 });
 
 const AnthropicMessagesCompatSchema = Type.Object({
+	...requestBodyCompatFields(),
 	supportsEagerToolInputStreaming: Type.Optional(Type.Boolean()),
 	supportsLongCacheRetention: Type.Optional(Type.Boolean()),
 	sendSessionAffinityHeaders: Type.Optional(Type.Boolean()),
@@ -183,9 +193,16 @@ const ProviderCompatSchema = Type.Union([
 
 const ExtraBodySchema = Type.Record(Type.String(), Type.Unknown());
 
+function modelInputSchema() {
+	return Type.Array(
+		Type.Union([Type.Literal("text"), Type.Literal("image"), Type.Literal("audio"), Type.Literal("video")]),
+	);
+}
+
 const ModelDefinitionSchema = Type.Object({
 	id: Type.String({ minLength: 1 }),
 	name: Type.Optional(Type.String({ minLength: 1 })),
+	releaseDate: Type.Optional(Type.String({ minLength: 1 })),
 	upstreamModelId: Type.Optional(Type.String({ minLength: 1 })),
 	serviceTier: Type.Optional(
 		Type.Union([Type.Literal("auto"), Type.Literal("flex"), Type.Literal("priority"), Type.Literal("ultrafast")]),
@@ -197,11 +214,12 @@ const ModelDefinitionSchema = Type.Object({
 	reasoning: Type.Optional(Type.Boolean()),
 	thinkingLevelMap: Type.Optional(ThinkingLevelMapSchema),
 	defaultThinkingLevel: Type.Optional(ThinkingLevelSchema),
-	input: Type.Optional(Type.Array(Type.Union([Type.Literal("text"), Type.Literal("image"), Type.Literal("video")]))),
+	input: Type.Optional(modelInputSchema()),
 	inputLimits: Type.Optional(ModelInputLimitsSchema),
 	cost: Type.Optional(ModelCostSchema),
 	promptCache: Type.Optional(ModelPromptCacheSchema),
 	contextWindow: Type.Optional(Type.Number()),
+	discoveredContextWindow: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
 	maxTokens: Type.Optional(Type.Number()),
 	headers: Type.Optional(Type.Record(Type.String(), ConfigValueSchema)),
 	extraBody: Type.Optional(ExtraBodySchema),
@@ -211,12 +229,13 @@ const ModelDefinitionSchema = Type.Object({
 
 const ModelOverrideSchema = Type.Object({
 	name: Type.Optional(Type.String({ minLength: 1 })),
+	releaseDate: Type.Optional(Type.String({ minLength: 1 })),
 	promptPreset: Type.Optional(Type.String({ minLength: 1 })),
 	recoverTextToolCalls: Type.Optional(Type.Boolean()),
 	reasoning: Type.Optional(Type.Boolean()),
 	thinkingLevelMap: Type.Optional(ThinkingLevelMapSchema),
 	thinkingLevelMapMode: Type.Optional(Type.Union([Type.Literal("merge"), Type.Literal("replace")])),
-	input: Type.Optional(Type.Array(Type.Union([Type.Literal("text"), Type.Literal("image"), Type.Literal("video")]))),
+	input: Type.Optional(modelInputSchema()),
 	inputLimits: Type.Optional(ModelInputLimitsSchema),
 	cost: Type.Optional(
 		Type.Object({

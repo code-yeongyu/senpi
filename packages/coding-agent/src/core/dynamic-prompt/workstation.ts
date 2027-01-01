@@ -133,13 +133,15 @@ function pinnedHost(env: NodeJS.ProcessEnv): PinnedHost | undefined {
 export function pinnedDisplayPath(filePath: string, env: NodeJS.ProcessEnv = process.env): string {
 	const root = pinnedHost(env)?.repoRoot;
 	if (root === undefined) return filePath;
-	// Compare on either separator: a POSIX-shaped pin (`/work/checkout`) must still match while running on Windows,
-	// where `path.sep` is a backslash and joining with it would never find the prefix.
-	const from = root.from.replace(/[\\/]+$/, "");
-	const to = root.to.replace(/[\\/]+$/, "");
-	if (filePath === from) return to;
-	const rest = filePath.slice(from.length);
-	return /^[\\/]/.test(rest) ? `${to}${rest}` : filePath;
+	// Compare in catalog form on Windows, but never reinterpret a literal POSIX backslash.
+	const display = (value: string) => (path.sep === "\\" ? value.replaceAll("\\", "/") : value);
+	const candidate = display(filePath);
+	const from = display(root.from).replace(/\/+$/, "");
+	if (candidate !== from && !candidate.startsWith(`${from}/`)) return filePath;
+	const to = display(root.to).replace(/\/+$/, "");
+	const suffix = candidate.slice(from.length);
+	if (!suffix && (!to || /^[a-z]:$/i.test(to))) return `${to}/`;
+	return `${to}${suffix}`;
 }
 
 /** Read host facts from `node:os` and `env`, honoring the test-only `SENPI_TEST_WORKSTATION` pin. Not cached. */

@@ -58,6 +58,7 @@ function createRunner(): FakeRunner {
 		setActiveTools: (next: string[]) => {
 			activeTools = next;
 		},
+		isLoopRemote: () => false,
 	} as unknown as ExtensionAPI;
 	return {
 		pi,
@@ -97,6 +98,7 @@ function makeCtx(runner: FakeRunner, cwd: string, sessionId: string): ExtensionC
 		model: { id: "test-model", api: "openai-completions" },
 		ui: { setStatus: runner.setStatus, notify: () => {}, theme },
 		sessionManager: { getSessionId: () => sessionId, getSessionFile: () => undefined },
+		isProjectTrusted: () => true,
 	} as unknown as ExtensionContext;
 }
 

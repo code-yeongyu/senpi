@@ -64,7 +64,7 @@ describe("HIGH 1: forgery vectors against the store", () => {
 			writeFileSync(legacyPath(projectDir), FORGED);
 
 			// when the store loads
-			const loaded = loadApproved(agentDir, projectDir);
+			const loaded = loadApproved(agentDir, projectDir, true);
 
 			// then nothing was approved
 			expect(loaded).toEqual([]);

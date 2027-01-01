@@ -12,7 +12,7 @@ const local = process.argv[2]?.startsWith("local-");
 const bunVersion = process.versions.bun;
 if (bunVersion === undefined) throw new Error("private-fd-pair fixture must run under Bun");
 const parsed = parseTable(encoded, {
-	proven: { bun: bunVersion },
+	proven: { bun: [bunVersion] },
 	...(local
 		? { platform: "win32" as const, isPipe: (fd: number) => fstatSync(fd).isSocket(), clearInherit: () => true }
 		: {}),

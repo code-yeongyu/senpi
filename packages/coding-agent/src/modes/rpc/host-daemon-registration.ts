@@ -22,13 +22,15 @@
  * Where those files LIVE, and the modes they are written with, belong to `host-daemon-state.ts`;
  * this module reads and writes through its primitives and never builds a path of its own.
  */
-import { rename, rm } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import type { EngineOrdinal } from "../../core/engine-build-identity.ts";
+import { matchesExactStart } from "../../utils/process-start-identity.ts";
 import {
 	type DaemonPidFile,
 	ProcessIdentityUnreadableError,
 	parseDaemonPidFile,
 	processIsLive,
+	processIsRunning,
 	processMatchesPidFile,
 	processStartTimeMs,
 	readProcessStartTime,
@@ -38,11 +40,20 @@ import {
 	createGenerationDirectory,
 	generationPaths,
 	HOST_DAEMON_LAYOUT,
+	HostDaemonStateError,
+	type HostDaemonDirectory,
 	type HostDaemonPaths,
 	type HostGenerationPaths,
 	sameEndpoint,
 } from "./host-daemon-paths.ts";
-import { isRecord, parseJson, readFileOrUndefined, writeStateFile } from "./host-daemon-state.ts";
+import {
+	isRecord,
+	parseJson,
+	readFileOrUndefined,
+	registrationText,
+	type ReportRegistration,
+	writeStateFile,
+} from "./host-daemon-state.ts";
 import { endClaimsOfEndedGenerations, pruneDeadGenerations } from "./host-generations.ts";
 import { hostChildAlive } from "./host-stalled-evidence.ts";
 import { logUnknownHostIdentity } from "./host-supervisor-log.ts";
@@ -81,10 +92,17 @@ export interface RegisteredHost {
  * The generation the pointer names, or nothing. A pointer without a readable generation record
  * describes no process, so it authorizes nothing - the next ensure overwrites it.
  */
-export async function readHostRegistration(paths: HostDaemonPaths): Promise<RegisteredHost | undefined> {
-	const pointer = parseJson(await readFileOrUndefined(paths.pointerFile));
-	if (!pointer || typeof pointer.instance_id !== "string") return undefined;
-	return readGenerationRegistration(paths, pointer.instance_id);
+export async function readHostRegistration(
+	paths: HostDaemonDirectory,
+	report?: ReportRegistration,
+): Promise<RegisteredHost | undefined> {
+	const text = await registrationText(paths.pointerFile, report);
+	const pointer = parseJson(text);
+	if (typeof pointer?.instance_id !== "string") {
+		report?.(text === undefined ? "missing" : "unreadable");
+		return undefined;
+	}
+	return readGenerationRegistration(paths, pointer.instance_id, report);
 }
 
 /**
@@ -93,13 +111,23 @@ export async function readHostRegistration(paths: HostDaemonPaths): Promise<Regi
  * still decides whether it names a live process serving this endpoint.
  */
 export async function readGenerationRegistration(
-	paths: HostDaemonPaths,
+	paths: HostDaemonDirectory,
 	instanceId: string,
+	report?: ReportRegistration,
 ): Promise<RegisteredHost | undefined> {
-	const text = await readFileOrUndefined(generationPaths(paths, instanceId).pidFile);
+	const text = await registrationText(generationPaths(paths, instanceId).pidFile, report);
 	const record = text === undefined ? undefined : parseDaemonPidFile(text);
-	if (record === undefined) return undefined;
 	const parsed = parseJson(text) ?? {};
+	if (record === undefined) {
+		report?.(
+			text === undefined
+				? "missing"
+				: typeof parsed.pid === "number" && parsed.processStartTime === undefined
+					? "start_missing"
+					: "unreadable",
+		);
+		return undefined;
+	}
 	const writer = parseWriter(parsed);
 	return {
 		record,
@@ -130,13 +158,12 @@ export async function writeHostRegistration(
 	const { generation, writer } = await writeGenerationRecord(paths, registration);
 	// The pointer is replaced by rename: a reader either sees the generation that owned the socket
 	// before this call or the one that owns it now, never a half-written pointer.
-	await writeStateFile(`${paths.pointerFile}.${process.pid}.tmp`, {
+	await writeStateFile(paths.pointerFile, {
 		layout: HOST_DAEMON_LAYOUT,
 		instance_id: registration.instanceId,
 		generation_dir: generation.relativeDir,
 		writer,
 	});
-	await rename(`${paths.pointerFile}.${process.pid}.tmp`, paths.pointerFile);
 }
 
 /**
@@ -152,7 +179,18 @@ export async function writeGenerationRecord(
 	const generation = generationPaths(paths, registration.instanceId);
 	const writer: HostPidFileWriter = { pid: process.pid, startTime: await thisProcessStartTime() };
 	const { build } = registration;
+	// A registration runs under the endpoint's ensure lock and its identity record follows in the same locked step (the
+	// TUI registrant writes the generation before `endpoint.json` on purpose), so it may create the endpoint directory.
+	// Writers without that lock never do (senpi#7564): `createGenerationDirectory` itself only works inside an endpoint.
+	await mkdir(paths.dir, { recursive: true, mode: 0o700 }).catch((cause: unknown) => {
+		throw new HostDaemonStateError(paths.dir, cause);
+	});
 	await createGenerationDirectory(generation);
+	// A Windows generation-bound stop proves its pid by "started before this generation was registered" (#4071). Every
+	// write replaces the file by rename (#3305), so the file's own times move with each promotion: the first write's
+	// instant lives in the record and every later write of the same generation carries it forward.
+	const previous = parseJson(await readFileOrUndefined(generation.pidFile));
+	const registeredAt = typeof previous?.registered_at === "number" ? previous.registered_at : Date.now();
 	await writeStateFile(generation.pidFile, {
 		...registration.record,
 		instance_id: registration.instanceId,
@@ -160,6 +198,7 @@ export async function writeGenerationRecord(
 		...(build && { engineVersion: build.text, engineOrdinal: build.ordinal }),
 		launchProfileId: registration.launchProfileId,
 		socket: registration.socket,
+		registered_at: registeredAt,
 		writer,
 	});
 	return { generation, writer };
@@ -231,20 +270,44 @@ export async function releaseRegistrationPointer(paths: HostDaemonPaths, instanc
 export async function provenOwner(
 	registered: RegisteredHost | undefined,
 	socket: string,
-): Promise<{ pid: number; processStartTime: string; instanceId: string } | undefined> {
-	const record = registered?.record;
-	if (!record) return undefined;
-	if (registered?.socket !== undefined && !sameEndpoint(registered.socket, socket)) return undefined;
+	report?: ReportRegistration,
+): Promise<(DaemonPidFile & { processStartTime: string; instanceId: string }) | undefined> {
+	if (!registered) return undefined;
+	const { record } = registered;
+	if (registered.socket !== undefined && !sameEndpoint(registered.socket, socket)) {
+		report?.("mismatch");
+		return undefined;
+	}
 	if (record.processStartTime === null) {
-		if (processIsLive(record.pid)) logUnknownHostIdentity("host.pid", record.pid);
+		if (report) report("start_missing");
+		else if (processIsLive(record.pid)) logUnknownHostIdentity("host.pid", record.pid);
 		return undefined;
 	}
 	const identity = { pid: record.pid, processStartTime: record.processStartTime };
-	const proven = await processMatchesPidFile(identity, readProcessStartTime).catch((error: unknown) => {
-		if (error instanceof ProcessIdentityUnreadableError) logUnknownHostIdentity("host.pid", identity.pid);
-		return false;
-	});
-	return proven ? { ...identity, instanceId: registered.instanceId } : undefined;
+	// The kernel stamp, where present, decides even after a clock change (#9845).
+	const exact = matchesExactStart(record);
+	try {
+		const proven =
+			exact === undefined
+				? await processMatchesPidFile(identity, readProcessStartTime)
+				: exact && processIsRunning(record.pid);
+		if (!proven) {
+			report?.(processIsRunning(record.pid) ? "identity_changed" : "process_gone");
+			return undefined;
+		}
+	} catch (error) {
+		if (error instanceof ProcessIdentityUnreadableError) {
+			if (report) report("start_unreadable");
+			else logUnknownHostIdentity("host.pid", identity.pid);
+		} else if (error instanceof Error) report?.("unknown");
+		else throw error;
+		return undefined;
+	}
+	return {
+		...identity,
+		...(record.exactStart !== undefined && { exactStart: record.exactStart }),
+		instanceId: registered.instanceId,
+	};
 }
 
 /**

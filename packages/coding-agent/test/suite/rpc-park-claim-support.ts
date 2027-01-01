@@ -9,10 +9,13 @@ import { SessionCommandRouter } from "../../src/modes/rpc/session-command-router
 import { SessionEventWriter } from "../../src/modes/rpc/session-event-writer.ts";
 import { createRpcSessionBinding } from "../../src/modes/rpc/session-binding.ts";
 import { RpcSessionRegistry } from "../../src/modes/rpc/session-registry.ts";
-import { createHarness, type Harness } from "./harness.ts";
+import { createHarness, type Harness, type HarnessOptions } from "./harness.ts";
 
 /** The production router, binding, writer and registry; only model execution uses the faux provider. */
-export async function parkClaimHost() {
+export async function parkClaimHost(
+	hostOptions: { readonly extensionFactories?: HarnessOptions["extensionFactories"] } = {},
+) {
+	const extensionFactories = hostOptions.extensionFactories;
 	const cwd = await mkdtemp(join(tmpdir(), "rpc-park-claim-"));
 	const harnesses: Harness[] = [];
 	const closed = new Map<string, PromiseWithResolvers<void>>();
@@ -22,13 +25,15 @@ export async function parkClaimHost() {
 	const exited = Promise.withResolvers<void>();
 	let buildGate: PromiseWithResolvers<void> | undefined;
 	let builds = 0;
+	const buildWaiters = new Set<() => void>();
 	const registry = new RpcSessionRegistry({
 		agentDir: cwd,
 		onSizeChange: (size) => sizes.push(size),
 		createRuntime: async (options) => {
 			builds++;
+			for (const waiter of [...buildWaiters]) waiter();
 			await buildGate?.promise;
-			new ProjectTrustStore(options.agentDir).set(options.cwd, true);
+			await new ProjectTrustStore(options.agentDir).set(options.cwd, true);
 			const h = await createHarness({
 				cwd: options.cwd,
 				sessionManager: options.sessionManager,
@@ -37,6 +42,7 @@ export async function parkClaimHost() {
 					{ id: "first", reasoning: true },
 					{ id: "second", reasoning: true },
 				],
+				...(extensionFactories === undefined ? {} : { extensionFactories }),
 			});
 			harnesses.push(h);
 			const end = Promise.withResolvers<void>();
@@ -53,10 +59,15 @@ export async function parkClaimHost() {
 			} as unknown as CreateAgentSessionRuntimeResult;
 		},
 	});
-	const writer = new SessionEventWriter((line) => records.push(JSON.parse(line)));
+	const replies = new Map<string, PromiseWithResolvers<RpcResponse>>();
+	const record = (entry: (typeof records)[number]): void => {
+		records.push(entry);
+		if (entry.type === "response") replies.get(String(entry.id))?.resolve(entry as unknown as RpcResponse);
+	};
+	const writer = new SessionEventWriter((line) => record(JSON.parse(line)));
 	for (const id of ["owner", "observer"])
 		writer.registerConnection(id, {
-			writeRaw: (line) => records.push({ ...JSON.parse(line), connection: id }),
+			writeRaw: (line) => record({ ...JSON.parse(line), connection: id }),
 			waitForBackpressure: async () => {},
 		});
 	const router = new SessionCommandRouter(
@@ -84,6 +95,17 @@ export async function parkClaimHost() {
 		get builds() {
 			return builds;
 		},
+		waitForBuild(count = 1): Promise<void> {
+			if (builds >= count) return Promise.resolve();
+			return new Promise<void>((resolve) => {
+				const check = (): void => {
+					if (builds < count) return;
+					buildWaiters.delete(check);
+					resolve();
+				};
+				buildWaiters.add(check);
+			});
+		},
 		holdBuilds() {
 			buildGate = Promise.withResolvers<void>();
 		},
@@ -94,11 +116,12 @@ export async function parkClaimHost() {
 		closed: (durableId: string) => closed.get(durableId)?.promise,
 		async request(command: RpcCommand, connection = "owner"): Promise<RpcResponse> {
 			const id = `request-${++next}`;
+			// A prompt is answered once the session accepted it, after `handle` has returned.
+			const reply = Promise.withResolvers<RpcResponse>();
+			replies.set(id, reply);
 			const response = await writer.withConnection(connection, () => router.handle({ ...command, id }));
 			await writer.flush();
-			const result = response ?? records.findLast((record) => record.type === "response" && record.id === id);
-			if (!result) throw new Error(`No reply for ${command.type}`);
-			return result as RpcResponse;
+			return response ?? reply.promise;
 		},
 		async [Symbol.asyncDispose]() {
 			buildGate?.resolve();

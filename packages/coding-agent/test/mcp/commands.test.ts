@@ -15,6 +15,7 @@ import { SessionManager } from "../../src/core/session-manager.ts";
 import { createHarness, type Harness } from "../suite/harness.ts";
 import { createCtx, createUi, lastNotification, normalize, notification } from "./fixtures/commands.ts";
 import { attachHarnessSession, awaitMcpToolRegistration, toolResultTexts } from "./fixtures/register-call.ts";
+import { MrtrScript, startMrtrServer } from "./fixtures/mrtr-2026-server.ts";
 import {
 	awaitMcpConnected,
 	cleanupRoots,
@@ -135,7 +136,7 @@ describe("/mcp command suite", () => {
 		expect(notification(ui, "Added MCP server fx")?.message).toBe("Added MCP server fx");
 		expect(notification(ui, "MCP status")?.message).toContain("fx enabled state=connected");
 		expect(providerToolNames[0]).toEqual(expect.arrayContaining(["mcp_fx_tool_1", "mcp_fx_tool_2"]));
-		expect(toolResultTexts(harness, "mcp_fx_tool_2")).toEqual(["fixture tool_2 value=added mode=alpha"]);
+		expect(await toolResultTexts(harness, "mcp_fx_tool_2")).toEqual(["fixture tool_2 value=added mode=alpha"]);
 	});
 
 	it("enables, disables, tails logs, and returns helpful unknown-server errors", async () => {
@@ -226,7 +227,7 @@ describe("/mcp command suite", () => {
 		expect(providerToolNames[firstEnabledPayloadIndex]).toEqual(
 			expect.arrayContaining(["mcp_fx_tool_1", "mcp_fx_tool_2"]),
 		);
-		expect(toolResultTexts(harness, "mcp_fx_tool_2")).toEqual(["fixture tool_2 value=fresh mode=alpha"]);
+		expect(await toolResultTexts(harness, "mcp_fx_tool_2")).toEqual(["fixture tool_2 value=fresh mode=alpha"]);
 	});
 
 	it("retains an extension-declared server through the /mcp reconnect reattach path", async () => {
@@ -292,6 +293,24 @@ describe("/mcp command suite", () => {
 		expect(commandActiveTools).toContain("mcp_fixture_tool_1");
 	});
 
+	// Command contract (audit D-58): pi's `/mcp login <server>` is the same flow as `/mcp auth <server>`.
+	it("runs /mcp login through the same flow as /mcp auth", async () => {
+		const root = makeCommandRoot("login-alias");
+		setConfig(root, { fx: stdioServer(["--tools", "1"]) });
+		const { command, extension } = await loadCommand();
+		await emitSessionStart(extension, root);
+		await awaitMcpConnected(getMcpService(), "fx");
+		const authUi = createUi();
+		const loginUi = createUi();
+
+		await command.handler("auth fx", createCtx(root, authUi, "print"));
+		await command.handler("login fx", createCtx(root, loginUi, "print"));
+
+		const authMessage = normalize(lastNotification(authUi)?.message, root);
+		expect(authMessage).not.toContain("Unknown /mcp subcommand");
+		expect(normalize(lastNotification(loginUi)?.message, root)).toBe(authMessage);
+	});
+
 	it("reports fixture test success with elapsed milliseconds", async () => {
 		const root = makeCommandRoot("test-ok");
 		setConfig(root, { fx: stdioServer(["--tools", "3"]) });
@@ -303,6 +322,56 @@ describe("/mcp command suite", () => {
 		await command.handler("test fx", createCtx(root, ui));
 
 		expect(lastNotification(ui)?.message).toMatch(/^MCP test fx ok \(\d+ms\): 3 tools$/);
+	});
+
+	it("reports modern outputSchema shapes through the tolerant list path (senpi#6407)", async () => {
+		const script = new MrtrScript([]);
+		script.tools = [
+			{
+				name: "tool_1",
+				description: "Type-array outputSchema",
+				inputSchema: { type: "object" },
+				outputSchema: {
+					type: ["object", "null"],
+					oneOf: [
+						{ type: "null" },
+						{
+							type: "object",
+							properties: { id: { type: "string" } },
+							required: ["id"],
+							additionalProperties: false,
+						},
+					],
+				},
+			},
+			{
+				name: "tool_2",
+				description: "OneOf-only outputSchema",
+				inputSchema: { type: "object" },
+				outputSchema: {
+					oneOf: [
+						{
+							type: "object",
+							properties: { id: { type: "string" } },
+							required: ["id"],
+							additionalProperties: false,
+						},
+					],
+				},
+			},
+		];
+		const fixture = await startMrtrServer(script);
+		cleanupTasks.push(fixture.close);
+		const root = makeCommandRoot("test-modern-output-schemas");
+		setConfig(root, { fx: { type: "http", url: fixture.url, auth: false, exposure: "direct" } });
+		const { command, extension } = await loadCommand();
+		const ui = createUi();
+		await emitSessionStart(extension, root);
+		await awaitMcpConnected(getMcpService(), "fx");
+
+		await command.handler("test fx", createCtx(root, ui));
+
+		expect(lastNotification(ui)?.message).toMatch(/^MCP test fx ok \(\d+ms\): 2 tools$/);
 	});
 
 	it("bounds wedged fixture tests and keeps the command route responsive", async () => {

@@ -2,7 +2,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:
 import { homedir } from "node:os";
 import { join } from "node:path";
 import chalk from "chalk";
-import { CONFIG_DIR_NAME, CONFIG_FLAT_LAYOUT, FLAT_LAYOUT_SENTINEL } from "./config.ts";
+import { CONFIG_DIR_NAME, CONFIG_FLAT_LAYOUT, FLAT_LAYOUT_SENTINEL, hasRelocatedBrandHome } from "./config.ts";
 
 /**
  * First-run copy-forward for a rebranded install.
@@ -83,7 +83,8 @@ export function migrateEngineStateToBrandDir(legacyAgentDir: string, brandDir: s
  * installs now hold independent state.
  */
 export function migrateEngineStateForBrand(homeDir: string = homedir()): BrandDirMigrationResult | undefined {
-	if (!CONFIG_FLAT_LAYOUT) return undefined;
+	// A relocated brand home belongs to the app that set it: nothing of the user's is copied into it.
+	if (!CONFIG_FLAT_LAYOUT || hasRelocatedBrandHome()) return undefined;
 
 	const result = migrateEngineStateToBrandDir(join(homeDir, ".senpi", "agent"), join(homeDir, CONFIG_DIR_NAME));
 	if (result.migrated && result.copied.length > 0) {

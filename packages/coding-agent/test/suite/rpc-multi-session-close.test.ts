@@ -27,6 +27,7 @@ describe("multi-session RPC close routing", () => {
 		const closeCompletion = Promise.resolve();
 		let closeCalls = 0;
 		const registry = {
+			closeGraceMs: 2_000,
 			openSession: async () => ({ sessionId: "rpc-session" }),
 			getForCommand: () => entry,
 			list: () => [],
@@ -72,6 +73,7 @@ describe("multi-session RPC close routing", () => {
 		let closeCalls = 0;
 		const closeMarked = vi.fn(async () => {});
 		const registry = {
+			closeGraceMs: 2_000,
 			openSession: async () => ({ sessionId: "rpc-session" }),
 			getForCommand: () => entry,
 			list: () => [],
@@ -123,6 +125,7 @@ describe("multi-session RPC close routing", () => {
 		const entry: { state: "open" | "closing"; runtime: object } = { state: "open", runtime: { session: {} } };
 		let closeCalls = 0;
 		const registry = {
+			closeGraceMs: 2_000,
 			openSession: async () => ({ sessionId: "rpc-session" }),
 			getForCommand: () => entry,
 			list: () => [],
@@ -159,8 +162,10 @@ describe("multi-session RPC close routing", () => {
 	});
 
 	test("does not dispose a binding twice when idle eviction races explicit close", async () => {
-		const entry: { state: "open" | "closing"; runtime: object } = {
+		const entry: { state: "open" | "closing"; profile: object; runtime: object } = {
 			state: "open",
+			// Every registry entry carries its launch profile; an open reads the caller's telemetry answer from it (senpi#7446).
+			profile: {},
 			runtime: {
 				session: {
 					model: undefined,
@@ -181,6 +186,7 @@ describe("multi-session RPC close routing", () => {
 			releaseDispose = resolve;
 		});
 		const registry = {
+			closeGraceMs: 2_000,
 			openSession: async () => ({ sessionId: "known" }),
 			getForCommand: () => entry,
 			list: () => [{ sessionId: "known", status: entry.state }],
@@ -204,7 +210,7 @@ describe("multi-session RPC close routing", () => {
 		]) as SessionCommandRouter;
 		await router.handle({ id: "open", type: "open_session", cwd: "/tmp" });
 		const close = router.handle({ id: "close", type: "close_session", sessionId: "known" });
-		router.sweepIdleSessions();
+		void router.sweepIdleSessions();
 		const disposingRouter = router.dispose();
 		releaseDispose();
 		await expect(Promise.all([close, disposingRouter])).resolves.toEqual([undefined, undefined]);

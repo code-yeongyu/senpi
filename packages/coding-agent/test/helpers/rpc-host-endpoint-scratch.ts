@@ -15,7 +15,7 @@ import { STOP_WAIT_BUDGET_MS } from "../../src/modes/rpc/host-ensure-stop.ts";
 import { settledOpportunisticHostGc } from "../../src/modes/rpc/host-gc-pass.ts";
 import { runHostRequest } from "../../src/modes/rpc/host-runner.ts";
 import type { HostEndpointStatus } from "../../src/modes/rpc/host-status-all.ts";
-import { signalGeneration, stopHost } from "../../src/modes/rpc/host-stop.ts";
+import { stopHost } from "../../src/modes/rpc/host-stop.ts";
 import {
 	GENERATION_HOST_ARGS,
 	generationEnv,
@@ -24,7 +24,7 @@ import {
 } from "./rpc-generation-support.ts";
 import { writeRpcModelsJson } from "./rpc-hermetic.ts";
 import { removeInternalDirs } from "./rpc-host-endpoints.ts";
-import { reapProcessesUnder, waitForPidGone } from "./spawned-host-reaper.ts";
+import { reapGenerations, reapProcessesUnder, waitForPidGone } from "./spawned-host-reaper.ts";
 
 /** The owner of the scratch shard; its key is one of the fixed cross-repo vectors. */
 export const SHARD_OWNER = "01a0e28d-40e4-7402-bac7-8de6e76ad84c";
@@ -66,7 +66,9 @@ export function endpointScratch(
 		shard: shardSocketPath(join(root, "rpc", "shards"), "p", SHARD_OWNER),
 	};
 	scratches.push(qa);
-	for (const dir of [qa.sessionDir, qa.cwd, dirname(qa.shard)]) mkdirSync(dir, { recursive: true });
+	// `rpc/` is part of the host's key root, which it refuses when writable by group or others (senpi#4541).
+	for (const dir of [qa.sessionDir, qa.cwd]) mkdirSync(dir, { recursive: true });
+	mkdirSync(dirname(qa.shard), { recursive: true, mode: 0o700 });
 	writeRpcModelsJson(qa.agentDir, modelOrigin);
 	return qa;
 }
@@ -80,9 +82,7 @@ export async function sweepEndpointScratches(): Promise<void> {
 		const stopped = await stopHost({ ...target, force: true }).catch(() => undefined);
 		if (stopped?.action === "stopped") await waitForPidGone(stopped.pid, STOP_WAIT_BUDGET_MS);
 	}
-	for (const pid of supervisors.splice(0)) {
-		if (signalGeneration(pid, "SIGKILL")) await waitForPidGone(pid, 20_000);
-	}
+	await reapGenerations(supervisors.splice(0));
 	for (const model of models) await model.close();
 	await removeInternalDirs(tracked.internalDirs.splice(0));
 	for (const qa of scratches.splice(0)) {

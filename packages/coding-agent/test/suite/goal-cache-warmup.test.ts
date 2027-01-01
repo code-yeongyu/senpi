@@ -225,7 +225,9 @@ describe("goal cache-warm continuation story", () => {
 
 	it("increments accepted monitor schedules and resets after the wake epoch drains", async () => {
 		vi.useFakeTimers();
-		const { harness, ctx } = await setupWarmHarness("thread-cache-warm-iterations");
+		const { harness, ctx } = await setupWarmHarness("thread-cache-warm-iterations", {
+			goalBackstopMaxSeconds: 240,
+		});
 
 		for (let iteration = 1; iteration <= 2; iteration++) {
 			const delivered = waitForSentCount(harness, iteration);

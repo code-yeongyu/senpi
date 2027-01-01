@@ -89,6 +89,34 @@ describe("anthropic providerDiagnostic from HTTP errors", () => {
 		expect(result.providerDiagnostic?.resetsAt).toBe(reset * 1000);
 	});
 
+	// senpi#8792: the subscription's usage limit, decided by the header, with the reset it names.
+	it.each([
+		["a rate_limit_error body", errorBody("rate_limit_error")],
+		["a body with no recognized code", "{}"],
+	])("classifies a 429 with unified-status rejected as quota with the unified reset (%s)", async (_label, body) => {
+		const reset = Math.ceil(Date.now() / 1000) + 5400;
+		stubHttp(429, body, "application/json", {
+			"anthropic-ratelimit-unified-status": "rejected",
+			"anthropic-ratelimit-unified-reset": String(reset),
+		});
+
+		const result = await run();
+
+		expect(result.providerDiagnostic).toMatchObject({ category: "quota", httpStatus: 429, resetsAt: reset * 1000 });
+	});
+
+	it("keeps an allowed unified status a retryable rate limit", async () => {
+		stubHttp(429, errorBody("rate_limit_error"), "application/json", {
+			"anthropic-ratelimit-unified-status": "allowed_warning",
+			"anthropic-ratelimit-unified-reset": String(Math.ceil(Date.now() / 1000) + 5400),
+		});
+
+		const result = await run();
+
+		expect(result.providerDiagnostic?.category).toBe("rate_limit");
+		expect(result.providerDiagnostic?.resetsAt).toBeUndefined();
+	});
+
 	it("does not wait for an unspent Claude window", async () => {
 		const reset = Math.ceil(Date.now() / 1000) + 7200;
 		stubHttp(429, errorBody("rate_limit_error"), "application/json", {

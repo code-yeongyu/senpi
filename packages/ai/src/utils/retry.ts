@@ -6,6 +6,11 @@ import { siwcRecoveryFromDiagnostic } from "./provider-diagnostic-carrier.ts";
 export const FORWARDED_EMPTY_RESPONSE_ERROR = "Model returned an empty response after streaming thinking";
 export const FORWARDED_EMPTY_TOOL_USE_ERROR = "Model returned tool_use without a tool call after streaming thinking";
 
+/** A reply of nothing but empty thinking blocks is ended here. Real replies had at most 2 in a row (oh-my-openagent#18035). */
+export const MAX_EMPTY_THINKING_BLOCKS = 100;
+export const EMPTY_THINKING_RUN_ERROR =
+	"The model produced 100 empty thinking blocks in a row, so this reply was stopped.";
+
 /**
  * Diagnostic type on a terminal assistant message whose request failed because an OAuth refresh failed
  * transiently (senpi#2893). Defined here, beside the classifier that reads it, so the retry entry graph
@@ -96,6 +101,15 @@ const QUOTA_EXHAUSTION_PATTERNS = [
 	"credits_required",
 	"credits are required",
 
+	// Anthropic Console spend limits: 400 invalid_request_error when an account
+	// or workspace hits its configured limit, and 429 rate_limit_error carrying
+	// details.error_code enforced_spend_limit_reached when the org hits its tier
+	// spend cap. Same-model retries cannot recover until the limit resets or is
+	// raised (senpi#3637).
+	"enforced_spend_limit_reached",
+	"reached your specified (?:workspace )?API usage limits",
+	"reached your API usage limits",
+
 	// OpenAI hard account-quota exhaustion (senpi#1969): the 429 body carries
 	// `usage_limit_reached` / "The usage limit has been reached", and the account
 	// stays dead until its quota resets — every same-account retry is guaranteed
@@ -104,6 +118,10 @@ const QUOTA_EXHAUSTION_PATTERNS = [
 
 	// Anthropic billing a subscription token as a third-party app (senpi#3259).
 	escapeRegExp(ANTHROPIC_THIRD_PARTY_BILLING_MARKER),
+
+	// Google per-user quota route (senpi#8485): the monthly allowance all plan models share is used up
+	// until it resets, so neither a retry nor another plan model can serve the request.
+	"Monthly Google AI Ultra plan allowance reached",
 ] as const;
 
 const QUOTA_EXHAUSTION_PATTERN = buildProviderErrorPattern(QUOTA_EXHAUSTION_PATTERNS);
@@ -129,9 +147,17 @@ const STRONG_QUOTA_EXHAUSTION_PATTERN = buildProviderErrorPattern(
 const TRANSIENT_SERVER_SIGNAL_PATTERN =
 	/(?:^|[^0-9])(?:500|502|503|504|520|522|524)(?:[^0-9]|$)|"type"\s*:\s*"server_error"/i;
 
+/**
+ * Google per-user quota route (senpi#8485): Google answers a per-minute burst limit with "Quota exceeded for quota
+ * metric ...PerMinute", which would read as a spent account. The route's classifier appends this marker to such a
+ * 429, and it outranks every quota and terminal pattern: the request is retryable and the account is not exhausted.
+ */
+export const GOOGLE_PLAN_RATE_LIMIT_MARKER = "Per-minute limit on the Google AI Ultra plan";
+
 export function isQuotaExhaustionMessage(errorMessage: string | undefined): boolean {
 	if (errorMessage === undefined) return false;
 	const text = stripProviderRequestIds(errorMessage);
+	if (text.includes(GOOGLE_PLAN_RATE_LIMIT_MARKER)) return false;
 	if (!QUOTA_EXHAUSTION_PATTERN.test(text)) return false;
 	// senpi#4632: bare "billing" prose on a transient 5xx is not a quota
 	// exhaustion unless a stronger quota marker is also present.
@@ -155,6 +181,15 @@ const NON_QUOTA_NON_RETRYABLE_PATTERNS = [
 	"tools\\.[^ ]*function\\.parameters",
 	"tools\\.\\d+\\.function\\.parameters",
 	"invalid tool schema",
+	// A thinking mode the model does not offer (omo#12316: Kimi K3.1 Pro answers `K3.1 Pro does not support
+	// disabled thinking mode`; Anthropic answers `"thinking.type.disabled" is not supported for this model`).
+	// The same payload fails every time, whatever status a gateway wraps it in.
+	"does not support disabled thinking",
+	"thinking\\.type\\.disabled\\W{0,3}is not supported",
+
+	// Google per-user quota route (senpi#8485): a model or feature the plan does not include is refused
+	// the same way on every attempt.
+	"(?:is not|are not) (?:supported|available) on the Google AI Ultra plan",
 
 	// Legacy text-only SIWC failures. Structured diagnostics take precedence below;
 	// this code alone proves no reset time.
@@ -168,13 +203,92 @@ const NON_RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	...NON_QUOTA_NON_RETRYABLE_PATTERNS,
 ]);
 
+// Legacy status text includes SDK status prefixes and the empty-body gateway's "returned 408".
+const MISTRAL_HTTP_STATUS_PREFIX = /^(?:Error:\s*)?Mistral API error \(([45]\d{2})\):/i;
+const HTTP_STATUS_IN_MESSAGE = /(?:^(?:Error:\s*)?|\b(?:HTTP|status|returned)\s+)([45]\d{2})(?=\s|[),:]|$)/i;
+const HTTP_408_REASON_PHRASE = /\b408\s+Request\s+Timeout\b/gi;
+
+export const TURN_RETRY_SUPPRESSION_PREFIX = "senpi:no-turn-retry:";
+
+// The SDK can append "Connection error." to another error. A refusal in the
+// same envelope is still the provider's answer, not a dropped connection.
+const REQUEST_REFUSAL =
+	/\b(?:unauthorized|forbidden|auth|authentication|permission denied|bad request|invalid[ _-]request|invalid[ _-]api[ _-]key|quota|billing|credits?|context length|prompt is too long)\b|authentication_error|invalid_request_error|websocket closed 100[89]\b|"(?:status|status_code|code)"\s*:\s*"?(?:40[0-4]|413|422)\b/i;
+
+function isRequestRefusal(text: string, status?: number): boolean {
+	const code = status ?? Number(MISTRAL_HTTP_STATUS_PREFIX.exec(text)?.[1] ?? HTTP_STATUS_IN_MESSAGE.exec(text)?.[1]);
+	return [400, 401, 402, 403, 404, 413, 422].includes(code) || REQUEST_REFUSAL.test(text);
+}
+
+/**
+ * Shared by retry, fallback and presentation. Prefer a specific inner cause
+ * over a generic SDK wrapper. Keep this in the retry entry's small import graph.
+ */
+export function providerTransportReason(raw: string | undefined) {
+	if (!raw) return undefined;
+	const text = stripProviderRequestIds(raw);
+	if (isRequestRefusal(text) || isQuotaExhaustionMessage(text) || /rate.?limit|too many requests|\b429\b/i.test(text))
+		return undefined;
+	return transportSymptom(text);
+}
+
+function transportSymptom(text: string) {
+	if (/getaddrinfo|ENOTFOUND|EAI_AGAIN|DNS (?:lookup|resolution) failed/i.test(text)) return "address not found";
+	if (/ECONNREFUSED|connection.?refused|FailedToOpenSocket|unable to connect\.? Is the computer/i.test(text))
+		return "connection refused";
+	if (
+		/ETIMEDOUT|APIConnectionTimeoutError|UND_ERR_(?:CONNECT|HEADERS|BODY)_TIMEOUT|ERR_SOCKET_CONNECTION_TIMEOUT|(?:request|connect(?:ion)?|socket|network|stream|provider|websocket liveness) (?:timed? out|timeout)|^timeout(?:\b|error)/i.test(
+			text,
+		)
+	)
+		return "connection timed out";
+	if (
+		/ERR_STREAM_PREMATURE_CLOSE|premature (?:stream )?close|unexpected (?:EOF|end of (?:stream|response))|stream (?:ended|closed) (?:without|unexpectedly|early|before (?:message_stop|a terminal response event|response\.completed|interaction\.completed|turnEnded))|closed the stream unexpectedly|http2 request did not get a response/i.test(
+			text,
+		)
+	)
+		return "reply ended early";
+	if (
+		/ECONNRESET|ECONNABORTED|\bEPIPE\b|broken pipe|UND_ERR_(?:SOCKET|CLOSED)|connection.?(?:closed|lost|reset)|other side closed|socket hang up|socket connection was closed|reset before headers|websocket.?closed|socket disconnected|^terminated$/i.test(
+			text,
+		)
+	)
+		return "connection dropped";
+	if (
+		/APIConnectionError|network.?error|connection.?error|fetch failed|failed to fetch|upstream.?connect|websocket.?error|EHOST(?:DOWN|UNREACH)|ENET(?:DOWN|UNREACH|RESET)|EADDRNOTAVAIL/i.test(
+			text,
+		)
+	)
+		return "network error";
+	return undefined;
+}
+
+/** The error wording cannot prove that a previously emitted tool did not run.
+ * Some adapters send only an error string without an assistant body. */
+export function isProviderReplaySuppressed(
+	message: Pick<AssistantMessage, "errorMessage"> & Partial<Pick<AssistantMessage, "content">>,
+): boolean {
+	return (
+		message.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX) === true ||
+		message.content?.some((part) => part.type === "toolCall") === true
+	);
+}
+
 const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// Local credential/auth sidecar lock exhaustion is infrastructure contention,
 	// not a provider failure and must stay on the transient retry path.
 	"Credential store is busy: lock",
+	// Gemini ends a generation with MALFORMED_RESPONSE and no content, intermittently and on the server; the same
+	// request usually succeeds on the next attempt. The Google adapters report it as `Provider stopped with: <reason>`.
+	"Provider stopped with: MALFORMED_RESPONSE",
 	// Generic provider load, HTTP status, and server-side transient failures.
 	"overloaded",
 	"currently experiencing high demand",
+	// A provider busy for a moment, e.g. Anthropic-compatible proxies answering
+	// `api_error` "Service is temporarily busy. Please try again shortly." (#9062).
+	// Anthropic documents `api_error` as an unexpected internal error, transient like a 500.
+	"temporarily.?busy",
+	'"type"\\s*:\\s*"api_error"',
 	"rate.?limit",
 	"too many requests",
 	"429",
@@ -196,38 +310,16 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	"provider.?returned.?error",
 	"exceeded request buffer limit while retrying upstream",
 
-	// Network, proxy, and fetch transport failures. This includes OpenAI Codex
-	// raw-fetch failures such as "upstream connect", "connection refused", and
-	// "reset before headers" (#733), plus OpenRouter connection drops (#3317).
-	"network.?error",
-	"connection.?error",
-	"connection.?refused",
-	"connection.?lost",
-	"other side closed",
-	"fetch failed",
-	"getaddrinfo",
-	"ENOTFOUND",
-	"EAI_AGAIN",
-	"upstream.?connect",
+	// Broader provider failures that do not identify a transport cause.
 	"upstream.?unavailable",
-	"reset before headers",
-	"socket hang up",
-	"socket connection was closed",
 	"timed? out",
 	"timeout",
 	"terminated",
-
-	// WebSocket transports can report close/error text instead of HTTP/fetch text.
-	"websocket.?closed",
-	"websocket.?error",
-
-	// Premature stream endings from SDKs and transports. Anthropic can throw
-	// "stream ended without ..." and "Anthropic stream ended before message_stop"
-	// (#4433); Bedrock/Smithy can throw an HTTP/2 no-response error (#3594).
 	"ended without",
-	"stream ended before message_stop",
-	"stream ended before a terminal response event",
-	"http2 request did not get a response",
+
+	// Claude 5.6 and later output that never matched a strict schema. The request is valid and a new
+	// attempt can succeed; the Anthropic adapter also sends the session's preferred strict tools non-strict.
+	"schema_enforcement_failed",
 
 	// Provider-requested retry delay cap failures should flow through the outer
 	// retry policy so callers can surface/abort the backoff (#1123).
@@ -272,6 +364,7 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// "twice" variants are deliberately absent because the wrapper already spent its own retry.
 	escapeRegExp(FORWARDED_EMPTY_RESPONSE_ERROR),
 	escapeRegExp(FORWARDED_EMPTY_TOOL_USE_ERROR),
+	escapeRegExp(EMPTY_THINKING_RUN_ERROR),
 
 	// gRPC based providers (e.g. NVIDIA NIM)
 	"ResourceExhausted",
@@ -295,6 +388,15 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// failures can arrive mid-stream without an HTTP 503 in the message.
 	"subscription_sharing_usage_unavailable",
 	"subscription_sharing_user_unavailable",
+
+	// Devin's agent backend answers transient server-side incidents with this
+	// catch-all invalid_argument. Production Connect end-stream trailers carried
+	// exactly "There is an issue with this request, please try a different model."
+	// while neighbouring identical requests in the same conversations succeeded
+	// minutes later (observed 2026-12-22/24). The sentence is the only signal the
+	// backend exposes, so the bounded retry policy absorbs the transient burst;
+	// unrelated validation text still falls through as non-retryable.
+	"there is an issue with this request, please try a different model",
 ]);
 
 /**
@@ -525,6 +627,7 @@ export async function retryAssistantCall(
  * before restarting the assistant turn.
  */
 export function isRetryableAssistantError(message: AssistantMessage): boolean {
+	if (isProviderReplaySuppressed(message)) return false;
 	const siwc = siwcRecoveryFromDiagnostic(message.providerDiagnostic);
 	if (
 		siwc !== undefined &&
@@ -550,7 +653,14 @@ export function isRetryableAssistantError(message: AssistantMessage): boolean {
 	) {
 		return false;
 	}
-	return isRetryableErrorMessage(message.errorMessage);
+	const diagnostic = message.providerDiagnostic;
+	if (
+		diagnostic &&
+		["auth", "quota", "invalid_request", "context_limit"].includes(diagnostic.category) &&
+		providerTransportReason(message.errorMessage)
+	)
+		return false;
+	return classifyErrorMessage(message.errorMessage, diagnostic?.httpStatus) === "retryable";
 }
 
 /**
@@ -564,7 +674,7 @@ export function isRetryableAssistantError(message: AssistantMessage): boolean {
  * timeout diagnostics.
  */
 const PROVIDER_STREAM_STALL_ERROR_PATTERN =
-	/^(?:Idle timeout waiting for provider stream after \d+ms|Provider stream start timed out after \d+ms(?: \([^)]*\))?|Provider stream sent only keep-alives and timed out after \d+ms(?: \([^)]*\))?|WebSocket liveness timeout after \d+ms \(\d+ pings unanswered\)|Provider stream stalled after the last output item: response\.completed timed out after \d+ms)$/i;
+	/^(?:Idle timeout waiting for provider stream after \d+ms|Provider stream start timed out after \d+ms(?: \([^)]*\))?|Provider stream sent only keep-alives and timed out after \d+ms(?: \([^)]*\))?|Provider transport went silent and timed out after \d+ms(?: \([^)]*\))?|WebSocket liveness timeout after \d+ms \(\d+ pings unanswered\)|Provider stream stalled after the last output item: response\.completed timed out after \d+ms)$/i;
 const PROVIDER_TRANSPORT_TIMEOUT_ERROR_PATTERN = /^Request timed out\.?$/i;
 
 export function isProviderStreamStallError(message: AssistantMessage): boolean {
@@ -588,6 +698,11 @@ const PROVIDER_STALL_PHASES: ReadonlyArray<{
 		pattern: /^Provider stream sent only keep-alives and timed out after (\d+)ms/i,
 		symptom: "kept the connection alive but sent no response",
 		setting: "retry.provider.keepAliveTimeoutMs",
+	},
+	{
+		pattern: /^Provider transport went silent and timed out after (\d+)ms/i,
+		symptom: "sent no bytes at all (not even keep-alives)",
+		setting: "retry.provider.transportSilenceTimeoutMs",
 	},
 	{
 		pattern: /^Idle timeout waiting for provider stream after (\d+)ms/i,
@@ -686,28 +801,40 @@ export function isRetryableErrorMessage(errorMessage: string): boolean {
 /**
  * Tri-state form of {@link isRetryableErrorMessage}. The regexes only carry
  * three outcomes — a non-retryable match, a retryable match, or no match at
- * all — and callers that hold structured failure facts (status codes, provider
- * error codes) need to distinguish "the regexes say terminal" from "the
- * regexes say nothing" so they can consult the structured facts only in the
- * latter case. Non-retryable still outranks retryable, exactly as before.
+ * all. Non-retryable still outranks retryable. When supplied, the structured
+ * HTTP status takes precedence over legacy text for the 408 signal.
  */
-export function classifyErrorMessage(errorMessage: string): "non-retryable" | "retryable" | "unknown" {
-	if (!errorMessage) return "unknown";
+export function classifyErrorMessage(
+	errorMessage: string,
+	httpStatus?: number,
+): "non-retryable" | "retryable" | "unknown" {
 	const text = stripProviderRequestIds(errorMessage);
+	if (text.startsWith(TURN_RETRY_SUPPRESSION_PREFIX)) return "non-retryable";
+	if (text.includes(GOOGLE_PLAN_RATE_LIMIT_MARKER)) return "retryable";
 	if (NON_RETRYABLE_PROVIDER_ERROR_PATTERN.test(text)) {
 		// senpi#4632: when the only non-retryable signal is bare "billing" prose
 		// on a transient 5xx, the failure is a server-side transient, not a
 		// spent account — let the retryable patterns (503, timeout, ...) decide.
 		// A stronger quota marker or a request-shape/subscription marker keeps
 		// the terminal verdict, whatever status wraps it.
-		if (isQuotaExhaustionMessage(text) || NON_QUOTA_NON_RETRYABLE_PATTERN.test(text)) {
+		if (
+			isQuotaExhaustionMessage(text) ||
+			NON_QUOTA_NON_RETRYABLE_PATTERN.test(text) ||
+			!TRANSIENT_SERVER_SIGNAL_PATTERN.test(text)
+		) {
 			return "non-retryable";
 		}
-		if (TRANSIENT_SERVER_SIGNAL_PATTERN.test(text)) {
-			return RETRYABLE_PROVIDER_ERROR_PATTERN.test(text) ? "retryable" : "unknown";
-		}
-		return "non-retryable";
 	}
-	if (RETRYABLE_PROVIDER_ERROR_PATTERN.test(text)) return "retryable";
+	// The Mistral prefix is the HTTP status; anything after it is free-form response text.
+	const status = httpStatus ?? MISTRAL_HTTP_STATUS_PREFIX.exec(text)?.[1] ?? HTTP_STATUS_IN_MESSAGE.exec(text)?.[1];
+	// A reason phrase quoted in a non-408 body must not re-enter via the generic "timeout" pattern.
+	const without408Reason = text.replace(HTTP_408_REASON_PHRASE, "");
+	if (status === 408 || status === "408" || (status === undefined && without408Reason !== text)) {
+		return "retryable";
+	}
+	if (transportSymptom(without408Reason)) {
+		return isRequestRefusal(text, httpStatus) ? "non-retryable" : "retryable";
+	}
+	if (RETRYABLE_PROVIDER_ERROR_PATTERN.test(without408Reason)) return "retryable";
 	return "unknown";
 }

@@ -26,7 +26,15 @@ Trusting a project allows senpi to load project resources that require trust, in
 
 Declining trust skips protected resources. Context files such as `AGENTS.override.md`, `AGENTS.md`, and `CLAUDE.md` are loaded regardless of project trust unless context loading is disabled. Before trust is resolved, senpi only loads context files, user/global extensions, and CLI `-e` extensions. User/global and CLI extensions can handle the `project_trust` event; the first extension that returns a yes/no decision owns the decision.
 
-Non-interactive modes (`-p`, `--mode json`, and `--mode rpc`) do not show a trust prompt. Without an applicable saved trust decision, `defaultProjectTrust: "ask"` and `"never"` ignore such resources, while `"always"` trusts them. Use `--approve`/`-a` or `--no-approve`/`-na` to override project trust for one run.
+Non-interactive modes (`-p`, `--mode json`, and `--mode rpc`) do not show a trust prompt. Without an applicable saved trust decision, `defaultProjectTrust: "ask"` and `"never"` ignore such resources, while `"always"` loads them. Use `--approve`/`-a` to trust the project in the folder senpi starts in for one run; a session in any other folder follows its own decision. `--no-approve`/`-na` trusts no project in that run.
+
+With `"always"`, the extensions, hooks, MCP servers, packages, skills, prompts and themes of every project you open load without a question, and senpi says so in one line on stderr at each start. Three kinds of project settings still need your own decision for that project, which is a saved "trust", `--approve` for the run, or "Trust, this session only" in the dialog:
+
+- settings that name a program or a place for your sessions: `shellPath`, `shellCommandPrefix`, `npmCommand`, `externalEditor`, `sessionDir`, `cursorCliOauthProvider.enabled` and `cursorCliOauthProvider.executablePath`
+- `enabledBuiltinExtensions` and `disabledBuiltinExtensions`
+- `permission` rules and a `permissionPreset` that would loosen yours; the ones that make yours stricter always count
+
+senpi names what it ignored and how to change that.
 
 ## No Built-in Sandbox
 
@@ -34,11 +42,40 @@ senpi does not include a built-in sandbox. Built-in tools can read files, write 
 
 The built-in permission system is a tool-call confirmation policy. Its default preset is `full-access`, so ordinary tool calls do not prompt. You can choose stricter presets with `permissionPreset` or `--permission-preset`: `workspace`, `read-only`, or `ask`. Explicit `permission` rules and `--permission` CLI rules can allow, ask, or deny matching tool calls.
 
-Permission presets are not an isolation boundary. They do not constrain the host process itself, user-installed extensions, package lifecycle behavior, already-started child processes, or credentials available to the process.
+A permission preset decides about tool calls, never about the project. `full-access` asks nothing, the project trust question included, and it trusts nothing: in a project you have not trusted, senpi starts none of its extensions, hooks, packages or MCP servers, and its settings don't count, except permission rules that make yours stricter; `AGENTS.md`, rules and skills that are only text still load. One line names what did not load. `/trust` saves your decision for the next start, and `--approve` trusts the project for one run.
+
+Permission presets are not an isolation boundary. The question about paths outside the project folder reads what a command names; it does not follow what a program or a script computes while it runs. They do not constrain the host process itself, user-installed extensions, package lifecycle behavior, already-started child processes, or credentials available to the process.
 
 This is intentional. senpi is designed to operate on local source trees, invoke project toolchains, and integrate with the user's existing development environment. A partial in-process sandbox would be easy to misunderstand as a security boundary while still depending on the host shell, filesystem, package managers, credentials, and extension code. Real isolation needs to come from the operating system or a virtualization/container boundary.
 
 Project trust is only an input-loading guard. It prevents a repository from silently changing senpi's settings or extensions before you approve it. It does not make untrusted code, untrusted prompts, or untrusted model output safe. Prompt injection from repository files, comments, documentation, context files, or build output is expected local-agent risk and cannot be reliably prevented by senpi.
+
+## Credential Injection Proxy
+
+Credentials named in the global `credentialProxy.credentials` setting (`~/.senpi/agent/settings.json`; project settings are ignored for this key) never reach a process the agent starts. Each declared variable, and any other variable holding the same value, is replaced by `senpi-credential-proxy-placeholder` in the environment of the bash tool, PTY bash sessions, monitors, the tool child, hook commands and eval kernels and their children. A declared `baseUrlEnv` points at a loopback proxy route; the proxy adds the auth header for that credential's one `origin` and nowhere else.
+
+```json
+{
+  "credentialProxy": {
+    "credentials": [
+      { "env": "OPENAI_API_KEY", "origin": "https://api.openai.com", "baseUrlEnv": "OPENAI_BASE_URL" }
+    ]
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `env` | Engine environment variable holding the value |
+| `origin` | The only upstream the value is sent to; https, or plain http for a loopback host |
+| `header` | Header to set (default `authorization`) |
+| `scheme` | Prefix before the value (default `Bearer` for `authorization`) |
+| `baseUrlEnv` | Child variable set to the proxy route |
+| `pathPrefixes` | Optional allowed request paths below `origin` |
+
+If the proxy cannot start, the declared variables stay withheld and no route is set. Your own `!` commands keep your full environment.
+
+What it does not cover: the proxy runs inside the senpi process as your OS user. A process running as the same user can still read senpi's startup environment (for example `/proc/<pid>/environ` on Linux or `ps eww` on macOS) or its memory. Only variables whose whole value equals a declared credential are replaced; a variable that embeds the value in a longer string (`Bearer <value>`, a URL carrying the key) is passed through unchanged, so declare that variable as well or remove it from the environment senpi starts with. The proxy keeps the value out of agent command environments and transcripts; it is not isolation from a same-user process.
 
 ## Running Untrusted or Unmonitored Work
 

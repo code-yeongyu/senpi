@@ -2,25 +2,29 @@ import type { McpService } from "./service.ts";
 
 const MAX_INSTRUCTIONS_CHARS = 4000;
 
-export function refreshMcpInstructionsForSession(service: McpService): void {
-	service.setMcpInstructions(buildMcpInstructionsBlock(service));
+/**
+ * Rebuilds the instructions block a session's system prompt carries from the servers that session declares
+ * (senpi#3001), so one session never sees a peer's server instructions. Without a session id, the merged view.
+ */
+export function refreshMcpInstructionsForSession(service: McpService, sessionId?: string): void {
+	service.setMcpInstructions(buildMcpInstructionsBlock(service, sessionId), sessionId);
 }
 
-export function injectMcpInstructions(service: McpService, systemPrompt: string): string | undefined {
-	const instructions = service.getMcpInstructions();
+export function injectMcpInstructions(
+	service: McpService,
+	systemPrompt: string,
+	sessionId?: string,
+): string | undefined {
+	const instructions = service.getMcpInstructions(sessionId);
 	if (instructions.length === 0) return undefined;
 	if (systemPrompt.includes(instructions)) return undefined;
 	return `${systemPrompt}\n\n${instructions}`;
 }
 
-function buildMcpInstructionsBlock(service: McpService): string {
+function buildMcpInstructionsBlock(service: McpService, sessionId: string | undefined): string {
 	const blocks: string[] = [];
-	for (const snapshot of service.getServerSnapshots()) {
-		const connection = service.getConnection(snapshot.name);
-		const instructions =
-			connection?.state === "connected"
-				? connection.client.getInstructions()
-				: service.getCachedInstructions(snapshot.name);
+	for (const snapshot of service.getServerSnapshots(sessionId)) {
+		const instructions = service.getServerInstructions(snapshot.name, sessionId);
 		if (instructions === undefined || instructions.length === 0) continue;
 		blocks.push(formatInstructionsBlock(snapshot.name, instructions));
 	}

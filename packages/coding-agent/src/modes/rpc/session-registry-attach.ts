@@ -7,7 +7,9 @@
  * {reason: "open_in_progress", retry_after_ms} naming an attached current owner, and the in-flight
  * open keeps running untouched.
  */
+import { recordOpenerRefusal, refusesApprovals } from "../../core/opener-approvals.ts";
 import { clientNamedPreset, withClientPreset } from "../../core/permission-mode.ts";
+import { attachPersonaMismatch } from "../../core/session-persona.ts";
 import type { SessionPathOwner, SessionPathReservations } from "./host-reservations.ts";
 import { hostInstanceId } from "./protocol-identity.ts";
 import {
@@ -25,7 +27,7 @@ const DEFAULT_OPEN_IN_PROGRESS_WAIT_MS = 45_000;
 const OPEN_IN_PROGRESS_WAIT_RETRY_MS = 2_000;
 
 // The wait is read at call time so a test can shorten it via SENPI_OPEN_IN_PROGRESS_WAIT_MS.
-function openInProgressWaitMs(): number {
+export function openInProgressWaitMs(): number {
 	const override = Number(process.env.SENPI_OPEN_IN_PROGRESS_WAIT_MS);
 	return Number.isFinite(override) && override > 0 ? override : DEFAULT_OPEN_IN_PROGRESS_WAIT_MS;
 }
@@ -45,6 +47,18 @@ function openingOwner(sessionPath: string): SessionPathOwner {
 		attached: true,
 		current: true,
 	};
+}
+
+/** The one refusal of an open that waited behind another open of its session: retry, the session is on its way. */
+export function openInProgress(sessionPath: string | undefined): RpcSessionRegistryError {
+	return new RpcSessionRegistryError("session_path_in_use", "the session is still opening", {
+		reason: "open_in_progress",
+		retry_after_ms: OPEN_IN_PROGRESS_WAIT_RETRY_MS,
+		// The rejection names the current host as an attached owner. A client that reclaims the
+		// path anyway cannot close the opening session: abort and close on an "opening" entry are
+		// refused with unknown_session (senpi#3282 review round 9).
+		...(sessionPath === undefined ? {} : { owner: openingOwner(sessionPath) }),
+	});
 }
 
 function waitWithDeadline(openCompletion: Promise<void>, waitMs: number): Promise<void> {
@@ -83,15 +97,7 @@ export async function attachToOpenSession(
 				// entry, its runtime and its reservation are left untouched (senpi#3282 review M1/M2).
 				await waitWithDeadline(inFlight[1].openCompletion, openInProgressWaitMs());
 			} catch (cause) {
-				if (cause instanceof OpenInProgressWaitError)
-					throw new RpcSessionRegistryError("session_path_in_use", "the session is still opening", {
-						reason: "open_in_progress",
-						retry_after_ms: OPEN_IN_PROGRESS_WAIT_RETRY_MS,
-						// The rejection names the current host as an attached owner. A client that reclaims the
-						// path anyway cannot close the opening session: abort and close on an "opening" entry are
-						// refused with unknown_session (senpi#3282 review round 9).
-						owner: openingOwner(sessionPath),
-					});
+				if (cause instanceof OpenInProgressWaitError) throw openInProgress(sessionPath);
 				// The in-flight open FAILED: its rollback released the reservation, so the path is now
 				// free and the caller's retry opens it fresh. This open reports session_path_in_use so
 				// the caller retries, not the failed opener's own error (senpi#3282 review M1).
@@ -110,6 +116,30 @@ export async function attachToOpenSession(
 		});
 	}
 	const [handle, entry] = existing;
+	const personaMismatch = attachPersonaMismatch(profile.persona, entry.profile.persona);
+	if (personaMismatch !== undefined)
+		throw new RpcSessionRegistryError(
+			"session_path_in_use",
+			"the session runs under another persona",
+			personaMismatch,
+		);
+	// An open entry always carries its durable id (set before `state = "open"`). Refused before any
+	// attachment is counted, and never bare, so the caller always knows to retry (senpi#3491).
+	if (!entry.durableSessionId)
+		throw new RpcSessionRegistryError("session_path_in_use", "the session is still opening", {
+			reason: "open_in_progress",
+			retry_after_ms: OPEN_IN_PROGRESS_WAIT_RETRY_MS,
+		});
+	if (options?.unattached === true) {
+		// A restore that finds the session already open has nothing to add: no client, no attachment.
+		return {
+			sessionId: handle,
+			durableSessionId: entry.durableSessionId,
+			sessionPath: entry.sessionPath,
+			attached: true,
+		};
+	}
+	if (refusesApprovals(profile.sessionContext)) await recordAttachRefusal(entry);
 	const wasParked = entry.retainOnDisconnect === true && entry.attachments === 0;
 	entry.attachments += 1;
 	entry.detachedAt = undefined;
@@ -119,7 +149,6 @@ export async function attachToOpenSession(
 	// Retention is a property of the live session: any attach may ask for it, and
 	// no attach may revoke it for the clients that already rely on it.
 	if (options?.retainOnDisconnect) entry.retainOnDisconnect = true;
-	if (!entry.durableSessionId) throw new RpcSessionRegistryError("session_path_in_use");
 	applyAttachedProfile(entry, profile);
 	entry.lastCommandAt = now;
 	if (wasParked) {
@@ -137,17 +166,17 @@ export async function attachToOpenSession(
 /** The live launch choices shared by attach-on-open and claiming an already-built session. */
 export function applyAttachedProfile(entry: RpcSessionEntry, profile: RpcSessionLaunchProfile): void {
 	// The surface, browser engine and permission preset follow the client: an attach that names one
-	// moves the live session to it; an attach without one keeps what the session has.
-	if (profile.promptSurface !== undefined && profile.promptSurface !== entry.profile.promptSurface) {
+	// moves the live session to it; an attach without one keeps what the session has. Each is applied even
+	// when the record already names it: the record is not the live session, so a resent attach also repairs a
+	// session that drifted from it (senpi#2842 for the preset, senpi#2852 for the surface and engine).
+	if (profile.promptSurface !== undefined) {
 		entry.profile = frozenProfile({ ...entry.profile, promptSurface: profile.promptSurface });
 		entry.runtime?.setPromptSurface(profile.promptSurface);
 	}
-	if (profile.browserEngine !== undefined && profile.browserEngine !== entry.profile.browserEngine) {
+	if (profile.browserEngine !== undefined) {
 		entry.profile = frozenProfile({ ...entry.profile, browserEngine: profile.browserEngine });
 		entry.runtime?.setBrowserEngine(profile.browserEngine);
 	}
-	// The preset is applied even when the record already names it: the record is not the live session,
-	// so a resent attach also repairs a session that drifted from it (senpi#2842).
 	// Only a preset the client named moves the session: an embedder's host default folded into a preset-less attach is
 	// not a choice, and applying it would turn the host default into a client-named mode (remote approval-mode rule).
 	const namedPreset = clientNamedPreset(profile);
@@ -155,4 +184,22 @@ export function applyAttachedProfile(entry: RpcSessionEntry, profile: RpcSession
 		entry.profile = frozenProfile(withClientPreset(entry.profile, namedPreset));
 		entry.runtime?.setPermissionPreset(namedPreset);
 	}
+}
+
+/**
+ * A labelled open of a session this host already runs declares nobody answers it from now on: the refusal is written
+ * and synced before the attach is answered, and the live permission system reads it at its next ask. A session
+ * running in a worker cannot be reached from here, so such an attach is refused instead of answered without it.
+ */
+async function recordAttachRefusal(entry: RpcSessionEntry): Promise<void> {
+	const manager = entry.runtime?.session.sessionManager;
+	if (manager === undefined)
+		throw new RpcSessionRegistryError(
+			"session_path_in_use",
+			"a labelled open cannot attach to a session in a worker",
+			{
+				reason: "approvals_label_unsupported",
+			},
+		);
+	await recordOpenerRefusal(manager);
 }

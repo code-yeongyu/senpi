@@ -1,25 +1,27 @@
+import { flushStartupCompileCache } from "../../compile-cache.ts";
 /** Starting a fresh generation for `ensureHost`: settings first, then the supervisor, its pidfile, its readiness. */
 import { spawn } from "node:child_process";
 import { spawnWithPrivateFds } from "../../private-fd-spawn.ts";
+import { startInOwnFolder } from "../../start-folder.ts";
 import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
 import { open, readFile } from "node:fs/promises";
+import { keepPreviousDaemonLog } from "./host-daemon-log.ts";
+import { hostLogPrefix, prefixLines } from "./host-supervisor-log.ts";
 import { engineBuildIdentity } from "../../core/engine-build-identity.ts";
+import { recordExactStart } from "../../utils/process-start-identity.ts";
 import { type DaemonPidFile, readProcessStartTime, waitForStartTime } from "../../utils/process-identity.ts";
 import { generationPaths, type HostDaemonPaths } from "./host-daemon-paths.ts";
 import { clearHostRegistration, writeHostRegistration } from "./host-daemon-registration.ts";
 import { callerHostOwner, writeHostOwner, writeHostSettings } from "./host-daemon-state.ts";
 import { hostChildArgv, isCompatible } from "./host-ensure-client.ts";
 import {
-	announceStop,
 	DEFAULT_STOP_TIMEOUT_MS,
-	delay,
 	ensureSender,
 	isNodeErrorCode,
-	recordEscalation,
-	SIGKILL_GRACE_MS,
 	type StopTarget,
-	signalPid,
 	stopSpawnedChild,
+	stopUnregisteredStart,
 } from "./host-ensure-stop.ts";
 import type { EnsuredHost, EnsureHostOptions } from "./host-ensure-types.ts";
 import { defaultHostLaunch, PINNED_HOST_CLIENT_CAPABILITIES } from "./host-launch.ts";
@@ -31,9 +33,10 @@ import { clearStartupIntent, settleStartupIntent, writeStartupIntent } from "./h
 import { finalizeFailedStart } from "./host-startup-finalizer.ts";
 import { beginStartupAttempt, driveStartupToReady, exitMessage, type StartupAttempt } from "./host-startup-run.ts";
 import { initialHostEnvironment } from "./host-spawn-environment.ts";
+import { placeHostLaunch } from "./host-unit-placement.ts";
 import { hostLaunchProfile } from "./protocol-identity.ts";
 import { ensureSocketSecret, socketSecretPath } from "./socket-transport.ts";
-import { relayPresenterBootstrap } from "./mcp-presenter-bootstrap.ts";
+import { type PresenterRelayResult, relayPresenterBootstrap } from "./mcp-presenter-bootstrap.ts";
 
 export { DEFAULT_STOP_TIMEOUT_MS };
 
@@ -75,13 +78,19 @@ export async function startHost(
 		instanceId,
 	});
 	await writeHostOwner(generationPaths(paths, instanceId).dir, lifetimeOwner);
-	// A stranded generation is still writing its diagnostics here; only a fresh endpoint starts over.
-	const stderr = await open(paths.stderrLog, generation === 0 ? "w" : "a", 0o600);
+	// A stranded generation is still writing its diagnostics here; only a fresh endpoint starts over, after keeping the
+	// log it starts over from (#4769).
+	const notKept = generation === 0 ? await keepPreviousDaemonLog(paths) : undefined;
+	// Always O_APPEND: a fresh start's offset-based writes would overwrite what a later generation appended (senpi#8515).
+	const fresh = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_APPEND;
+	const stderr = await open(paths.stderrLog, generation === 0 ? fresh : "a", 0o600);
+	if (notKept !== undefined)
+		await stderr.write(prefixLines(`${notKept}\n`, () => hostLogPrefix(instanceId, process.pid)));
 	let pidFile: DaemonPidFile | undefined;
 	let child: ReturnType<typeof spawn> | undefined;
 	let exitedEarly: ChildExit | undefined;
 	let childExit: Promise<ChildExit> | undefined;
-	let presenterEnrollment: Promise<unknown> | undefined;
+	let presenterEnrollment: Promise<PresenterRelayResult> | undefined;
 	let attempt: StartupAttempt | undefined;
 	try {
 		const supervisorArgs = [
@@ -111,7 +120,9 @@ export async function startHost(
 			generation,
 			attempt: nonce,
 			coordinated: "reportsStartup" in launch && launch.reportsStartup === true,
+			registrationReport: true,
 			...(testOptions?.readinessTimeoutMs ? { decisionBudgetMs: testOptions.readinessTimeoutMs } : {}),
+			...(options.onStartupMark === undefined ? {} : { onMark: options.onStartupMark }),
 		});
 		// The fillers are decided by the stdio, and the hand-off in the environment names them: stdio first.
 		const base: ("ignore" | "pipe" | number)[] = options.presenterBootstrap
@@ -120,19 +131,22 @@ export async function startHost(
 				? ["ignore", "ignore", stderr.fd, "pipe"]
 				: ["ignore", "ignore", stderr.fd];
 		const stdio = attempt.stdio(base);
-		child = spawnWithPrivateFds(spawn, launch.command, [...launch.args], {
+		const env = {
+			...initialHostEnvironment({
+				agentDir: options.agentDir,
+				env: options.env,
+				paths,
+				instanceId,
+				generation,
+			}),
+			...attempt.env,
+		};
+		const start = startInOwnFolder(launch.command, launch.args, { env });
+		const placed = await placeHostLaunch({ command: launch.command, args: start.args }, instanceId, env);
+		child = spawnWithPrivateFds(spawn, placed.command, [...placed.args], {
 			detached: true,
 			windowsHide: true,
-			env: {
-				...initialHostEnvironment({
-					agentDir: options.agentDir,
-					env: options.env,
-					paths,
-					instanceId,
-					generation,
-				}),
-				...attempt.env,
-			},
+			...start.options,
 			stdio,
 		});
 		if (options.presenterBootstrap)
@@ -167,7 +181,7 @@ export async function startHost(
 		// registered WITHOUT an ownership guard instead of being torn down for a starved probe. A
 		// guard-less record never claims ownership and never authorizes a signal - every later caller
 		// reads it as unknown - so the worst case is a fresh host next time, not a killed healthy one.
-		pidFile = { pid: child.pid, processStartTime: processStartTime ?? null };
+		pidFile = { pid: child.pid, processStartTime: processStartTime ?? null, ...recordExactStart(child.pid) };
 		await writeStartupIntent(paths.dir, {
 			attempt: attempt.binding.attempt,
 			instanceId,
@@ -185,6 +199,7 @@ export async function startHost(
 			launchProfileId: hostLaunchProfile(hostChildArgv(options.hostArgs ?? []), process.cwd()).profile_id,
 			build: engineBuildIdentity(),
 		});
+		await attempt.reportRegistration(child);
 		child.unref();
 	} catch (error: unknown) {
 		// Whether the child died on its own decides which diagnostic is true, and the
@@ -216,10 +231,20 @@ export async function startHost(
 	} finally {
 		await stderr.close();
 	}
+	// Overlap any inherited Bun compile-cache flush with the newly spawned daemon's boot so
+	// subsequent host output and exit pay zero extra cold-flush latency (#9252).
+	if (testOptions === undefined) flushStartupCompileCache();
 	const result = await driveStartupToReady({ attempt, socket, childExit, presenterEnrollment, isCompatible });
 	if (result.ready) {
 		await clearStartupIntent(paths.dir);
-		return { pid: pidFile.pid, socket, reused: false, release: result.hold.release };
+		return {
+			pid: pidFile.pid,
+			socket,
+			reused: false,
+			release: result.hold.release,
+			startup: attempt.controller.timeline,
+			...(result.presenterEnrollment !== undefined && { presenterEnrollment: result.presenterEnrollment }),
+		};
 	}
 	await testOptions?.beforeReadinessTeardown?.();
 	// Teardown runs for the diagnostic's sake, so it must never replace it: the finalizer keeps the original
@@ -246,29 +271,6 @@ export async function startHost(
 	// appeared while readiness was being checked. Never unlink an endpoint we
 	// cannot prove this start owned.
 	throw new Error(diagnostic);
-}
-
-/** A start that failed before its registration: SIGTERM, a 2 s grace, SIGKILL, and the record of it. */
-async function stopUnregisteredStart(
-	child: ReturnType<typeof spawn>,
-	childExit: Promise<ChildExit>,
-	target: StopTarget,
-): Promise<void> {
-	const pid = child.pid;
-	const running = () => child.exitCode === null && child.signalCode === null;
-	if (pid === undefined || !running()) return;
-	const announced = await announceStop(target, pid);
-	try {
-		signalPid(pid, "SIGTERM");
-	} catch {}
-	await Promise.race([childExit, delay(2_000)]);
-	if (!running()) return;
-	try {
-		signalPid(pid, "SIGKILL");
-	} catch {}
-	const gone = await Promise.race([childExit.then(() => true), delay(SIGKILL_GRACE_MS).then(() => false)]);
-	if (!gone) throw new Error(`RPC socket host pid ${pid} remained alive after SIGKILL`);
-	await recordEscalation(target, announced);
 }
 
 export async function appendStderr(paths: HostDaemonPaths, message: string): Promise<string> {

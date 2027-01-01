@@ -1,18 +1,32 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { PreparedInputOrigin } from "./client-message-identity.ts";
+import type { InputAttribution, InputSource } from "./extensions/types.ts";
+import type { PromptMedia } from "./tools/media-file.ts";
 import type { HistoryReducer } from "./session-history-reduce.ts";
 import type { SessionEntry } from "./session-manager.ts";
 
 export const HELD_INPUT_ENTRY = "held-input";
-export const HELD_INPUT_WITHDRAWN_ENTRY = "held-input-withdrawn";
-export const HELD_INPUTS_CONSUMED_ENTRY = "held-inputs-consumed";
+const HELD_INPUT_WITHDRAWN_ENTRY = "held-input-withdrawn";
+const HELD_INPUTS_CONSUMED_ENTRY = "held-inputs-consumed";
 
-export interface HeldInput {
+/** Who sent an input whose `input` handlers had not finished when it was held: they run before it is delivered. */
+export interface UnjudgedInput {
+	readonly source: InputSource;
+	readonly attribution: InputAttribution;
+	readonly chainCount?: number;
+}
+
+export interface HeldInput extends PreparedInputOrigin {
 	readonly inputId: string;
 	readonly revision: number;
 	readonly text: string;
 	readonly images?: ImageContent[];
+	readonly content?: PromptMedia[];
 	/** A person's input held before preparation: its commands, skills and templates run when it is delivered. */
 	readonly prepare?: true;
+	readonly unjudged?: UnjudgedInput;
+	/** The held input's own message metadata (senpi#3888: an ask-user answer's origin), carried by the resume turn. */
+	readonly details?: Record<string, unknown>;
 	readonly entryId: string;
 }
 
@@ -36,7 +50,7 @@ export const heldInputHistory: HistoryReducer<SessionEntry[]> = {
 	},
 };
 
-type HeldInputData = { inputId: string; revision: number; text: string; images?: ImageContent[]; prepare?: true };
+type HeldInputData = Omit<HeldInput, "entryId">;
 type SettledInput = { inputId: string; revision: number };
 
 function isHeldInputData(value: unknown): value is HeldInputData {
@@ -46,7 +60,23 @@ function isHeldInputData(value: unknown): value is HeldInputData {
 		typeof data.inputId === "string" &&
 		typeof data.revision === "number" &&
 		typeof data.text === "string" &&
+		(data.inputAttribution === undefined || data.inputAttribution === "user" || data.inputAttribution === "agent") &&
+		(data.inputProof === undefined || data.inputProof === "terminal" || data.inputProof === "interactive_user") &&
+		(data.inputText === undefined || typeof data.inputText === "string") &&
+		(data.inputUnchanged === undefined || data.inputUnchanged === true) &&
+		(data.content === undefined ||
+			(Array.isArray(data.content) &&
+				data.content.every(
+					(part) =>
+						part &&
+						(part.type === "audio" || part.type === "video") &&
+						typeof part.data === "string" &&
+						typeof part.mimeType === "string",
+				))) &&
 		(data.prepare === undefined || data.prepare === true) &&
+		(data.unjudged === undefined || (typeof data.unjudged === "object" && data.unjudged !== null)) &&
+		(data.details === undefined ||
+			(typeof data.details === "object" && data.details !== null && !Array.isArray(data.details))) &&
 		(data.images === undefined || (Array.isArray(data.images) && data.images.every(isImageContent)))
 	);
 }

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	classifyRateLimitedWait,
 	degradeWithoutFallback,
+	NO_FALLBACK_WAIT_LIMIT_MS,
 	nextInTurnDelayMs,
 	probeBackSchedule,
 } from "../../src/core/retry-fallback/hint-policy.ts";
@@ -547,35 +548,29 @@ describe("nextInTurnDelayMs exponential floor (#1005)", () => {
 
 describe("degradeWithoutFallback", () => {
 	it("returns exponential in-turn delays for a no-hint 429", () => {
-		expect(degradeWithoutFallback("no-hint-fast-fallback", undefined, 1, BASE, CAP)).toEqual({
+		expect(degradeWithoutFallback(undefined, 1, BASE)).toEqual({
 			kind: "in-turn",
 			delayMs: BASE,
 		});
-		expect(degradeWithoutFallback("no-hint-fast-fallback", undefined, 3, BASE, CAP)).toEqual({
+		expect(degradeWithoutFallback(undefined, 3, BASE)).toEqual({
 			kind: "in-turn",
 			delayMs: BASE * 4,
 		});
 	});
 
-	it("clamps tier2 hinted waits to the in-turn cap", () => {
-		expect(degradeWithoutFallback("tier2-fallback-probe-back", CAP + 60_000, 1, BASE, CAP)).toEqual({
-			kind: "in-turn",
-			delayMs: CAP,
-		});
+	it("serves a named wait in full up to the fixed limit (senpi#9495)", () => {
+		for (const hintMs of [CAP + 60_000, NO_FALLBACK_WAIT_LIMIT_MS]) {
+			expect(degradeWithoutFallback(hintMs, 1, BASE)).toEqual({ kind: "in-turn", delayMs: hintMs });
+		}
 	});
 
-	it("floors tier2 hinted waits with the exponential schedule", () => {
-		// A tiny cap could otherwise let a degraded tier2 retry hammer the model (#1005).
-		expect(degradeWithoutFallback("tier2-fallback-probe-back", 5_000, 4, BASE, 5_000)).toEqual({
-			kind: "in-turn",
-			delayMs: BASE * 8, // 16_000 floor beats the 5_000 clamp
-		});
+	it("floors named waits with the exponential schedule", () => {
+		// A short hint could otherwise let a degraded retry hammer the model (#1005).
+		expect(degradeWithoutFallback(5_000, 4, BASE)).toEqual({ kind: "in-turn", delayMs: BASE * 8 });
 	});
 
-	it("stays terminal for tier3 waits and reports the hint", () => {
-		expect(degradeWithoutFallback("tier3-fallback-only", PROBE_MAX, 1, BASE, CAP)).toEqual({
-			kind: "fail",
-			hintMs: PROBE_MAX,
-		});
+	it("is terminal above the fixed limit and reports the hint", () => {
+		const hintMs = NO_FALLBACK_WAIT_LIMIT_MS + 1;
+		expect(degradeWithoutFallback(hintMs, 1, BASE)).toEqual({ kind: "fail", hintMs });
 	});
 });

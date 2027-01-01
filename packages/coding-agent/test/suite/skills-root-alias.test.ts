@@ -70,6 +70,25 @@ describe("formatSkillsForPrompt root aliases", () => {
 		expect(result).toContain("<location>r0/alpha/SKILL.md</location>");
 		expect(result).not.toContain("C:\\Users");
 	});
+
+	it("shares a UNC root across mixed Windows separators in compact mode", () => {
+		const alpha = skill("alpha", "\\\\server\\share\\skills");
+		const beta = skill("beta", "\\\\server\\share/skills");
+		const prompt = formatSkillsForPrompt([alpha, beta], "read", { compactSkillCount: 1 });
+
+		expect(prompt).toContain("<r0>//server/share/skills</r0>");
+		expect(prompt).toContain("- alpha [r0]: ");
+		expect(prompt).toContain("- beta [r0]: ");
+	});
+
+	it.skipIf(process.platform === "win32")("preserves literal POSIX backslashes in roots and locations", () => {
+		const alpha = skill("alpha", "/tmp/team\\tools/skills");
+		alpha.filePath = `${alpha.baseDir}/custom\\file.md`;
+		const prompt = formatSkillsForPrompt([alpha]);
+
+		expect(prompt).toContain("<r0>/tmp/team\\tools/skills</r0>");
+		expect(prompt).toContain("<location>r0/alpha/custom\\file.md</location>");
+	});
 });
 
 // senpi#5067: SENPI_TEST_WORKSTATION's repoRoot pin shows a root inside the pinned checkout under a synthetic root.
@@ -89,6 +108,22 @@ describe("formatSkillsForPrompt under the test-only repoRoot pin", () => {
 		expect(formatSkillsForPrompt(skills)).toBe(production);
 		expect(production).toContain("<r0>/work/checkout/packages/coding-agent/skills</r0>");
 		expect(production).toContain("<r1>/opt/plugin/skills</r1>");
+	});
+
+	it("only rewrites complete matching roots, even when a separator occurs at the same offset", () => {
+		vi.stubEnv(
+			"SENPI_TEST_WORKSTATION",
+			JSON.stringify({ ...PIN, repoRoot: { from: "/work/checkout/", to: "/eq/" } }),
+		);
+		const prompt = formatSkillsForPrompt([
+			skill("alpha", "/work/checkout"),
+			skill("beta", "/else/checkout/skills"),
+			skill("gamma", "/work/checkout2/skills"),
+		]);
+
+		expect(prompt).toContain("<r0>/eq</r0>");
+		expect(prompt).toContain("<r1>/else/checkout/skills</r1>");
+		expect(prompt).toContain("<r2>/work/checkout2/skills</r2>");
 	});
 
 	it("a root inside the pinned checkout is shown under the pinned root; other roots and locations are unchanged", () => {

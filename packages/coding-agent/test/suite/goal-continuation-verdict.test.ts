@@ -44,6 +44,7 @@ function makeInput(overrides: Partial<VerdictInput> = {}): VerdictInput {
 		consecutiveLengthRecoveries: 0,
 		recentNormalizedOutputHashes: [],
 		toollessContinuationStreak: 0,
+		idleReplyStreak: 0,
 		continuationPending: false,
 		lastTurnStuckOnContextOverflow: false,
 		...overrides,
@@ -64,6 +65,22 @@ describe("goal continuation verdict", () => {
 	] as const)("denies as not eligible when %s", (_label, input) => {
 		expect(evaluateGoalContinuation(input)).toEqual({ kind: "deny", reason: "not-eligible" });
 	});
+
+	it.each(["immediate", "userGrace", "monitorDelayed", "sessionStart", "providerRecovery", "systemRecovery"] as const)(
+		"keeps an awaiting-input stop ineligible on %s until the user resumes (#5160)",
+		(path) => {
+			const goal = makeGoal({
+				continuationStoppedAt: 123,
+				continuationStoppedDetail: {
+					reason: "awaiting-input",
+					consecutiveContinuations: 2,
+					unattendedContinuations: 0,
+					noProgressContinuations: 0,
+				},
+			});
+			expect(evaluateGoalContinuation(makeInput({ path, goal }))).toEqual({ kind: "deny", reason: "not-eligible" });
+		},
+	);
 
 	it.each([
 		["single-flight", makeInput({ continuationPending: true })],
@@ -94,6 +111,12 @@ describe("goal continuation verdict", () => {
 		],
 	] as const)("denies with %s", (reason, input) => {
 		expect(evaluateGoalContinuation(input)).toEqual({ kind: "deny", reason });
+	});
+
+	it.each(["immediate", "userGrace"] as const)("is not stale on %s after a new tool effect (#10156)", (path) => {
+		const input = makeInput({ path, lastContinuationSignature: "goal-1:1/2:abc123" });
+		expect(evaluateGoalContinuation({ ...input, newToolEffect: true })).toMatchObject({ kind: "continue" });
+		expect(evaluateGoalContinuation({ ...input, newToolEffect: false })).toEqual({ kind: "deny", reason: "stale" });
 	});
 
 	it("denies with no-progress at the limit on every counted path and admits below it", () => {

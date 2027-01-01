@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolveRetainedImagesBytes, resolveRetainedResultsBytes } from "../src/config/memory-settings.ts";
 import {
 	defaultCodemodeSettings,
@@ -32,7 +32,7 @@ describe("codemode settings", () => {
 		try {
 			await mkdir(join(root, ".senpi"));
 			await writeFile(join(root, ".senpi", "codemode.json"), JSON.stringify(file));
-			const loaded = await loadCodemodeSettings({ cwd: root, homeDir: root });
+			const loaded = await loadCodemodeSettings({ projectTrusted: true, cwd: root, homeDir: root });
 			expect(loaded.warnings).toEqual([]);
 			vi.useFakeTimers();
 			const detach = vi.spyOn(EvalDetachedCellManager.prototype, "detach");
@@ -82,7 +82,7 @@ describe("codemode settings", () => {
 		try {
 			await mkdir(join(root, ".senpi"));
 			await writeFile(join(root, ".senpi", "codemode.json"), JSON.stringify({ maxDetachedCells }));
-			const loaded = await loadCodemodeSettings({ cwd: root, homeDir: root });
+			const loaded = await loadCodemodeSettings({ projectTrusted: true, cwd: root, homeDir: root });
 			expect(loaded.warnings).toHaveLength(1);
 			expect(loaded.settings.maxDetachedCells).toBe(15);
 		} finally {
@@ -99,7 +99,7 @@ describe("codemode settings", () => {
 				JSON.stringify({ futureKey: 1, runBudgetSeconds: 120 }),
 			);
 
-			const loaded = await loadCodemodeSettings({ cwd: root, homeDir: root });
+			const loaded = await loadCodemodeSettings({ projectTrusted: true, cwd: root, homeDir: root });
 
 			expect(loaded.settings.runBudgetSeconds).toBe(120);
 			expect(loaded.warnings).toHaveLength(1);
@@ -118,7 +118,7 @@ describe("codemode settings", () => {
 				JSON.stringify({ runBudgetSeconds: 120, taskTools: { task: "task", futureNested: true } }),
 			);
 
-			const loaded = await loadCodemodeSettings({ cwd: root, homeDir: root });
+			const loaded = await loadCodemodeSettings({ projectTrusted: true, cwd: root, homeDir: root });
 
 			expect(loaded.settings.runBudgetSeconds).toBe(defaultCodemodeSettings.runBudgetSeconds);
 			expect(loaded.warnings.some((warning) => warning.includes("Falling back to codemode defaults"))).toBe(true);
@@ -132,12 +132,85 @@ describe("codemode settings", () => {
 		try {
 			await mkdir(join(root, ".senpi"));
 			await writeFile(join(root, ".senpi", "codemode.json"), JSON.stringify({ maxDetachedCells: 2.5 }));
-			const loaded = await loadCodemodeSettings({ cwd: root, homeDir: root });
+			const loaded = await loadCodemodeSettings({ projectTrusted: true, cwd: root, homeDir: root });
 			expect(loaded.warnings).toEqual([]);
 			expect(loaded.settings.maxDetachedCells).toBe(2.5);
 		} finally {
 			await rm(root, { recursive: true, force: true });
 		}
+	});
+
+	describe("with an agent directory of its own (senpi#9778)", () => {
+		async function files(which: { project?: string; agent?: string; home?: string }) {
+			const root = await mkdtemp(join(tmpdir(), "senpi-codemode-agent-dir-"));
+			onTestFinished(() => rm(root, { recursive: true, force: true }));
+			const at = {
+				project: join(root, "project", ".senpi"),
+				agent: join(root, "home", ".omo", "agent"),
+				home: join(root, "home", ".senpi", "agent"),
+			};
+			for (const name of ["project", "agent", "home"] as const) {
+				await mkdir(at[name], { recursive: true });
+				const content = which[name];
+				if (content !== undefined) await writeFile(join(at[name], "codemode.json"), content);
+			}
+			const load = (options: { cwd?: string; projectTrusted?: boolean; agentDir?: string } = {}) =>
+				loadCodemodeSettings({
+					cwd: join(root, "project"),
+					homeDir: join(root, "home"),
+					agentDir: at.agent,
+					projectTrusted: true,
+					...options,
+				});
+			return { at, load };
+		}
+		const width = (parallelPoolWidth: number) => JSON.stringify({ parallelPoolWidth });
+
+		it("reads the trusted project's file, then the agent directory's, then the one in ~/.senpi/agent", async () => {
+			const all = await files({ project: width(1), agent: width(2), home: width(3) });
+			expect((await all.load()).settings.parallelPoolWidth).toBe(1);
+			expect((await all.load({ projectTrusted: false })).settings.parallelPoolWidth).toBe(2);
+			const legacy = await files({ home: width(3) });
+			expect((await legacy.load()).settings.parallelPoolWidth).toBe(3);
+			expect((await (await files({})).load()).source).toBeNull();
+		});
+
+		it("never takes a blank agent directory for the working directory", async () => {
+			const { load, at } = await files({ agent: width(99), home: width(3) });
+			// The process works where a codemode.json lies, so a blank directory that means "here" would find it.
+			const here = vi.spyOn(process, "cwd").mockReturnValue(at.agent);
+			onTestFinished(() => here.mockRestore());
+			for (const agentDir of ["", "  "])
+				expect((await load({ agentDir })).source).toBe(join(at.home, "codemode.json"));
+		});
+
+		it("takes an agent directory without the blanks around it", async () => {
+			const { load, at } = await files({ agent: width(2) });
+			expect((await load({ agentDir: ` ${at.agent} ` })).settings.parallelPoolWidth).toBe(2);
+		});
+
+		it("doesn't read an untrusted project's file because the agent directory is the project's folder", async () => {
+			const { load, at } = await files({ project: width(1), home: width(3) });
+			expect((await load({ projectTrusted: false, agentDir: at.project })).settings.parallelPoolWidth).toBe(3);
+
+			const here = vi.spyOn(process, "cwd").mockReturnValue(join(at.project, "..", ".."));
+			onTestFinished(() => here.mockRestore());
+			for (const cwd of ["project", "./project/", join(at.project, "..", "..", "project", ".")])
+				expect((await load({ projectTrusted: false, cwd, agentDir: at.project })).settings.parallelPoolWidth).toBe(
+					3,
+				);
+		});
+
+		it.each([
+			["invalid JSON", "{", "Invalid JSON"],
+			["an invalid value", JSON.stringify({ parallelPoolWidth: "many" }), "Invalid codemode settings"],
+		])("stops at the agent directory's file when it has %s", async (_what, agent, warning) => {
+			const { load, at } = await files({ agent, home: width(3) });
+			const loaded = await load();
+			expect(loaded.source).toBe(join(at.agent, "codemode.json"));
+			expect(loaded.settings).toEqual(defaultCodemodeSettings);
+			expect(loaded.warnings).toEqual([expect.stringContaining(warning)]);
+		});
 	});
 
 	it("uses project config before global config before defaults", async () => {
@@ -157,7 +230,7 @@ describe("codemode settings", () => {
 				{},
 			);
 
-			const loaded = await loadCodemodeSettings({ cwd: projectDir, homeDir });
+			const loaded = await loadCodemodeSettings({ projectTrusted: true, cwd: projectDir, homeDir });
 
 			expect(loaded.source).toBe(join(projectDir, ".senpi", "codemode.json"));
 			expect(loaded.warnings).toEqual([]);
@@ -170,8 +243,9 @@ describe("codemode settings", () => {
 				parallelPoolWidth: 9,
 				maxDetachedCells: 2,
 				taskTools: { task: "task", output: "task_output" },
-				outputSink: { headBytes: 20480, maxColumns: 768 },
+				outputSink: { headBytes: 20480, tailBytes: 16384, maxColumns: 768 },
 				statusEvents: true,
+				statusTicker: true,
 				memory: defaultCodemodeSettings.memory,
 			});
 		} finally {
@@ -191,7 +265,7 @@ describe("codemode settings", () => {
 				{},
 			);
 
-			const loaded = await loadCodemodeSettings({ cwd: projectDir, homeDir });
+			const loaded = await loadCodemodeSettings({ projectTrusted: true, cwd: projectDir, homeDir });
 
 			expect(loaded.source).toBe(join(homeDir, ".senpi", "agent", "codemode.json"));
 			expect(loaded.settings).toEqual({
@@ -203,8 +277,9 @@ describe("codemode settings", () => {
 				parallelPoolWidth: 4,
 				maxDetachedCells: 15,
 				taskTools: { task: "task", output: "task_output" },
-				outputSink: { headBytes: 20480, maxColumns: 768 },
+				outputSink: { headBytes: 20480, tailBytes: 16384, maxColumns: 768 },
 				statusEvents: true,
+				statusTicker: true,
 				memory: defaultCodemodeSettings.memory,
 			});
 		} finally {
@@ -212,23 +287,50 @@ describe("codemode settings", () => {
 		}
 	});
 
-	it("uses taskTools defaults", async () => {
+	it("uses every documented default when no settings file exists", async () => {
 		const root = await mkdtemp(join(tmpdir(), "senpi-codemode-config-"));
 		try {
-			const loaded = await loadCodemodeSettings({ cwd: join(root, "project"), homeDir: join(root, "home") });
+			const loaded = await loadCodemodeSettings({
+				projectTrusted: true,
+				cwd: join(root, "project"),
+				homeDir: join(root, "home"),
+			});
 
-			expect(loaded.settings.taskTools).toEqual({ task: "task", output: "task_output" });
-			expect(loaded.settings.outputSink).toEqual({ headBytes: 20480, maxColumns: 768 });
+			expect(loaded.settings).toEqual({
+				languages: { py: true, js: true, rb: false, jl: false },
+				cellTimeoutSeconds: 30,
+				foregroundWindowSeconds: 60,
+				runBudgetSeconds: 300,
+				hardLimitSeconds: 1800,
+				parallelPoolWidth: 4,
+				maxDetachedCells: 15,
+				taskTools: { task: "task", output: "task_output" },
+				outputSink: { headBytes: 20480, tailBytes: 16384, maxColumns: 768 },
+				statusEvents: true,
+				statusTicker: true,
+				memory: defaultCodemodeSettings.memory,
+			});
+			expect(defaultCodemodeSettings).toEqual(loaded.settings);
 		} finally {
 			await rm(root, { recursive: true, force: true });
 		}
 	});
 
-	it("uses statusEvents default true", async () => {
+	it("uses statusTicker default true and reads false from the settings file", async () => {
 		const root = await mkdtemp(join(tmpdir(), "senpi-codemode-config-"));
 		try {
-			const loaded = await loadCodemodeSettings({ cwd: join(root, "project"), homeDir: join(root, "home") });
+			const projectDir = join(root, "project");
+			const homeDir = join(root, "home");
+			expect(
+				(await loadCodemodeSettings({ projectTrusted: true, cwd: projectDir, homeDir })).settings.statusTicker,
+			).toBe(true);
 
+			await mkdir(join(projectDir, ".senpi"), { recursive: true });
+			await writeFile(join(projectDir, ".senpi", "codemode.json"), JSON.stringify({ statusTicker: false }), {});
+			const loaded = await loadCodemodeSettings({ projectTrusted: true, cwd: projectDir, homeDir });
+
+			expect(loaded.warnings).toEqual([]);
+			expect(loaded.settings.statusTicker).toBe(false);
 			expect(loaded.settings.statusEvents).toBe(true);
 		} finally {
 			await rm(root, { recursive: true, force: true });
@@ -246,7 +348,7 @@ describe("codemode settings", () => {
 				JSON.stringify({ languages: { py: false, js: true, rb: true, jl: false } }),
 			);
 
-			const loaded = await loadCodemodeSettings({ cwd: projectDir, homeDir });
+			const loaded = await loadCodemodeSettings({ projectTrusted: true, cwd: projectDir, homeDir });
 			const languages = resolveEnabledLanguages(loaded.settings, {
 				SENPI_CODEMODE_PY: "1",
 				SENPI_CODEMODE_JS: "0",
@@ -268,7 +370,7 @@ describe("codemode settings", () => {
 			await mkdir(join(projectDir, ".senpi"), { recursive: true });
 			await writeFile(join(projectDir, ".senpi", "codemode.json"), JSON.stringify({ unknown: true }));
 
-			const loaded = await loadCodemodeSettings({ cwd: projectDir, homeDir });
+			const loaded = await loadCodemodeSettings({ projectTrusted: true, cwd: projectDir, homeDir });
 
 			expect(loaded.settings).toEqual(defaultCodemodeSettings);
 			expect(loaded.warnings).toHaveLength(1);
@@ -289,7 +391,7 @@ describe("codemode settings", () => {
 				JSON.stringify({ outputSink: { headBytes: -1 }, statusEvents: "yes" }),
 			);
 
-			const loaded = await loadCodemodeSettings({ cwd: projectDir, homeDir });
+			const loaded = await loadCodemodeSettings({ projectTrusted: true, cwd: projectDir, homeDir });
 
 			expect(loaded.settings).toEqual(defaultCodemodeSettings);
 			expect(loaded.warnings).toHaveLength(1);
@@ -307,7 +409,7 @@ describe("codemode settings", () => {
 			await mkdir(join(projectDir, ".senpi"), { recursive: true });
 			await writeFile(join(projectDir, ".senpi", "codemode.json"), "{not-json");
 
-			const malformed = await loadCodemodeSettings({ cwd: projectDir, homeDir });
+			const malformed = await loadCodemodeSettings({ projectTrusted: true, cwd: projectDir, homeDir });
 
 			expect(malformed.settings).toEqual(defaultCodemodeSettings);
 			expect(malformed.warnings).toHaveLength(1);
@@ -318,7 +420,7 @@ describe("codemode settings", () => {
 				JSON.stringify({ languages: { py: "yes" }, cellTimeoutSeconds: 0 }),
 			);
 
-			const invalid = await loadCodemodeSettings({ cwd: projectDir, homeDir });
+			const invalid = await loadCodemodeSettings({ projectTrusted: true, cwd: projectDir, homeDir });
 
 			expect(invalid.settings).toEqual(defaultCodemodeSettings);
 			expect(invalid.warnings).toHaveLength(1);
@@ -328,124 +430,55 @@ describe("codemode settings", () => {
 		}
 	});
 
-	it("defaults hardLimitSeconds to the bash-parity kill deadline", async () => {
-		const root = await mkdtemp(join(tmpdir(), "senpi-codemode-config-"));
-		try {
-			const loaded = await loadCodemodeSettings({ cwd: join(root, "project"), homeDir: join(root, "home") });
+	it.each([
+		{
+			key: "hardLimitSeconds",
+			fileValue: 90,
+			flag: "SENPI_CODEMODE_HARD_LIMIT_SECONDS",
+			envValue: 45,
+			resolve: resolveHardLimitSeconds,
+		},
+		{
+			key: "runBudgetSeconds",
+			fileValue: 45,
+			flag: "SENPI_CODEMODE_RUN_BUDGET_SECONDS",
+			envValue: 20,
+			resolve: resolveRunBudgetSeconds,
+		},
+		{
+			key: "foregroundWindowSeconds",
+			fileValue: 15,
+			flag: "SENPI_CODEMODE_FOREGROUND_SECONDS",
+			envValue: 7,
+			resolve: resolveForegroundWindowSeconds,
+		},
+	] as const)(
+		"reads $key from the settings file, lets $flag override it, and ignores a non-positive or malformed $flag",
+		async ({ key, fileValue, flag, envValue, resolve }) => {
+			const root = await mkdtemp(join(tmpdir(), "senpi-codemode-config-"));
+			try {
+				const projectDir = join(root, "project");
+				await mkdir(join(projectDir, ".senpi"), { recursive: true });
+				await writeFile(join(projectDir, ".senpi", "codemode.json"), JSON.stringify({ [key]: fileValue }));
 
-			expect(loaded.settings.hardLimitSeconds).toBe(1800);
-			expect(defaultCodemodeSettings.hardLimitSeconds).toBe(1800);
-		} finally {
-			await rm(root, { recursive: true, force: true });
-		}
-	});
+				const loaded = await loadCodemodeSettings({
+					projectTrusted: true,
+					cwd: projectDir,
+					homeDir: join(root, "home"),
+				});
 
-	it("reads hardLimitSeconds from the settings file", async () => {
-		const root = await mkdtemp(join(tmpdir(), "senpi-codemode-config-"));
-		try {
-			const projectDir = join(root, "project");
-			await mkdir(join(projectDir, ".senpi"), { recursive: true });
-			await writeFile(join(projectDir, ".senpi", "codemode.json"), JSON.stringify({ hardLimitSeconds: 90 }));
-
-			const loaded = await loadCodemodeSettings({ cwd: projectDir, homeDir: join(root, "home") });
-
-			expect(loaded.warnings).toEqual([]);
-			expect(loaded.settings.hardLimitSeconds).toBe(90);
-			expect(resolveHardLimitSeconds(loaded.settings, {})).toBe(90);
-		} finally {
-			await rm(root, { recursive: true, force: true });
-		}
-	});
-
-	it("lets the environment override beat the settings file hard limit", () => {
-		const settings = { ...defaultCodemodeSettings, hardLimitSeconds: 90 };
-
-		expect(resolveHardLimitSeconds(settings, { SENPI_CODEMODE_HARD_LIMIT_SECONDS: "45" })).toBe(45);
-	});
-
-	it("ignores a non-positive or malformed hard limit environment value", () => {
-		const settings = { ...defaultCodemodeSettings, hardLimitSeconds: 90 };
-
-		for (const value of ["0", "-5", "abc", ""]) {
-			expect(resolveHardLimitSeconds(settings, { SENPI_CODEMODE_HARD_LIMIT_SECONDS: value })).toBe(90);
-		}
-	});
-
-	it("defaults runBudgetSeconds to five minutes of own execution time", async () => {
-		const root = await mkdtemp(join(tmpdir(), "senpi-codemode-config-"));
-		try {
-			const loaded = await loadCodemodeSettings({ cwd: join(root, "project"), homeDir: join(root, "home") });
-
-			expect(loaded.settings.runBudgetSeconds).toBe(300);
-			expect(defaultCodemodeSettings.runBudgetSeconds).toBe(300);
-		} finally {
-			await rm(root, { recursive: true, force: true });
-		}
-	});
-
-	it("reads runBudgetSeconds from the settings file and lets the environment override it", async () => {
-		const root = await mkdtemp(join(tmpdir(), "senpi-codemode-config-"));
-		try {
-			const projectDir = join(root, "project");
-			await mkdir(join(projectDir, ".senpi"), { recursive: true });
-			await writeFile(join(projectDir, ".senpi", "codemode.json"), JSON.stringify({ runBudgetSeconds: 45 }));
-
-			const loaded = await loadCodemodeSettings({ cwd: projectDir, homeDir: join(root, "home") });
-
-			expect(loaded.warnings).toEqual([]);
-			expect(loaded.settings.runBudgetSeconds).toBe(45);
-			expect(resolveRunBudgetSeconds(loaded.settings, {})).toBe(45);
-			expect(resolveRunBudgetSeconds(loaded.settings, { SENPI_CODEMODE_RUN_BUDGET_SECONDS: "20" })).toBe(20);
-			for (const value of ["0", "-5", "abc", ""]) {
-				expect(resolveRunBudgetSeconds(loaded.settings, { SENPI_CODEMODE_RUN_BUDGET_SECONDS: value })).toBe(45);
+				expect(loaded.warnings).toEqual([]);
+				expect(loaded.settings[key]).toBe(fileValue);
+				expect(resolve(loaded.settings, {})).toBe(fileValue);
+				expect(resolve(loaded.settings, { [flag]: String(envValue) })).toBe(envValue);
+				for (const value of ["0", "-5", "abc", ""]) {
+					expect(resolve(loaded.settings, { [flag]: value })).toBe(fileValue);
+				}
+			} finally {
+				await rm(root, { recursive: true, force: true });
 			}
-		} finally {
-			await rm(root, { recursive: true, force: true });
-		}
-	});
-
-	it("defaults foregroundWindowSeconds to the bash-parity 60s window", async () => {
-		const root = await mkdtemp(join(tmpdir(), "senpi-codemode-config-"));
-		try {
-			const loaded = await loadCodemodeSettings({ cwd: join(root, "project"), homeDir: join(root, "home") });
-
-			expect(loaded.settings.foregroundWindowSeconds).toBe(60);
-			expect(defaultCodemodeSettings.foregroundWindowSeconds).toBe(60);
-		} finally {
-			await rm(root, { recursive: true, force: true });
-		}
-	});
-
-	it("reads foregroundWindowSeconds from the settings file", async () => {
-		const root = await mkdtemp(join(tmpdir(), "senpi-codemode-config-"));
-		try {
-			const projectDir = join(root, "project");
-			await mkdir(join(projectDir, ".senpi"), { recursive: true });
-			await writeFile(join(projectDir, ".senpi", "codemode.json"), JSON.stringify({ foregroundWindowSeconds: 15 }));
-
-			const loaded = await loadCodemodeSettings({ cwd: projectDir, homeDir: join(root, "home") });
-
-			expect(loaded.warnings).toEqual([]);
-			expect(loaded.settings.foregroundWindowSeconds).toBe(15);
-			expect(resolveForegroundWindowSeconds(loaded.settings, {})).toBe(15);
-		} finally {
-			await rm(root, { recursive: true, force: true });
-		}
-	});
-
-	it("lets the environment override beat the settings file foreground window", () => {
-		const settings = { ...defaultCodemodeSettings, foregroundWindowSeconds: 15 };
-
-		expect(resolveForegroundWindowSeconds(settings, { SENPI_CODEMODE_FOREGROUND_SECONDS: "7" })).toBe(7);
-	});
-
-	it("ignores a non-positive or malformed foreground window environment value", () => {
-		const settings = { ...defaultCodemodeSettings, foregroundWindowSeconds: 15 };
-
-		for (const value of ["0", "-5", "abc", ""]) {
-			expect(resolveForegroundWindowSeconds(settings, { SENPI_CODEMODE_FOREGROUND_SECONDS: value })).toBe(15);
-		}
-	});
+		},
+	);
 
 	it("resolves the settled-result memory and image-spill budgets from defaults, the file, and the environment", async () => {
 		const root = await mkdtemp(join(tmpdir(), "senpi-codemode-config-"));
@@ -456,7 +489,11 @@ describe("codemode settings", () => {
 				join(projectDir, ".senpi", "codemode.json"),
 				JSON.stringify({ memory: { retainedResultsMb: 8, retainedImagesMb: 64 } }),
 			);
-			const loaded = await loadCodemodeSettings({ cwd: projectDir, homeDir: join(root, "home") });
+			const loaded = await loadCodemodeSettings({
+				projectTrusted: true,
+				cwd: projectDir,
+				homeDir: join(root, "home"),
+			});
 
 			expect(loaded.warnings).toEqual([]);
 			for (const [resolve, flag, fallback, fromFile] of [

@@ -19,6 +19,7 @@ import {
 	createCustomMessage,
 	isContextExcludedCustomMessage,
 } from "../messages.ts";
+import { modelPath } from "../policy-refusal-exchange.ts";
 import type { ReadonlySessionManager, SessionEntry } from "../session-manager.ts";
 import type { CompactionPreparation } from "./compaction.ts";
 import { completeSummarization, estimateTokens, getSummarizationFailure } from "./compaction.ts";
@@ -48,6 +49,8 @@ export interface BranchSummaryResult {
 	modifiedFiles?: string[];
 	aborted?: boolean;
 	error?: string;
+	/** The provider's own message behind `error`. */
+	providerError?: string;
 }
 
 /** Details stored in BranchSummaryEntry.details for file tracking */
@@ -119,19 +122,19 @@ export interface GenerateBranchSummaryOptions {
  * @param targetId - Target position (where we're navigating to)
  * @returns Entries to summarize and the common ancestor
  */
-export function collectEntriesForBranchSummary(
+export async function collectEntriesForBranchSummary(
 	session: ReadonlySessionManager,
 	oldLeafId: string | null,
 	targetId: string,
-): CollectEntriesResult {
+): Promise<CollectEntriesResult> {
 	// If no old position, nothing to summarize
 	if (!oldLeafId) {
 		return { entries: [], commonAncestorId: null };
 	}
 
 	// Find common ancestor (deepest node that's on both paths)
-	const oldPath = new Set(session.getBranch(oldLeafId).map((e) => e.id));
-	const targetPath = session.getBranch(targetId);
+	const oldPath = new Set((await session.getBranch(oldLeafId)).map((e) => e.id));
+	const targetPath = await session.getBranch(targetId);
 
 	// targetPath is root-first, so iterate backwards to find deepest common ancestor
 	let commonAncestorId: string | null = null;
@@ -147,7 +150,7 @@ export function collectEntriesForBranchSummary(
 	let current: string | null = oldLeafId;
 
 	while (current && current !== commonAncestorId) {
-		const entry = session.getEntry(current);
+		const entry = await session.getEntry(current);
 		if (!entry) break;
 		entries.push(entry);
 		current = entry.parentId;
@@ -170,8 +173,6 @@ export function collectEntriesForBranchSummary(
 function getMessageFromEntry(entry: SessionEntry): AgentMessage | undefined {
 	switch (entry.type) {
 		case "message":
-			// Skip tool results - context is in assistant's tool call
-			if (entry.message.role === "toolResult") return undefined;
 			return entry.message;
 
 		case "custom_message":
@@ -197,6 +198,11 @@ function getMessageFromEntry(entry: SessionEntry): AgentMessage | undefined {
 	}
 }
 
+/** Resolve the abandoned path before hooks, token selection and file collection. */
+export function branchModelPath(entries: SessionEntry[], registered?: ReadonlyMap<string, unknown>) {
+	return modelPath(entries.slice(), { branchMessage: getMessageFromEntry }, registered);
+}
+
 /**
  * Prepare entries for summarization with token budget.
  *
@@ -211,13 +217,14 @@ function getMessageFromEntry(entry: SessionEntry): AgentMessage | undefined {
  * @param tokenBudget - Maximum tokens to include (0 = no limit)
  */
 export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: number = 0): BranchPreparation {
+	return prepareVisibleBranch(branchModelPath(entries).entries, tokenBudget);
+}
+
+function prepareVisibleBranch(entries: SessionEntry[], tokenBudget: number): BranchPreparation {
 	const messages: AgentMessage[] = [];
 	const fileOps = createFileOps();
 	let totalTokens = 0;
 
-	// First pass: collect file ops from ALL entries (even if they don't fit in token budget)
-	// This ensures we capture cumulative file tracking from nested branch summaries
-	// Only extract from pi-generated summaries (fromHook !== true), not extension-generated ones
 	for (const entry of entries) {
 		if (entry.type === "branch_summary" && !entry.fromHook && entry.details) {
 			const details = entry.details as BranchSummaryDetails;
@@ -233,11 +240,10 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 		}
 	}
 
-	// Second pass: walk from newest to oldest, adding messages until token budget
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const entry = entries[i];
 		const message = getMessageFromEntry(entry);
-		if (!message) continue;
+		if (!message || message.role === "toolResult") continue;
 
 		// Extract file ops from assistant messages (tool calls)
 		extractFileOpsFromMessage(message, fileOps);
@@ -249,7 +255,7 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 			// If this is a summary entry, try to fit it anyway as it's important context
 			if (entry.type === "compaction" || entry.type === "branch_summary") {
 				if (totalTokens < tokenBudget * 0.9) {
-					messages.unshift(message);
+					messages.push(message);
 					totalTokens += tokens;
 				}
 			}
@@ -257,10 +263,11 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 			break;
 		}
 
-		messages.unshift(message);
+		messages.push(message);
 		totalTokens += tokens;
 	}
 
+	messages.reverse();
 	return { messages, fileOps, totalTokens };
 }
 
@@ -331,7 +338,7 @@ function createBranchCompactionPreparation(
  * @param options - Generation options
  */
 export async function generateBranchSummary(
-	entries: SessionEntry[],
+	source: SessionEntry[] | ReturnType<typeof modelPath>,
 	options: GenerateBranchSummaryOptions,
 ): Promise<BranchSummaryResult> {
 	const {
@@ -354,7 +361,9 @@ export async function generateBranchSummary(
 	const contextWindow = model.contextWindow || 128000;
 	const tokenBudget = contextWindow - reserveTokens;
 
-	const branchPreparation = prepareBranchEntries(entries, tokenBudget);
+	const view = Array.isArray(source) ? branchModelPath(source) : source;
+	const entries = view.entries;
+	const branchPreparation = prepareVisibleBranch(entries, tokenBudget);
 	const { messages, fileOps } = branchPreparation;
 
 	if (messages.length === 0) {
@@ -363,6 +372,7 @@ export async function generateBranchSummary(
 
 	if (extensionRunner?.hasHandlers("session_before_compact")) {
 		const preparation = createBranchCompactionPreparation(entries, branchPreparation, reserveTokens);
+		if (view.exchange) preparation.requiresSeparateRequest = true;
 		const result = (await extensionRunner.emit({
 			type: "session_before_compact",
 			reason: "branch",
@@ -425,7 +435,7 @@ export async function generateBranchSummary(
 	}
 	const failure = getSummarizationFailure(response, "Branch summarization");
 	if (failure) {
-		return { error: failure };
+		return { error: failure, providerError: response.errorMessage };
 	}
 	if (response.content.some((block) => block.type === "toolCall")) {
 		return { error: "Branch summarization attempted to call a tool" };

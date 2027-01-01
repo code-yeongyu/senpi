@@ -1,20 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { GOAL_MONITOR_BACKSTOP_DEFAULT_DELAY_MS } from "../../src/core/extensions/builtin/goal/cache-warm.ts";
+import {
+	GOAL_MONITOR_BACKSTOP_DEFAULT_DELAY_MS,
+	resolveGoalMonitorContinuationDelayMs,
+} from "../../src/core/extensions/builtin/goal/cache-warm.ts";
 import { SettingsManager } from "../../src/core/settings-manager.ts";
 
 describe("promptCache.goalBackstopMaxSeconds resolution", () => {
-	it("defaults to the goal monitor's 270s re-check when unset", () => {
-		const manager = SettingsManager.inMemory();
-		expect(manager.getPromptCacheGoalBackstopMaxSeconds()).toBe(270);
+	it("reports an unset period as unset, and the goal then re-checks after its own default", () => {
+		const configured = SettingsManager.inMemory().getPromptCacheGoalBackstopMaxSeconds();
+		expect(configured).toBeUndefined();
+		expect(resolveGoalMonitorContinuationDelayMs(configured)).toBe(GOAL_MONITOR_BACKSTOP_DEFAULT_DELAY_MS);
 	});
 
-	it("carries the same default as the goal extension's constant", () => {
-		// settings-manager resolves the setting and the goal extension falls back to
-		// the constant when no setting reaches it; a drift between the two would arm
-		// one delay and document another.
-		expect(SettingsManager.inMemory().getPromptCacheGoalBackstopMaxSeconds() * 1000).toBe(
-			GOAL_MONITOR_BACKSTOP_DEFAULT_DELAY_MS,
-		);
+	it("tells a period the user set from an unset one, also when it equals the default", () => {
+		const manager = SettingsManager.inMemory({ promptCache: { goalBackstopMaxSeconds: 270 } });
+		expect(manager.getPromptCacheGoalBackstopMaxSeconds()).toBe(270);
 	});
 
 	it("honors a configured ceiling such as the opt-in long backstop", () => {

@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { clearTimeout as clearRealTimeout, setTimeout as setRealTimeout } from "node:timers";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { GOAL_MONITOR_BACKSTOP_DEFAULT_DELAY_MS } from "../../src/core/extensions/builtin/goal/cache-warm.ts";
 import goalExtension from "../../src/core/extensions/builtin/goal/index.ts";
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "../../src/core/extensions/types.ts";
 
@@ -79,6 +78,7 @@ export interface GoalStatusHarness {
 
 export interface GoalHarness extends SentMessageHarness {
 	readonly tools: Map<string, AnyTool>;
+	readonly commands: Map<string, { handler: (args: string, ctx: ExtensionContext) => Promise<void> }>;
 	readonly handlers: Map<string, GoalHandler[]>;
 	readonly events: TestEventBus;
 	readonly entries: AppendedGoalEntry[];
@@ -123,6 +123,7 @@ export function createGoalStatusHarness(): GoalStatusHarness {
 
 export function createGoalHarness(appendEntry?: ExtensionAPI["appendEntry"]): GoalHarness {
 	const tools = new Map<string, AnyTool>();
+	const commands: GoalHarness["commands"] = new Map();
 	const handlers = new Map<string, GoalHandler[]>();
 	const messages = createSentMessageHarness();
 	const events = new TestEventBus();
@@ -131,7 +132,8 @@ export function createGoalHarness(appendEntry?: ExtensionAPI["appendEntry"]): Go
 	const rpcHandlers = new Map<string, (data: unknown) => unknown>();
 	const pi = {
 		registerTool: (tool: AnyTool) => tools.set(tool.name, tool),
-		registerCommand: () => {},
+		registerCommand: (name: string, options: { handler: (args: string, ctx: ExtensionContext) => Promise<void> }) =>
+			commands.set(name, options),
 		registerEntryRenderer: () => {},
 		appendEntry: appendEntry ?? ((customType: string, data?: unknown) => entries.push({ customType, data })),
 		on: (event: string, handler: GoalHandler) => {
@@ -147,7 +149,7 @@ export function createGoalHarness(appendEntry?: ExtensionAPI["appendEntry"]): Go
 		},
 	} as unknown as ExtensionAPI;
 	goalExtension(pi);
-	return { tools, handlers, events, entries, rpcEmitted, rpcHandlers, ...messages };
+	return { tools, commands, handlers, events, entries, rpcEmitted, rpcHandlers, ...messages };
 }
 
 const tempDirs: string[] = [];
@@ -166,10 +168,10 @@ export async function makeGoalContext(
 		isIdle: () => true,
 		hasPendingMessages: () => state.pendingMessages,
 		getPromptCacheSafeWaitSeconds: () => state.cacheSafeWaitSeconds,
-		getPromptCacheGoalBackstopMaxSeconds: () =>
-			state.goalBackstopMaxSeconds ?? GOAL_MONITOR_BACKSTOP_DEFAULT_DELAY_MS / 1000,
+		getPromptCacheGoalBackstopMaxSeconds: () => state.goalBackstopMaxSeconds,
 		ui: {
 			notify: (message: string) => notices.push(message),
+			onTerminalInput: () => () => {},
 			select: async () => undefined,
 			setStatus: state.status?.setStatus ?? (() => {}),
 		},
@@ -179,6 +181,7 @@ export async function makeGoalContext(
 			getSessionId: () => threadId,
 			getBranch: () => [],
 		},
+		isProjectTrusted: () => true,
 	} as unknown as ExtensionContext;
 }
 

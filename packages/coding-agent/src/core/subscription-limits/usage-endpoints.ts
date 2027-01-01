@@ -9,42 +9,55 @@ import type { LimitWindow } from "./limit-windows.ts";
 import { windowLabel } from "./limit-windows.ts";
 
 export const CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
-export const CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
+const CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 
 export type UsageProvider = "anthropic-subscription" | "chatgpt-subscription";
 
 export interface UsageReading {
+	/** A full plan meter need not prevent the next request (#9180). */
+	readonly codexPlanAllowed?: true;
 	readonly windows: readonly LimitWindow[];
 	readonly plan?: string;
 }
 
-/** A refused usage request: the status and how long the endpoint asked to be left alone. */
+/** A refused usage request: the status, how long the endpoint asked to be left alone, and the reason it names. */
 export class UsageHttpError extends Error {
 	readonly status: number;
 	readonly retryAfterMs: number | undefined;
+	readonly code: string | undefined;
 
-	constructor(status: number, retryAfterMs: number | undefined) {
+	constructor(status: number, retryAfterMs: number | undefined, code?: string) {
 		super(`HTTP ${status}`);
 		this.name = "UsageHttpError";
 		this.status = status;
 		this.retryAfterMs = retryAfterMs;
+		this.code = code;
 	}
 }
 
 export type UsageFetch = (url: string, headers: Readonly<Record<string, string>>) => Promise<unknown>;
 
-const USAGE_TIMEOUT_MS = 10_000;
+/** How long one usage read may take; a pass reads every account at once, so it also bounds a forced re-read. */
+export const USAGE_TIMEOUT_MS = 10_000;
 
 /** `redirect: "error"`: a redirecting usage endpoint is a login wall, and the bearer token must not follow it. */
 export const fetchUsageJson: UsageFetch = async (url, headers) => {
 	const response = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(USAGE_TIMEOUT_MS) });
 	if (!response.ok) {
-		throw new UsageHttpError(response.status, retryAfterMs(response.headers.get("retry-after"), Date.now()));
+		const wait = retryAfterMs(response.headers.get("retry-after"), Date.now());
+		throw new UsageHttpError(response.status, wait, await refusalCode(response));
 	}
 	return await response.json();
 };
 
-export function retryAfterMs(value: string | null, now: number): number | undefined {
+/** `error.code` of a refusal's body; a body that is no JSON, or doesn't arrive, names none. */
+async function refusalCode(response: Response): Promise<string | undefined> {
+	const body = record(await response.json().catch(() => undefined));
+	const code = record(body?.error)?.code;
+	return typeof code === "string" ? code : undefined;
+}
+
+function retryAfterMs(value: string | null, now: number): number | undefined {
 	if (value === null) return undefined;
 	const seconds = Number(value);
 	if (Number.isFinite(seconds) && seconds > 0) return seconds * 1000;
@@ -129,6 +142,32 @@ export function claudeWindowsFromUsage(payload: unknown): LimitWindow[] {
 	return windows;
 }
 
+function amount(value: unknown): number | undefined {
+	return finite(typeof value === "string" && value.trim() !== "" ? Number(value) : value);
+}
+
+// The plan verdict does not cover separately metered features. Never infer funding from a balance alone.
+function codexPlanAllowed(
+	data: Record<string, unknown> | undefined,
+	rate: Record<string, unknown> | undefined,
+): boolean {
+	if (rate?.limit_reached === false) return rate.allowed === true;
+	if (rate?.limit_reached !== true) return false;
+	const credits = record(data?.credits);
+	if (credits?.has_credits !== true && credits?.unlimited !== true) return false;
+	if (credits.overage_limit_reached === true) return false;
+	const spend = record(data?.spend_control);
+	if (spend?.reached !== undefined) return spend.reached === false;
+	const cap = record(spend?.individual_limit);
+	// Absolute amounts are more precise than the rounded percentage.
+	const used = amount(cap?.used);
+	const limit = amount(cap?.limit);
+	if (used !== undefined && limit !== undefined) return used < limit;
+	const remaining = amount(cap?.remaining);
+	if (remaining !== undefined) return remaining > 0;
+	return (amount(cap?.used_percent) ?? 0) < 100;
+}
+
 export function codexUsage(payload: unknown): UsageReading {
 	const data = record(payload);
 	const rateLimit = record(data?.rate_limit);
@@ -149,7 +188,11 @@ export function codexUsage(payload: unknown): UsageReading {
 		});
 	}
 	const plan = data?.plan_type;
-	return { windows, ...(typeof plan === "string" && plan !== "" ? { plan } : {}) };
+	return {
+		windows,
+		...(codexPlanAllowed(data, rateLimit) ? { codexPlanAllowed: true as const } : {}),
+		...(typeof plan === "string" && plan !== "" ? { plan } : {}),
+	};
 }
 
 /** The ChatGPT account id lives in the access token's claims; a token that will not decode sends none. */

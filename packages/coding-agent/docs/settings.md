@@ -29,7 +29,7 @@ Commit `settings.json` (or `settings.jsonc`), `models.json`, and `mcp.json` afte
 
 On interactive startup, senpi asks before trusting a project folder that contains project-local settings, resources, or project `.agents/skills` and has no saved decision for the folder or a parent folder in `~/.senpi/agent/trust.json`. Trusting a project allows senpi to load `.senpi/settings.json` and `.senpi` resources, install missing project packages, and execute project extensions.
 
-Non-interactive modes (`-p`, `--mode json`, and `--mode rpc`) do not show a trust prompt. Without an applicable saved trust decision, they use `defaultProjectTrust` from global settings: `ask` (default) and `never` ignore those project resources, while `always` trusts them. Pass `--approve`/`-a` or `--no-approve`/`-na` to override project trust for one run.
+Non-interactive modes (`-p`, `--mode json`, and `--mode rpc`) do not show a trust prompt. Without an applicable saved trust decision, they use `defaultProjectTrust` from global settings: `ask` (default) and `never` ignore those project resources, while `always` loads them, except the [settings that need your own decision](security.md). Pass `--approve`/`-a` to trust the project in the folder senpi starts in for one run, or `--no-approve`/`-na` to trust no project in it.
 
 If no extension or saved decision applies, `defaultProjectTrust` controls the fallback behavior. Set it to `"ask"`, `"always"`, or `"never"` in `~/.senpi/agent/settings.json`, or change it with `/settings`.
 
@@ -92,6 +92,23 @@ Flat rules apply to all patterns for that permission:
 }
 ```
 
+A rule can also name a tool as you see it in the tool list. `write` counts as `edit`. `glob`, `find` and `ls` count as `list`, except that `"deny"` for the whole tool stops only that tool. Any other tool's name stands for that one tool, wherever it is called from:
+
+```json
+{
+  "permission": {
+    "write": { "docs/*": "deny" },
+    "todo": "deny"
+  }
+}
+```
+
+- `"allow"` under `write`, `glob`, `find` or `ls` is ignored with a notice; write it under `edit` or `list`.
+- Such a rule only makes things stricter. If `write` and `edit` disagree about a path in one file, the stricter one counts, whichever comes first. To open a folder again, write both rules under `edit`, where the last matching one wins.
+- A trusted project's rules can loosen your own rules; an untrusted or undecided project cannot.
+- A path pattern under a tool's own name follows the file's real path for tools that report one. A tool that reports no path cannot match a path pattern under its name, and a start notice says so.
+- A misspelled name gets a notice at the start, including on stderr in print and JSON modes. A name that resembles nothing senpi knows gets none, because its tool may be added later: check the spelling yourself.
+
 CLI overrides have the highest precedence:
 
 ```bash
@@ -109,9 +126,9 @@ Permission rules are a confirmation policy, not a sandbox. Senpi, extensions, pa
 |---------|------|---------|-------------|
 | `defaultProvider` | string | - | Startup provider (e.g., `"anthropic"`, `"openai"`; saved with Ctrl+S in `/model`, or edited manually) |
 | `defaultModel` | string | - | Startup model ID (saved with Ctrl+S in `/model`, or edited manually) |
-| `recommendedModels` | string[] | `claude-opus-5-5`, `claude-fable-5-2`, `kimi-k3.1-pro`, `gpt-6-astra`, `gpt-6.1-sol`, `glm-5.3` | Preferred default model ids in priority order. Built-in thinking levels are claude-opus-5-5/`medium`, claude-fable-5-2/`xhigh`, kimi-k3.1-pro/`max`, gpt-6-astra/`xhigh`, gpt-6.1-sol/`medium`, glm-5.3/`max`. Override the list or disable auto-switch with `--no-recommended-models` / `warnings.offRecommendedModel`. |
+| `recommendedModels` | string[] | `claude-opus-5-6`, `claude-opus-5-5`, `claude-fable-5-2`, `kimi-k3.1-pro`, `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `glm-5.3` | Preferred default model ids in priority order. Built-in thinking levels are claude-opus-5-6/`medium`, claude-opus-5-5/`medium`, claude-fable-5-2/`xhigh`, kimi-k3.1-pro/`max`, gpt-6.3-astra/`medium`, gpt-6.2-astra/`xhigh`, gpt-6-astra/`xhigh`, gpt-6.2-sol/`medium`, gpt-6.1-sol/`medium`, glm-5.3/`max`. Override the list or disable auto-switch with `--no-recommended-models` / `warnings.offRecommendedModel`. |
 | `defaultThinkingLevel` | string | - | Startup thinking level (saved with Ctrl+S in `/thinking`, or edited manually): `"off"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` |
-| `promptPreset` | string | `"auto"` | Force a system prompt preset: `"auto"`, `"kimi-k2-6"`, `"kimi-k2-7"`, `"kimi-k2-8"`, `"kimi-k3"`, `"kimi-k3-1"`, `"glm-5.2"`, `"glm-5.3"`, `"grok-4.5"`, `"grok-4.6"`, `"grok-4.7"`, `"claude-fable-5"`, `"claude-fable-5-1"`, `"claude-fable-5-2"`, `"claude-opus-5-5"`, `"claude-opus-5"`, `"claude-sonnet-5-5"`, `"claude-haiku-5-5"`, `"claude-opus-4-5"`, `"claude-opus-4-6"`, `"claude-opus-4-7"`, `"claude-opus-4-8"`, `"deepseek-v4-flash"`, `"deepseek-v4-flash-0731"`, `"deepseek-v4-1-flash"`, `"deepseek-v4-pro"`, `"gemini-4-argon"`, `"gpt-5"`, `"gpt-5.2"`, `"gpt-5.3-codex"`, `"gpt-5.4"`, `"gpt-5.5"`, `"gpt-5.6"`, or `"gpt-6-astra"` |
+| `promptPreset` | string | `"auto"` | Force a system prompt preset: `"auto"`, `"kimi-k2-6"`, `"kimi-k2-7"`, `"kimi-k2-8"`, `"kimi-k3"`, `"kimi-k3-1"`, `"glm-5.2"`, `"glm-5.3"`, `"grok-4.5"`, `"grok-4.6"`, `"grok-4.7"`, `"claude-fable-5"`, `"claude-fable-5-1"`, `"claude-fable-5-2"`, `"claude-opus-5-6"`, `"claude-opus-5-5"`, `"claude-opus-5"`, `"claude-sonnet-5-5"`, `"claude-haiku-5-5"`, `"claude-opus-4-5"`, `"claude-opus-4-6"`, `"claude-opus-4-7"`, `"claude-opus-4-8"`, `"deepseek-v4-flash"`, `"deepseek-v4-flash-0731"`, `"deepseek-v4-1-flash"`, `"deepseek-v4-pro"`, `"gemini-4-argon"`, `"gemini-4-neon"`, `"gpt-5"`, `"gpt-5.2"`, `"gpt-5.3-codex"`, `"gpt-5.4"`, `"gpt-5.5"`, `"gpt-5.6"`, `"gpt-6-astra"`, `"gpt-6.2"`, or `"gpt-6.3"` |
 | `hideThinkingBlock` | boolean | `false` | Hide thinking blocks in output |
 | `showCacheMissNotices` | boolean | `false` | Show transcript notices for significant prompt-cache misses, compaction or branch-summary usage, and provider recovery diagnostics such as dropped Anthropic thinking blocks |
 | `thinkingBudgets` | object | - | Custom token budgets per thinking level. Anthropic, Google, and Bedrock use these natively. OpenAI-compatible models use them when `compat.thinkingTokenBudgetField` (or `supportsThinkingTokenBudget`) is set. |
@@ -149,7 +166,7 @@ When this value is anything other than `"auto"`, it overrides any model-level `p
 | `theme` | string | `"system"` | Theme name (`"system"`, `"dark"`, `"light"`, a `light/dark` pair, or custom). `system` derives colors from the terminal's palette; see [Themes](themes.md#use-your-terminals-colors) |
 | `externalEditor` | string | `$VISUAL`, then `$EDITOR`, then Notepad on Windows or `nano` elsewhere | Command for Ctrl+G external editor; takes precedence over environment variables |
 | `quietStartup` | boolean \| `"header"` | `false` | `true` hides the startup header and loaded-resource listing. `"header"` keeps the header (version and key hints) but hides the model scope line and loaded-resource listing |
-| `tips` | boolean | `true` | Show the rotating startup and working-status tip lines |
+| `tips` | boolean | `true` | **Show tips** in `/settings` controls startup and working tips. Quiet startup still suppresses startup tips. |
 | `reducedMotion` | boolean | `false` | Keep decorative indicators static. Currently stops the footer's `watching` glyph from pulsing while the agent idles on monitors. Read at session start; takes effect after a reload |
 | `defaultProjectTrust` | string | `"ask"` | Fallback project trust behavior: `"ask"`, `"always"`, or `"never"`. Global setting only |
 | `collapseChangelog` | boolean | `false` | Show condensed changelog after updates |
@@ -214,14 +231,18 @@ Set `PI_SKIP_VERSION_CHECK=1` to disable the senpi version update check. Use `--
 |---------|------|---------|-------------|
 | `contextFiles.maxBytesPerFile` | number | `65536` | Maximum UTF-8 bytes loaded from each AGENTS.md / CLAUDE.md, including the truncation note and any closing code fence |
 | `contextFiles.maxTotalBytes` | number | `131072` | Maximum combined UTF-8 bytes of loaded context files, including truncation notes and closing code fences |
-| `contextFiles.globalPath` | string | unset | Global (user-scope) context file to load instead of the agent-dir `AGENTS.md`, e.g. `~/.agents/AGENTS.md`. Read from `~/.senpi/agent/settings.json` only; a project's `.senpi/settings.json` cannot set it. A leading `~` is expanded, a relative path resolves against `~/.senpi/agent`, and a directory runs the same `AGENTS.override.md` / `AGENTS.md` / `CLAUDE.md` candidate probe as the agent dir. Unset or blank keeps the agent-dir file; a path that is set but missing, unreadable, or a directory with no candidate falls back to the agent-dir probe and shows one warning naming the path. The loaded file keeps the same size limits |
-| `skillCatalog.compactSkillCount` | number | `100` | Visible skills above which the catalog lists one line per skill |
-| `skillCatalog.compactDescriptionBytes` | number | `16384` | Total description bytes above which the catalog lists one line per skill |
-| `skillCatalog.maxBytes` | number | `49152` | Rendered UTF-8 byte cap for the whole skills section, roots table and markup included |
+| `contextFiles.globalPath` | string | unset | Global (user-scope) context file to load instead of the agent-dir `AGENTS.md`, e.g. `~/.agents/AGENTS.md`. An SDK or CLI runtime override (`applyOverrides`) takes precedence over `~/.senpi/agent/settings.json`; a project's `.senpi/settings.json` cannot set it. A leading `~` is expanded, a relative path resolves against `~/.senpi/agent`, and a directory runs the same `AGENTS.override.md` / `AGENTS.md` / `CLAUDE.md` candidate probe as the agent dir. Unset or blank keeps the agent-dir file; a path that is set but missing, unreadable, or a directory with no candidate falls back to the agent-dir probe and shows one warning naming the path. The loaded file keeps the same size limits |
+| `contextFiles.agentDirOnly` | boolean | `false` | Instructions come from the agent directory only, for an engine run with its own agent directory (a separate assistant identity). No file from the home directory reaches the session: the home directory's own `AGENTS.md` / `CLAUDE.md`, the rules extension's user-home sources (`~/.claude/CLAUDE.md`, `~/.config/opencode/AGENTS.md`, `~/.pi`, `~/.omo`, `~/.opencode` and `~/.claude` rules directories), the global `~/.senpi/ttsr` stream rules, and nested directory context from the home directory. Every upward walk (context files, the rules project root, directory context) that starts inside the home directory stops below it. A walk that starts outside the home directory still reads its ancestors up to the filesystem root (none of them is the home directory); set `contextFiles.stopAt` to bound it. The agent-dir `AGENTS.md` (or `contextFiles.globalPath`) still loads. Read from `~/.senpi/agent/settings.json` and `<PREFIX>_CONTEXT_FILES_AGENT_DIR_ONLY` only; a project's settings cannot set it |
+| `contextFiles.stopAt` | string | unset | The last directory an upward walk reads, inclusive: its own `AGENTS.md` loads, nothing above it does. Applies to the context-file walk, the rules project root and directory context, for any walk that starts at or below it; a walk that starts elsewhere is unaffected. A leading `~` is expanded and a relative path resolves against `~/.senpi/agent`. Read from `~/.senpi/agent/settings.json` and `<PREFIX>_CONTEXT_FILES_STOP_AT` only; a project's settings cannot set it |
+| `skillCatalog.compactSkillCount` | number | `100` | Switch to one line per skill above this many visible skills |
+| `skillCatalog.compactDescriptionBytes` | number | `16384` | Switch to one line per skill above this many UTF-8 bytes of visible descriptions |
+| `skillCatalog.maxBytes` | number | `49152` | Maximum rendered UTF-8 bytes for the whole skills section, including roots and markup |
 
 Files receive budget nearest-first: the current directory, its ancestors, then the global file. A cut prefers a newline in the last quarter of the available content budget; otherwise it uses a UTF-8 character boundary. An open backtick or tilde fence is closed with the same marker before the truncation note; the closing marker's bytes count against the budget. Files with less than 1024 bytes of budget left are skipped when they would need truncation, with a warning distinguishing an undersized per-file limit from budget used by nearer files. Both limits accept positive numbers (rounded down); invalid values use the defaults.
 
-The skills section has a rendered UTF-8 byte cap (`skillCatalog.maxBytes`, default 48 KiB), including its roots table and markup. Above `skillCatalog.compactSkillCount` visible skills (default 100) or `skillCatalog.compactDescriptionBytes` of descriptions (default 16 KiB), the catalog lists one line per skill, `- name [location]: description`, where the location is the shortest path that still resolves against the roots table and the description is cut to at most 160 characters. A cut keeps the description's when-to-use sentence ("Use when ...", "MUST USE for ...", "Triggers: ...") and fills the remaining room with the text around it. If needed to meet the section cap, smaller catalogs also use the one-line form, then all descriptions are dropped (`- name [location]`). If names and locations still exceed the cap, only the first skills that fit are listed, with the omitted count inside the section. Skills remain available for explicit invocation. Each cap accepts a positive number; an omitted or invalid value keeps its default.
+The `skillCatalog` limits apply to the base prompt and model presets. Each accepts a finite number rounded down to a positive integer. Missing or invalid values use the defaults. Above either compact threshold, the catalog lists one line per skill, `- name [location]: description`, where the location is the shortest path that still resolves against the roots table and the description is cut to at most 160 characters. A cut keeps the description's when-to-use sentence ("Use when ...", "MUST USE for ...", "Triggers: ...") and fills the remaining room with the text around it.
+
+If needed to meet `skillCatalog.maxBytes`, smaller catalogs also use the one-line form. The catalog then shortens descriptions further before dropping them (`- name [location]`). If names and locations still exceed the cap, only the first skills that fit are listed, with the omitted count inside the section. If even the omission notice and markup do not fit, the section is omitted. Skills remain available for explicit invocation.
 
 Context cuts, skipped files, and compacted or omitted skills share the "Context size limits" resource notice in interactive mode and appear once on stderr at startup in print, JSON, and RPC modes, with the affected path when present. Ordinary skill validation warnings keep their existing diagnostic behavior and are not printed to stderr by this size check.
 
@@ -229,9 +250,23 @@ Context cuts, skipped files, and compacted or omitted skills share the "Context 
 
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
-| `compaction.enabled` | boolean | `true` | Enable auto-compaction |
+| `compaction.enabled` | boolean | `true` | Enable auto-compaction. `false` stops threshold and idle compaction. Compaction at the reserve limit and provider-overflow recovery stay on, and so do background summaries unless `compaction.speculativeEnabled` is also `false` |
 | `compaction.reserveTokens` | number | `16384` | Tokens reserved for LLM response |
 | `compaction.keepRecentTokens` | number | `20000` | Recent tokens to keep (not summarized) |
+| `compaction.reserveScalingEnabled` | boolean | `true` | Raise the reserve on large windows to the larger of `reserveTokens` and 4% of the context window (at most 49152). `false` uses `reserveTokens` as written |
+| `compaction.model` | string | - | `"provider/modelId"` that writes the summary instead of the session model. An unknown, malformed, spent or credential-less value falls back to the session model. A session opened with its own fallback chain also ignores a model outside that chain |
+| `compaction.speculativeEnabled` | boolean | `true` | Write the summary in the background shortly before the threshold, so compaction does not stop the turn to write it |
+| `compaction.speculativeLeadTokens` | number | 12.5% of the threshold | How many tokens before the threshold the background summary starts. Always held between 8192 and 32768 |
+| `compaction.speculativeCooldownMs` | number | `30000` | Minimum time after a background summary finishes before an idle session rebuilds one that no longer fits |
+| `compaction.speculativeFraction` | number | `0.75` | Read but without effect: the lead above always decides when the background summary starts |
+| `compaction.idleCompactionEnabled` | boolean | `true` | When a run ends in the TUI or RPC mode, compact or prepare a summary while nobody is waiting |
+| `compaction.graceBandEnabled` | boolean | `true` | Let a turn start past the threshold while a background summary is still being written, instead of waiting for it |
+| `compaction.toolAdmissionEnabled` | boolean | `true` | Send an oversized tool result to the model as a head and tail excerpt |
+| `compaction.restorationEnabled` | boolean | `true` | After a compaction, remind the model which files it touched and which skills it loaded |
+| `compaction.restorationMaxItems` | number | `10` | Most files and skills listed in that reminder |
+| `compaction.restorationMaxTokensPerItem` | number | `5000` | Longest single entry in that reminder, in tokens |
+| `compaction.restorationMaxTotalTokens` | number | `50000` | Largest reminder, in tokens |
+| `compaction.restorationContextRatio` | number | `0.15` | Largest reminder as a share of the context window. The smaller of this and `restorationMaxTotalTokens` applies |
 | `compaction.summarizationMaxDurationMs` | number | adaptive | Wall-clock budget for one summarization attempt: larger of 120s and 2ms per estimated input token, capped at 30min. Set a positive value to override |
 | `compaction.modelOverrides` | object | - | Per-model `reserveTokens` and `keepRecentTokens` overrides keyed by exact `"provider/modelId"` |
 
@@ -274,7 +309,9 @@ Global and project settings merge recursively **before** model lookup. A project
 
 `enabled` is not model-specific. The active model's token settings apply to manual compaction, automatic threshold checks (including between assistant turns), and overflow recovery. Switching models takes effect on the next check or compaction. Configure overrides in JSON; `/settings` retains the ordinary auto-compaction toggle.
 
-See [compaction.md](compaction.md) for trigger and summarization behavior.
+The boolean switches fall back to their default when the value is not a boolean. The numeric keys other than `reserveTokens` and `keepRecentTokens` fall back to their default when the value is not a finite number, and a negative value counts as `0`. `summarizationMaxDurationMs` is the exception: zero or a negative value uses the adaptive default.
+
+See [compaction.md](compaction.md#proactive-compaction) for how each of these behaves, and the [compaction guide](compaction-guide.md#what-runs-by-default-and-what-it-costs) for what each one costs and when to turn it off.
 
 ### Branch Summary
 
@@ -291,22 +328,29 @@ See [compaction.md](compaction.md) for trigger and summarization behavior.
 | `retry.maxRetries` | number | `5` | Maximum agent-level retry attempts |
 | `retry.baseDelayMs` | number | `2000` | Base delay for agent-level exponential backoff (2s, 4s, 8s) |
 | `retry.modelFallback` | boolean | `true` | Let eligible retry failures advance through configured per-model fallback chains |
-| `retry.fallbackChains` | `Record<string, string[]>` | `{}` | Ordered exact model-selector to fallback-selector chains |
-| `retry.fallbackRevertPolicy` | `"cooldown-expiry"` \| `"never"` | `"cooldown-expiry"` | Automatic primary-model restoration policy |
+| `retry.modelConfigFallback` | boolean | `false` | Let a model configuration error (a route that does not serve the model, such as a gateway's `unknown provider for model`) advance to the next fallback rung on another provider or model id; rungs of the failing model at other thinking levels are skipped. Off, the turn ends without retry or fallback |
+| `retry.policyRefusalRecovery` | boolean | `false` | Remove unanswered inputs together and allow one automatic continuation. See [Policy refusals](#policy-refusals). |
+| `retry.fallbackChains` | `Record<string, string[]>` | shipped chains for Fable 5, 5.1, 5.2 and Opus 5.5 | Ordered exact model-selector to fallback-selector chains. Your keys are added to the shipped ones; see [Model fallback chains](#model-fallback-chains) |
+| `retry.fallbackRevertPolicy` | `"turn"` \| `"cooldown-expiry"` \| `"never"` | `"turn"` | When a model fallback ends: with its turn, or (opt-in) after the primary recovers or never |
 | `retry.abortServerSideFallback` | boolean | `true` | Abort a turn when the provider substitutes a different model after a classifier decline |
 | `fallback.circuitCooldownMs` | number | `60000` | First circuit-breaker cooldown for a chain entry that failed out of its chain; doubles on each consecutive failure; `0` disables the breaker |
 | `fallback.circuitMaxCooldownMs` | number | `1800000` | Ceiling for the doubled circuit-breaker cooldown (30 minutes) |
 | `retry.maxAgentDelayMs` | number | `60000` | Hard ceiling on agent-level retry delay (60s), applied after the retry profile and jitter |
+| `retry.maxSameModelWaitMs` | number | `300000` | Total provider attempt time one turn may spend on failed attempts of one model at one thinking level (retry backoff delays excluded, rate-limited attempts included) before trying the fallback chain, when a fallback candidate is available; `0` disables. Every fallback entry starts with a fresh budget. A silent provider with a fallback falls back after one stream-start window instead of `(maxRetries + 1)` windows; with no available fallback the retry-count budget is spent as before |
+| `retry.hintedWaitCapMs` | number | `300000` | Longest rate-limit wait served on the same model (5 minutes); see [Rate-limit waits](#rate-limit-waits) |
+| `retry.probeBackMaxMs` | number | `3600000` | Rate-limit wait from which the primary is no longer probed in the background (1 hour); see [Rate-limit waits](#rate-limit-waits) |
+| `retry.providers` | object | - | Per-provider retry budget, keyed by provider id; see [Per-provider retry budget](#per-provider-retry-budget) |
 | `retry.provider.timeoutMs` | number | `300000` | Provider/SDK request timeout and stream idle timeout in milliseconds |
 | `retry.provider.streamStartTimeoutMs` | number | `300000` | Maximum wait for the first provider stream event; `0` disables. Keep-alive bytes (SSE pings, comment keep-alives) received within the bound extend it |
 | `retry.provider.keepAliveTimeoutMs` | number | `900000` | Maximum time keep-alive bytes alone may hold a request without any response content; `0` disables the cap. Checked when the start or idle bound fires, so it has no effect when both are disabled |
+| `retry.provider.transportSilenceTimeoutMs` | number | `60000` | Ends an attempt that received no bytes at all (no events, no keep-alives) for this long, and hands it to the provider-timeout retry; any received byte re-arms it. Enforced only on routes known to send keep-alives while the model thinks (Anthropic Messages, OpenAI Codex, `api.openai.com`); every route shows `waiting for provider · Ns silent` after 15 s without bytes. `0` disables the bound |
 | `retry.provider.streamRetryTimeoutMs` | number | `30000` | First-request liveness cap after a known provider stream/transport timeout; `0` disables the cap |
 | `retry.provider.maxRetries` | number | `0` | Provider/SDK retry attempts |
 | `retry.provider.maxRetryDelayMs` | number | `60000` | Max server-requested delay honored on the same model before the fallback chain engages (60s) |
 
-A server-requested retry delay at or below `retry.provider.maxRetryDelayMs` is honored on the same model. A longer delay means the model is unavailable rather than busy, so Senpi engages the configured fallback chain instead of waiting, suppressing the primary for the requested duration; the turn fails with an informative error only when no chain candidate can take over.
+A server-requested retry delay at or below `retry.provider.maxRetryDelayMs` is honored on the same model. A longer delay means the model is unavailable rather than busy, so Senpi engages the configured fallback chain instead of waiting, suppressing the primary for the requested duration. When no chain candidate can take over, Senpi waits as long as the server asks, up to 30 minutes, and sends the request again; a longer wait ends the turn at once with the time the wait is over. A wait of a minute or more is shown as `Waiting until 14:35`.
 
-Agent-level retries use exponential backoff shaped by the retry profile and capped by `retry.maxAgentDelayMs`, so long retry runs stay responsive after prolonged outages.
+Agent-level retries use exponential backoff shaped by the retry profile and capped by `retry.maxAgentDelayMs`, so long retry runs stay responsive after prolonged outages. The default cap does not shorten a wait the server asked for; a cap you set yourself does.
 
 After an exact provider stream/transport timeout, `retry.provider.streamRetryTimeoutMs` caps the retry's first
 provider request and defers queued user input from that request. The cap applies only to stream guards that are
@@ -325,6 +369,7 @@ Keep `retry.provider.maxRetries` at `0` unless provider-level retries are explic
       "timeoutMs": 3600000,
       "streamStartTimeoutMs": 300000,
       "keepAliveTimeoutMs": 900000,
+      "transportSilenceTimeoutMs": 60000,
       "streamRetryTimeoutMs": 30000,
       "maxRetries": 0,
       "maxRetryDelayMs": 60000
@@ -333,9 +378,43 @@ Keep `retry.provider.maxRetries` at `0` unless provider-level retries are explic
 }
 ```
 
+#### Rate-limit waits
+
+When a provider answers a rate limit (429) with a wait time, two settings decide what Senpi does with it. For rate limits they take the place of `retry.provider.maxRetryDelayMs`, which covers the other failures that carry a wait:
+
+| Wait the provider asks for | What happens |
+|----------------------------|--------------|
+| Up to `retry.hintedWaitCapMs` | Senpi waits and retries the same model inside the turn. If the waits of one turn add up to more than the cap, the turn moves to the fallback chain |
+| Longer than that, below `retry.probeBackMaxMs` | The turn moves to the fallback chain at once, and Senpi probes the primary in the background, first at half the wait, so the session can return to it |
+| `retry.probeBackMaxMs` or longer | The turn moves to the fallback chain at once, with no background probe |
+
+A rate limit that carries no wait time moves to the fallback chain at once. When no fallback candidate can take over, it is retried on the same model with the normal backoff. A longer wait without a usable fallback candidate is served in full on the same model, up to 30 minutes; above that the turn fails at once with the time the limit lifts.
+
+A lower `retry.hintedWaitCapMs` leaves a rate-limited model sooner, which spends the fallback model's quota instead of your time. `retry.probeBackMaxMs` must be larger than `retry.hintedWaitCapMs`; otherwise both go back to their defaults. A provider whose own retry profile keeps rate limits on the retry budget does not use these tiers.
+
+#### Per-provider retry budget
+
+`retry.providers` changes the agent-level retry budget for one provider without touching the others:
+
+```json
+{
+  "retry": {
+    "providers": {
+      "anthropic": {
+        "turn": { "maxRetries": 8, "baseDelayMs": 1000 }
+      }
+    }
+  }
+}
+```
+
+`turn.enabled`, `turn.maxRetries` and `turn.baseDelayMs` take effect. They are applied after `retry.maxRetries` and `retry.baseDelayMs`, and they also apply to a provider that ships its own retry profile, which those two global keys leave alone. `retry.enabled: false` still turns every retry off.
+
+An entry is checked as a whole: a value of the wrong type drops the entry for that provider, and so does an entry with no recognized key. The validator also accepts `growthFactor`, `perAttemptCapMs`, `jitter` and `serverHintMaxDelayMs`, and a `providerRequest` block, but none of them changes a retry today.
+
 #### Model fallback chains
 
-`retry.fallbackChains` maps a primary-model selector to an ordered list of fallback selectors. A selector is `provider/model` with an optional `:thinking-level` suffix, or a bare `model` id that applies to that model vendor's own providers - for example `anthropic-subscription` and `anthropic` for Claude, `chatgpt-subscription` and `openai` for GPT, `google` and `google-vertex` for Gemini. A bare selector never expands onto a reseller, gateway, cloud re-host or custom provider that also serves the model; name one as `provider/model` to use it. A bare id from a vendor senpi does not know stays on the provider the session is already using. Within the vendor's providers, those holding an OAuth credential are preferred, then a fixed precedence order. Senpi ships bare default chains for `claude-fable-5-2`, `claude-fable-5-1` and `claude-fable-5` - `claude-opus-5-5`, then `claude-opus-5` - and for `claude-opus-5-5` - `claude-fable-5-2`, then `claude-opus-5`, because a rate limit on one Opus model holds the whole Opus quota - with no thinking level of their own, so a shipped rung inherits the session's thinking level (clamped to what the model supports), so Fable 5.2, Fable 5.1, Fable 5 and Opus 5.5 keep a fallback chain whichever provider serves them, and a fallback never leaves the Anthropic family; set a key to `[]` to opt out entirely, or set one `provider/claude-fable-5-1` key to override just that provider. For example, this switches Fable 5.1 to Kimi K3 at `max` thinking when an eligible failure occurs:
+`retry.fallbackChains` maps a primary-model selector to an ordered list of fallback selectors. A selector is `provider/model` with an optional `:thinking-level` suffix, or a bare `model` id that applies to that model vendor's own providers - for example `anthropic-subscription` and `anthropic` for Claude, `chatgpt-subscription` and `openai` for GPT, `google` and `google-vertex` for Gemini. A bare selector never expands onto a reseller, gateway, cloud re-host or custom provider that also serves the model; name one as `provider/model` to use it. A bare id from a vendor senpi does not know stays on the provider the session is already using. Within the vendor's providers, those holding an OAuth credential are preferred, then a fixed precedence order. Senpi ships bare default chains for `claude-fable-5-2`, `claude-fable-5-1` and `claude-fable-5` - `claude-opus-5-6`, then `claude-opus-5-5`, then `claude-opus-5`, with no thinking level of their own, so those rungs inherit the session's thinking level (clamped to what the model supports) and a Fable fallback never leaves the Anthropic family - and for `claude-opus-5-6` and `claude-opus-5-5` - `claude-fable-5-2:medium`, then `kimi-k3.1-pro:max`, and nothing else: each of those rungs runs at its own level whatever level the Opus session was on, and no Opus rung follows because a rate limit on one Opus model holds the whole Opus quota. The bare `kimi-k3.1-pro` rung reaches Kimi Code (which serves it as `k3.1-pro`) and Moonshot. A fallback keeps walking the chain it started on, so a session that stepped from Opus 5.5 to Fable 5.2 moves on to Kimi K3.1 Pro rather than to Fable's own chain. These chains apply whichever provider serves the model; set a key to `[]` to opt out entirely, or set one `provider/claude-fable-5-1` key to override just that provider. For example, this switches Fable 5.1 to Kimi K3 at `max` thinking when an eligible failure occurs:
 
 ```json
 {
@@ -344,10 +423,29 @@ Keep `retry.provider.maxRetries` at `0` unless provider-level retries are explic
     "fallbackChains": {
       "anthropic/claude-fable-5-1": ["ccapi/kimi-k3:max"]
     },
+    "fallbackRevertPolicy": "turn"
+  }
+}
+```
+
+With both subscriptions connected, you can keep Claude Opus 5.5 as the primary and continue on a ChatGPT subscription model when Claude reports an account-wide usage limit:
+
+```json
+{
+  "retry": {
+    "modelFallback": true,
+    "fallbackChains": {
+      "anthropic-subscription/claude-opus-5-5": [
+        "chatgpt-subscription/gpt-6.2-sol",
+        "chatgpt-subscription/gpt-6.2-astra"
+      ]
+    },
     "fallbackRevertPolicy": "cooldown-expiry"
   }
 }
 ```
+
+This chain applies only when the primary model matches the key. `cooldown-expiry` keeps the ChatGPT fallback active until Claude's reported usage reset; if the limit response has no reset time, it stays pinned until you sign in again.
 
 A chain is only for the exact primary model it names: selector lookup first considers an exact thinking-level selector, then the same `provider/model` without its thinking suffix. Wildcard selectors, role keys such as `default`, and other catch-all chains are not supported.
 
@@ -357,22 +455,43 @@ A fallback entry with `:thinking-level` requests that level on the target model;
 
 #### Fallback behavior and diagnostics
 
-With `retry.enabled` and `retry.modelFallback` enabled, Senpi can switch from a transient or eligible hard provider failure to the next configured candidate. Transient failures (timeouts, overload, 429, 5xx, transport drops) first retry the same model on the existing exponential backoff; the chain engages only after `retry.maxRetries` attempts are spent, and each fallback candidate starts with a fresh retry budget. Hard failures (quota, auth, model-not-found) and classifier refusals still switch immediately. The switch continues the current turn without changing the existing conversation prefix, preserving prompt-cache inputs; fallback lifecycle events are never added to model context. Returning to a primary model happens only at a turn boundary, never while a response is streaming. Selector cooldowns are error-derived, and a provider retry-after hint always wins: quota and billing failures park a model for 30 minutes, rate limits for 30 seconds, overload for 45 seconds plus jitter, 5xx for 20 seconds, and timeout or connection/transport failures for 60 seconds; unmatched failures default to five minutes. A fully failing chain costs up to `1 + (chainLength + 1) * maxRetries` provider calls plus per-rung backoff before the turn fails; with `maxRetries: 0` every failure switches immediately, costing `1 + chainLength` calls.
+With `retry.enabled` and `retry.modelFallback` enabled, Senpi can switch from a transient or eligible hard provider failure to the next configured candidate. Transient failures (timeouts, overload, 5xx, transport drops) first retry the same model on the existing exponential backoff; the chain engages only after `retry.maxRetries` attempts are spent, and each fallback candidate starts with a fresh retry budget. Rate limits (429) follow [Rate-limit waits](#rate-limit-waits) instead. Hard failures (quota, auth, model-not-found) still switch immediately. A provider policy refusal never switches: see [Policy refusals](#policy-refusals). The switch continues the current turn without changing the existing conversation prefix, preserving prompt-cache inputs; fallback lifecycle events are never added to model context. A fallback serves out its turn and, under the default `retry.fallbackRevertPolicy: "turn"`, ends with it: the next turn starts on the model the session chose, whatever the primary's cooldown. Returning to a primary model happens only at a turn boundary, never while a response is streaming. Selector cooldowns are error-derived, and a provider retry-after hint always wins: quota and billing failures park a model for 30 minutes, rate limits for 30 seconds, overload for 45 seconds plus jitter, 5xx for 20 seconds, and timeout or connection/transport failures for 60 seconds; unmatched failures default to five minutes. A fully failing chain costs up to `1 + (chainLength + 1) * maxRetries` provider calls plus per-rung backoff before the turn fails; with `maxRetries: 0` every failure switches immediately, costing `1 + chainLength` calls.
 
-Billing-class failures — Anthropic's 400 *credit balance is too low*, OpenAI's 429 `insufficient_quota`, and other credit/quota exhaustion responses — never recover by retrying the same account, so a configured chain candidate receives a **pinned** fallback switch, exactly like a refusal-pinned fallback: it never auto-reverts and later turns keep running on the replacement model instead of returning to the exhausted account after the 30-minute billing cooldown.
+Billing-class failures — Anthropic's 400 *credit balance is too low*, OpenAI's 429 `insufficient_quota`, and other credit/quota exhaustion responses — never recover by retrying the same account, so a configured chain candidate takes over the turn at once. Under the default `"turn"` policy the next turn still starts on the chosen model; a provider that stated when its limit resets keeps an account hold, and the turn guard then applies a fresh, reported, turn-scoped fallback before any request is sent to that account. With `"cooldown-expiry"` the switch is **pinned** instead: it never auto-reverts and later turns keep running on the replacement model until a sign-in or the stated reset. An account or pool refusal (every subscription account blocked, a usage limit, a request-level auth refusal) is an availability failure, not a content decision, and falls back the same way.
 
-Anthropic streaming refusals are identified from typed `stopDetails`. A configured candidate receives an immediate **pinned** fallback switch with a user-visible fallback notice: Senpi does not retry the refusing model and a pinned fallback never auto-reverts. Set `retry.fallbackRevertPolicy` to `"cooldown-expiry"` (the default) to return an unpinned fallback to its primary after the primary's cooldown expires, or `"never"` to keep the fallback until you change models.
+`retry.fallbackRevertPolicy` decides when a fallback ends. `"turn"` (the default) ends it with its turn. `"cooldown-expiry"` opts into staying until the primary's cooldown expires (billing pins hold until a sign-in or the stated reset), and `"never"` keeps the fallback until you change models. Every `retry_fallback_applied` event carries `reason` and `scope` (`"turn"` or `"session"`).
+
+#### Policy refusals
+
+A policy refusal is the model declining the content under its provider's usage policy: Anthropic's `stop_reason: "refusal"` and `"sensitive"`, `content_filter` on OpenAI-compatible completions and Responses, Gemini's `SAFETY`, `PROHIBITED_CONTENT`, `BLOCKLIST` and `SPII`, Bedrock's `guardrail_intervened` and `content_filtered` (typed `stopDetails`), and the same block delivered as error text (Anthropic's Usage Policy notice, the "safeguards flagged this message" notice the Claude subscription lane reports, OpenAI's cyber flag).
+
+By default, Senpi drops the whole refused turn from model context, including its tool calls and results. It keeps the original queue and hold behavior. A refusal never triggers a fallback to another model.
+
+Set `retry.policyRefusalRecovery` to `true` to enable recovery. The transcript lists each removed entry and the selected model. You can find the original messages in `/tree`. Senpi uses the current branch to decide what leaves context.
+
+- On the first refusal, all inputs since the last accepted reply leave together. This includes steering, follow-ups, notices, messages kept by Stop and shell output from `!command`. Output from `!!command` never enters the request. A tool call counts as an accepted step, so the request that started a long task survives a refusal of its latest result. A call cut short by the output limit also counts as a step. It does not run or finish the turn.
+- On that first refusal, a receipt replaces each declined tool output and warns against repeating the operation. Preflight denials and interrupted results stay intact. The transcript identifies each held input and sender where recorded, including those combined by Resume. Your held input IDs appear only in the transcript.
+- Automatic notices, peer deliveries, child completions and monitor updates leave short references without titles or payloads. A reference can direct the model to `task_output` for a child or `bash_output` for a terminal session. For a file watch or an unknown session ID, it tells the model to ask you.
+- If the next request is also refused, Senpi removes the entire unfinished turn back to the last finished answer. This removes the inputs, delivery references, assistant text, reasoning, tool calls and results. If tools ran, one line counts the recorded calls across compaction boundaries, names each still-registered tool once and warns the model to check before repeating anything. A further refusal keeps the warning. If a summary made during that turn could contain the removed text, Senpi replaces it locally with a short recap of the earlier conversation. The recap keeps the summary before that turn whole, and the newest finished exchanges up to 16,384 characters. It says how many earlier exchanges it left out; `/tree` still has them. Tool output and images may be missing. You can still inspect the original history in `/tree`.
+- While a refusal is the last reply, manual and background compaction and `/tree` summaries leave out the unfinished turn, including paths from nested tools. A timeout, outage or abort does not change that decision. Senpi discards a background summary if an edit changed the history it covered. A summary begun while a refusal was open also expires as soon as the conversation changes. Only a successful compaction removes the unfinished turn from the active context. A failed or cancelled attempt leaves your work in place.
+- A batch of tools that ends the turn counts as a finished answer. In older files without tool outcomes, a later input such as a prompt, monitor update, child completion or Resume marks the previous batch as finished. Timeouts and outage retries answer nothing.
+
+Your waiting prompts go first. Senpi may continue automatically once before a finished answer, for example to continue a tool loop with its receipt. It never restarts stopped work. If no work remains, it waits. The session file retains the original entries. Later requests, compactions and branch summaries on this path omit the removed content.
+
+**Opening saved sessions.** Senpi saves any removals made by compaction and the tool warning in the checkpoint itself. This decision still applies if you turn recovery off later. Older files keep their existing behavior. Avoid opening a recovered file or its JSONL export in an older Senpi. Versions that ignore the checkpoint’s removal plan can send retained messages and tool results again and miss the warning.
+
+A further refusal before an answer displays **Blocked by history** and pauses automatic work. Choose another model with `/model` or start fresh with `/new`. An answer or a model you choose clears the hold. Only an answer restores the automatic continuation. An automatic fallback revert preserves the hold. Use `/fallback` to add a different model to `retry.fallbackChains` for eligible provider failures.
 
 #### Fallback circuit breaker
 
 When a chain entry fails with a provider-health failure, Senpi opens a circuit for that entry: a transient failure (timeout, overload, 429, 5xx, transport drop) once its retry budget is spent, or a billing, credit, quota, or budget exhaustion at once, including on the last entry of the chain. Authentication (401/403) and request-shape rejections do not open a circuit. The circuit is shared by every session in the process that uses the same agent directory - sessions started with `/new`, `/resume`, or `/fork`, and in-process subagents - so they skip the entry without sending it a request or spending its retry budget:
 
-- A session whose current model has an open circuit moves to the next chain entry with a closed circuit at the turn boundary (shown as a `transient` model fallback). Mid-turn fallbacks skip open entries the same way.
+- Under a staying revert policy, a session whose current model has an open circuit moves to the next chain entry with a closed circuit at the turn boundary (shown as a `transient` model fallback). Under `"turn"` every turn starts on the chosen model. Mid-turn fallbacks skip open entries the same way.
 - The cooldown starts at `fallback.circuitCooldownMs` and doubles on each consecutive failure, up to `fallback.circuitMaxCooldownMs`. A provider `Retry-After` (seconds or HTTP-date, on 429 and 503 responses) keeps the circuit open until that time when it is longer, up to `fallback.circuitMaxCooldownMs`, and a later failure without a hint never shortens it. A hint longer than that ceiling (a weekly window, or a gateway replaying a stale wait) keeps the circuit open only until the ceiling; then one half-open probe checks the entry, and a probe that is rate limited again re-opens the circuit with the fresh hint. An accepted response from the entry closes the circuit and resets the escalation.
 - After the cooldown the circuit is half-open: the first request to use the entry again - a session's turn or a background 429 probe-back - holds its only probe until the probe settles, and every other request keeps skipping it, including the other request lane of the same session. While the circuit tracks an entry, its clock (monotonic, like every cooldown) decides when a fallback returns to it. The probe closes the circuit as soon as the entry streams a response; its first provider-health failure re-opens the circuit with the doubled cooldown and falls back immediately, without same-model retries. A user abort, a request-shaped error, or disposal hands the probe back. A probe that never answers is aborted as a provider failure after the stream-start guard (5 minutes when `retry.provider.streamStartTimeoutMs` is 0).
 - 429 probe-back probes of a demoted primary respect the circuit: none is sent before the circuit's open time (the provider's retry-after, bounded by `fallback.circuitMaxCooldownMs`, or the cooldown) elapses, or while another session holds the probe.
 - The chain never refuses a turn: if every remaining entry is open, the request still goes to the current entry (or the first open candidate) as a probe.
-- Refusals and request-shaped hard errors do not open circuits. Selecting a model yourself closes its circuit.
+- Policy refusals and request-shaped hard errors do not open circuits. Selecting a model yourself closes its circuit.
 
 Circuits are process-local like the rest of the fallback state and are never persisted. Set `fallback.circuitCooldownMs` to `0` to turn the breaker off:
 
@@ -389,7 +508,7 @@ Circuits are process-local like the rest of the fallback state and are never per
 
 Anthropic's server-side fallback betas can retry a classifier-declined request on a substitute model *inside the same response*, marking the handoff with a `fallback` content block; a gateway may enable this on your behalf. Honoring that response means paying for a model you did not select, and after the first handoff Anthropic routes later turns of the conversation straight to the substitute with no marker at all — reported only as a `fallback_message` entry in `usage.iterations`.
 
-With `retry.abortServerSideFallback` enabled (the default), Senpi treats either signal as a decline: it aborts the request as soon as the signal arrives, discards the substitute's partial output, and re-enters the turn as a classifier refusal so your own `retry.fallbackChains` chooses the replacement model. The transcript shows `Server fallback <from> -> <to> aborted`, naming `/fallback` when no chain is configured for the current model.
+With `retry.abortServerSideFallback` enabled (the default), Senpi treats either signal as a decline: it aborts the request as soon as the signal arrives, discards the substitute's partial output, and ends the turn as a [policy refusal](#policy-refusals): a server-side fallback is the provider's classifier declining the request, so no model of `retry.fallbackChains` takes it over either. The transcript shows `Server fallback <from> -> <to> aborted`. The "safeguards flagged this message" notice is not this signal: the Claude subscription lane reports it as an error frame of its own, and it is a policy refusal as well.
 
 Two caveats. Aborting minimizes but cannot eliminate cost: output already streamed before the abort is billed, and because per-attempt usage never arrives on an aborted stream, the turn carries a `billing_incomplete_after_client_abort` diagnostic instead of a precise cost. A served-model string that merely differs from the requested one never triggers an abort, because gateways and Bedrock-style endpoints legitimately rewrite model ids.
 
@@ -464,7 +583,7 @@ Both ambient-auth providers are explicit opt-in: a vendor CLI being logged in on
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
 | `terminal.showImages` | boolean | `true` | Show images in terminal (if supported) |
-| `terminal.imageWidthCells` | number | `60` | Preferred inline image width in terminal cells |
+| `terminal.imageWidthCells` | number | `60` | Preferred inline image width in terminal cells. A tool's image is kept and sent as a preview scaled for this width, so a larger value shows sharper images only for results received after the change, or after the session is opened again |
 | `terminal.clearOnShrink` | boolean | `false` | Clear empty rows when content shrinks (can cause flicker) |
 | `terminal.mouse` | `"off"`, `"whilePending"`, `"always"` | `"whilePending"` | Capture regular-mode clicks while a question is pending; `always` keeps capture active in regular mode, and `off` disables mouse capture in both regular and fullscreen modes. Editable in `/settings`. |
 | `terminal.hyperlinks` | boolean or `"auto"` | `"auto"` | Override OSC 8 hyperlink support (advanced, JSON-only) |
@@ -486,7 +605,9 @@ unknown (e.g. Google models) or caching is off, no budget applies and timeout be
 | `promptCache.cacheAwareTimeouts` | boolean | `true` | Cap foreground tool waits at the model's prompt-cache TTL minus the safety buffer; `false` restores the fixed legacy ceilings |
 | `promptCache.safetyBufferSeconds` | number | `30` | Headroom subtracted from the cache TTL (a 5m TTL yields a 270s ceiling). If it consumes the whole TTL, no budget applies |
 | `promptCache.sessionAffinity` | boolean | `true` | Send a stable per-session key on Anthropic Messages requests (`metadata.user_id`, plus the session-affinity header where the model's compat sends one) so a gateway that spreads requests over several accounts keeps one session on one account and its prompt cache. The key is an HMAC of the session id under a random per-install salt: it never carries the session id or any account or user identity. `false` restores the earlier behavior: no `metadata.user_id`, and a model whose compat sends the affinity header sends the session id there as before. A model whose compat sets `sendSessionAffinityHeaders: false` sends neither |
-| `promptCache.goalBackstopMaxSeconds` | number | `270` | Longest a goal parked on live wake sources (terminal monitors, background sessions, detached `eval` cells, task children) waits before it re-checks with a full turn, clamped to 1..3600. The default lands inside the 5m cache TTL; raise it toward `3570` to trade re-check frequency for cost on a wait you trust |
+| `promptCache.goalBackstopMaxSeconds` | number | `270` | Longest a goal parked on live wake sources (terminal monitors, background sessions, detached `eval` cells, task children) waits before it re-checks with a full turn, clamped to 1..3600. Unset, the first re-check comes after 270 s, inside the 5m cache TTL; while nothing changes, the next ones come 1 h, 2 h and 4 h later, then every 4 h, as long as the goal waits only for terminal monitors, background sessions or sources that report stalled channels. A value you set, also 270, is a fixed period |
+
+`/goal-wake lanes` is an opt-in, session-scoped override for a session waiting on task lanes: while at least one child lane is live it parks the periodic re-check above, while real lane deliveries and safety recoveries still wake the goal. `/goal-wake default` restores the configured cadence, and `/goal-wake` (or `/goal-wake status`) reports the mode and live counts. The mode survives reload and resume of the same session, is not inherited by a fork or a new session, and never changes a goal.
 
 A foreground `bash` command still running at the budget is handed to a live background session
 instead of being killed; its explicit `timeout` remains the kill deadline. See
@@ -531,7 +652,7 @@ whose output has nothing worth charting stay plain. It needs no setup; the views
 
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
-| `shellPath` | string | - | Custom shell path (e.g., for Cygwin on Windows); supports a leading `~` for the home directory |
+| `shellPath` | string | - | Custom shell path (e.g., for Cygwin on Windows); supports a leading `~` for the home directory. `system` puts the shell of your machine before the one senpi brings |
 | `shellCommandPrefix` | string | - | Prefix for every bash command (e.g., `"shopt -s expand_aliases"`) |
 | `tools.bash.redactSecretsInOutput` | boolean | `false` | Redact credential-shaped bash stdout and stderr before streaming, retaining output, or writing output spill files |
 | `npmCommand` | string[] | - | Command argv used for npm package lookup/install operations (e.g., `["mise", "exec", "node@20", "--", "npm"]`) |
@@ -694,7 +815,7 @@ While a question is pending, the terminal title shows `? <header>` unless an act
 
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
-| `todo.firstTurnPlan` | `"force"` \| `"remind"` \| `"off"` | `"force"` | First prompt of a session that is not a question (`?`/`!` ending): `"remind"` adds a hidden reminder to open the turn with a phased `todo` init; `"force"` also sends a named `tool_choice` for `todo` on that first request where the provider accepts one (Anthropic models whose compat allows forced tool choice with thinking off, OpenAI Responses, OpenAI Chat Completions unless `compat.supportsForcedToolChoice` is `false`), otherwise it falls back to the reminder. A provider that refuses the forced choice gets the request once more without it, and that model is not forced again for the rest of the process; `"off"` disables both. Print and JSON modes never arm |
+| `todo.firstTurnPlan` | `"force"` \| `"remind"` \| `"off"` | `"force"`; `"off"` under a GPT prompt preset or `deepseek-v4-1-flash` | First prompt of a session that is not a question (`?`/`!` ending): `"remind"` adds a hidden reminder to open the turn with a phased `todo` init; `"force"` also sends a named `tool_choice` for `todo` on that first request where the provider accepts one (Anthropic models whose compat allows forced tool choice with thinking off, OpenAI Responses, OpenAI Chat Completions unless `compat.supportsForcedToolChoice` is `false`), otherwise it falls back to the reminder. A provider that refuses the forced choice gets the request once more without it, and that model is not forced again for the rest of the process; `"off"` disables both. Under a GPT prompt preset (`gpt-5` through `gpt-6.2`) or `deepseek-v4-1-flash` an unset value means `"off"`: those models plan after they have read what the request points at, and a value set here still wins. Print and JSON modes never arm |
 | `todo.turnEndBackstop` | `boolean` | `true` | When a main-session turn (not print/json, no active goal or continuation) ends text-only while the todo list still has open tasks and the final paragraph does not ask the user a question, queue a hidden `senpi.todo-owed` followUp nudging the next open task. At most two per chain of unattended turns; the third notifies once and stays silent until the next accepted user message |
 
 While open todo work has an active wake source (such as `senpi-task`), a running goal, a pending continuation, or pending messages, the backstop sends no nudge or warning. The footer shows `waiting: <sources>` until the next `agent_start`; session start and tree navigation also clear it. The `todo_owed_reminder` event reports `reason: "waiting"` and the source names, and the session log records suppression reasons at debug level.
@@ -836,7 +957,7 @@ Paths in `~/.senpi/agent/settings.json` resolve relative to `~/.senpi/agent`. Pa
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
 | `packages` | array | `[]` | npm/git packages to load resources from |
-| `enabledBuiltinExtensions` | string[] | all builtins | Optional allowlist of builtin extension ids to load |
+| `enabledBuiltinExtensions` | string[] | all builtins | Optional allowlist of builtin extension ids to load; an internal builtin (`session-liveness`) loads with the builtins that need it and is never named here or in `disabledBuiltinExtensions` |
 | `disabledBuiltinExtensions` | string[] | `[]` | Builtin extension ids to skip; overrides `enabledBuiltinExtensions` |
 | `extensions` | string[] | `[]` | Local extension file paths or directories |
 | `skills` | string[] | `[]` | Local skill file paths or directories |
@@ -845,6 +966,18 @@ Paths in `~/.senpi/agent/settings.json` resolve relative to `~/.senpi/agent`. Pa
 | `enableSkillCommands` | boolean | `true` | Register skills as `/skill:name` commands |
 
 Arrays support glob patterns and exclusions. Use `!pattern` to exclude. Use `+path` to force-include an exact path and `-path` to force-exclude an exact path.
+
+#### Disable TTSR stream rules
+
+If you use the desktop or another host that cannot pass `--ttsr-disabled`, add `"ttsr"` to `disabledBuiltinExtensions` in `~/.senpi/agent/settings.json`:
+
+```json
+{
+  "disabledBuiltinExtensions": ["ttsr"]
+}
+```
+
+This skips the whole TTSR builtin, including its detectors, user-defined stream rules, and `/ttsr` command. The setting applies when a session starts and when it reloads its configuration. To re-enable TTSR, remove `"ttsr"` from the list and reload; if you use `enabledBuiltinExtensions`, keep `"ttsr"` in that allowlist.
 
 #### packages
 

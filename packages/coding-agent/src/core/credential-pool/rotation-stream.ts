@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { type AssistantMessageEvent, sanitizeProviderDiagnostic } from "@earendil-works/pi-ai";
 import { credentialPoolBlockedDiagnostic } from "@earendil-works/pi-ai/utils/provider-diagnostic-vocabulary";
+import { isProviderReplaySuppressed } from "@earendil-works/pi-ai/utils/retry";
 import type { SlotHasher } from "@earendil-works/pi-ai/auth/pool/select";
 import type { PooledCredential } from "@earendil-works/pi-ai/auth/pool/slots";
 import {
@@ -9,7 +10,7 @@ import {
 } from "../extensions/builtin/anthropic-subscription/account-events.ts";
 import type { SdkErrorKind } from "../extensions/builtin/anthropic-subscription/errors.ts";
 import { subscriptionLimits } from "../subscription-limits/limit-store.ts";
-import { AUTH_BLOCK_REPROBE_MS } from "./auth-reprobe.ts";
+import { AUTH_BLOCK_REPROBE_MS, hasRefusedGrant } from "./auth-reprobe.ts";
 import { appendCredentialBlockLog, redactBlockExcerpt } from "./block-log.ts";
 import { type CredentialBlock, classifyCredentialFailure, credentialFailureText } from "./classify.ts";
 import { runCredentialFailover } from "./failover.ts";
@@ -26,6 +27,7 @@ import {
 	type SlotPickPolicy,
 } from "./session-slot.ts";
 import { type CredentialSlotState, KNOWN_SLOT_STATE_FIELDS } from "./state-store.ts";
+import { isAccountUsageLimitText } from "./usage-limit.ts";
 
 export { listRotationSlots, type RotationLane, type RotationSlot, type RotationSources } from "./rotation-slots.ts";
 
@@ -86,6 +88,9 @@ function blockPatch(
 	modelId?: string,
 	lineage: readonly string[] = [],
 ): Omit<CredentialSlotState, "stateVersion"> {
+	// An already-running model request can finish after a sibling request lost the
+	// refresh grant. Its verdict cannot repair that same grant.
+	if (sameLineage(current, credentialRevision, lineage) && hasRefusedGrant(current)) return current;
 	if (block.reason === "rate_limit" && block.modelFamily !== undefined && modelId !== undefined) {
 		const blockedUntil = now + Math.min(policy?.cooldownCapMs ?? block.cooldownMs, block.cooldownMs);
 		return modelBlockPatch(block.modelFamily, modelId, blockedUntil, current, now, credentialRevision, lineage);
@@ -112,11 +117,16 @@ function blockPatch(
 			...base,
 			blockedUntil: now + Math.min(policy?.cooldownCapMs ?? block.cooldownMs, block.cooldownMs),
 			blockReason: "rate_limit",
+			blockedAt: now,
 			...(block.usageLimit ? { usageLimit: true as const } : {}),
 		};
 	}
 	if (block.reason === "auth_error")
-		return { ...base, blockedUntil: now + AUTH_BLOCK_REPROBE_MS, blockReason: "auth_error" };
+		return {
+			...base,
+			blockReason: "auth_error",
+			...(block.refusedGrant ? { refusedGrant: true } : { blockedUntil: now + AUTH_BLOCK_REPROBE_MS }),
+		};
 	return { ...base, blockReason: block.reason };
 }
 
@@ -137,6 +147,18 @@ function withPoolRetryAt(event: AssistantMessageEvent, retryAt: number): Assista
 			? (sanitizeProviderDiagnostic({ ...own, resetsAt: own.resetsAt ?? retryAt }) ?? own)
 			: credentialPoolBlockedDiagnostic(retryAt);
 	return providerDiagnostic === undefined ? event : { ...event, error: { ...event.error, providerDiagnostic } };
+}
+
+function markPoolRetryAvailable(event: AssistantMessageEvent, remainingSlots: number): AssistantMessageEvent {
+	if (event.type !== "error" || remainingSlots <= 0) return event;
+	if (isProviderReplaySuppressed(event.error)) return event;
+	if (event.error.content.some((block) => block.type === "toolCall")) return event;
+	const isUsageLimit =
+		event.error.errorCause?.type === "usage_limit" ||
+		event.error.providerDiagnostic?.category === "quota" ||
+		isAccountUsageLimitText(event.error.errorMessage ?? "");
+	if (!isUsageLimit) return event;
+	return { ...event, error: { ...event.error, credentialPoolRemainingSlots: remainingSlots } };
 }
 
 function failoverReason(block: CredentialBlock): SdkErrorKind {
@@ -176,9 +198,12 @@ export function streamWithCredentialRotation(
 	const pooled: PooledCredential | undefined = sources.credential;
 	const now = sources.now ?? Date.now;
 	const rememberAffinity = useAffinity && options.affinityKey !== undefined;
+	// A pinned pool never takes a round-robin turn: it peeks at the cursor for the fallback order (senpi#5100).
 	const roundRobin =
 		sources.policy?.accountStrategy === "round-robin"
-			? roundRobinState.session(sources.providerId, options.affinityKey)
+			? pooled?.pinned !== undefined
+				? roundRobinState.peek(sources.providerId, options.affinityKey)
+				: roundRobinState.session(sources.providerId, options.affinityKey)
 			: undefined;
 	// The account a failover just left. The switch is announced once the next account's attempt starts,
 	// so RPC clients and the TUI hear "from -> to" only for a switch that actually happens (senpi#2304).
@@ -187,11 +212,10 @@ export function streamWithCredentialRotation(
 	return runCredentialFailover<AssistantMessageEvent, RotationSlot>({
 		listSlots: () => listRotationSlots(sources, options.modelId === undefined ? {} : { modelId: options.modelId }),
 		select: (candidates) => {
-			const remembered =
-				roundRobin?.account ??
-				(rememberAffinity
-					? rememberedHeadroomAccount(sources.repository, sources.providerId, affinityKey)
-					: undefined);
+			const held = roundRobin?.account;
+			const remembered = rememberAffinity
+				? rememberedHeadroomAccount(sources.repository, sources.providerId, affinityKey)
+				: undefined;
 			const policy: SlotPickPolicy = {
 				affinityKey,
 				useAffinity,
@@ -203,18 +227,21 @@ export function streamWithCredentialRotation(
 					providerId: sources.providerId,
 					limits: subscriptionLimits.snapshot(),
 					now: now(),
+					...(held === undefined ? {} : { held }),
 					...(remembered === undefined ? {} : { remembered }),
 				},
 			};
 			const winner = pickRotationSlot(candidates, policy);
 			if (!winner) throw new Error("credential rotation selected from an empty candidate set");
 			// A pinned winner is the user's choice, not a headroom move or a round-robin turn, so it is never remembered.
+			// Only a headroom move is remembered: a winner the order itself picks (a failover's next account included)
+			// leaves the memory as it was (senpi#5100).
 			if (roundRobin !== undefined) {
 				if (winner.pinned !== true) roundRobin.account = winner.name;
 			} else if (
 				rememberAffinity &&
 				winner.pinned !== true &&
-				(remembered !== undefined || winner !== orderRotationSlots(candidates, policy)[0])
+				winner !== orderRotationSlots(candidates, policy)[0]
 			) {
 				rememberHeadroomAccount(sources.repository, sources.providerId, affinityKey, winner.name);
 			}
@@ -234,6 +261,7 @@ export function streamWithCredentialRotation(
 		isStreamStart: isRotationStreamStart,
 		errorFromEvent: rotationErrorFromEvent,
 		withPoolRetryAt,
+		markPoolRetryAvailable,
 		classify: (error, context) =>
 			classifyCredentialFailure(error, {
 				...context,
@@ -246,6 +274,7 @@ export function streamWithCredentialRotation(
 			const written = await writeHealthUnlessStoreBusy(`success on ${slot.name}`, () =>
 				sources.repository.mutateSlotState(sources.providerId, slot.lane, slot.name, (current) => {
 					if (!current) return undefined;
+					if (hasRefusedGrant(current) && current.credentialRevision === slot.materialRevision) return current;
 					// Serving one model says nothing about another model's quota:
 					// only the blocks on the model that just served are lifted.
 					const modelBlocks = pruneModelBlocks(current.modelBlocks, now(), options.modelId);
@@ -261,6 +290,8 @@ export function streamWithCredentialRotation(
 						lease: undefined,
 						blockedUntil: undefined,
 						blockReason: undefined,
+						blockedAt: undefined,
+						refusedGrant: undefined,
 						usageLimit: undefined,
 						// A healthy answer ends the failure run; a later limit starts its backoff afresh (senpi#3771).
 						failureCount: undefined,
@@ -312,7 +343,9 @@ export function streamWithCredentialRotation(
 						: {}),
 					...(error === undefined ? {} : { excerpt: redactBlockExcerpt(credentialFailureText(error)) }),
 				});
+			return written !== STORE_BUSY;
 		},
+		providerId: sources.providerId,
 		now,
 	});
 }

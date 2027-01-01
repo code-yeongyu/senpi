@@ -6,6 +6,8 @@
  * aliases that are normalized into `globs` internally.
  */
 
+import type { InstructionScope } from "../../../../instruction-scope.ts";
+
 /**
  * YAML frontmatter parsed from a rule markdown file.
  * `paths` (Claude alias) and `applyTo` (Copilot alias) are normalized into
@@ -43,6 +45,10 @@ export interface ParsedRule {
 export interface RuleCandidate {
 	path: string;
 	realPath: string;
+	/** The folder a project rule was found for: it, or the checkout around it, has to hold the file. Unset for global rules. */
+	directory?: string;
+	/** The `AGENTS.override.md` beside this file, which replaces it unless it cannot be read itself. */
+	overriddenBy?: string;
 	source: RuleSource;
 	/**
 	 * Distance from the target file directory to the directory containing this rule.
@@ -82,6 +88,7 @@ export type RuleSource =
 	| ".cursor/rules"
 	| ".github/instructions"
 	| ".github/copilot-instructions.md"
+	| "AGENTS.override.md"
 	| "AGENTS.md"
 	| "CLAUDE.md"
 	| "CONTEXT.md"
@@ -116,6 +123,8 @@ export interface PiRulesConfig {
 	maxRuleChars: number;
 	maxResultChars: number;
 	enabledSources: RuleSource[] | "auto";
+	/** omo#15455: set from `ctx.instructionScope` on every hook; unset keeps every walk to the filesystem root. */
+	instructionScope?: InstructionScope;
 }
 
 /**
@@ -138,6 +147,8 @@ export interface SessionState {
 
 export interface RuleDiagnostic {
 	severity: "warning" | "error";
+	/** Set for a file that was left out because it does not lie in its project. */
+	category?: "context-refused";
 	source: string;
 	message: string;
 }

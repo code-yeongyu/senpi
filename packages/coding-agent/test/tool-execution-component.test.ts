@@ -4,15 +4,12 @@ import {
 	resetCapabilitiesCache,
 	setCapabilities,
 	Text,
+	TICKER_GRID_MS,
 	type TUI,
 	type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
-
-const imageConvertMocks = vi.hoisted(() => ({ convertToPng: vi.fn() }));
-
-vi.mock("../src/utils/image-convert.ts", () => imageConvertMocks);
+import { afterEach, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
 
 import { getReadmePath } from "../src/config.ts";
 import { createEventBus } from "../src/core/event-bus.ts";
@@ -35,6 +32,7 @@ import { ToolExecutionComponent } from "../src/modes/interactive/components/tool
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
+import { type ImagePreview, ImagePreviewRenderer } from "../src/utils/image-resize.ts";
 
 function createBaseToolDefinition(name = "custom_tool"): ToolDefinition {
 	return {
@@ -64,6 +62,26 @@ async function registerReadClassifierThroughExtension(classifier: ReadClassifier
 	return api.registerReadClassifier(classifier);
 }
 
+/** Holds the image worker's next preview until `finish`; `asked` settles when the worker is asked for it. */
+function heldPreview() {
+	let finish: (preview: ImagePreview | null) => void = () => {};
+	let started: () => void = () => {};
+	const asked = new Promise<void>((resolve) => {
+		started = resolve;
+	});
+	const preview = new Promise<ImagePreview | null>((resolve) => {
+		finish = resolve;
+	});
+	const spy = vi.spyOn(ImagePreviewRenderer.prototype, "render").mockImplementationOnce(() => {
+		started();
+		return preview;
+	});
+	return { asked, finish, restore: () => spy.mockRestore() };
+}
+
+/** Everything a settled preview started has run once this settles. */
+const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 function createFakeTui(): TUI {
 	return {
 		requestRender: () => {},
@@ -74,6 +92,11 @@ function createFakeTuiWithRenderSpy(requestRender: () => void): TUI {
 	return {
 		requestRender,
 	} as TUI;
+}
+
+/** Time for exactly one more step of a card animation: its period, plus the shared ticker clock's grid delay. */
+function oneStep(periodMs: number): number {
+	return periodMs + TICKER_GRID_MS - 1;
 }
 
 function createCompletedTodoResult(isError = false): Parameters<ToolExecutionComponent["updateResult"]>[0] {
@@ -113,6 +136,7 @@ function captureTodoTool(): ToolDefinition<typeof TODO_PARAMS_SCHEMA> {
 }
 
 type InteractiveModeStopThis = {
+	providerWait: { dispose(): void };
 	streamingReveal: { stop(): void };
 	toolResultReveal: { stop(): void };
 	disposeActiveSelector(): void;
@@ -159,18 +183,15 @@ describe("ToolExecutionComponent parity", () => {
 	});
 	afterEach(() => {
 		resetCapabilitiesCache();
-		imageConvertMocks.convertToPng.mockReset();
 		vi.useRealTimers();
 	});
 
-	// Issue #8577: ignore conversions that finish after the image was replaced.
-	test("keeps the final tool image when a partial image conversion finishes late", async () => {
+	// Issue #8577: ignore a preview that is finished after its image was replaced.
+	test("keeps the final tool image when a partial image's preview finishes late", async () => {
 		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
-		let finishConversion!: (result: { data: string; mimeType: string }) => void;
-		const conversion = new Promise<{ data: string; mimeType: string }>((resolve) => {
-			finishConversion = resolve;
-		});
-		imageConvertMocks.convertToPng.mockReturnValue(conversion);
+		const held = heldPreview();
+		onTestFinished(held.restore);
+		const stale = Buffer.from("converted-partial");
 		const component = new ToolExecutionComponent(
 			"custom_tool",
 			"tool-image-race",
@@ -185,18 +206,19 @@ describe("ToolExecutionComponent parity", () => {
 			{ content: [{ type: "image", data: "partial-jpeg", mimeType: "image/jpeg" }], isError: false },
 			true,
 		);
+		await held.asked;
 		component.updateResult({
 			content: [{ type: "image", data: "final-png", mimeType: "image/png" }],
 			isError: false,
 		});
 		expect(component.render(120).join("\n")).toContain("final-png");
 
-		finishConversion({ data: "converted-partial", mimeType: "image/png" });
-		await conversion;
+		held.finish({ png: stale, width: 1, height: 1 });
+		await settled();
 
 		const rendered = component.render(120).join("\n");
 		expect(rendered).toContain("final-png");
-		expect(rendered).not.toContain("converted-partial");
+		expect(rendered).not.toContain(stale.toString("base64"));
 	});
 
 	test("stacks custom call and result renderers like the old implementation", () => {
@@ -306,6 +328,7 @@ describe("ToolExecutionComponent parity", () => {
 
 	test("advances pending render frames for self-rendered write calls while args stream", () => {
 		vi.useFakeTimers();
+		let component: ToolExecutionComponent | undefined;
 		try {
 			const requestRender = vi.fn();
 			const toolDefinition: ToolDefinition = {
@@ -317,7 +340,7 @@ describe("ToolExecutionComponent parity", () => {
 				},
 			};
 
-			const component = new ToolExecutionComponent(
+			component = new ToolExecutionComponent(
 				"write",
 				"tool-pending-write-frame",
 				{ path: "notes.txt", content: "partial" },
@@ -329,7 +352,7 @@ describe("ToolExecutionComponent parity", () => {
 
 			expect(stripAnsi(component.render(120).join("\n"))).toContain("waiting frame:none");
 
-			vi.advanceTimersByTime(90);
+			vi.advanceTimersByTime(oneStep(80));
 
 			expect(requestRender).toHaveBeenCalled();
 			expect(stripAnsi(component.render(120).join("\n"))).toContain("waiting frame:0");
@@ -340,6 +363,7 @@ describe("ToolExecutionComponent parity", () => {
 
 			expect(requestRender).not.toHaveBeenCalled();
 		} finally {
+			component?.dispose();
 			vi.useRealTimers();
 		}
 	});
@@ -445,6 +469,61 @@ describe("ToolExecutionComponent parity", () => {
 				false,
 			);
 			expect(stripAnsi(component.render(120).join("\n"))).toContain("Took 1m 8s");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	test("a finished bash card paints the duration its result carries, live and replayed", () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date("2026-05-15T00:00:00.000Z"));
+
+		try {
+			const card = () =>
+				new ToolExecutionComponent(
+					"bash",
+					"tool-bash-took",
+					{ command: "sleep 70" },
+					{},
+					createBashToolDefinition(process.cwd()),
+					createFakeTui(),
+					process.cwd(),
+				);
+			const finished = (durationMs?: number) => ({
+				content: [{ type: "text" as const, text: "(no output)" }],
+				details: durationMs === undefined ? undefined : { durationMs },
+				isError: false,
+			});
+			/** A card that showed the command live: its own clock ran 5 s before the result arrived. */
+			const liveCard = () => {
+				const live = card();
+				live.markExecutionStarted();
+				live.updateResult({ content: [], details: undefined, isError: false }, true);
+				vi.advanceTimersByTime(5_000);
+				return live;
+			};
+
+			// Given: a live card, and a card replayed from the session, which never had a clock
+			const live = liveCard();
+			const replayed = card();
+
+			// When: both get the result that carries 68 s
+			live.updateResult(finished(68_000), false);
+			replayed.updateResult(finished(68_000), false);
+
+			// Then: both paint that duration, not the card's clock, and the same lines
+			expect(stripAnsi(live.render(120).join("\n"))).toContain("Took 1m 8s");
+			expect(replayed.render(120)).toStrictEqual(live.render(120));
+
+			// When: the result carries no duration (a session saved before the field existed)
+			const legacyLive = liveCard();
+			const legacyReplayed = card();
+			legacyLive.updateResult(finished(), false);
+			legacyReplayed.updateResult(finished(), false);
+
+			// Then: the live card keeps its own clock and the replayed card has no duration row, as before
+			expect(stripAnsi(legacyLive.render(120).join("\n"))).toContain("Took 5s");
+			expect(stripAnsi(legacyReplayed.render(120).join("\n"))).not.toContain("Took");
 		} finally {
 			vi.useRealTimers();
 		}
@@ -791,10 +870,15 @@ describe("ToolExecutionComponent parity", () => {
 			createFakeTui(),
 			process.cwd(),
 		);
-		const rendered = stripAnsi(component.render(120).join("\n"));
-		expect(rendered).toContain("one");
-		expect(rendered).toContain("two");
-		expect(rendered).not.toContain("two\n\n");
+		// #8941: this preview still owns a spinner because its arguments are streaming.
+		try {
+			const rendered = stripAnsi(component.render(120).join("\n"));
+			expect(rendered).toContain("one");
+			expect(rendered).toContain("two");
+			expect(rendered).not.toContain("two\n\n");
+		} finally {
+			component.dispose();
+		}
 	});
 
 	test("renders shared tool diffs with apply_patch-style highlighted rows", () => {
@@ -1148,9 +1232,10 @@ describe("ToolExecutionComponent parity", () => {
 
 	test("animates completed todo tasks through the strike reveal and settles", () => {
 		vi.useFakeTimers();
+		let component: ToolExecutionComponent | undefined;
 		try {
 			const requestRender = vi.fn();
-			const component = new ToolExecutionComponent(
+			component = new ToolExecutionComponent(
 				"todo",
 				"tool-todo-strike-happy",
 				{},
@@ -1163,7 +1248,7 @@ describe("ToolExecutionComponent parity", () => {
 			component.updateResult(createCompletedTodoResult(), false);
 
 			const rendersBeforeFrame = requestRender.mock.calls.length;
-			vi.advanceTimersByTime(TODO_STRIKE_FRAME_INTERVAL_MS);
+			vi.advanceTimersByTime(oneStep(TODO_STRIKE_FRAME_INTERVAL_MS));
 			expect(requestRender.mock.calls.length).toBeGreaterThan(rendersBeforeFrame);
 
 			vi.advanceTimersByTime(TODO_STRIKE_FRAME_INTERVAL_MS * (TODO_STRIKE_TOTAL_FRAMES + 1));
@@ -1171,7 +1256,10 @@ describe("ToolExecutionComponent parity", () => {
 			vi.advanceTimersByTime(2_000);
 			expect(requestRender.mock.calls.length).toBe(rendersAfterCompletion);
 			expect(getSpinnerFrame(component)).toBeUndefined();
+			// #8941: a settled strike must leave the shared clock idle, including after a write preview.
+			expect(vi.getTimerCount()).toBe(0);
 		} finally {
+			component?.dispose();
 			vi.useRealTimers();
 		}
 	});
@@ -1283,6 +1371,7 @@ describe("ToolExecutionComponent parity", () => {
 		const clearPendingTools = vi.fn();
 		const stopChatToolAnimations = vi.fn();
 		const fakeThis: InteractiveModeStopThis = {
+			providerWait: { dispose: vi.fn() },
 			streamingReveal: { stop: vi.fn() },
 			toolResultReveal: { stop: vi.fn() },
 			disposeActiveSelector: vi.fn(),
@@ -1345,13 +1434,14 @@ describe("ToolExecutionComponent parity", () => {
 
 	test("invalidates memoized todo output for each strike animation frame", () => {
 		vi.useFakeTimers();
+		let component: ToolExecutionComponent | undefined;
 		try {
 			const toolDefinition: ToolDefinition = {
 				...createBaseToolDefinition("todo"),
 				renderResult: (_result, _options, _theme, context) =>
 					new Text(`frame:${String(context.spinnerFrame)}`, 0, 0),
 			};
-			const component = new ToolExecutionComponent(
+			component = new ToolExecutionComponent(
 				"todo",
 				"tool-todo-strike-memo",
 				{},
@@ -1363,12 +1453,13 @@ describe("ToolExecutionComponent parity", () => {
 			component.markExecutionStarted();
 			component.updateResult(createCompletedTodoResult(), false);
 			const firstFrame = component.render(120).join("\n");
-			vi.advanceTimersByTime(TODO_STRIKE_FRAME_INTERVAL_MS);
+			vi.advanceTimersByTime(oneStep(TODO_STRIKE_FRAME_INTERVAL_MS));
 			const secondFrame = component.render(120).join("\n");
 			expect(secondFrame).not.toBe(firstFrame);
 		} finally {
-			vi.useRealTimers();
+			component?.dispose();
 		}
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });
 
@@ -1404,6 +1495,8 @@ describe("tool card render cache totals (#2561)", () => {
 		);
 		const textResult = { content: [{ type: "text" as const, text: "one\ntwo\nthree" }], isError: false };
 		const imageResult = { content: [{ type: "image" as const, data: "png", mimeType: "image/png" }], isError: false };
+		// The card keeps the result without the image's data: the image rows own the picture.
+		const retainedImageResult = { content: [{ type: "image" as const, data: "", mimeType: "image/png" }] };
 		text.updateResult(textResult);
 		image.updateResult(imageResult);
 		const textLines = text.render(80).length;
@@ -1428,7 +1521,7 @@ describe("tool card render cache totals (#2561)", () => {
 			images: before.images + 1,
 			finishedCards: before.finishedCards + 2,
 			cachedLinesBytes: before.cachedLinesBytes + textBytes + imageBytes,
-			resultBytes: before.resultBytes + resultBytes(textResult) + resultBytes(imageResult),
+			resultBytes: before.resultBytes + resultBytes(textResult) + resultBytes(retainedImageResult),
 		});
 		expect(afterDispose).toEqual({
 			components: before.components + 1,
@@ -1436,7 +1529,7 @@ describe("tool card render cache totals (#2561)", () => {
 			images: before.images + 1,
 			finishedCards: before.finishedCards + 1,
 			cachedLinesBytes: before.cachedLinesBytes + imageBytes,
-			resultBytes: before.resultBytes + resultBytes(imageResult),
+			resultBytes: before.resultBytes + resultBytes(retainedImageResult),
 		});
 		image.dispose();
 		expect(tuiRenderCacheTotals()).toEqual(before);

@@ -1,8 +1,8 @@
 /**
  * The naming contract of a terminal's control socket, `t-<sha256(instanceId)[:16]>.sock`, and the
  * one client rule it carries: a TUI endpoint authenticates every connection with the 32-byte secret
- * beside it (`socket-transport.ts`), on every platform, so a client sends that secret first. Hosts
- * keep their own rule (a handshake on win32 only), which is why the decision reads the name.
+ * beside it (`socket-transport.ts`), on every platform, so a client sends that secret first. A host
+ * endpoint never receives it: its clients prove the launch key instead (docs/rpc.md#authentication).
  */
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
@@ -15,8 +15,4 @@ export function tuiSocketName(instanceId: string): string {
 
 export function isTuiControlSocket(socket: string): boolean {
 	return TUI_SOCKET_NAME.test(basename(socket));
-}
-
-export function socketNeedsHandshake(socket: string, platform: NodeJS.Platform = process.platform): boolean {
-	return platform === "win32" || isTuiControlSocket(socket);
 }

@@ -1,6 +1,9 @@
 import { TURN_RETRY_SUPPRESSION_PREFIX } from "@earendil-works/pi-ai/auth/pool/failover";
 import { attachProviderDiagnostic } from "@earendil-works/pi-ai/utils/provider-diagnostic-carrier";
+import { appendRetryAfterMsMarker } from "@earendil-works/pi-ai/utils/retry-hint";
 import { credentialPoolBlockedDiagnostic } from "@earendil-works/pi-ai/utils/provider-diagnostic-vocabulary";
+import { coolingProbe, noSlotsMessage, soonestRetryAt } from "./all-blocked.ts";
+import { hasRefusedGrant } from "./auth-reprobe.ts";
 import { type CredentialAction, type CredentialBlock, classifyCredentialFailure } from "./classify.ts";
 
 /**
@@ -14,6 +17,7 @@ export type RunSlot = {
 	name: string;
 	blockedUntil?: number;
 	blockReason?: string;
+	refusedGrant?: true;
 	failureCount?: number;
 	lease?: { id: string; expiresAt: number };
 	pinned?: boolean;
@@ -55,8 +59,12 @@ export type RunCredentialFailoverOptions<TEvent, TSlot extends RunSlot> = {
 	 * error that would erase them.
 	 */
 	errorFromEvent?: (event: TEvent) => unknown | undefined;
-	/** Persisted BEFORE a replacement slot is selected so a crash never forgets a block. */
-	persistBlock: (slot: TSlot, block: CredentialBlock, error?: unknown) => void | Promise<void>;
+	/**
+	 * Persisted BEFORE a replacement slot is selected so a crash never forgets a block.
+	 * Returning `false` reports that persistence was skipped (e.g. a busy store), so the
+	 * session layer does not retry into an unblocked slot.
+	 */
+	persistBlock: (slot: TSlot, block: CredentialBlock, error?: unknown) => void | boolean | Promise<void | boolean>;
 	onRotate?: (event: CredentialFailoverEvent<TSlot>) => void | Promise<void>;
 	onSuccess?: (slot: TSlot) => void | Promise<void>;
 	/**
@@ -66,12 +74,22 @@ export type RunCredentialFailoverOptions<TEvent, TSlot extends RunSlot> = {
 	 */
 	withPoolRetryAt?: (event: TEvent, retryAt: number) => TEvent;
 	/**
+	 * Marks a post-commit terminal event when this slot's rate-limit block committed and `remainingSlots`
+	 * untried usable slots remain on the same provider, so the session layer can synchronously decide to
+	 * retire the partial and retry on the pool before falling back (senpi#9994).
+	 */
+	markPoolRetryAvailable?: (event: TEvent, remainingSlots: number) => TEvent;
+	/**
 	 * Called once when the request leaves a selected slot without a verdict on it: neither a success
 	 * nor a persisted block (an abort, a request-scoped failure, exhausted same-slot retries, or the
 	 * caller stopping the stream). A lane hands back what it reserved for the attempt, such as a
 	 * half-open probe lease, so the slot is not stranded until that reservation expires (senpi#4094).
+	 * Also called for every slot a listing returned that the request did not select: the listing may
+	 * have reserved it, and a slot this request never tries must not stay reserved (senpi#5894).
 	 */
 	releaseSlot?: (slot: TSlot) => void | Promise<void>;
+	/** The provider the slots belong to; a refusal names its `/account` reset step (senpi#5963). */
+	providerId?: string;
 	now?: () => number;
 };
 
@@ -97,29 +115,15 @@ export class CredentialFailoverError extends Error {
 	}
 }
 
-export function isAvailable(slot: Pick<RunSlot, "blockReason" | "blockedUntil">, now: number): boolean {
-	if (slot.blockReason === "account_disabled") return false;
+export function isAvailable(
+	slot: Pick<RunSlot, "blockReason" | "blockedUntil" | "refusedGrant">,
+	now: number,
+): boolean {
+	if (slot.blockReason === "account_disabled" || hasRefusedGrant(slot)) return false;
 	if (slot.blockedUntil !== undefined && slot.blockedUntil > now) return false;
 	// A live lease marks the one caller admitted to run the half-open probe.
 	// listSlots excludes that lease for later callers; the holder must remain runnable.
 	return true;
-}
-
-/**
- * When every slot is cooling and this request has tried none, the rate-limited slot due back first
- * still gets the request (senpi#3771). A cooldown only predicts when a limit lifts: the provider can
- * lift it earlier (a usage reset the user redeemed), and refusing locally would fail every turn with
- * no provider answer until the prediction expires, even across a restart. A slot still limited
- * answers at once and is blocked again; one that recovered serves the turn and is cleared.
- */
-function coolingProbe<TSlot extends RunSlot>(slots: readonly TSlot[], attempted: ReadonlySet<string>): TSlot[] {
-	if (attempted.size > 0) return [];
-	const cooling = slots.filter((slot) => slot.blockReason === "rate_limit" && slot.blockedUntil !== undefined);
-	const soonest = cooling.reduce<TSlot | undefined>(
-		(best, slot) => (best === undefined || (slot.blockedUntil ?? 0) < (best.blockedUntil ?? 0) ? slot : best),
-		undefined,
-	);
-	return soonest === undefined ? [] : [soonest];
 }
 
 /**
@@ -133,62 +137,23 @@ export function attemptCandidates<TSlot extends RunSlot>(
 	now: number,
 ): TSlot[] {
 	const available = slots.filter((slot) => !attempted.has(slot.name) && isAvailable(slot, now));
-	return available.length > 0 ? available : coolingProbe(slots, attempted);
+	return available.length > 0 ? available : coolingProbe(slots, attempted, now);
 }
 
-/** The refusal a request gets when {@link attemptCandidates} is empty before any attempt ran. */
-export function noSlotsError(slots: readonly RunSlot[], now: number): CredentialFailoverError {
+/**
+ * The refusal a request gets when {@link attemptCandidates} is empty before any attempt ran. A pool waiting only on
+ * rate limits names its reset as the retry-after marker the session's retry reads, so a reset hours away ends the
+ * turn or falls back at once instead of spending the retry budget on local refusals (senpi#5963, as senpi#6727).
+ */
+export function noSlotsError(slots: readonly RunSlot[], now: number, providerId?: string): CredentialFailoverError {
 	const retryAt = soonestRetryAt(slots, now);
+	const limited = limitedUntil(slots, now);
+	const message = noSlotsMessage(slots, now, providerId);
 	return new CredentialFailoverError(
 		{ kind: "fail_request" },
-		new Error(noSlotsMessage(slots, now)),
+		new Error(limited === undefined ? message : appendRetryAfterMsMarker(message, limited - now)),
 		retryAt === undefined ? {} : { retryAt },
 	);
-}
-
-/**
- * A slot's due-back time as the reader's local clock shows it, followed by the ISO instant that the goal
- * provider-retry scan (`providerRetryAt`) and turn-end liveness read from this text (senpi#4329).
- */
-function dueBack(epochMs: number): string {
-	return `${localTime(epochMs)} (${new Date(epochMs).toISOString()})`;
-}
-
-function localTime(epochMs: number): string {
-	return new Date(epochMs).toLocaleString("en-US", {
-		year: "numeric",
-		month: "short",
-		day: "numeric",
-		hour: "numeric",
-		minute: "2-digit",
-		timeZoneName: "short",
-	});
-}
-
-/**
- * Why the request had nowhere to go: each slot it could not use, with its reason and the time it is
- * due back, so a refusal is never a bare "no slots" that only a re-login seemed to fix (senpi#2081).
- * It ends with the one step that works: wait for the first slot due back, or reconnect when none is
- * due back on its own (senpi#4329).
- */
-function noSlotsMessage(slots: readonly RunSlot[], now: number): string {
-	const blocked = slots.map((slot) => {
-		const reason = slot.blockReason ?? "blocked";
-		if (slot.blockedUntil !== undefined && slot.blockedUntil > now) {
-			return `${slot.name} (${reason} until ${dueBack(slot.blockedUntil)})`;
-		}
-		return reason === "account_disabled"
-			? `${slot.name} (account_disabled until re-login)`
-			: `${slot.name} (${reason})`;
-	});
-	const firstBack = soonestRetryAt(slots, now);
-	const step =
-		firstBack === undefined
-			? "Sign in again or add a new API key for this provider, or choose another model."
-			: `Wait until ${localTime(firstBack)}, or choose another model.`;
-	return blocked.length === 0
-		? `No credential slots available. ${step}`
-		: `No credential slots available: ${blocked.join(", ")}. ${step}`;
 }
 
 function isRateLimitBlock(action: CredentialAction): boolean {
@@ -214,13 +179,6 @@ function limitedUntil(slots: readonly RunSlot[], now: number): number | undefine
 		resets.push(slot.blockedUntil);
 	}
 	return resets.length === 0 ? undefined : Math.min(...resets);
-}
-
-function soonestRetryAt(slots: readonly RunSlot[], now: number): number | undefined {
-	const deadlines = slots
-		.map((slot) => slot.blockedUntil)
-		.filter((value): value is number => value !== undefined && value > now);
-	return deadlines.length === 0 ? undefined : Math.min(...deadlines);
 }
 
 async function settle<TEvent>(stream: AsyncIterable<TEvent>): Promise<void> {
@@ -250,6 +208,25 @@ async function settle<TEvent>(stream: AsyncIterable<TEvent>): Promise<void> {
  * no tool runs before the message completes, so nothing here needs the
  * `senpi:no-turn-retry:` marker; the Claude SDK lane keeps its own.
  */
+/**
+ * Hands back every probe lease in `slots`. A failing release does not strand the rest: each one is attempted, then the
+ * first failure is rethrown.
+ */
+async function releaseEach<TSlot>(
+	releaseSlot: ((slot: TSlot) => void | Promise<void>) | undefined,
+	slots: readonly TSlot[],
+): Promise<void> {
+	let failure: { error: unknown } | undefined;
+	for (const slot of slots) {
+		try {
+			await releaseSlot?.(slot);
+		} catch (error) {
+			failure ??= { error };
+		}
+	}
+	if (failure) throw failure.error;
+}
+
 export async function* runCredentialFailover<TEvent, TSlot extends RunSlot>(
 	options: RunCredentialFailoverOptions<TEvent, TSlot>,
 ): AsyncGenerator<TEvent> {
@@ -269,6 +246,8 @@ export async function* runCredentialFailover<TEvent, TSlot extends RunSlot>(
 			const slots = await options.listSlots();
 			const candidates = attemptCandidates(slots, attempted, now());
 			if (candidates.length === 0) {
+				// The listing leased every slot it returned, attempted ones included; none of them is used now.
+				await releaseEach(options.releaseSlot, slots);
 				// Only a refusal that is itself a limit is the pool's rate limit: a probe refused for auth, billing
 				// or a missing model keeps its own classification, which the goal's auth block reads (senpi#3975).
 				const limitedRetryAt =
@@ -282,7 +261,7 @@ export async function* runCredentialFailover<TEvent, TSlot extends RunSlot>(
 				const retryAt = soonestRetryAt(slots, now());
 				const refusal =
 					lastError === undefined || lastOriginal === undefined
-						? noSlotsError(slots, now())
+						? noSlotsError(slots, now(), options.providerId)
 						: new CredentialFailoverError(
 								lastError.action,
 								lastOriginal,
@@ -293,7 +272,12 @@ export async function* runCredentialFailover<TEvent, TSlot extends RunSlot>(
 					: attachProviderDiagnostic(refusal, credentialPoolBlockedDiagnostic(limitedRetryAt));
 			}
 			const slot = options.select(candidates);
+			// Owned before the others are handed back, so a failing release still settles this one in `finally`.
 			unsettled = slot;
+			await releaseEach(
+				options.releaseSlot,
+				slots.filter((listed) => listed !== slot),
+			);
 			let committedOutput = false;
 			let terminalEvent: TEvent | undefined;
 			let attemptStream: AsyncIterable<TEvent> | undefined;
@@ -349,7 +333,7 @@ export async function* runCredentialFailover<TEvent, TSlot extends RunSlot>(
 				}
 
 				unsettled = undefined;
-				await options.persistBlock(slot, action.block, error);
+				const persisted = await options.persistBlock(slot, action.block, error);
 				attempted.add(slot.name);
 				const failure = new CredentialFailoverError(action, error);
 				lastError = failure;
@@ -361,6 +345,14 @@ export async function* runCredentialFailover<TEvent, TSlot extends RunSlot>(
 				});
 				if (committedOutput) {
 					if (terminalEvent !== undefined) {
+						if (persisted !== false && isRateLimitBlock(action) && options.markPoolRetryAvailable !== undefined) {
+							const remainingSlots = await options.listSlots();
+							const remaining = attemptCandidates(remainingSlots, attempted, now());
+							await releaseEach(options.releaseSlot, remainingSlots);
+							if (remaining.length > 0) {
+								terminalEvent = options.markPoolRetryAvailable(terminalEvent, remaining.length);
+							}
+						}
 						yield terminalEvent;
 						return;
 					}

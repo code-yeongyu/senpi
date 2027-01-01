@@ -12,7 +12,7 @@ import {
 	createLocalBashOperations,
 } from "../src/core/tools/bash.ts";
 import { createEditToolDefinition } from "../src/core/tools/edit.ts";
-import { computeEditsDiff } from "../src/core/tools/edit-diff.ts";
+import { computeEditsDiff } from "../src/core/tools/edit-preview.ts";
 import { createFindToolDefinition } from "../src/core/tools/find.ts";
 import { createGrepToolDefinition } from "../src/core/tools/grep.ts";
 import { createLsToolDefinition } from "../src/core/tools/ls.ts";
@@ -499,13 +499,15 @@ describe("Coding Agent Tools", () => {
 			const result = await bashTool.execute("test-call-8", { command: "echo 'test output'" });
 
 			expect(getTextOutput(result)).toContain("test output");
-			expect(result.details).toBeUndefined();
+			// The shell card paints its `Took` row from this, live and replayed from the session.
+			expect(result.details).toEqual({ durationMs: expect.any(Number) });
 		});
 
 		it("should report non-zero exit codes as error results with structured content", async () => {
 			const result = await bashTool.execute("test-call-9", { command: "echo out; exit 3" });
 			expect(result.isError).toBe(true);
 			expect(getTextOutput(result)).toBe("out\n\n\nCommand exited with code 3");
+			expect(result.details).toEqual({ durationMs: expect.any(Number) });
 			expect(result.structuredContent).toEqual({
 				output: "out\n",
 				truncated: false,
@@ -519,6 +521,7 @@ describe("Coding Agent Tools", () => {
 
 			const empty = await bashTool.execute("test-call-9c", { command: "true" });
 			expect(getTextOutput(empty)).toBe("(no output)");
+			expect(empty.content).toEqual([{ type: "text", text: "(no output)", audience: "model" }]);
 			expect(empty.structuredContent).toMatchObject({ output: "", truncated: false });
 		});
 
@@ -646,7 +649,7 @@ describe("Coding Agent Tools", () => {
 		});
 
 		it("should handle process spawn errors", async () => {
-			vi.spyOn(shellModule, "getShellConfig").mockReturnValueOnce({
+			vi.spyOn(shellModule, "getShellConfig").mockResolvedValueOnce({
 				shell: "/nonexistent-shell-path-xyz123",
 				args: ["-c"],
 			});
@@ -680,7 +683,7 @@ describe("Coding Agent Tools", () => {
 		});
 
 		it("should send commands over stdin when shell resolution requires it", async () => {
-			vi.spyOn(shellModule, "getShellConfig").mockReturnValue({
+			vi.spyOn(shellModule, "getShellConfig").mockResolvedValue({
 				shell: process.execPath,
 				args: [
 					"-e",
@@ -703,7 +706,7 @@ describe("Coding Agent Tools", () => {
 			expect(Buffer.concat(chunks).toString("utf-8")).toBe(command);
 		});
 
-		it("should resolve legacy WSL bash.exe to stdin command transport", () => {
+		it("should resolve legacy WSL bash.exe to stdin command transport", async () => {
 			if (process.platform === "win32") return;
 			const originalCwd = process.cwd();
 			const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
@@ -716,7 +719,7 @@ describe("Coding Agent Tools", () => {
 					value: "win32",
 				});
 
-				expect(shellModule.getShellConfig(shellPath)).toEqual({
+				expect(await shellModule.getShellConfig(shellPath)).toEqual({
 					shell: shellPath,
 					args: ["-s"],
 					commandTransport: "stdin",
@@ -796,8 +799,9 @@ describe("Coding Agent Tools", () => {
 			expect(result.details?.truncation?.outputLines).toBe(2000);
 			expect(output).toContain("line-2001");
 			expect(output).toContain("line-4000");
+			// Not the bare number: the notice ends with a log file's random name, which can hold any digits.
 			expect(output).toMatch(/\[Showing lines 2001-4000 of 4000\. Full output: /);
-			expect(output).not.toContain("4001");
+			expect(output).not.toContain("line-4001");
 		});
 
 		it("should decode UTF-8 characters split across output chunks", async () => {

@@ -1,8 +1,5 @@
-import { stripProviderRequestIds } from "@earendil-works/pi-ai/utils/retry";
-
-// Transport blips (timeouts, DNS, socket drops, a cut stream); shared by the cooldown and the fallback decision.
-const TRANSPORT_FAILURE =
-	/timed? out|timeout|econnreset|econnrefused|etimedout|socket hang up|socket connection was closed|network.?error|connection.?error|connection.?refused|connection.?lost|other side closed|fetch failed|getaddrinfo|enotfound|eai_again|upstream.?connect|reset before headers|terminated|websocket.?closed|websocket.?error|ended without|stream ended before message_stop|stream ended before a terminal response event|http2 request did not get a response|\btls\b|\bssl\b|econnaborted|epipe/;
+import { providerTransportReason, stripProviderRequestIds } from "@earendil-works/pi-ai/utils/retry";
+import { fallbackClassificationText } from "./classification-text.ts";
 
 // A limit, spent account, loaded model or server-side failure (5xx, "unavailable") is the provider's
 // answer, even beside a timeout, matching the precedence in cooldown.ts.
@@ -14,11 +11,16 @@ function normalize(errorMessage: string): string {
 }
 
 export function isTransportFailureText(normalizedMessage: string): boolean {
-	return TRANSPORT_FAILURE.test(normalizedMessage);
+	// A TLS or watchdog diagnostic can shorten a cooldown without granting permission to replay.
+	return (
+		providerTransportReason(normalizedMessage) !== undefined ||
+		/\btls\b|\bssl\b|timed? out|timeout|terminated|ended without/.test(normalizedMessage)
+	);
 }
 
 export function isPureNetworkTransient(errorMessage: string | undefined): boolean {
-	if (errorMessage === undefined) return false;
-	const message = normalize(errorMessage);
+	const text = fallbackClassificationText(errorMessage);
+	if (text === undefined) return false;
+	const message = normalize(text);
 	return isTransportFailureText(message) && !PROVIDER_VERDICT.test(message);
 }

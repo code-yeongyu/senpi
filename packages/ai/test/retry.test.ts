@@ -10,6 +10,7 @@ import {
 	isProviderStreamStallError,
 	isProviderTimeoutError,
 	isRetryableAssistantError,
+	isRetryableErrorMessage,
 	type RetryPolicy,
 	retryAssistantCall,
 	retryDelayMs,
@@ -40,6 +41,8 @@ const apitopiaToolSchemaRejectionMessage =
 const moonshotToolSchemaRejectionMessage =
 	"500 server_error: Invalid request: tools.0.function.parameters: invalid tool schema";
 const gatewayModelRequestRejectedMessage = "Error: The model request was rejected. Check the request and try again.";
+const devinCatchAllInvalidArgumentMessage =
+	"Devin stream error invalid_argument: There is an issue with this request, please try a different model.";
 const nonCanonicalModelRequestRejectionMessages = [
 	"Error: The model request was rejected because this API key does not have permission to use it.",
 	"Error: The model request was rejected because max_tokens must be greater than or equal to 1.",
@@ -49,6 +52,54 @@ const azurePeakLoadError =
 	"The system is currently experiencing high demand and cannot process your request. Your request exceeds the maximum usage size allowed during peak load. For improved capacity reliability, consider switching to Provisioned Throughput.";
 
 describe("provider retry classification", () => {
+	it.each([
+		"Service is temporarily busy. Please try again shortly.",
+		'{"type":"error","error":{"type":"api_error","message":"Service is temporarily busy. Please try again shortly."}}',
+		'{"type":"error","error":{"type":"api_error","message":"An unexpected error occurred."}}',
+	])("retries a provider that is busy for a moment (senpi#9062): %s", (errorMessage) => {
+		expect(isRetryableErrorMessage(errorMessage)).toBe(true);
+	});
+
+	it("keeps quota and billing api_error responses terminal", () => {
+		expect(
+			isRetryableErrorMessage(
+				'{"type":"error","error":{"type":"api_error","message":"Your credit balance is too low. Visit billing."}}',
+			),
+		).toBe(false);
+	});
+
+	it.each([
+		["408 upstream request did not complete", true],
+		["Provider failed with status 408", true],
+		["Gateway error: 408 Request Timeout", true],
+		["Mistral API error (408): The gateway did not complete the request", true],
+		["Mistral API error (400): Expected a status other than HTTP 408 Request Timeout", false],
+		["Invalid parameter at position 408", false],
+	])("classifies legacy 408 text by its status wording: %s", (errorMessage, expected) => {
+		expect(isRetryableErrorMessage(errorMessage)).toBe(expected);
+	});
+
+	it.each([
+		{ httpStatus: 408, errorMessage: "Request rejected by the gateway", expected: true },
+		{
+			httpStatus: 400,
+			errorMessage: "Upstream provider gateway returned 408 with no response body",
+			expected: false,
+		},
+		{ httpStatus: 400, errorMessage: "HTTP 408 Request Timeout", expected: false },
+	])("prefers structured HTTP $httpStatus to the body: $errorMessage", ({ httpStatus, errorMessage, expected }) => {
+		expect(
+			isRetryableAssistantError({
+				...fauxAssistantMessage("", { stopReason: "error", errorMessage }),
+				providerDiagnostic: {
+					category: httpStatus === 400 ? "invalid_request" : "unknown",
+					evidence: "structured_status",
+					httpStatus,
+				},
+			}),
+		).toBe(expected);
+	});
+
 	it("applies bounded injectable Codex-style jitter", () => {
 		expect(retryDelayMs({ baseDelayMs: 1_000, random: () => 0 }, 1)).toBe(900);
 		expect(retryDelayMs({ baseDelayMs: 1_000, random: () => 1 }, 1)).toBe(1_100);
@@ -150,6 +201,11 @@ describe("provider retry classification", () => {
 		],
 		[
 			"Provider stream sent only keep-alives and timed out after 900000ms (raise streamKeepAliveTimeoutMs: retry.provider.keepAliveTimeoutMs in senpi settings; 0 disables)",
+			true,
+			true,
+		],
+		[
+			"Provider transport went silent and timed out after 60000ms (raise transportSilenceTimeoutMs: retry.provider.transportSilenceTimeoutMs in senpi settings; 0 disables)",
 			true,
 			true,
 		],
@@ -417,6 +473,25 @@ describe("provider retry classification", () => {
 		).toBe(true);
 	});
 
+	it("retries Devin's catch-all invalid_argument without widening validation failures", () => {
+		// Devin collapses transient server-side incidents and genuine request-shape
+		// rejections into the same invalid_argument envelope. Only the exact catch-all
+		// sentence is retryable; validation text with a concrete cause must fail fast.
+		expect(
+			isRetryableAssistantError(
+				fauxAssistantMessage("", { stopReason: "error", errorMessage: devinCatchAllInvalidArgumentMessage }),
+			),
+		).toBe(true);
+		expect(
+			isRetryableAssistantError(
+				fauxAssistantMessage("", {
+					stopReason: "error",
+					errorMessage: "Devin stream error invalid_argument: max_tokens must be greater than or equal to 1",
+				}),
+			),
+		).toBe(false);
+	});
+
 	it("matches the canonical gateway model-request rejection as transient", () => {
 		// Gateways/proxies answer with "The model request was rejected. Check the
 		// request and try again." when the upstream lane is momentarily unable to
@@ -494,6 +569,23 @@ describe("provider retry classification", () => {
 		expect(
 			isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage: creditsRequired })),
 		).toBe(false);
+	});
+
+	it.each([
+		[
+			"account spend limit (400)",
+			'400 {"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits. You will regain access on 2026-11-01 at 00:00 UTC."}}',
+		],
+		[
+			"workspace spend limit (400)",
+			'400 {"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified workspace API usage limits. You will regain access on 2026-11-01 at 00:00 UTC."}}',
+		],
+		[
+			"tier spend cap (429 enforced_spend_limit_reached)",
+			'429 {"type":"error","error":{"type":"rate_limit_error","message":"You have reached your API usage limits: your organization has crossed its monthly API usage threshold.","details":{"error_code":"enforced_spend_limit_reached"}}}',
+		],
+	])("keeps anthropic spend-limit errors non-retryable: %s", (_label, errorMessage) => {
+		expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(false);
 	});
 
 	it("keeps the ChatGPT subscription usage limit non-retryable", () => {

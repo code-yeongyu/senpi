@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { removeSettledTempDir } from "../../../../../scripts/vitest-temp.ts";
 import { dirname } from "node:path";
 import { TUI } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -167,6 +168,8 @@ describe("MCP manager structured dispatch", () => {
 			vi.restoreAllMocks();
 			await cleanupRoots(cleanup);
 			expect(existsSync(dirname(root.agentDir))).toBe(false);
+			// The harness directory goes once its session's tool child has exited (senpi#3570), not inside cleanup().
+			await removeSettledTempDir(harness.tempDir);
 			expect(existsSync(harness.tempDir)).toBe(false);
 			console.info(
 				"owner-context cleanup: gate resumed; deadline cleared; command joined; mocks restored; TUI stopped; harness/provider disposed; service disposed; temporary roots removed",
@@ -223,14 +226,14 @@ describe("MCP manager structured dispatch", () => {
 					expect(details.some((text) => text.includes("Unknown MCP server:"))).toBe(false);
 					break;
 				case "reconnect":
-					expect(reconnect).toHaveBeenCalledExactlyOnceWith(name);
+					expect(reconnect).toHaveBeenCalledExactlyOnceWith(name, expect.anything());
 					break;
 				case "auth":
 					expect(beginAuth).toHaveBeenCalledExactlyOnceWith(name);
 					break;
 				case "logout":
 					expect(store.read()).toBeUndefined();
-					expect(reconnect).toHaveBeenCalledExactlyOnceWith(name);
+					expect(reconnect).toHaveBeenCalledExactlyOnceWith(name, expect.anything());
 					break;
 				default:
 					throw new Error(`Unexpected manager action: ${action satisfies never}`);
@@ -249,6 +252,6 @@ describe("MCP manager structured dispatch", () => {
 		// When: a textual subcommand uses the existing quoting/escaping syntax.
 		await harness.session.prompt(`/mcp ${args}`);
 		// Then: parsing still resolves the same server identity.
-		expect(logs).toHaveBeenCalledExactlyOnceWith(name, 20);
+		expect(logs).toHaveBeenCalledExactlyOnceWith(name, 20, expect.anything());
 	});
 });
