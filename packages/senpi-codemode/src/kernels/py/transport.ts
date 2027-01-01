@@ -1,6 +1,7 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { KernelMemoryThresholds } from "../../bridge/memory-protocol.ts";
+import type { RetireOptions } from "../../tool/types.ts";
 import { PythonStdoutLineBuffer } from "./stdout-line-buffer.ts";
 import {
 	type BridgeConnectionConfig,
@@ -316,7 +317,7 @@ export class PythonKernelTransport {
 		return retirement;
 	}
 
-	offerRetire(): Promise<boolean> {
+	offerRetire(options?: RetireOptions): Promise<boolean> {
 		if (
 			this.#exited ||
 			this.#isGone ||
@@ -343,7 +344,7 @@ export class PythonKernelTransport {
 		offer.timer.unref?.();
 		this.#retireOffer = offer;
 		try {
-			this.#write({ type: "retire-offer" });
+			this.#write({ type: "retire-offer", ...(options?.allowGlobals === true && { allowGlobals: true }) });
 		} catch {
 			this.#resolveRetireOffer(offer, false);
 		}

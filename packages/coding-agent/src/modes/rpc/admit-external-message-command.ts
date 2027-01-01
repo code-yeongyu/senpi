@@ -20,7 +20,9 @@ import {
 	deliveryUnder,
 	messageDigest,
 	noteDeliveryAdmitted,
+	writtenDeliveries,
 	writtenDeliveriesOf,
+	writtenPrompts as writtenPromptsReducer,
 	writtenPromptsOf,
 } from "./admission-id-book.ts";
 import type { ConnectionOrigin, InputTurnMark } from "../../core/turn-origin.ts";
@@ -111,7 +113,11 @@ export async function admitExternalMessage(
 			},
 		};
 	const id = ledgerId(command.deliveryId, origin);
-	// Read before the admission checks below, so they and the admit stay one synchronous step.
+	// Prime any cold reducers in one shared pass (senpi#9978) before reading them, so admission checks stay one
+	// synchronous step without launching parallel whole-file reads.
+	if (typeof session.sessionManager.primeHistory === "function") {
+		await session.sessionManager.primeHistory([writtenDeliveryIds, writtenDeliveries, writtenPromptsReducer]);
+	}
 	const [writtenIds, writtenBook, writtenPrompts] = await Promise.all([
 		session.sessionManager.reduceHistory(writtenDeliveryIds),
 		writtenDeliveriesOf(session),

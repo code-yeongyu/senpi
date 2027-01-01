@@ -16,6 +16,7 @@ export function findDenyProvenance(
 	| {
 			layer: "global" | "project" | "cli";
 			permission: string;
+			writtenPermission?: string;
 			pattern: string;
 			action: string;
 			otherLayerDenies: boolean;
@@ -38,22 +39,22 @@ export function findDenyProvenance(
 	const projectPermission = (settingsManager.getProjectSettings() as { permission?: PermissionConfig }).permission;
 	const projectMatches = matches(projectPermission ? fromConfig(projectPermission) : []);
 	const cliMatches = matches(cliRuleset);
+	const resolved = (
+		layer: "cli" | "project" | "global",
+		match: Ruleset[number] | undefined,
+		otherLayerDenies: boolean,
+	) => {
+		if (match === undefined) return undefined;
+		return { layer, ...match, permission: match.writtenPermission ?? match.permission, otherLayerDenies };
+	};
 	if (cliMatches.length > 0) {
-		return {
-			layer: "cli",
-			...cliMatches[cliMatches.length - 1],
-			otherLayerDenies: projectMatches.length > 0 || globalMatches.length > 0,
-		};
+		return resolved("cli", cliMatches[cliMatches.length - 1], projectMatches.length > 0 || globalMatches.length > 0);
 	}
 	if (projectMatches.length > 0) {
-		return {
-			layer: "project",
-			...projectMatches[projectMatches.length - 1],
-			otherLayerDenies: globalMatches.length > 0,
-		};
+		return resolved("project", projectMatches[projectMatches.length - 1], globalMatches.length > 0);
 	}
 	if (globalMatches.length > 0) {
-		return { layer: "global", ...globalMatches[globalMatches.length - 1], otherLayerDenies: false };
+		return resolved("global", globalMatches[globalMatches.length - 1], false);
 	}
 	return undefined;
 }

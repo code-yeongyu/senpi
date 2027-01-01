@@ -1,3 +1,81 @@
+## 2026-12-31 - One MCP connection per name, settings and credentials (senpi#9615)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`: a sync wants a connection for every distinct declaration of the live sessions, not one per name. The lookups by name take the caller's session; without one they follow the merged config as before. Where sessions of several folders share the service, a project's server is wanted per folder, and a session's folder is read once, at attach.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service-types.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/service-connection.ts`: a connection carries the project folder it runs for.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/config-generation.ts`: generations are resolved per wanted server, each in its declarer's scope.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/commands.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/manager.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/auth/commands-auth-dispatch.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/instructions.ts`: name the session they act for.
+
+### Why
+
+- The session that attached last decided the settings of a name for all, and the other's tools were refused.
+
+### Why an extension could not handle it
+
+- This is the builtin MCP extension's own service.
+
+### Expected merge conflict zones
+
+- MEDIUM: `#syncFromConfig` and the lookups by name in `service.ts`.
+
+## 2026-12-30 - Report MCP_MRTR_CONTEXT_CHANGED on client close after credential change (senpi#10106)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/modern/request.ts`: register an `onMcpClientClose` observer in `requestWithMrtr` that calls `stop("MCP_MRTR_CONTEXT_CHANGED")` when the client closes while `readCredential() !== credential`, and unsubscribe it in `finally`.
+- `packages/coding-agent/test/mcp/modern-auth-runtime.test.ts`: add a deterministic regression test closing the connection after clearing sign-in between refresh and resend.
+
+### Why
+
+- A background `mcp.list_changed` coalescer refresh (scheduled on connect) checks `entry.credentialsCurrent()` and calls `onCredentialsChanged()` -> `#resyncToLiveSessions` -> `connection.dispose()` when sign-in is cleared. If that close landed before the resend dispatch guard ran on a direct `connection.client` call (without `requestOrigin`), SDK `Protocol._onclose()` rejected the in-flight request with `McpError(-32000, "Connection closed")`, which `requestWithMrtr` wrapped as `MCP_MRTR_TRANSPORT_FAILED` instead of `MCP_MRTR_CONTEXT_CHANGED`.
+
+### Why an extension could not handle it
+
+- `installModernRequestAdapter` owns the MRTR request lifecycle, credential baseline, and error classification inside the builtin MCP runtime.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/extensions/builtin/mcp/modern/request.ts` (`requestWithMrtr` setup and `finally` cleanup).
+
+## 2026-12-28 - A local server's saved tool list serves sessions in new folders (senpi#9601)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/config-identity.ts`: `folderFreeHash()` identifies a local server apart from its working folder.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/catalog-cache.ts`, `startup-race.ts`, `service-tools-changed.ts`, `shared-connection.ts`: a saved catalog carries that identity.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/catalog-cache-adoption.ts`, `service.ts`: a catalog saved in another folder serves the first request, and the server is asked again in the background.
+
+### Why
+
+- An extension's local server starts in the session's folder, and that folder was part of the key. In a new folder its tools joined after the first request, so the second request wrote the whole cached prompt again.
+
+### Why an extension could not handle it
+
+- The MCP service owns the saved catalogs and their keys.
+
+### Expected merge conflict zones
+
+- LOW: the arguments of `collectServerCatalogForCache()`.
+
+## 2026-12-28 - A lazy server with an empty saved tool list connects at session start (senpi#7940)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`: a fresh saved catalog keeps a lazy server asleep only when it lists at least one tool.
+
+### Why
+
+- A server that once answered with no tools, for example while its upstream was down, was not asked again until the catalog aged out after seven days, because no tool call could trigger the connect.
+
+### Why an extension could not handle it
+
+- The startup connect is decided inside the MCP service.
+
+### Expected merge conflict zones
+
+- LOW: the condition before `raceMcpStartupConnect()`.
+
 ## 2026-12-26 - A sign-in whose token response names no scope keeps its identity (senpi#9390)
 
 ### What changed

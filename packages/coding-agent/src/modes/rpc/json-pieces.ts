@@ -22,6 +22,30 @@ export function jsonSize(value: unknown): { readonly bytes: number; readonly uni
 	return { bytes, units };
 }
 
+/**
+ * About how many bytes the text takes, without building any of it: escapes are not counted. For a budget such as a
+ * queue's, where building the text of every update of a long message cost more than sending it (oh-my-openagent#18035).
+ */
+export function approximateJsonBytes(value: unknown): number {
+	let bytes = 0;
+	const open: unknown[] = [value];
+	while (open.length > 0) {
+		const current = open.pop();
+		if (typeof current === "string") bytes += Buffer.byteLength(current) + 3;
+		else if (Array.isArray(current)) {
+			bytes += 2;
+			for (const entry of current) open.push(entry);
+		} else if (isRecord(current)) {
+			bytes += 2;
+			for (const key of Object.keys(current)) {
+				bytes += key.length + 3;
+				open.push(current[key]);
+			}
+		} else bytes += 8;
+	}
+	return bytes;
+}
+
 /** The pieces regrouped into chunks of exactly `size` code units (the last one shorter), whatever their own lengths. */
 export function* jsonChunks(value: unknown, size: number): Generator<string> {
 	let pending = "";

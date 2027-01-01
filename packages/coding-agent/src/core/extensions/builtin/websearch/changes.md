@@ -1,3 +1,22 @@
+## 2026-12-15 - SearchApi web_search provider (senpi#8750)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/websearch/websearch/providers/searchapi.ts` adds the `searchapi` provider: a keyed GET to `https://www.searchapi.io/api/v1/search` with `engine=google`, the query as `q` and `Authorization: Bearer <apiKey>`. It reads `organic_results`, keeps `google.com/goto` redirect links as they are and records the site from `domain` or `source`, reads page 2 when the count is above ten (capped at 20), treats Google's "didn't return any results" answer as an empty result and any other `error` in a 200 answer as a failure.
+- `types.ts`, `config.ts`, `provider-endpoints.ts` and `providers.ts` register the provider id, its default endpoint and its module; it needs an `apiKey` like the other keyed providers and is not in the no-config default chain.
+
+### Why
+
+- SearchApi is a keyed Google results API; listing it in `websearch.json` gives `web_search` Google results without the HTML engine's bot checks.
+
+### Why an extension could not handle it
+
+- The provider registry, endpoint table and `websearch.json` validation are private to the builtin, so one module plus the registration lines is the whole change.
+
+### Expected merge conflict zones
+
+- LOW: the provider lists in `types.ts`, `config.ts`, `provider-endpoints.ts` and `providers.ts`, where other new providers are added at the same points.
+
 ## 2026-12-26 - DuckDuckGo's results page is read from the parsed document
 
 ### What changed

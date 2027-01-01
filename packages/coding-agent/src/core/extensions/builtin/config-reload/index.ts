@@ -138,6 +138,14 @@ export class ConfigReloadHandoffRegistry<T> {
 
 const reloadHandoffs = new ConfigReloadHandoffRegistry<ReloadHandoff>();
 
+/** Sessions already told that the system has no file watch left. Outlives the extension instance a reload replaces. */
+const watchLimitNoticed = new WeakSet<object>();
+
+function isWatchLimit(error: unknown): boolean {
+	const code = error instanceof Error && "code" in error ? error.code : undefined;
+	return code === "ENOSPC" || code === "EMFILE";
+}
+
 export interface ConfigReloadExtensionOptions {
 	readonly agentDir?: string;
 	readonly subscribe?: WatchEventSource;
@@ -164,7 +172,9 @@ function configReloadExtension(pi: ExtensionAPI, options: ConfigReloadExtensionO
 	})();
 	const handoffKey = (ctx: ExtensionContext): string => (sessionOwned ? ctx.sessionManager.getSessionId() : "classic");
 	const agentDir = resolve(options.agentDir ?? getAgentDir());
-	const subscribe = options.subscribe ?? createFsWatchEventSource();
+	const subscribe =
+		options.subscribe ??
+		createFsWatchEventSource(bindSessionScopedCallback((error, path) => reportWatchLimit(error, path)));
 	const logger = options.logger ?? createConfigReloadLogger(agentDir);
 	const registrations = new Map<string, ConfigWatchRegistration>();
 	const rejectedRegistrations = new Map<string, string>();
@@ -197,6 +207,17 @@ function configReloadExtension(pi: ExtensionAPI, options: ConfigReloadExtensionO
 		watcherClosures.push(Promise.allSettled([engine.close()]));
 		engine = undefined;
 		activeTargets = [];
+	};
+
+	/** The source keeps checking such a directory by itself; the person can only raise the limit. */
+	const reportWatchLimit = (error: unknown, path: string): void => {
+		if (!isWatchLimit(error) || !currentContext || watchLimitNoticed.has(currentContext.sessionManager)) return;
+		watchLimitNoticed.add(currentContext.sessionManager);
+		logger.warn("watch_limit_reached", { path, message: errorMessage(error) });
+		currentContext.ui.notify(
+			"This system has no file watch left, so config files are checked once a second instead. On Linux, raise fs.inotify.max_user_watches and fs.inotify.max_user_instances.",
+			"warning",
+		);
 	};
 
 	const clearCompactionRecheck = (): void => {

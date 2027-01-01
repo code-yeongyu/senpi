@@ -330,6 +330,8 @@ export interface ExtensionUIContext {
 		 * now would wait for nobody; read it at ask time. Absent or `"present"` otherwise.
 		 */
 		readonly answerer?: "present" | "absent";
+		/** This UI shows one dialog: a second one dismisses the first, which then settles without an answer. */
+		readonly singleDialog?: true;
 	};
 	/** Show a selector and return the user's choice. */
 	select(title: string, options: string[], opts?: ExtensionUIDialogOptions): Promise<string | undefined>;
@@ -357,7 +359,7 @@ export interface ExtensionUIContext {
 	): Promise<QuestionResponse>;
 
 	/** Show a notification to the user. */
-	notify(message: string, type?: "info" | "warning" | "error"): void;
+	notify(message: string, type?: "info" | "warning" | "error", code?: string): void;
 
 	/** Listen to raw terminal input (interactive mode only). Returns an unsubscribe function. */
 	onTerminalInput(handler: TerminalInputHandler): () => void;
@@ -642,6 +644,30 @@ export type FilesystemPolicyChecker = ((
 	) => ((canonicalPath: string, toolName: string) => boolean) | undefined;
 };
 
+/** The two states an extension can set; `blocked` and `complete` belong to the model and the person. */
+export type ExtensionGoalStatus = "active" | "paused";
+
+/** What an extension sees of the session's goal. */
+export interface ExtensionGoal {
+	readonly id: string;
+	readonly objective: string;
+	readonly status: ExtensionGoalStatus | "blocked" | "complete";
+	readonly tokensUsed: number;
+	readonly timeUsedSeconds: number;
+	readonly tokenBudget?: number;
+}
+
+export interface ExtensionGoalControl {
+	/** The current goal, or null when none is set. */
+	read(): Promise<ExtensionGoal | null>;
+	/**
+	 * Pause an active goal or resume a paused one, as `/goal pause` and `/goal resume` do; the same status again changes
+	 * nothing. Rejects without a goal, on a blocked or complete one, and on a resume while the session is stopped or of a
+	 * goal no extension paused.
+	 */
+	setStatus(status: ExtensionGoalStatus, options?: { readonly reason?: string }): Promise<ExtensionGoal>;
+}
+
 /**
  * Context passed to extension event handlers.
  */
@@ -677,6 +703,8 @@ export interface ExtensionContext {
 	sessionManager: ReadonlySessionManager;
 	/** Absolute goal-store path for this session; reading it does not create the file. */
 	readonly goalStoreFile?: string;
+	/** This session's goal: read it, pause it or resume it (oh-my-openagent#17988). Optional for hand-built contexts. */
+	readonly goal?: ExtensionGoalControl;
 	/** Browser engine the opener chose for THIS session (`open_session.browserEngine`); absent when it chose none. */
 	readonly browserEngine?: BrowserEngine;
 	/** Caller env the opener gave THIS session (`open_session.env`, senpi#4381); absent when it gave none. */
@@ -775,6 +803,11 @@ export interface ExtensionContext {
 	readonly resolveSecretForFill?: (request: SecretFillRequest, signal?: AbortSignal) => Promise<SecretFillResolution>;
 	/** Abort the current agent operation */
 	abort(source?: "user" | "system"): void;
+	/**
+	 * From a `message_update` handler: end the response that update belongs to as a completed reply. The run goes on,
+	 * unlike `abort`. False when that response is already over, was aborted or holds a tool call.
+	 */
+	endResponse?(): boolean;
 	/** Whether there are queued messages waiting */
 	hasPendingMessages(): boolean;
 	/**
@@ -811,8 +844,8 @@ export interface ExtensionContext {
 	 * LIVE current model, so callers must not snapshot the value.
 	 */
 	getPromptCacheSafeWaitSeconds?(): number | undefined;
-	/** Maximum Goal monitor continuation backstop configured for prompt-cache waits. */
-	getPromptCacheGoalBackstopMaxSeconds?(): number;
+	/** Goal monitor continuation backstop the user configured for prompt-cache waits; `undefined` when unset. */
+	getPromptCacheGoalBackstopMaxSeconds?(): number | undefined;
 	/** Subscribe to host-authenticated activity; extensions cannot publish it. */
 	onUserActivity?(listener: (kind: UserActivityKind) => void): () => void;
 	/** Resolved opt-in prompt-cache keep-alive policy. */
@@ -1381,6 +1414,13 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	constrainedSampling?: false | ConstrainedSamplingConfig;
 	/** Controls whether ToolExecutionComponent renders the standard colored shell or the tool renders its own framing. */
 	renderShell?: "default" | "self";
+	/**
+	 * Set when `renderResult` reads no image data. The interactive card shows a result's images itself, in rows of its
+	 * own. With this set it keeps them as display-size previews and hands `renderResult` every image part with an empty
+	 * `data` (its type, mime type and place in `content` stay). Without it, a tool that has its own `renderResult` is
+	 * handed the images whole and its card keeps them whole: megabytes per screenshot for as long as the card lives.
+	 */
+	renderResultWithoutImageData?: boolean;
 
 	/** Optional compatibility shim to prepare raw tool call arguments before schema validation. Must return an object conforming to TParams. */
 	prepareArguments?: (args: unknown) => Static<TParams>;
@@ -1681,6 +1721,17 @@ export interface SessionBeforeSwitchEvent {
 	targetSessionFile?: string;
 }
 
+/** Closes an announced switch that did not happen: the session that got `session_before_switch` stays open. */
+export interface SessionSwitchFailedEvent {
+	type: "session_switch_failed";
+	reason: "new" | "resume";
+	targetSessionFile?: string;
+	/** True when an extension or the host refused the switch, false when it failed. */
+	cancelled: boolean;
+	/** Error text when the switch failed. */
+	errorMessage?: string;
+}
+
 /** Fired before forking a session (can be cancelled) */
 export interface SessionBeforeForkEvent {
 	type: "session_before_fork";
@@ -1950,6 +2001,7 @@ export type SessionEvent =
 	| SessionParkedEvent
 	| SessionResumedEvent
 	| SessionBeforeSwitchEvent
+	| SessionSwitchFailedEvent
 	| SessionBeforeForkEvent
 	| SessionBeforeReloadEvent
 	| SessionBeforeCompactEvent
@@ -3093,6 +3145,11 @@ export interface ExtensionAPI {
 	on(
 		event: "session_before_switch",
 		handler: ExtensionHandler<SessionBeforeSwitchEvent, SessionBeforeSwitchResult>,
+		options?: HandlerRegistrationOptions,
+	): () => void;
+	on(
+		event: "session_switch_failed",
+		handler: ExtensionHandler<SessionSwitchFailedEvent>,
 		options?: HandlerRegistrationOptions,
 	): () => void;
 	on(
@@ -4367,6 +4424,7 @@ export interface ExtensionContextActions {
 	refreshProjectTrust?: () => Promise<boolean>;
 	getSignal: () => AbortSignal | undefined;
 	abort: (source?: "user" | "system") => void;
+	endResponse?: () => boolean;
 	hasPendingMessages: () => boolean;
 	hasQueuedPersonInput?: () => boolean;
 	isCompacting: () => boolean;
@@ -4376,7 +4434,7 @@ export interface ExtensionContextActions {
 	getCompactionSettings: () => CompactionPreparation["settings"];
 	getCompactionModel?: () => Model<Api> | undefined;
 	getPromptCacheSafeWaitSeconds?: () => number | undefined;
-	getPromptCacheGoalBackstopMaxSeconds?: () => number;
+	getPromptCacheGoalBackstopMaxSeconds?: () => number | undefined;
 	onUserActivity?: (listener: (kind: UserActivityKind) => void) => () => void;
 	getPromptCacheKeepAliveSettings?: () => {
 		enabled: boolean;

@@ -37,6 +37,7 @@ import {
 	isValidAccountDirId,
 	removeAccountDir,
 } from "./extensions/builtin/anthropic-subscription/claude-cli-account-dir.ts";
+import { remainingKeychainItem } from "./extensions/builtin/anthropic-subscription/claude-cli-keychain.ts";
 import { renameAccountLink } from "./extensions/builtin/anthropic-subscription/claude-cli-account-link.ts";
 import {
 	defaultExecutableDeps,
@@ -696,7 +697,7 @@ async function signOutClaudeCliSlot(
 	});
 	if (outcome === "removed") return undefined;
 	if (outcome === "removed_without_sign_out") {
-		return `Removed Claude account ${name}, but the Claude CLI sign-out could not run; its stored sign-in may remain in the Claude CLI's credential store.`;
+		return `Removed Claude account ${name}, but the Claude CLI sign-out could not run; its stored sign-in may remain in the Claude CLI's credential store${await remainingKeychainItem(accountDirFor(agentDir, dirId), env)}.`;
 	}
-	return `Removed Claude account ${name} without a Claude sign-out: its account dir is a link or a file, left untouched at ${accountDirFor(agentDir, dirId)}.`;
+	return `Removed Claude account ${name} without a Claude sign-out: its account dir is a link or a file, left untouched at ${accountDirFor(agentDir, dirId)}; its stored sign-in may remain in the Claude CLI's credential store${await remainingKeychainItem(accountDirFor(agentDir, dirId), env)}.`;
 }

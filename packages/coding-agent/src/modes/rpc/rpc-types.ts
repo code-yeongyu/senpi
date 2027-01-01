@@ -89,6 +89,7 @@ export type {
 export type {
 	RpcLaunchProfile,
 	RpcLaunchProfileCore,
+	RpcDesktopStartup,
 	RpcProtocolIdentity,
 	RpcProtocolInfo,
 } from "./rpc-protocol-info-types.ts";
@@ -114,8 +115,12 @@ export type {
 	RpcEvalCell,
 	RpcEvalCellSnapshot,
 } from "./rpc-result-types.ts";
-export type { RpcWhenIdle } from "./rpc-session-command-types.ts";
-export { STEER_WHEN_IDLE_CAPABILITY, USER_ACTIVITY_CAPABILITY } from "./rpc-session-command-types.ts";
+export type { RpcTextInputFields, RpcWhenIdle } from "./rpc-session-command-types.ts";
+export {
+	STEER_AS_TEXT_CAPABILITY,
+	STEER_WHEN_IDLE_CAPABILITY,
+	USER_ACTIVITY_CAPABILITY,
+} from "./rpc-session-command-types.ts";
 export type {
 	RpcAccountFailoverEvent,
 	RpcAccountSignInEndingEvent,

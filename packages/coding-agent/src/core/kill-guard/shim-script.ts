@@ -87,6 +87,7 @@ __senpi_kg_judge() (
 	__senpi_kg_v=$1
 	shift
 	if [ -n "\${SENPI_KILL_GUARD_EXEC_ENTRY-}" ]; then
+		cd "\${SENPI_KILL_GUARD_EXEC_ENTRY%/*}" || exit 1
 		"$SENPI_KILL_GUARD_EXEC" "$SENPI_KILL_GUARD_EXEC_ENTRY" __kill-guard check --vantage "$__senpi_kg_v" -- "$@" </dev/null &
 	else
 		"$SENPI_KILL_GUARD_EXEC" __kill-guard check --vantage "$__senpi_kg_v" -- "$@" </dev/null &

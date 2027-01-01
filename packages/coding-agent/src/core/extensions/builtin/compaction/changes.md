@@ -1,3 +1,75 @@
+## 2026-12-31 - Echoed context tags are cleaned before reduction (senpi#10148)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/context-reduction-lifecycle.ts`: replies stored before the rule existed are trimmed in the request copy; the session file is untouched.
+
+### Why
+
+- A polluted reply in history was shrunk, sent back and imitated, marker included.
+
+### Why an extension could not handle it
+
+- Later `context` handlers run after reduction already measured and shrank the message.
+
+### Expected merge conflict zones
+
+- LOW: the first line of `reduceContext`.
+
+## 2026-12-31 - The echoed-tag rule of #10151 is taken back
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/context-reduction-lifecycle.ts`: as before #10151.
+
+### Why
+
+- It counted equal blocks in a code block as a loop and cut text after engine tags (senpi#10148).
+
+### Why an extension could not handle it
+
+- The change it takes back was in the core.
+
+### Expected merge conflict zones
+
+- LOW.
+
+## 2026-12-31 - Echoed context tags are cleaned before reduction (senpi#10148)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/context-reduction-lifecycle.ts`: replies stored before the rule existed are trimmed in the request copy; the session file is untouched.
+
+### Why
+
+- A polluted reply in history was shrunk, sent back and imitated, marker included.
+
+### Why an extension could not handle it
+
+- Later `context` handlers run after reduction already measured and shrank the message.
+
+### Expected merge conflict zones
+
+- LOW: the first line of `reduceContext`.
+
+## 2026-12-25 - Remote Codex compaction headers follow configured wire identity (senpi#3720)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-model.ts`: `createOpenAiRemoteCompactionHeaders()` now uses `getWireIdentity()` for `originator` and `user-agent` instead of hardcoding `senpi`.
+
+### Why
+
+- Keeps remote Codex compaction requests consistent with `openai-codex-responses.ts` and branded wire identity.
+
+### Why an extension could not handle it
+
+- Builtin compaction constructs its own Codex request headers directly.
+
+### Expected merge conflict zones
+
+- LOW: two header lines in `openai-remote-model.ts`.
+
 ## 2026-12-25 - The summary request reads the conversation's prompt cache (senpi#9600)
 
 ### What changed

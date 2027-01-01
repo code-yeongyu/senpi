@@ -95,6 +95,9 @@ export type {
 	ExtensionCommandContext,
 	ExtensionCommandContextActions,
 	ExtensionContext,
+	ExtensionGoal,
+	ExtensionGoalControl,
+	ExtensionGoalStatus,
 	ExtensionContextActions,
 	// Errors
 	ExtensionError,
@@ -200,6 +203,7 @@ export type {
 	SessionResumedEvent,
 	SessionShutdownEvent,
 	SessionStopEvent,
+	SessionSwitchFailedEvent,
 	SessionStopFailedItem,
 	SessionStopItem,
 	SessionStopOwnerReport,

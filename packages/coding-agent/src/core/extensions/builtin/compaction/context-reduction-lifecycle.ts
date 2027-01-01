@@ -1,4 +1,5 @@
 import type { Tool } from "@earendil-works/pi-ai";
+import { withoutEchoedTails } from "../../../echoed-context-tags.ts";
 import type { SessionEntry } from "../../../session-manager.ts";
 import type { ContextEvent, ExtensionAPI, ExtensionContext } from "../../types.ts";
 import { buildCompactionContext } from "./context-pipeline.ts";
@@ -16,8 +17,8 @@ import type { EmergencyPruneLatch } from "./emergency-prune.ts";
 import { getPromptContextWindow } from "./extension-wiring.ts";
 import { isOpenAiRemoteCompactionModel } from "./openai-remote-model.ts";
 import { resolveCompactionGeometry } from "./orchestration.ts";
-import { estimateTotalTokens } from "../../../compaction/overflow-retry.ts";
 import { computeEffectiveThreshold } from "./policy.ts";
+import { createRequestOverhead } from "./request-overhead.ts";
 import type { CompactionYieldSnapshot } from "./state.ts";
 
 export function registerContextReductionLifecycle(
@@ -41,6 +42,7 @@ export function registerContextReductionLifecycle(
 	let pending: (ContextReductionRequest & { leaf: string | null }) | undefined;
 	// A navigation retires a restore still reading the branch it left.
 	let resets = 0;
+	const requestOverhead = createRequestOverhead();
 	const handoff = createReductionHandoff(pi, options.emergencyInstructions);
 	const reset = () => {
 		state = createContextReductionState();
@@ -55,7 +57,7 @@ export function registerContextReductionLifecycle(
 	const restore = async (ctx: ExtensionContext) => {
 		const generation = resets;
 		const restoringSessionId = ctx.sessionManager.getSessionId();
-		const branch = await ctx.sessionManager.getBranch();
+		const branch = await ctx.sessionManager.getBranch(undefined, { withoutImages: true });
 		if (generation !== resets) return;
 		state = createContextReductionState();
 		for (let index = branch.length - 1; index >= 0; index--) {
@@ -99,7 +101,8 @@ export function registerContextReductionLifecycle(
 		pending = undefined;
 		persist(before);
 	});
-	const reduceContext = (event: ContextEvent, ctx: ExtensionContext, branchEntries: SessionEntry[] | undefined) => {
+	const reduceContext = (received: ContextEvent, ctx: ExtensionContext, branchEntries: SessionEntry[] | undefined) => {
+		const event = { ...received, messages: withoutEchoedTails(received.messages) };
 		// The journal may not yet contain the current user/tool message.
 		// The dispatcher, not transcript equality, owns request provenance.
 		const live = event.source !== "projection";
@@ -111,9 +114,7 @@ export function registerContextReductionLifecycle(
 		const contextWindow = usage?.contextWindow ?? ctx.model?.contextWindow ?? 200_000;
 		const settings = ctx.getCompactionSettings();
 		const policy = options.getPolicy(ctx);
-		const overheadTokens = estimateTotalTokens([
-			{ role: "user", content: `${ctx.getSystemPrompt()}\n${JSON.stringify(options.getTools())}`, timestamp: 0 },
-		]);
+		const overheadTokens = requestOverhead(ctx.getSystemPrompt(), options.getTools());
 		const promptContextWindow = getPromptContextWindow(contextWindow, ctx.model?.maxTokens);
 		const { thresholdTokens, reserveTokens } = resolveCompactionGeometry({
 			contextWindow,

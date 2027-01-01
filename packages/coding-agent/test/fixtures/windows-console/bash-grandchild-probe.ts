@@ -8,6 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { shellInvocation } from "@earendil-works/pi-agent-core/node";
 import { createLocalBashOperations } from "../../../src/core/tools/bash.ts";
 import { getShellConfig } from "../../../src/utils/shell.ts";
 import { windowsTreeKillArgs } from "../../../../../scripts/windows-process-tree.mjs";
@@ -65,15 +66,16 @@ function spawnThroughBashTool(cmd: string): Promise<unknown> {
 		.catch(() => undefined);
 }
 
-function spawnWithoutHide(cmd: string): Promise<unknown> {
-	const shell = getShellConfig();
-	const viaStdin = shell.commandTransport === "stdin";
-	const child = spawn(shell.shell, viaStdin ? shell.args : [...shell.args, cmd], {
+async function spawnWithoutHide(cmd: string): Promise<unknown> {
+	const shell = await getShellConfig();
+	const { args, env, stdin } = shellInvocation(shell, cmd);
+	const child = spawn(shell.shell, args, {
 		cwd: dir,
-		stdio: [viaStdin ? "pipe" : "ignore", "ignore", "ignore"],
+		env: { ...process.env, ...env },
+		stdio: [stdin === undefined ? "ignore" : "pipe", "ignore", "ignore"],
 		signal: controller.signal,
 	});
-	if (viaStdin) child.stdin?.end(cmd);
+	if (stdin !== undefined) child.stdin?.end(stdin);
 	return new Promise((resolve) => {
 		child.once("close", resolve);
 		child.once("error", resolve);

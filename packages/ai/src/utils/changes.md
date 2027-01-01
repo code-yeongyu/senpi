@@ -1,3 +1,151 @@
+## 2026-12-24 - Anthropic compat gains supportsResumption (senpi#9606)
+
+### What changed
+
+- `packages/ai/src/utils/prompt-cache-ttl.ts`: `getAnthropicCompat` resolves `supportsResumption`, default false.
+- `packages/ai/src/utils/anthropic-resumption.ts` (fork-only): `resumeAnthropicEvents` joins the responses of a turn into one event stream, and `addRequestUsage` adds up their usage.
+
+### Why
+
+- With it, preferred strict tools go non-strict on newer models, so it stays a choice.
+
+### Why an extension could not handle it
+
+- The compat matrix is resolved in `pi-ai` and read by the adapter before any extension hook.
+
+### Expected merge conflict zones
+
+- LOW: the returned object of `getAnthropicCompat`.
+
+## 2026-12-31 - An overflow error's stated limit can be read (senpi#10143)
+
+### What changed
+
+- `packages/ai/src/utils/overflow.ts`: `statedInputLimit()` returns the number in the refusals that name one.
+
+### Why
+
+- The coding agent sizes a route by it.
+
+### Why an extension could not handle it
+
+- The overflow texts of all providers are kept in this file.
+
+### Expected merge conflict zones
+
+- LOW: one function above `getOverflowPatterns`.
+
+## 2026-12-25 - Provider User-Agent follows configured wire identity (senpi#3720)
+
+### What changed
+
+- `packages/ai/src/utils/pi-user-agent.ts`: `getPiUserAgent()` now renders `getWireIdentity()` instead of hardcoding `pi`, for both Node/Bun and browser fallbacks.
+
+### Why
+
+- Branded distributions that call `setWireIdentity()` (such as `omo`) were bucketed as `pi` on gateways and dashboards because seven provider adapters call `getPiUserAgent()`.
+
+### Why an extension could not handle it
+
+- `getPiUserAgent()` constructs default provider request headers inside `packages/ai` before extensions can observe them.
+
+### Expected merge conflict zones
+
+- LOW: one function body in `packages/ai/src/utils/pi-user-agent.ts`.
+
+## 2026-12-25 - Classify Anthropic spend-limit errors as terminal quota exhaustion (senpi#3637)
+
+### What changed
+
+- `packages/ai/src/utils/retry.ts`: added `enforced_spend_limit_reached`, `reached your specified (?:workspace )?API usage limits`, and `reached your API usage limits` to `QUOTA_EXHAUSTION_PATTERNS` (and therefore `STRONG_QUOTA_EXHAUSTION_PATTERN`).
+- `packages/ai/src/utils/retry-profile/classifiers.ts`: added `enforced_spend_limit_reached` to `SENPI_STRUCTURED_TERMINAL_PROVIDER_CODES`.
+- `packages/ai/src/utils/retry-profile/failure.ts`: extended `QUOTA_WORDING_PATTERN` with `enforced_spend_limit_reached` and `reached your (?:specified (?:workspace )?)?API usage limits`, and updated `nestedProviderCodes` to read `error.details.error_code`.
+
+### Why
+
+- Anthropic's three documented spend-limit responses fell through as `unknown` or `retryable`, causing futile retries and temporary fallbacks that returned to the spent key.
+
+### Why an extension could not handle it
+
+- Retry and structured failure classification live inside `packages/ai` before extensions observe fallback decisions.
+
+### Expected merge conflict zones
+
+- LOW: pattern entries beside `credits_required` in `retry.ts` and `classifiers.ts`.
+
+## 2026-12-29 - Preserve the caller's recovery step (senpi#10011)
+
+### What changed
+
+`packages/ai/src/utils/provider-failure-description.ts` cleans up the socket diagnostic in place and accepts a caller's next step.
+
+### Why
+
+An interrupted summary needs different advice from an interrupted reply.
+
+### Why an extension could not handle it
+
+The shared formatter supplies text to several modes before extensions see it.
+
+### Expected merge conflict zones
+
+The transport description and display-only cleanup.
+
+## 2026-12-29 - Explain lost connections and check whether a request is safe to repeat (senpi#9991)
+
+### What changed
+
+- `packages/ai/src/utils/retry.ts` classifies connection, DNS, timeout and incomplete stream errors. A replay marker or a tool call on a dropped request stops automatic replay.
+- `packages/ai/src/utils/provider-failure-description.ts` turns the cause into a short explanation and removes runtime advice from display copies.
+
+### Why
+
+A wrapped reset printed debugging instructions, while a broken pipe went unrecognized. The retry helper could repeat a request after a tool call.
+
+### Why an extension could not handle it
+
+Provider retries happen before an extension receives the final response.
+
+### Expected merge conflict zones
+
+The error patterns and assistant retry predicate in `packages/ai/src/utils/retry.ts`.
+
+## 2026-12-28 - Request bodies are gzip-compressed in slices (senpi#9957)
+
+### What changed
+
+- `packages/ai/src/utils/gzip-request-body.ts`: `withGzipRequestBodies` feeds the body to an asynchronous gzip stream one megabyte at a time (never between the two halves of a surrogate pair), ends it with the length padding, and collects the output into one array. The bytes are those of `gzipSync(body + padding)`. A compressor that fails, while a slice waits for room or just before, rejects the request.
+
+### Why
+
+- A request with images is tens of megabytes. The single synchronous call joined the body with its padding, encoded all of it as UTF-8, copied the compressed result again and held the event loop: 25 requests of 32 MB peaked at 443 MB, and at 371 MB with the stream.
+
+### Why an extension could not handle it
+
+- The wrapper is the provider transport's own fetch.
+
+### Expected merge conflict zones
+
+- LOW: one call site in `withGzipRequestBodies` and a new helper above it.
+
+## 2026-12-25 - Devin's catch-all invalid_argument is retryable (senpi#9660)
+
+### What changed
+
+- `packages/ai/src/utils/retry.ts`: the assistant retry classifier treats Devin's exact catch-all sentence, `There is an issue with this request, please try a different model.`, as transient while leaving concrete validation causes non-retryable.
+
+### Why
+
+- Production Connect end-stream trailers carried that exact catch-all while neighbouring identical requests in the same conversations succeeded minutes later, so the backend uses a validation-flavoured envelope for transient server-side incidents. Without this classification, one transient burst terminated the turn instead of using the bounded same-model retry policy.
+
+### Why an extension could not handle it
+
+- Retry classification is decided in the shared provider-neutral assistant error policy before session or extension recovery logic can choose another attempt.
+
+### Expected merge conflict zones
+
+- LOW: the retryable provider error pattern list in `packages/ai/src/utils/retry.ts` and its classifier tests.
+
 ## 2026-12-27 - The error of an ended empty reply is retryable (oh-my-openagent#18035)
 
 ### What changed

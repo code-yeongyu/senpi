@@ -1,0 +1,276 @@
+diff --git a/crates/shell/src/bash/vm/mod.rs b/crates/shell/src/bash/vm/mod.rs
+index 347c604..5910a48 100644
+--- a/crates/shell/src/bash/vm/mod.rs
++++ b/crates/shell/src/bash/vm/mod.rs
+@@ -1847,6 +1847,51 @@ impl Shell {
+ 		}
+ 	}
+ 
++	/// Whether background work ends with this process: anything but waiting for a program that is a job's last command and
++	/// has no pipe or document that this process feeds (senpi#10133).
++	pub(crate) fn background_needs_shell(&self) -> bool {
++		self.procs.iter().skip(1).any(|p| {
++			transparent(p, false) != Some(true)
++				|| p.fds.slots().iter().flatten().any(|fd| {
++					fd.origin() == FdOrigin::Mem
++						&& !self.k.null_input.as_ref().is_some_and(|null| null.same(fd))
++				})
++		})
++	}
++
++	/// Whether a background job is on its way to a program that is not started yet: it runs no loop or tool of this process
++	/// and waits for no program or job (senpi#10133).
++	pub(crate) fn background_is_starting(&self) -> bool {
++		self.procs.iter().skip(1).any(|p| {
++			!orphans::in_engine(p)
++				&& transparent(p, true).is_none()
++				&& !p.frames.iter().any(|f| {
++					f.scratch
++						.as_ref()
++						.is_some_and(|sc| matches!(sc.live, Live::Ext(_)) || !sc.children.is_empty())
++				})
++		})
++	}
++
++	/// Whether a program of the background is being started right now.
++	pub(crate) fn background_is_spawning(&self) -> bool {
++		self.procs.iter().skip(1).any(|p| {
++			p.frames.iter().any(|f| f.scratch.as_ref().is_some_and(|sc| matches!(sc.live, Live::Spawn(_))))
++		})
++	}
++
++	/// Whether work other than the root's still writes to the shell's own output (senpi#10133).
++	pub(crate) fn background_holds_output(&self) -> bool {
++		self.procs.iter().skip(1).any(|p| {
++			(0..p.fds.slots().len()).any(|fd| {
++				matches!(
++					p.fds.get(fd as i32).map(FdRef::origin),
++					Some(FdOrigin::Std(StdFd::Stdout | StdFd::Stderr))
++				)
++			})
++		})
++	}
++
+ 	/// The root's own jobs that have not ended.
+ 	pub(crate) fn live_jobs(&mut self) -> impl Iterator<Item = LiveJob> {
+ 		let ends = &mut self.k.job_ends;
+diff --git a/crates/shell/src/bash/vm/orphans.rs b/crates/shell/src/bash/vm/orphans.rs
+index 6bd0a41..44fb36b 100644
+--- a/crates/shell/src/bash/vm/orphans.rs
++++ b/crates/shell/src/bash/vm/orphans.rs
+@@ -147,7 +147,7 @@ impl Shell {
+ /// Whether `p` runs in-engine work that may not end on its own: it is in a
+ /// shell loop (a zsh `always` block is none), runs a native task, or waits
+ /// for its children (`wait`).
+-fn in_engine(p: &Vproc) -> bool {
++pub(super) fn in_engine(p: &Vproc) -> bool {
+ 	p.frames.iter().any(|f| {
+ 		let looping = f
+ 			.loops
+diff --git a/crates/shell/src/process/mod.rs b/crates/shell/src/process/mod.rs
+index 882ba30..71b04c5 100644
+--- a/crates/shell/src/process/mod.rs
++++ b/crates/shell/src/process/mod.rs
+@@ -464,7 +464,13 @@ pub fn pretty_print_mode(launch: &mut Launch) -> Option<i32> {
+ 
+ /// Run the shell `args` describes on `input`, with the process environment
+ /// `env`; the exit status (0–255).
+-fn run(args: &ShellArgs, env: Vec<(BString, BString)>, input: Input, opts: ProcessOptions) -> i32 {
++fn run(args: &ShellArgs, mut env: Vec<(BString, BString)>, input: Input, opts: ProcessOptions) -> i32 {
++	// senpi#10133: where the starter reads the script's status when background work outlives the script.
++	// Taken before anything is started, so no program of the script inherits it.
++	let answer = env
++		.iter()
++		.position(|(name, _)| name == "SENPI_SHELL_ANSWER")
++		.and_then(|at| Answer::take(&env.remove(at).1));
+ 	// Declared first, dropped last: the runtime gets its dispositions back
+ 	// after the host has put its trap handlers back.
+ 	let _runtime = if opts.embedded {
+@@ -502,7 +508,26 @@ fn run(args: &ShellArgs, env: Vec<(BString, BString)>, input: Input, opts: Proce
+ 	// Nothing observes events: skip building them (each reads the clock).
+ 	shell.set_event_mask(EventMask::NONE);
+ 	let run = shell.submit(Script { origin, ..Script::command(source) });
+-	let status = drive(&mut host, &mut store, &mut shell, run, root);
++	let mut parker = Parker::new();
++	let mut callouts = Callouts::new(&parker);
++	let status = drive_on(&mut host, &mut store, &mut shell, Some(run), root, &mut parker, &mut callouts);
++	if !opts.embedded {
++		start_background(&mut host, &mut store, &mut shell, root, &mut parker, &mut callouts);
++	}
++	// Loops, subshells and tools the script left with `&` run inside this process (senpi#10133): tell the starter the
++	// status now, and stay until that work ends. Programs alone run on without the shell.
++	if !opts.embedded
++		&& shell.background_needs_shell()
++		&& let Some(answer) = answer
++		&& io::stdout().flush().is_ok()
++		&& answer.tell(status & 0xff)
++	{
++		if !shell.background_holds_output() {
++			release_output();
++		}
++		// Until nothing is left to run, or only programs are.
++		drive_on(&mut host, &mut store, &mut shell, None, root, &mut parker, &mut callouts);
++	}
+ 	// zsh `zexit`: hang up running jobs, give the terminal back.
+ 	shell.leave_job_control(&mut Cx { host: &mut host, store: &mut store });
+ 	// Standalone, the process exits next: let the OS reclaim the engine's
+@@ -513,7 +538,12 @@ fn run(args: &ShellArgs, env: Vec<(BString, BString)>, input: Input, opts: Proce
+ 	// task handles and the script's descriptors. Its `Arc` of the engine is
+ 	// not the last one, so dropping it frees no cache. Not under
+ 	// `alloc-stats`, whose `live=` count reads what is still allocated at exit.
+-	drop(shell);
++	// senpi#10133: as in bash, a program the script left with `&` outlives a standalone shell.
++	if opts.embedded {
++		drop(shell);
++	} else {
++		mem::forget(shell);
++	}
+ 	if !opts.embedded && !cfg!(feature = "alloc-stats") {
+ 		mem::forget(store);
+ 		mem::forget(engine);
+@@ -823,14 +853,51 @@ pub fn drive(
+ ) -> i32 {
+ 	let mut parker = Parker::new();
+ 	let mut callouts = Callouts::new(&parker);
++	drive_on(host, store, shell, Some(run), root, &mut parker, &mut callouts)
++}
++
++/// Start the programs that the last command left with `&`, as a forked bash would do. After that they need no shell
++/// (senpi#10133). Work inside this process is not waited for.
++fn start_background(
++	host: &mut NativeHost,
++	store: &mut MemStore,
++	shell: &mut Shell,
++	root: Vpid,
++	parker: &mut Parker,
++	callouts: &mut Callouts,
++) {
++	while shell.background_is_starting() {
++		NativeHost::dispatch_signals(&shell.control(), root);
++		callouts.poll(shell, host, store);
++		match shell.step(&mut Cx { host: &mut *host, store: &mut *store }, Budget::default()) {
++			Step::Yield => {},
++			Step::Blocked if shell.background_is_spawning() => wait_runnable(parker, shell, root, callouts),
++			_ => return,
++		}
++	}
++}
++
++/// Until script `run` finishes; without one, for as long as background work needs this process.
++fn drive_on(
++	host: &mut NativeHost,
++	store: &mut MemStore,
++	shell: &mut Shell,
++	run: Option<RunId>,
++	root: Vpid,
++	parker: &mut Parker,
++	callouts: &mut Callouts,
++) -> i32 {
+ 	loop {
++		if run.is_none() && !shell.background_needs_shell() {
++			return 0;
++		}
+ 		NativeHost::dispatch_signals(&shell.control(), root);
+ 		callouts.poll(shell, host, store);
+ 		match shell.step(&mut Cx { host: &mut *host, store: &mut *store }, Budget::default()) {
+-			Step::Done { run: done, status } if done == run => return status,
++			Step::Done { run: done, status } if Some(done) == run => return status,
+ 			Step::Done { run, status } => callouts.on_done(shell, run, status),
+ 			Step::Call { id, call } => callouts.on_call(shell, host, store, id, call),
+-			Step::Blocked | Step::Paused => wait_runnable(&mut parker, shell, root, &callouts),
++			Step::Blocked | Step::Paused => wait_runnable(parker, shell, root, callouts),
+ 			// A busy shell never parks: notice background exits here.
+ 			Step::Yield => parker.poll_exits(),
+ 			Step::SuspendReady => {},
+@@ -839,6 +906,91 @@ pub fn drive(
+ 	}
+ }
+ 
++/// Where the starter reads the script's status while this process stays: a descriptor, `fd:3`.
++#[cfg(unix)]
++struct Answer(std::fs::File);
++
++#[cfg(unix)]
++impl Answer {
++	fn take(text: &BString) -> Option<Self> {
++		use std::os::fd::{FromRawFd, OwnedFd};
++		let fd: i32 = text.to_string().strip_prefix("fd:")?.parse().ok().filter(|fd| *fd > 2)?;
++		// SAFETY: `fcntl` takes any number and refuses one that is not open.
++		if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
++			return None;
++		}
++		// SAFETY: open, made for this process alone and named once.
++		Some(Self(std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) })))
++	}
++
++	fn tell(mut self, status: i32) -> bool {
++		self.0.write_all(format!("{status}\n").as_bytes()).is_ok()
++	}
++}
++
++/// Where the starter reads the script's status while this process stays: `EVENT:PIPE`, two inherited handles. The status
++/// goes into the pipe, then the event is set.
++#[cfg(windows)]
++struct Answer {
++	event: std::os::windows::io::OwnedHandle,
++	pipe:  std::fs::File,
++}
++
++#[cfg(windows)]
++impl Answer {
++	fn take(text: &BString) -> Option<Self> {
++		use std::os::windows::io::{FromRawHandle, OwnedHandle};
++		use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
++		let text = text.to_string();
++		let (event, pipe) = text.split_once(':')?;
++		let [event, pipe] = [event.parse::<usize>().ok()?, pipe.parse::<usize>().ok()?];
++		for handle in [event, pipe] {
++			// SAFETY: the call takes any value and refuses one that is no handle.
++			if unsafe { SetHandleInformation(handle as _, HANDLE_FLAG_INHERIT, 0) } == 0 {
++				return None;
++			}
++		}
++		// SAFETY: open, made for this process alone and named once.
++		let [event, pipe] = [event, pipe].map(|handle| unsafe { OwnedHandle::from_raw_handle(handle as _) });
++		Some(Self { event, pipe: pipe.into() })
++	}
++
++	fn tell(mut self, status: i32) -> bool {
++		use std::os::windows::io::AsRawHandle;
++		self.pipe.write_all(format!("{status}\n").as_bytes()).is_ok()
++			// SAFETY: a live event handle of this process.
++			&& unsafe { windows_sys::Win32::System::Threading::SetEvent(self.event.as_raw_handle()) } != 0
++	}
++}
++
++/// Let go of an output that nobody here writes to any more, so that its reader sees the end.
++#[cfg(unix)]
++fn release_output() {
++	if let Ok(null) = std::fs::OpenOptions::new().read(true).write(true).open("/dev/null") {
++		use std::os::fd::AsRawFd;
++		for fd in 0..3 {
++			// SAFETY: both descriptors are open; dup2 replaces the standard one.
++			unsafe { libc::dup2(null.as_raw_fd(), fd) };
++		}
++	}
++}
++
++#[cfg(windows)]
++fn release_output() {
++	use windows_sys::Win32::{
++		Foundation::CloseHandle,
++		System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle},
++	};
++	for id in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
++		// SAFETY: the process's own standard handle, replaced before it is closed; nothing here writes to it any more.
++		unsafe {
++			let handle = GetStdHandle(id);
++			SetStdHandle(id, std::ptr::null_mut());
++			CloseHandle(handle);
++		}
++	}
++}
++
+ /// Park until the shell may make progress or a worker of `callouts` rings,
+ /// forwarding OS signals (a signal caught on this thread ends the park at
+ /// once on Linux; otherwise within 50 ms).

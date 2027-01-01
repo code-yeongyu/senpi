@@ -1,5 +1,5 @@
 // allow: SIZE_OK — one persistent Python lifecycle state machine owns queue, generation, and retirement.
-import type { KernelInterruptHandle, PendingCell } from "../../tool/types.ts";
+import type { KernelInterruptHandle, PendingCell, RetireOptions } from "../../tool/types.ts";
 import type {
 	KernelToolsDescribeResult,
 	KernelToolsInvokeOptions,
@@ -214,7 +214,7 @@ export class PythonKernel {
 
 	deliverToolReply(): void {}
 
-	async retireIfIdle(): Promise<boolean> {
+	async retireIfIdle(options?: RetireOptions): Promise<boolean> {
 		if (
 			this.#closed ||
 			this.#dead ||
@@ -230,7 +230,7 @@ export class PythonKernel {
 			return false;
 		}
 		const transport = this.#transport;
-		const offer = transport.offerRetire();
+		const offer = transport.offerRetire(options);
 		this.#retireOffer = offer;
 		try {
 			const retired = await offer;

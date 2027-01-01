@@ -33,10 +33,12 @@ import { rpcKeyRoot, withRpcKeyRoot } from "./rpc-auth-client.ts";
 import type { HostProtocolInfo } from "./host-protocol-info.ts";
 import { allGenerationsOccupancy, type StopAllResult, stopAllGenerations } from "./host-stop-all.ts";
 import { readGenerationRows } from "./host-generations.ts";
+import type { StopDiagnostics } from "./host-stop-diagnostics.ts";
 import { type DrainHostResult, drainHost } from "./host-stop-drain.ts";
 import { compareStopGeneration, type HostStopGeneration } from "./host-stop-generation.ts";
 import { announceStopIntent } from "./host-stop-intent.ts";
-import { provesHost, signalProven } from "./host-signal-proof.ts";
+import { SIGNAL_DENIED_DETAIL, stopProven } from "./host-stop-proven.ts";
+import { provesHost } from "./host-signal-proof.ts";
 import { startedBeforeRegistration } from "./host-stop-start-time.ts";
 
 export interface StopHostOptions {
@@ -55,6 +57,7 @@ export interface StopHostOptions {
 	/** An owner's stop: the supervisor skips the stall wait for its child (senpi#7811). Not with `drain`. */
 	readonly immediate?: boolean;
 	readonly timeoutMs?: number;
+	readonly diagnostics?: StopDiagnostics;
 	/** Refuse unless the host answers both reads: a caller that judged it idle must not stop it unseen. */
 	readonly requireAnswer?: boolean;
 	/** Refuse rather than signal a generation other than the one the operator confirmed. */
@@ -72,6 +75,8 @@ export type StopHostResult =
 				| "sessions_live"
 				| "sessions_unknown"
 				| "stale_generation"
+				/** The system lets this process neither signal the host nor ask it to stop (senpi#8595). */
+				| "signal_denied"
 				/** The host answered but could not be proven: it is never signalled (omo#15197). */
 				| RpcEndpointAuthErrorCode;
 			readonly detail?: string;
@@ -125,10 +130,14 @@ async function stopHostLocked(options: StopHostOptions): Promise<StopHostResult>
 			...(options.instanceId !== undefined && { instanceId: options.instanceId }),
 			...(options.waitMs !== undefined && { waitMs: options.waitMs }),
 			...(options.timeoutMs !== undefined && { timeoutMs: options.timeoutMs }),
+			...(options.diagnostics && { diagnostics: options.diagnostics }),
 		});
 	}
+	const report = options.diagnostics?.onRegistration;
 	const owner =
-		expected === undefined ? await provenOwner(await readHostRegistration(paths), options.socket) : undefined;
+		expected === undefined
+			? await provenOwner(await readHostRegistration(paths, report), options.socket, report)
+			: undefined;
 	if (expected === undefined && !owner) return { action: "refuse", reason: "unknown_owner" };
 	const host = await probeOrIdentityRefusal(() => probeProtocolInfo(options.socket, options.timeoutMs ?? 10_000));
 	if (isIdentityRefusal(host)) return { action: "refuse", reason: host.refused, detail: host.detail };
@@ -144,7 +153,7 @@ async function stopHostLocked(options: StopHostOptions): Promise<StopHostResult>
 	const target = expected === undefined ? owner : await recheckedTarget(paths, options.socket, expected, host);
 	if (target === undefined) return { action: "refuse", reason: "unknown_owner" };
 	if ("action" in target) return target;
-	// Before the stop is announced to the generation; `signalProven` proves it again right before the signal.
+	// Before the stop is announced to the generation; `stopProven` proves it again right before the signal.
 	const prove = "prove" in target ? target.prove : () => provesHost(target, paths.stderrLog);
 	if (!(await prove())) return { action: "refuse", reason: "unknown_owner" };
 	const generation = generationPaths(paths, target.instanceId);
@@ -156,10 +165,11 @@ async function stopHostLocked(options: StopHostOptions): Promise<StopHostResult>
 		at: new Date().toISOString(),
 		...(options.immediate === true ? { immediate: true } : {}),
 	});
-	const outcome = await signalProven(target.pid, "SIGTERM", prove);
-	if (outcome === "unproven") {
+	const outcome = await stopProven(generation, target.pid, "operator_stop", prove);
+	if (outcome === "unproven" || outcome === "denied") {
 		await retract();
-		return { action: "refuse", reason: "unknown_owner" };
+		if (outcome === "unproven") return { action: "refuse", reason: "unknown_owner" };
+		return { action: "refuse", reason: "signal_denied", detail: SIGNAL_DENIED_DETAIL };
 	}
 	// A signal is not an exit: only the supervisor may release ownership after reaping its host.
 	// Its circuit breaker deliberately leaves these records intact while the child might be alive.
@@ -195,17 +205,22 @@ async function stopAllLocked(options: StopAllHostsOptions): Promise<StopAllResul
 		...(options.agentDir ? { agentDir: options.agentDir } : {}),
 	});
 	const timeoutMs = options.timeoutMs ?? 10_000;
-	const host = await probeOrIdentityRefusal(() => probeProtocolInfo(options.socket, timeoutMs));
+	const host = await probeOrIdentityRefusal(() => probeProtocolInfo(options.socket, timeoutMs, options.diagnostics));
 	if (isIdentityRefusal(host)) return { action: "refuse", reason: host.refused, detail: host.detail };
 	const sessions = await probeOrIdentityRefusal(() => probeSessionCount(options.socket, timeoutMs));
 	if (isIdentityRefusal(sessions)) return { action: "refuse", reason: sessions.refused, detail: sessions.detail };
+	// A listener may appear between the two probes. Even an empty list
+	// proves somebody answered, not that the endpoint is absent.
+	if (host === undefined && sessions !== undefined) options.diagnostics?.observedListing();
 	if (options.force !== true) {
-		const occupied = allGenerationsOccupancy(await readGenerationRows(paths), host !== undefined, sessions);
+		const occupied = allGenerationsOccupancy(
+			await readGenerationRows(paths, { report: options.diagnostics?.onRegistration }),
+			host !== undefined,
+			sessions,
+		);
 		if (occupied !== undefined) return { action: "refuse", reason: occupied };
 	}
-	return stopAllGenerations(paths, options.socket, {
-		...(options.immediate === true && { immediate: true }),
-	});
+	return stopAllGenerations(paths, options.socket, options);
 }
 
 type StopRefusal = Extract<StopHostResult, { action: "refuse" }>;
@@ -241,9 +256,14 @@ export async function staleStopGeneration(
 	socket: string,
 	agentDir: string | undefined,
 	expected: HostStopGeneration,
+	diagnostics?: StopDiagnostics,
 ): Promise<StopRefusal | undefined> {
 	const paths = createHostDaemonPaths({ socket, ...(agentDir ? { agentDir } : {}) });
-	return generationRefusal(compareStopGeneration(await readHostRegistration(paths), expected));
+	const current = await readHostRegistration(paths, diagnostics?.onRegistration);
+	const match = compareStopGeneration(current, expected);
+	if (match === "unprovable" && current?.record.processStartTime === null)
+		diagnostics?.onRegistration("start_missing");
+	return generationRefusal(match);
 }
 
 /** A confirmed generation and how to prove, at any later moment, that its pid is still that host. */

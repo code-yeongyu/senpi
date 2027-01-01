@@ -66,6 +66,11 @@ export class EntryIdSet {
 		return copied;
 	}
 
+	/** Whether an id was added in bulk more than once (`addAll` keeps both). */
+	hasRepeats(): boolean {
+		return this.hashes.some((hash, index) => index > 0 && hash === this.hashes[index - 1]);
+	}
+
 	clear(): void {
 		this.hashes = new Float64Array(0);
 	}

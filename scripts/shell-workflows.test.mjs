@@ -40,13 +40,18 @@ function verifyBuild(text) {
 	assert.match(steps[scan].run, /AMEngineVersion[\s\S]*AntivirusSignatureVersion[\s\S]*AntivirusSignatureAge[\s\S]*throw "Defender engine or signature unknown/);
 	const noticesStep = steps.find(step => step.name === "Generate and verify notices");
 	assert.ok(noticesStep, "notices verification step must exist");
-	assert.match(noticesStep.run, /cargo tree --locked -p omp-shell --edges normal,build --target \$env:TARGET --format "\{p\}" --prefix none/);
+	assert.match(noticesStep.run, /cargo --config 'resolver\.feature-unification="package"' tree --locked -p omp-shell --edges normal,build --target \$env:TARGET --format "\{p\}" --prefix none/);
 	assert.match(noticesStep.run, /shell-notices-check\.mjs --tree \$tree --notices \$notices/);
 	assert.doesNotMatch(noticesStep.run, /shell-notices-augment\.mjs/);
 	assert.doesNotMatch(noticesStep.run, /cargo metadata/);
 	assert.equal(steps[scan].if, undefined);
 	assert.equal(steps[upload].if, undefined);
 	assert.equal(steps[upload].with.name, "${{ matrix.artifact }}");
+	for (const step of steps) {
+		for (const line of (step.run ?? "").split("\n")) {
+			if (/^\s*cargo\s+(test|build)\b/.test(line)) assert.match(line, /^\s*cargo --config 'resolver\.feature-unification="package"' (test|build) /, "the shell-only build stays package-scoped");
+		}
+	}
 }
 
 function verifyConformanceGate(text) {
@@ -125,7 +130,7 @@ test("rejects checkout verification moved after the build", () => {
 	const workflow = parse(source);
 	const { steps } = workflow.jobs.build;
 	const [check] = steps.splice(steps.findIndex(step => step.run?.includes("--assert-checkout")), 1);
-	steps.splice(steps.findIndex(step => step.run?.includes("cargo build")) + 1, 0, check);
+	steps.splice(steps.findIndex(step => /\bcargo\b.*\bbuild\b/.test(step.run ?? "")) + 1, 0, check);
 	assert.throws(() => verifyBuild(stringify(workflow)), /checkout assertion/);
 });
 
@@ -157,7 +162,7 @@ test("PR-time shell notices workflow verifies both Windows targets on notice and
 	assert.match(verifyStep.run, /x86_64-pc-windows-msvc/);
 	assert.match(verifyStep.run, /aarch64-pc-windows-msvc/);
 	assert.match(verifyStep.run, /cargo about generate --manifest-path crates\/shell\/Cargo\.toml --target "\$target"/);
-	assert.match(verifyStep.run, /cargo tree --locked -p omp-shell --edges normal,build --target "\$target" --format "\{p\}" --prefix none/);
+	assert.match(verifyStep.run, /cargo --config 'resolver\.feature-unification="package"' tree --locked -p omp-shell --edges normal,build --target "\$target" --format "\{p\}" --prefix none/);
 	assert.match(verifyStep.run, /shell-notices-check\.mjs --tree "\$tree" --notices "\$notices"/);
 });
 
@@ -173,7 +178,7 @@ test("the install matrix runs on both Windows architectures after a merge, and o
 	assert.deepEqual(Object.keys(on).sort(), ["push", "workflow_dispatch"]);
 	assert.deepEqual(on.push, {
 		branches: ["main"],
-		paths: ["native/shell/pin.json", "scripts/stage-bundled-shell.mjs", "scripts/shell-install-matrix.mjs",
+		paths: ["native/shell/pin.json", "scripts/stage-bundled-shell.mjs", "scripts/shell-install-matrix.mjs", "scripts/packed-registry.mjs",
 			"scripts/generate-senpi-shell-platform-lock.mjs", ".github/workflows/shell-e2e.yml"],
 	});
 	const matrix = jobs["install-matrix"];
@@ -188,6 +193,13 @@ test("the install matrix runs on both Windows architectures after a merge, and o
 	assert.equal(upload.with.path, "shell-install-logs");
 	for (const item of [matrix, ...matrix.steps]) assert.equal(item["continue-on-error"], undefined);
 	assert.ok(jobs.pack.steps.some(({ run }) => run?.includes("shell-install-matrix.mjs --pack ")));
+	// A release commit is tested before its tag: its packages, with this commit's test.
+	const checkoutRef = (job, ref) => {
+		const wanted = job.steps.find(({ uses }) => uses?.startsWith("actions/checkout@")).with.ref;
+		return wanted && evaluateExpression(wanted.replace(/^\$\{\{|\}\}$/g, "").trim(), { inputs: { ref }, github: { sha: "started" } });
+	};
+	assert.deepEqual([checkoutRef(jobs.pack, "release"), checkoutRef(jobs.pack, "")], ["release", "started"]);
+	assert.equal(checkoutRef(matrix, "release"), undefined);
 });
 
 test("pin-verify runs for every change that chooses the shell an install gets, and ends with the staged tree", () => {

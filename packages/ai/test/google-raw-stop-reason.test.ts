@@ -100,7 +100,7 @@ beforeEach(() => {
 	googleGenAiMock.streamChunks = undefined;
 });
 
-const PI_USER_AGENT = `pi (${platform()} ${release()}; ${arch()})`;
+const PI_USER_AGENT = `senpi (${platform()} ${release()}; ${arch()})`;
 
 const context = normalizeContext({
 	messages: [{ role: "user", content: "hello", timestamp: Date.now() }],
@@ -193,6 +193,24 @@ describe("Google raw stop reasons", () => {
 		expect(message.rawStopReason).toBe("MALFORMED_RESPONSE");
 		expect(message.errorMessage).toBe("Provider stopped with: MALFORMED_RESPONSE");
 		expect(isRetryableAssistantError(message)).toBe(true);
+	});
+
+	it.each(adapters)("marks only policy finish reasons as a refusal for $name", async ({ createStream }) => {
+		googleGenAiMock.includeFunctionCall = false;
+		const marked: Record<string, unknown> = {};
+		for (const reason of ["SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION", "OTHER"]) {
+			googleGenAiMock.finishReason = reason;
+			marked[reason] = (await createStream().result()).stopDetails?.type;
+		}
+
+		expect(marked).toEqual({
+			SAFETY: "refusal",
+			PROHIBITED_CONTENT: "refusal",
+			BLOCKLIST: "refusal",
+			SPII: "refusal",
+			RECITATION: undefined,
+			OTHER: undefined,
+		});
 	});
 
 	it.each(adapters)("maps STOP with a tool call to toolUse for $name", async ({ createStream }) => {

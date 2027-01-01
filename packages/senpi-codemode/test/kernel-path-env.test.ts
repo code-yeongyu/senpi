@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { bundledShellBlockedHint, CONFIG_DIR_NAME } from "@code-yeongyu/senpi";
+import { bundledShellBlockedHint, CONFIG_DIR_NAME, ProjectTrustStore, SettingsManager } from "@code-yeongyu/senpi";
 import {
 	BUNDLED_BASH,
 	BUNDLED_DIR,
@@ -46,11 +46,11 @@ const windowsEnv = (env: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
 });
 
 describe("kernelShellEnv (omo#10894)", () => {
-	it("puts the Git for Windows bin directory first on win32 so a bare bash resolves to Git Bash, not the WSL launcher", () => {
+	it("puts the Git for Windows bin directory first on win32 so a bare bash resolves to Git Bash, not the WSL launcher", async () => {
 		const isFile = windowsDisk(WSL_LAUNCHER, ...GIT_INSTALL);
 		expect(windowsWhich("bash", INHERITED_PATH, isFile)).toBe(WSL_LAUNCHER);
 
-		const entry = kernelShellEnv({
+		const entry = await kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv({ ProgramFiles: String.raw`C:\Program Files` }),
 			isFile,
@@ -63,8 +63,8 @@ describe("kernelShellEnv (omo#10894)", () => {
 		expect(entry[KERNEL_BASH_ENV]).toBe(GIT_BASH);
 	});
 
-	it("keeps the Git Bash directory once when PATH already lists it later", () => {
-		const entry = kernelShellEnv({
+	it("keeps the Git Bash directory once when PATH already lists it later", async () => {
+		const entry = await kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv({
 				Path: [SYSTEM32, GIT_BIN.toUpperCase(), GIT_CMD].join(";"),
@@ -78,8 +78,8 @@ describe("kernelShellEnv (omo#10894)", () => {
 	});
 
 	// senpi#3989 security read N1: the kernel always gets the session's answer, so an inherited name never applies.
-	it("names an empty bash on win32 when the only bash on PATH is the WSL launcher", () => {
-		const entry = kernelShellEnv({
+	it("names an empty bash on win32 when the only bash on PATH is the WSL launcher", async () => {
+		const entry = await kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv({ [KERNEL_BASH_ENV]: String.raw`C:\inherited\bash.exe` }),
 			isFile: windowsDisk(WSL_LAUNCHER, String.raw`C:\inherited\bash.exe`),
@@ -89,8 +89,36 @@ describe("kernelShellEnv (omo#10894)", () => {
 		expect(entry).toEqual(NO_BASH);
 	});
 
-	it("never names a configured WSL launcher", () => {
-		const entry = kernelShellEnv({
+	it("names Git Bash before the bundled shell when shellPath is system (senpi#10005)", async () => {
+		const named = async (shellPath: string | undefined) =>
+			(
+				await kernelShellEnv({
+					platform: "win32",
+					env: windowsEnv({ ProgramFiles: String.raw`C:\Program Files` }),
+					readShellPath: () => shellPath,
+					isFile: windowsDisk(...GIT_INSTALL),
+					locateBundled: () => bundledShellIn("ok"),
+					withBundledBun: unchangedEnv,
+				})
+			)[KERNEL_BASH_ENV];
+
+		expect([await named(undefined), await named("system")]).toEqual([GIT_BASH, GIT_BASH]);
+	});
+
+	it("skips the Store's WSL alias on PATH", async () => {
+		const alias = String.raw`C:\Users\Jane\AppData\Local\Microsoft\WindowsApps\bash.exe`;
+		const entry = await kernelShellEnv({
+			platform: "win32",
+			env: windowsEnv({ Path: win32.dirname(alias), SENPI_WINDOWS_SHELL: "installed" }),
+			isFile: windowsDisk(alias),
+			withBundledBun: unchangedEnv,
+		});
+
+		expect(entry).toMatchObject({ [KERNEL_BASH_ENV]: "" });
+	});
+
+	it("never names a configured WSL launcher", async () => {
+		const entry = await kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv(),
 			readShellPath: () => WSL_LAUNCHER,
@@ -102,8 +130,8 @@ describe("kernelShellEnv (omo#10894)", () => {
 	});
 
 	// senpi#3989 security read N2: the launcher is found under %SystemRoot% however it is spelled.
-	it("skips the WSL launcher under a renamed %SystemRoot% with a trailing backslash and under a dotted PATH entry", () => {
-		const entry = kernelShellEnv({
+	it("skips the WSL launcher under a renamed %SystemRoot% with a trailing backslash and under a dotted PATH entry", async () => {
+		const entry = await kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv({
 				SystemRoot: "D:\\WinNT\\",
@@ -124,9 +152,9 @@ describe("kernelShellEnv (omo#10894)", () => {
 
 	// senpi#3990: the bash tool's last step runs `where bash.exe` synchronously (up to 5 s) and the WSL launcher it
 	// usually finds first was then discarded; the kernel scans PATH itself and skips the launcher.
-	it("finds a bash later on PATH past the WSL launcher without running where", () => {
+	it("finds a bash later on PATH past the WSL launcher without running where", async () => {
 		const usrBin = String.raw`C:\msys64\usr\bin`;
-		const entry = kernelShellEnv({
+		const entry = await kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv({ Path: [SYSTEM32, usrBin].join(";") }),
 			isFile: windowsDisk(
@@ -145,9 +173,9 @@ describe("kernelShellEnv (omo#10894)", () => {
 
 	// senpi#3989 security read N3: a directory that happens to hold bash.exe and sh.exe (a shim directory) is named to
 	// Python but never moved ahead of System32 for every kernel child.
-	it("names a bash found on PATH but never moves its directory first, even when it holds bash.exe and sh.exe", () => {
+	it("names a bash found on PATH but never moves its directory first, even when it holds bash.exe and sh.exe", async () => {
 		const shims = String.raw`C:\Users\me\scoop\shims`;
-		const entry = kernelShellEnv({
+		const entry = await kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv({ Path: [SYSTEM32, shims].join(";") }),
 			isFile: windowsDisk(WSL_LAUNCHER, win32.join(shims, "bash.exe"), win32.join(shims, "sh.exe")),
@@ -159,8 +187,8 @@ describe("kernelShellEnv (omo#10894)", () => {
 
 	// senpi#3989 security read F1: a relative PATH entry is the kernel's working directory, a project the agent works in;
 	// its bash.exe is never named or promoted.
-	it("ignores relative PATH entries, so a project's own bash.exe and sh.exe are never named or put first", () => {
-		const entry = kernelShellEnv({
+	it("ignores relative PATH entries, so a project's own bash.exe and sh.exe are never named or put first", async () => {
+		const entry = await kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv({
 				Path: [".", String.raw`.\node_modules\.bin`, SYSTEM32, "tools"].join(";"),
@@ -179,8 +207,8 @@ describe("kernelShellEnv (omo#10894)", () => {
 		expect(entry).toEqual(NO_BASH);
 	});
 
-	it("never names or puts first a relative configured shellPath", () => {
-		const entry = kernelShellEnv({
+	it("never names or puts first a relative configured shellPath", async () => {
+		const entry = await kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv({ SENPI_GIT_BASH_PATH: String.raw`tools\bash.exe` }),
 			isFile: windowsDisk(String.raw`tools\bash.exe`, String.raw`tools\sh.exe`),
@@ -191,9 +219,9 @@ describe("kernelShellEnv (omo#10894)", () => {
 	});
 
 	// senpi#3989 security read N5: a network or device PATH entry is never probed, so creating a runtime never waits on it.
-	it("never probes a UNC or device PATH entry", () => {
+	it("never probes a UNC or device PATH entry", async () => {
 		const probed: string[] = [];
-		const entry = kernelShellEnv({
+		const entry = await kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv({
 				Path: [String.raw`\\server\share\bin`, String.raw`\\?\C:\tools`, String.raw`\\.\C:\tools`, SYSTEM32].join(
@@ -211,13 +239,13 @@ describe("kernelShellEnv (omo#10894)", () => {
 		expect(probed.filter((path) => path.startsWith("\\\\"))).toEqual([]);
 	});
 
-	it("puts the configured shellPath's Git bin first, over SENPI_GIT_BASH_PATH and the default Git install", () => {
+	it("puts the configured shellPath's Git bin first, over SENPI_GIT_BASH_PATH and the default Git install", async () => {
 		const portableBin = String.raw`D:\PortableGit\bin`;
 		const portableBash = win32.join(portableBin, "bash.exe");
 		const overrideBash = String.raw`D:\OverrideGit\bin\bash.exe`;
 		const isFile = windowsDisk(...GIT_INSTALL, portableBash, win32.join(portableBin, "sh.exe"), overrideBash);
 
-		const entry = kernelShellEnv({
+		const entry = await kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv({
 				ProgramFiles: String.raw`C:\Program Files`,
@@ -233,11 +261,11 @@ describe("kernelShellEnv (omo#10894)", () => {
 		expect(entry[KERNEL_BASH_ENV]).toBe(portableBash);
 	});
 
-	it("puts SENPI_GIT_BASH_PATH's Git bin first, over the default Git install", () => {
+	it("puts SENPI_GIT_BASH_PATH's Git bin first, over the default Git install", async () => {
 		const overrideBin = String.raw`D:\OverrideGit\bin`;
 		const overrideBash = win32.join(overrideBin, "bash.exe");
 
-		const entry = kernelShellEnv({
+		const entry = await kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv({
 				ProgramFiles: String.raw`C:\Program Files`,
@@ -251,8 +279,8 @@ describe("kernelShellEnv (omo#10894)", () => {
 		expect(entry[KERNEL_BASH_ENV]).toBe(overrideBash);
 	});
 
-	it("names nothing when the configured shellPath is missing, as the bash tool refuses it", () => {
-		const entry = kernelShellEnv({
+	it("names nothing when the configured shellPath is missing, as the bash tool refuses it", async () => {
+		const entry = await kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv({ ProgramFiles: String.raw`C:\Program Files` }),
 			readShellPath: () => String.raw`D:\missing\bash.exe`,
@@ -263,11 +291,11 @@ describe("kernelShellEnv (omo#10894)", () => {
 		expect(entry).toEqual(NO_BASH);
 	});
 
-	it("leaves PATH unchanged but still names the bash tool's bash when it lives in a usr\\bin with coreutils", () => {
+	it("leaves PATH unchanged but still names the bash tool's bash when it lives in a usr\\bin with coreutils", async () => {
 		const usrBin = String.raw`C:\msys64\usr\bin`;
 		const usrBash = win32.join(usrBin, "bash.exe");
 
-		const entry = kernelShellEnv({
+		const entry = await kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv(),
 			readShellPath: () => usrBash,
@@ -278,10 +306,10 @@ describe("kernelShellEnv (omo#10894)", () => {
 		expect(entry).toEqual({ [KERNEL_BASH_ENV]: usrBash });
 	});
 
-	it("leaves PATH unchanged but still names the bash tool's bash when no sh.exe sits beside it", () => {
+	it("leaves PATH unchanged but still names the bash tool's bash when no sh.exe sits beside it", async () => {
 		const lone = String.raw`C:\tools\bash.exe`;
 
-		const entry = kernelShellEnv({
+		const entry = await kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv(),
 			readShellPath: () => lone,
@@ -295,8 +323,8 @@ describe("kernelShellEnv (omo#10894)", () => {
 	// senpi#3990: shellPath only matters on win32, so the settings files are never read elsewhere.
 	it.each(["darwin", "linux"] as const)(
 		"leaves PATH unchanged on %s and never reads the shellPath setting",
-		(platform) => {
-			const entry = kernelShellEnv({
+		async (platform) => {
+			const entry = await kernelShellEnv({
 				platform,
 				env: {
 					PATH: "/usr/bin:/bin",
@@ -313,8 +341,8 @@ describe("kernelShellEnv (omo#10894)", () => {
 		},
 	);
 
-	it("names and promotes the validated bundled shell when no Git Bash is available", () => {
-		const entry = kernelShellEnv({
+	it("names and promotes the validated bundled shell when no Git Bash is available", async () => {
+		const entry = await kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv({ Path: [SYSTEM32, GIT_CMD].join(";") }),
 			isFile: windowsDisk(WSL_LAUNCHER, BUNDLED_BASH, BUNDLED_SH),
@@ -326,8 +354,8 @@ describe("kernelShellEnv (omo#10894)", () => {
 		expect(entry[KERNEL_BASH_ENV]).toBe(BUNDLED_BASH);
 	});
 
-	it("honors bundled mode and does not fall through to Git Bash", () => {
-		const entry = kernelShellEnv({
+	it("honors bundled mode and does not fall through to Git Bash", async () => {
+		const entry = await kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv({
 				ProgramFiles: String.raw`C:\Program Files`,
@@ -342,8 +370,8 @@ describe("kernelShellEnv (omo#10894)", () => {
 		expect(entry.Path?.split(";")[0]).toBe(BUNDLED_DIR);
 	});
 
-	it("does not promote a bundled shell directory that would shadow System32 tools", () => {
-		const entry = kernelShellEnv({
+	it("does not promote a bundled shell directory that would shadow System32 tools", async () => {
+		const entry = await kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv(),
 			isFile: windowsDisk(BUNDLED_BASH, BUNDLED_SH, win32.join(BUNDLED_DIR, "timeout.exe")),
@@ -354,8 +382,8 @@ describe("kernelShellEnv (omo#10894)", () => {
 		expect(entry).toEqual({ [KERNEL_BASH_ENV]: BUNDLED_BASH });
 	});
 
-	it("does not promote a bundled shell directory without sh.exe", () => {
-		const entry = kernelShellEnv({
+	it("does not promote a bundled shell directory without sh.exe", async () => {
+		const entry = await kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv(),
 			isFile: windowsDisk(BUNDLED_BASH),
@@ -366,10 +394,10 @@ describe("kernelShellEnv (omo#10894)", () => {
 		expect(entry).toEqual({ [KERNEL_BASH_ENV]: BUNDLED_BASH });
 	});
 
-	it("in bundled mode throws the searched paths, or the hint for a refused start", () => {
-		const failure = (state: "absent" | "corrupt") => {
+	it("in bundled mode throws the searched paths, or the hint for a refused start", async () => {
+		const failure = async (state: "absent" | "corrupt") => {
 			try {
-				kernelShellEnv({
+				await kernelShellEnv({
 					platform: "win32",
 					env: windowsEnv({ ProgramFiles: String.raw`C:\Program Files`, SENPI_WINDOWS_SHELL: "bundled" }),
 					isFile: windowsDisk(...GIT_INSTALL),
@@ -382,14 +410,14 @@ describe("kernelShellEnv (omo#10894)", () => {
 			}
 		};
 
-		expect(failure("absent")).toContain(BUNDLED_DIR);
-		expect(failure("corrupt").endsWith(bundledShellBlockedHint(join(BUNDLED_DIR, "bash.exe")))).toBe(true);
+		expect(await failure("absent")).toContain(BUNDLED_DIR);
+		expect((await failure("corrupt")).endsWith(bundledShellBlockedHint(join(BUNDLED_DIR, "bash.exe")))).toBe(true);
 	});
 
-	it("in auto mode names nothing for a refused start and logs the hint once", () => {
+	it("in auto mode names nothing for a refused start and logs the hint once", async () => {
 		const agentDir = mkdtempSync(join(tmpdir(), "kernel-blocked-shell-"));
 		try {
-			const entry = kernelShellEnv({
+			const entry = await kernelShellEnv({
 				platform: "win32",
 				env: windowsEnv(),
 				isFile: windowsDisk(),
@@ -411,9 +439,9 @@ describe("kernelShellEnv (omo#10894)", () => {
 		}
 	});
 
-	it("composes with the bundled bun PATH entry", () => {
+	it("composes with the bundled bun PATH entry", async () => {
 		const bunDir = String.raw`C:\senpi\bin`;
-		const entry = kernelShellEnv({
+		const entry = await kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv({ ProgramFiles: String.raw`C:\Program Files` }),
 			isFile: windowsDisk(...GIT_INSTALL),
@@ -424,7 +452,7 @@ describe("kernelShellEnv (omo#10894)", () => {
 	});
 });
 
-it("answers as the shell-resolve model for all 864 kernel machines (senpi#9395)", () => {
+it("answers as the shell-resolve model for all 1296 kernel machines (senpi#9395)", async () => {
 	const pathDir = String.raw`C:\msys64\bin`;
 	const pathBash = win32.join(pathDir, "bash.exe");
 	const custom = String.raw`D:\custom\bash.exe`;
@@ -461,14 +489,14 @@ it("answers as the shell-resolve model for all 864 kernel machines (senpi#9395)"
 		};
 		let answer: string | undefined;
 		try {
-			const named = kernelShellEnv(options)[KERNEL_BASH_ENV];
+			const named = (await kernelShellEnv(options))[KERNEL_BASH_ENV];
 			answer = named ? names.get(named) : "none";
 		} catch {
 			answer = "error";
 		}
 		if (answer !== expected) wrong.push({ ...facts, expected, answer });
 	}
-	expect(machines).toHaveLength(864);
+	expect(machines).toHaveLength(1296);
 	expect(wrong).toEqual([]);
 });
 
@@ -494,7 +522,8 @@ describe("sessionShellPath (omo#10894)", () => {
 		rmSync(root, { recursive: true, force: true });
 	});
 
-	it("reads the session's agent dir and, for a trusted project, its project setting, as the bash tool does", () => {
+	it("reads the session's agent dir and, for a trusted project, its project setting, as the bash tool does", async () => {
+		await new ProjectTrustStore(agentDir).set(project, true);
 		expect(
 			sessionShellPath({
 				cwd: project,
@@ -502,6 +531,35 @@ describe("sessionShellPath (omo#10894)", () => {
 				isProjectTrusted: () => true,
 			}),
 		).toBe("C:\\project\\bash.exe");
+	});
+
+	it("keeps the session's agent-dir setting for a trust nobody decided", () => {
+		expect(
+			sessionShellPath({
+				cwd: project,
+				agentDir,
+				isProjectTrusted: () => true,
+			}),
+		).toBe("C:\\global\\bash.exe");
+	});
+
+	it.each([
+		["a saved trust", true, "C:\\project\\bash.exe"],
+		["a trust nobody decided", undefined, "C:\\global\\bash.exe"],
+	])("on Windows names the bash tool's shell to the kernel, with %s", async (_name, saved, shell) => {
+		if (saved !== undefined) await new ProjectTrustStore(agentDir).set(project, saved);
+		const session = { cwd: project, agentDir, isProjectTrusted: () => true };
+		const bashTool = SettingsManager.create(project, agentDir, { projectTrusted: true }).getShellPath();
+
+		const entry = await kernelShellEnv({
+			env: windowsEnv(),
+			platform: "win32",
+			isFile: windowsDisk("C:\\project\\bash.exe", "C:\\global\\bash.exe"),
+			withBundledBun: unchangedEnv,
+			readShellPath: () => sessionShellPath(session),
+		});
+
+		expect([bashTool, entry[KERNEL_BASH_ENV]]).toEqual([shell, shell]);
 	});
 
 	it("ignores an untrusted project's shellPath and keeps the session's agent-dir setting", () => {

@@ -22,6 +22,14 @@ import type { ConditionalDrainCommand } from "./host-conditional-drain.ts";
 /** Every established command accepts an additive routing envelope. */
 type RpcCommandBody =
 	| RpcAttachmentCommand
+	| {
+			id?: string;
+			type: "desktop_startup";
+			instanceId: string;
+			epoch: number;
+			action: "hold" | "release" | "stop";
+			sessionId?: string;
+	  }
 	| (RpcSessionCommand & { sessionId?: string })
 	| {
 			id?: string;
@@ -424,6 +432,13 @@ export type RpcCommand = (
 			cwd: string;
 			kind?: SessionKind;
 			context?: Record<string, string>;
+			/**
+			 * Opt into an owned park: extension events and `extension_request` answers go only to this
+			 * connection, and the park closes when this connection closes. Requires host capability
+			 * `park_owner_events`. Absent or false keeps the shared park: shared by folder, survives this
+			 * connection, any connection may claim it, no events.
+			 */
+			ownerEvents?: boolean;
 	  }
 	| (Omit<Extract<RpcCommandBody, { type: "open_session" }>, "type" | "cwd" | "forkFrom" | "reopenRetired"> & {
 			/** Consume one ready park. A miss returns `claimed: false` and never builds a session. */

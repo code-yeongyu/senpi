@@ -21,6 +21,7 @@ export type PromptPresetName =
 	| "glm-5.2"
 	| "glm-5.3"
 	| "gemini-4-argon"
+	| "gemini-4-neon"
 	| "grok-4.5"
 	| "grok-4.6"
 	| "grok-4.7"
@@ -66,6 +67,7 @@ export const VALID_PRESETS: ReadonlySet<string> = new Set<PromptPresetName>([
 	"glm-5.2",
 	"glm-5.3",
 	"gemini-4-argon",
+	"gemini-4-neon",
 	"grok-4.5",
 	"grok-4.6",
 	"grok-4.7",

@@ -115,10 +115,35 @@ describe("a refused turn that a wake started (senpi#9847)", () => {
 			fauxAssistantMessage("fine again"),
 		);
 
+		// senpi#10102 retains completed calls by default. This test covers the original whole-turn removal.
+		harness.session.settingsManager.applyOverrides({ retry: { policyRefusalRecovery: false } });
 		await wake(harness, "flagged wake");
 		await wake(harness, "harmless wake");
 
 		expect(requestTexts(harness).at(-1)).toEqual(["the task", "step one", "harmless wake"]);
+	});
+
+	// The run reported on senpi#9570: one typed prompt, turns only wakes started, then a content filter.
+	it("leaves the turns earlier wakes completed, tool calls included", async () => {
+		const toolTurn = [
+			fauxAssistantMessage([fauxToolCall("missing-tool", {})], { stopReason: "toolUse" }),
+			fauxAssistantMessage("file written"),
+		];
+		const harness = await sessionWithTask(
+			...toolTurn,
+			...toolTurn,
+			{ ...fauxAssistantMessage("", { stopReason: "error" }), rawStopReason: "content_filter" },
+			fauxAssistantMessage("fine again"),
+		);
+		await wake(harness, "continue 1");
+		await wake(harness, "continue 2");
+		const before = harness.session.messages.map((message) => getMessageText(message));
+
+		await wake(harness, "flagged wake");
+		await wake(harness, "harmless wake");
+
+		expect(before.filter((text) => text === "file written")).toHaveLength(2);
+		expect(requestTexts(harness).at(-1)).toEqual([...before, "harmless wake"]);
 	});
 
 	it("leaves the next request also when removing it cannot be recorded", async () => {

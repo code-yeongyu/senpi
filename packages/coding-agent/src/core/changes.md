@@ -1,3 +1,806 @@
+## 2026-12-31 - The repeat of an unanswered delivery is taken out (senpi#10150)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`, `packages/coding-agent/src/core/unanswered-delivery.ts` (removed): #10153 is reverted.
+
+### Why
+
+- The repeat ran outside the retry budget and after a Stop. #10152 cures the cause it was a net for.
+
+### Why an extension could not handle it
+
+- The turn's recovery is in the core.
+
+### Expected merge conflict zones
+
+- NONE: the lines are as they were before #10153.
+
+## 2026-12-31 - Kept prompts are taken anew for every release (senpi#9479)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_dropReleaseExtras` drops what rode a release that delivered nothing; the kept inputs stay in custody and are captured again.
+- `packages/coding-agent/src/core/engine-turn-input.ts`: `admitted` tells whether an input took the release with it.
+
+### Why
+
+- The captured list outlived the prompt that captured it, so a later prompt sent it again or missed what was kept since.
+
+### Why an extension could not handle it
+
+- Custody and release of a person's input are in the core.
+
+### Expected merge conflict zones
+
+- LOW: `_settleInputRelease` and the end of `prompt()`.
+
+## 2026-12-31 - Extensions can end one response (senpi#10148)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: remembers which response each queued `message_update` came from, so a late verdict cannot end a later response; backs `ctx.endResponse()`.
+- `packages/coding-agent/src/core/echoed-context-tags.ts`: finds and trims loops of echoed engine context tags.
+- `packages/coding-agent/src/core/code-fence.ts`: follows Markdown code fences, inside quotes and lists too.
+
+### Why
+
+- Extension events are delivered from a queue and can lag behind the stream.
+
+### Why an extension could not handle it
+
+- The session owns the event queue and the agent.
+
+### Expected merge conflict zones
+
+- LOW: `_handleAgentEvent` and the extension context actions.
+
+## 2026-12-31 - The echoed-tag rule of #10151 is taken back
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: as before #10151.
+- `packages/coding-agent/src/core/echoed-context-tags.ts`: as before #10151.
+
+### Why
+
+- It counted equal blocks in a code block as a loop and cut text after engine tags (senpi#10148).
+
+### Why an extension could not handle it
+
+- The change it takes back was in the core.
+
+### Expected merge conflict zones
+
+- LOW.
+
+## 2026-12-31 - Extensions can end one response (senpi#10148)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: remembers which response each queued `message_update` came from, so a late verdict cannot end a later response; backs `ctx.endResponse()`.
+- `packages/coding-agent/src/core/echoed-context-tags.ts`: finds and trims echoed engine context tags.
+
+### Why
+
+- Extension events are delivered from a queue and can lag behind the stream.
+
+### Why an extension could not handle it
+
+- The session owns the event queue and the agent.
+
+### Expected merge conflict zones
+
+- LOW: `_handleAgentEvent` and the extension context actions.
+
+## 2026-12-31 - A held prompt can be ended (senpi#9479)
+
+### What changed
+
+- `packages/coding-agent/src/core/held-starts.ts` (new): the starts that wait on a preflight handler, and how they end. A person's Stop keeps the input for the resume (senpi#3811), every other end refuses it to its sender.
+- `packages/coding-agent/src/core/held-inputs.ts`: input kept before its `input` handlers were done carries `unjudged`. They run when it is delivered: one that takes it keeps it from the model, one that changes it is followed.
+- `packages/coding-agent/src/core/agent-session.ts`: every prompt has its own cancel signal. An abort ends held starts at once; a peer's delivery ends the ones reported as stalled. What joined such a start runs once if the session goes on (`abort({ goesOn: true })`, a client's abort), and stays queued under a Stop and when the session is replaced, released or quit. `sendUserMessage` doesn't queue an ended message again. An extension's own `ctx.abort()` stops the running turn only, as before.
+- `packages/coding-agent/src/core/external-admission.ts`: a delivery that would open a turn ends stalled starts first; one that is refused, held or only queued doesn't. A delivery whose own start is ended stays held and joins the next turn, and later ones may start at once.
+
+- The no-sync ledger gains the calls that ask the `input` handlers about kept input, the same ones every prompt makes.
+
+### Why
+
+- Without a person, a prompt whose handler never returned held the session for up to 20 minutes.
+
+### Why an extension could not handle it
+
+- The start, its claim and the queue behind it belong to the session.
+
+### Expected merge conflict zones
+
+- MEDIUM: `prompt`, the preflight part of `_prompt`, and `_abortWithProvenance` in `agent-session.ts`.
+
+## 2026-12-31 - An unanswered delivery's turn runs once more (senpi#10150)
+
+### What changed
+
+- `packages/coding-agent/src/core/unanswered-delivery.ts` (new): which failure left a peer's delivery without an answer, and that its turn ran again already.
+- `packages/coding-agent/src/core/agent-session.ts`: such a failure takes the immediate same-model retry, after every other recovery declined. The delivery stays in the transcript once.
+
+### Why
+
+- A delivery is settled when it is written. If its turn then died in the client, before a request went out, the sender had "ok" and nobody sent the message again.
+
+### Why an extension could not handle it
+
+- Retries and the settlement of deliveries are the session's.
+
+### Expected merge conflict zones
+
+- LOW: the recovery branches after `agent_end` in `agent-session.ts`.
+
+## 2026-12-31 - A delivery's turn runs in its own session's provider scope (senpi#10150)
+
+### What changed
+
+- `packages/coding-agent/src/core/external-admission.ts`: `admit` runs in the provider scope its session was made in.
+
+### Why
+
+- The scope travels with the async context. A gateway shared by a host's sessions answers in the context of the session that opened it; once that one was closed, every turn a delivery started had a closed scope. It showed only when the turn had to look a provider up, for Claude subscriptions after a compaction.
+
+### Why an extension could not handle it
+
+- The scope belongs to the host's session.
+
+### Expected merge conflict zones
+
+- LOW: `ExternalAdmission.admit`.
+
+## 2026-12-30 - Keep Desktop readiness separate from Stop (senpi#10019)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` gates a live session's next model request, restart continuation and handed-over input under a dedicated Desktop startup hold.
+
+### Why
+
+- `packages/coding-agent/src/core/agent-session.ts` can restore queued input after binding, or schedule work after Desktop has restarted on an existing host. Releasing readiness must leave user and parent holds intact.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/agent-session.ts` owns request preparation and the two orderings of input restoration and extension binding.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/agent-session.ts`: request projection, `_runHandedOverInput`, `_continueAfterHostRestart` and binding.
+
+## 2026-12-24 - models.json accepts supportsResumption (senpi#9606)
+
+### What changed
+
+- `packages/coding-agent/src/core/model-config.ts`: the Anthropic Messages compat schema gains optional `supportsResumption`.
+
+### Why
+
+- Users can turn resuming on for a model or a provider.
+
+### Why an extension could not handle it
+
+- The `models.json` schema is validated before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: `AnthropicMessagesCompatSchema`.
+
+## 2026-12-31 - A route's stated input limit becomes the model's window (senpi#10143)
+
+### What changed
+
+- `packages/coding-agent/src/core/route-input-limits.ts` (new): limits by provider, base URL and model, kept in `route-input-limits.json` beside `models.json` for 24 hours. The file is read when a runtime is created and written without blocking the session; a change touches only its own route.
+- `packages/coding-agent/src/core/agent-session.ts`: `_checkCompaction` learns the limit from a recognised overflow error, sizes the selected model by it and emits `route_input_limit_learned`. A model picked by hand drops the limit of its route.
+- `packages/coding-agent/src/core/model-runtime.ts`: the models it hands out have the window their route takes, as copies: catalog entries are shared by all runtimes of the process.
+- `packages/coding-agent/src/core/provider-composer.ts`: a custom entry of a GPT-6 Astra model takes the catalog's budget before an advertised window.
+
+### Why
+
+- A router in front of `gpt-6.3-astra` stops at 272,000 tokens. senpi recovered by compacting, but forgot the number and was refused again on every turn that reached it.
+
+### Why an extension could not handle it
+
+- The window sizes compaction, admission and model switches inside the session.
+
+### Expected merge conflict zones
+
+- LOW: the start of `_checkCompaction` and of `_setModel` in `agent-session.ts`; the model getters of `model-runtime.ts`; `modelFromJson` in `provider-composer.ts`.
+
+## 2026-12-30 - Session entries keep the input event's attribution (senpi#10117)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` keeps the input decision with the source through prompt, steer, follow-up and a lost start race. A blocking question sees outside deliveries as agent input.
+- `packages/coding-agent/src/core/session-manager.ts` writes attribution and authenticated sender on the entry. `packages/coding-agent/src/core/external-admission.ts` separates the authenticated sender from display labels.
+- `packages/coding-agent/src/core/client-message-identity.ts`, `packages/coding-agent/src/core/pending-input-types.ts`, `packages/coding-agent/src/core/pending-input.ts` and `packages/coding-agent/src/core/pending-input-session.ts` preserve the decision through queued admission and restart.
+
+### Why
+
+A resumed session could mistake automated input for something a person said.
+
+### Why an extension could not handle it
+
+The session owns the queue, the message objects and the transcript writer. Only the session can attach metadata without adding it to the model's messages.
+
+### Expected merge conflict zones
+
+Prompt admission and queue restoration in AgentSession, the pending input reducer and SessionManager's message append methods.
+
+## 2026-12-31 - The fork export after its first run on two devices (senpi#10114)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-move/fork-export.ts`: client message receipts stay with the original; a record under `session-moves/forks` names the source and the time; `discardOldForks` removes what is older than a week.
+- `packages/coding-agent/src/core/session-move/landing-occupied.ts`, `import.ts`, `prepare.ts`: `refuseSecondSession` looks for the id in every project's folder.
+- `packages/coding-agent/src/core/client-message-identity.ts`: `CLIENT_ADMISSION_ENTRY` moved here.
+
+### Why
+
+- Waiting texts stood in the fork's file, two sessions could have one id, and an unfinished fork stayed for ever.
+
+### Why an extension could not handle it
+
+- Moving sessions is part of the host.
+
+### Expected merge conflict zones
+
+- LOW: `fork-export.ts`.
+
+## 2026-12-31 - Switching asks who runs the session (senpi#10053)
+
+### What changed
+
+- `packages/coding-agent/src/core/foreign-session-holders.ts`: `switchToUnheldSession` claims and checks the session as every start does, and throws `SessionHeldError`.
+
+### Why
+
+- Two processes could write one session file.
+
+### Why an extension could not handle it
+
+- The check must hold between the claim and the switch.
+
+### Expected merge conflict zones
+
+- LOW: a new function.
+
+## 2026-12-31 - A reload waits for a compacted turn to go on (senpi#9998)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_reloadBusyReason` refuses while a run that stopped for a compaction hasn't gone on, unless a hold keeps the continuation as a notice.
+
+### Why
+
+- The session looks idle in between, and the extension that sends the continuation forgets it on a reload.
+
+### Why an extension could not handle it
+
+- Only the session knows that a stopped run goes on.
+
+### Expected merge conflict zones
+
+- LOW: `_reloadBusyReason`.
+
+## 2026-12-31 - A sign-in whose limits can't be read is no stale login (senpi#7117)
+
+### What changed
+
+- `packages/coding-agent/src/core/subscription-limits/usage-endpoints.ts`: a refusal carries the `error.code` of its body.
+- `packages/coding-agent/src/core/subscription-limits/usage-poller.ts`, `packages/coding-agent/src/core/subscription-limits/usage-accounts.ts`: 401 `no_matching_rule` reads "limits can't be read for this kind of sign-in" and is asked again hourly.
+
+### Why
+
+- The usage endpoint refuses Sign in with ChatGPT tokens that serve turns, and a new sign-in gets the same answer.
+
+### Why an extension could not handle it
+
+- The poller is part of the engine.
+
+### Expected merge conflict zones
+
+- LOW: `describeFailure`.
+
+## 2026-12-30 - A session can be exported as a fork for another device (senpi#7457)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-move/fork-export.ts` (new): writes a move bundle with the conversation under a new id, reading the original only.
+- `packages/coding-agent/src/core/session-move/copy.ts`, `finish.ts`: the check of a copy's id and the mismatch error are shared.
+
+### Why
+
+- A move takes the session away from the sender. A person who wants to go on elsewhere and keep the original had to copy it and move the copy, which left a sealed file behind.
+
+### Why an extension could not handle it
+
+- The bundle format and the import belong to the engine.
+
+### Expected merge conflict zones
+
+- LOW: `copy.ts`.
+
+## 2026-12-30 - A repaired session file starts its record chain anew (senpi#6042)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-store/durable-binding.ts`: `wholeUnrecorded` names the newest whole-file write that has no record yet. Only the record of that write, or of a later image, takes it away.
+
+### Why
+
+- An append that overtook the record of a repair, or a file written anew during the record of an older image, chained onto the older one. The next open then rewrote the session from the file and dropped what another program had added to the store.
+
+### Why an extension could not handle it
+
+- The session store is part of the engine.
+
+### Expected merge conflict zones
+
+- LOW: `scheduleRepair`.
+
+## 2026-12-25 - Pin Anthropic spend-limit fallbacks as billing (senpi#3637)
+
+### What changed
+
+- `packages/coding-agent/src/core/retry-fallback/billing.ts`: added `enforced_spend_limit_reached`, `reached your specified (?:workspace )?API usage limits`, and `reached your API usage limits` to both `BILLING_ERROR_PATTERN` and `STRONG_BILLING_ERROR_PATTERN`.
+
+### Why
+
+- Keeps fallback pinning aligned with `packages/ai` so spend-limit failures are pinned as `billing` instead of falling back as `hard-error` or `transient`.
+
+### Why an extension could not handle it
+
+- Fallback pinning is decided by the core retry-fallback billing classifier.
+
+### Expected merge conflict zones
+
+- LOW: pattern entries beside `credits[-_ ]required` in `billing.ts`.
+
+## 2026-12-29 - Retry on a free login before changing models (#9994)
+
+### What changed
+- `packages/coding-agent/src/core/agent-session.ts` retires partial replies and bounds same-model retries by the initial number of free logins.
+- `packages/coding-agent/src/core/agent-session.ts`: a failed answer leaves the active branch also when extensions have written state after it; that state is appended again behind it. The number of replays is counted per provider and model.
+
+### Why
+- A limit mid-answer could leave other logins unused.
+
+### Why an extension could not handle it
+- The session owns retry prediction and fallback order.
+
+### Expected merge conflict zones
+- MEDIUM: retry admission and `agent_end`.
+
+## 2026-12-28 - Session reads can leave image payloads on disk (senpi#9949)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-line-payloads.ts` (new), `session-page-reader.ts`, `session-file-pages.ts`, `session-body-reader.ts`: a session line is parsed from its bytes. Long `"data":"..."` payloads without an escape are cut out before the line is decoded and put back as one-byte strings, so one non-ASCII character in a line no longer makes a megabyte of base64 cost two bytes a character. With `withoutImages` the payload of an image part is never read: the part comes back in place with an empty `data`.
+- `packages/coding-agent/src/core/session-entry-file.ts`, `session-file-pages.ts`, `session-line-payloads.ts`: the loader reads a file as lines of bytes (`SessionLineBytes`, which reads a long line into place in a buffer of its own) and parses a line around its long payloads. What the index keeps of an entry gets its payloads back (`LinePayloads.restore`); the entry handed to the load folds reads a payload from the line's bytes only if a fold reads the field (`LinePayloads.defer`). A line that does not parse around its payloads is parsed whole as before, with its recovery of a torn line. `LoadReducer.mayMatchLine` is given the line's text without those payloads.
+- `packages/coding-agent/src/core/session-manager.ts`, `session-history-reduce.ts`: `ReadOptions.withoutImages` on every awaited read and on `entries()`, and `HistoryReducer.withoutImages` for a fold that keeps no image.
+- `packages/coding-agent/src/core/string-token-weight.ts`: a base64 string is measured without building its JSON form.
+- `packages/coding-agent/src/core/session-resident-store.ts`: a string that needs no escaping is written between the two ends of its blob envelope and read back as the slice between them, instead of being serialized and parsed. The blob file is byte for byte what it was.
+
+### Why
+
+- Opening a session ran thirteen whole-history reads, most of them looking for a marker or a count, and each one decoded every screenshot of the session. A 42 MB session peaked at 988 MB while it opened, a 266 MB one at 2.7 GB.
+- The loader itself decoded and parsed every line whole to keep an index entry of it, and a whole-history read loads the file again: one open of the 266 MB session parsed 730 MB of line text.
+
+### Why an extension could not handle it
+
+- The session manager owns the file reads; an extension only receives what a read returns.
+
+### Expected merge conflict zones
+
+- MEDIUM: `SessionPageReader.readLines`, `SessionBodyReader`, the `ReadOptions` plumbing in `session-manager.ts`, and `countEntry` with both loaders in `session-entry-file.ts`.
+
+## 2026-12-29 - One answer to "did the person trust this folder?"
+
+### What changed
+
+- `session-project-trust.ts`: `personTrustsFolder` answers for every reader, in this order: `--no-approve`, `--approve` for the start folder, what is saved for the folder, the yes this process remembers. `settlePersonTrust` ends a remembered yes when a "Do not trust" or `no_inherit` was just read or written. "Trust, this session only" given while `no_inherit` was already saved still holds for the process. After a save that may decide against a remembered yes, the next reader holds it against the store once.
+- `settings-manager.ts`: the settings that name a program or choose built-in extensions, and `isProjectTrustedByPerson`, use that answer, and `isProjectTrusted` for a reader without a decision follows `--no-approve`. One field holds what is saved for the folder, as last learned; a reload takes it from the look at the store it just made.
+- `trust-manager.ts`, `project-executable-settings.ts`, `linked-worktree-checkout.ts`: the readers of a session's settings look a folder up the way the opener does: the nearest entry of its own, else, in a linked worktree, its main checkout's. The main checkout is learned when a session opens and at each new look at the store, so a reader that may not wait knows it.
+- `trust-store-write-log.ts`, `project-trust-folder.ts`: a `no_inherit` saved after a session opened withdraws the trust there as a "Do not trust" does, whichever process saved it. Either one saved for the main checkout withdraws it in the worktrees that inherit it, from their next look; a decision saved for the worktree itself stands.
+- `project-trust.ts`: "Trust this project" and "Trust parent folder" in the terminal dialog count as the person's trust in that session at once. A saved answer counts for every reader.
+- `cursor-cli-oauth/settings.ts`: the settings read outside a session follow what is saved now.
+
+### Why
+
+- A decision about a project holds for every session and every reader of its settings, from the moment it is saved.
+
+### Why an extension could not handle it
+
+- Trust is decided and read before a project's extensions load.
+
+### Expected merge conflict zones
+
+- MEDIUM: `dropUntrustedProjectKeys` and `withdrawStaleTrust` in `settings-manager.ts`.
+- LOW: `ProjectTrustFolder`, `resolveProjectTrusted`.
+
+## 2026-12-29 - A project's program settings count once you have trusted it
+
+### What changed
+
+- `packages/coding-agent/src/core/project-executable-settings.ts`: `npmCommand`, `shellPath`, `shellCommandPrefix`, `externalEditor`, `sessionDir`, the two `cursorCliOauthProvider` settings, `enabledBuiltinExtensions` and `disabledBuiltinExtensions` count only for a project you trust.
+- `packages/coding-agent/src/core/settings-manager.ts`: one decision decides it: a saved yes, `--approve` for the folder senpi was started in, or the terminal dialog's "Trust, this session only". A default or a trust passed on without the person's decision does not count. A saved "do not trust" withdraws the settings at once. A linked worktree follows its main checkout unless it has its own decision; opening a session there reads that once and every reader in the process uses it.
+- An ignored setting is recorded as a notice, not a failed load, and is reported in one sentence listing every ignored key:
+  `project settings npmCommand and shellPath in .senpi/settings.json are ignored because you haven't trusted this project. Type /trust and restart, or start with --approve for this run.`
+- A malformed or unreadable settings file refuses every tool call.
+- The notice is shown once per start: in the terminal, on stderr in print and JSON modes (stdout is unchanged), and as an RPC notify with a client-readable `code`. Other notices are sent separately.
+- The rules are read from the files each time they load; the session's own settings manager only supplies the notice.
+- A project you haven't trusted can't choose which built-in extensions load.
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/index.ts`, `settings.ts`: a project's permission rules and preset loosen the person's only once the person trusted the project (saved, `--approve`, or "this session only"); a permission mode or `defaultProjectTrust` doesn't decide that. Until then they only tighten, and a notice names what was ignored.
+- `packages/coding-agent/src/core/session-project-trust.ts`, `packages/coding-agent/src/main.ts`, `packages/coding-agent/src/modes/rpc/loopless-runtime-settings.ts`, `loopless-worker.ts`, `session-worker.ts`: `--approve` trusts the project in the folder senpi was started in, also when it is opened through a link. A session in another folder is decided as if the flag weren't there, and only the start folder reports `locked`. `--no-approve` refuses every folder.
+- `packages/coding-agent/src/engine/command-settings.ts`: `--approve` on a package or resource command, and `trust: true` given to its engine function, count as the person's approval for that command.
+
+- `packages/coding-agent/src/main.ts`: with `defaultProjectTrust` set to `"always"`, one line on stderr at each start says that the extensions, hooks and MCP servers of every project you open run. `docs/security.md` lists what `"always"` covers and which project settings still need your own decision.
+
+- `packages/coding-agent/src/main.ts`, `packages/coding-agent/src/modes/rpc/loopless-runtime-settings.ts`: `full-access` decides about tool calls: it asks nothing and trusts no project. Without a saved decision, `--approve`, or another decision that trusts the project, the project opens untrusted, and one notice names what did not load. In `packages/coding-agent/src/core/agent-session-runtime.ts` and `settings-manager.ts` a change of the preset changes no trust.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the terminal's line about an untrusted project names what did not load. After a reload a full-access session shows that line and not the trust question.
+
+### Why
+
+- Which programs run for a project is the person's decision. A person who trusted it, or named the approval for this run in that folder, keeps the settings they chose. Ignoring a setting must not close every tool (senpi#2624, senpi#6556).
+
+### Why an extension could not handle it
+
+- The trust decision and the notice belong where settings are loaded and where the guard decides whether a load failure closes the tools.
+
+### Expected merge conflict zones
+
+- LOW: the settings manager trust decision, the settings diagnostics drain, and the rules load guard.
+
+## 2026-12-29 - Where the person's trust decision is read
+
+### What changed
+
+- `agent-session.ts`: each session registers its settings manager, so that a decision made or taken back reaches every open session of the project.
+- `project-trust.ts`: `isFullAccessChosen` replaces `presetTrustsProject`; `untrustedProjectNotice` names what an untrusted project holds back; the terminal dialog reports "Trust, this session only" as the person's own choice.
+- `trust-manager.ts`: `readSavedProjectTrust` reads the saved decision for a known folder without blocking.
+- `settings-diagnostics.ts`: a report of settings that failed to load doesn't take the notices with it.
+
+### Why
+
+- One decision, read in one way wherever a project's content counts.
+
+### Why an extension could not handle it
+
+- Trust is decided before a project's extensions load.
+
+### Expected merge conflict zones
+
+- LOW: `project-trust.ts` and the imports of `agent-session.ts`.
+
+## 2026-12-29 - Joined session reads keep the entries written before the call (senpi#9988)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-manager.ts`: if a shared read and any usable in-memory tail still fall short of the caller's entry count, read the original file once more. The retry uses the same serialized loader. A fork cannot supply entries from the new branch to a reader of the old file.
+
+### Why
+
+- A reader could join after an append but before an earlier read returned. A reload or fork then replaced the in-memory history, so the reader missed the append even though it was already on disk.
+
+### Why an extension could not handle it
+
+- Only the session manager knows which file, history generation and entry count the caller requested.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/session-manager.ts`, in `_historySnapshot`.
+
+## 2026-12-29 - A session that was cut in a turn opens with one walk over its last part (senpi#10024)
+
+### What changed
+
+- `packages/coding-agent/src/core/interrupted-calls.ts` (new): `openCallsAfter` finds the tool calls without a result after any of the given entries in one walk from the end of the history back to the earliest of them. A history that can only be read from its start, or in which an entry id stands twice, is read once as a whole.
+- `packages/coding-agent/src/core/session-manager.ts`: `repeatsEntryIds()` answers whether an entry id stands more than once; the page reader asked the same privately before.
+- `packages/coding-agent/src/core/lifecycle-session-binding.ts`: `recover()` looks the consumed deliveries up in the fold it already has instead of reading each entry from the file, checks earlier interruption records in a set, and `recordInterruptedTools` writes the missing results of all cut deliveries after that one walk.
+
+### Why
+
+- For every delivery a cut run had consumed, the restore read the whole session file twice. A 289 MB session with 156 of them stood at "Startup is still in progress" for more than a quarter of an hour.
+
+### Why an extension could not handle it
+
+- The restore runs in the session core before input is accepted; an extension can't change how it reads the history.
+
+### Expected merge conflict zones
+
+- LOW: `recover` and `recordInterruptedTools` in `lifecycle-session-binding.ts`; `_readsOlderByLine` in `session-manager.ts`.
+
+## 2026-12-29 - Keep the recovery action selected by compaction (senpi#10011)
+
+### What changed
+
+`packages/coding-agent/src/core/compaction-failure-text.ts` pairs the transport explanation with the selected action without rewriting the event.
+
+### Why
+
+Manual compaction and overflow recovery require different actions.
+
+### Why an extension could not handle it
+
+The session owns the diagnostic and its display copy.
+
+### Expected merge conflict zones
+
+Compaction recovery text and the display helper.
+
+## 2026-12-29 - Separate transport diagnostics from user messages (senpi#9991)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` logs failed provider timeouts that ended as aborts and checks the replay barrier before request repair or fallback.
+- `packages/coding-agent/src/core/turn-retry-eligibility.ts` checks whether a tool call prevents replay.
+- `packages/coding-agent/src/core/retry-fallback/transient-network.ts` and `packages/coding-agent/src/core/retry-wait.ts` use the shared transport reason.
+- `packages/coding-agent/src/core/compaction-failure-text.ts`, `packages/coding-agent/src/core/retry-fallback/exhaustion.ts` and `packages/coding-agent/src/core/export-html/index.ts` format display copies without changing the original error.
+
+### Why
+
+The engine needs the original error to decide what to retry. A person reading a transcript needs the cause and the next step.
+
+### Why an extension could not handle it
+
+The session, fallback controller and HTML exporter operate independently of the interactive extension host.
+
+### Expected merge conflict zones
+
+The provider log in `packages/coding-agent/src/core/agent-session.ts` and the session data in `packages/coding-agent/src/core/export-html/index.ts`.
+
+## 2026-12-28 - Say in an interrupted call's result that its command still runs (#9977)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-spawn-attestation.ts` records the short command and the exact kernel start of the shell and of its engine for foreground shells, and finds the ones that outlived their engine.
+- `packages/coding-agent/src/core/lifecycle-session-binding.ts` writes that into the result of the interrupted call when a session is opened again whose last answer had called a tool. The results of calls that several interrupted deliveries left open are now written after all of their `interrupted-run` entries.
+
+### Why
+
+- The spawner can die before its exit listener runs. Its child may still run under another parent, and the model could start the same deployment a second time.
+
+### Why an extension could not handle it
+
+- The core owns the spawn record and writes the results of interrupted calls while it restores a session.
+
+### Expected merge conflict zones
+
+- LOW: `writeRecord` in `packages/coding-agent/src/core/session-spawn-attestation.ts`; `recover` and `recordInterruptedTools` in `packages/coding-agent/src/core/lifecycle-session-binding.ts`.
+
+## 2026-12-28 - Config commands reach Git Bash whole (senpi#9822)
+
+### What changed
+
+- `packages/coding-agent/src/core/resolve-config-command.ts`: starts the shell with `shellInvocation`.
+
+### Why
+
+- Git Bash parses its command line again: it cut a command over about 8 KB, exited with 0, and turned `\\` into `\`.
+
+### Why an extension could not handle it
+
+- The engine starts the shell; an extension sees the command only before that.
+
+### Expected merge conflict zones
+
+- LOW: `executeWithConfiguredShell`.
+
+## 2026-12-26 - A repeated-text declaration names its content block (senpi#9750)
+
+### What changed
+
+- `packages/coding-agent/src/core/repeated-text.ts` and `environment-context.ts`: a declaration names its content block, so it still holds when an environment message is folded in front.
+
+### Why
+
+- The first goal wake of a session or of a new day is sent behind an environment message. The declaration then named the wrong block, and the next wake went out whole again.
+
+### Why an extension could not handle it
+
+- The conversion of stored messages is core.
+
+### Expected merge conflict zones
+
+- LOW: `foldEnvironmentContextIntoNextUserMessage` in `environment-context.ts`, `projectMessage` in `repeated-text.ts`.
+
+## 2026-12-29 - A read of a session costs what it asks for, not the session file (senpi#9978)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-older-entries.ts` (new): reads the entries a compaction trimmed from the mirror line by line, backward from the mirror's window or forward from the start, and finds one entry's line by its id. It never holds the file.
+- `packages/coding-agent/src/core/session-manager.ts`: `walkHistory()` hands over one range of the history (`since`, `before`) from the end the caller names, and stops when the caller has enough. What the mirror holds is found by its structure; the rest comes from `session-older-entries.ts`. The search for an entry's line runs once: callers share it, one runs at a time, and the result is remembered. `entries({ tail })` behind the mirror's window goes the same way. A file with an entry id that occurs twice, or below the current version, is still read whole.
+- `packages/coding-agent/src/core/session-manager.ts`: readers that need the whole history share one load of the file. Entries appended meanwhile are added from the mirror, and the loaded index is kept for the next reader. A load that restores bodies isn't joined for an entry appended after it began.
+- `packages/coding-agent/src/core/session-history-reduce.ts`: callers of the same fold share its read; a caller that aborts ends only its own wait, and a read that is ending because its last caller left isn't joined. A branch fold is remembered.
+- `packages/coding-agent/src/core/delivery-ids.ts`: `writtenDeliveryIds` is folded while the session file loads.
+- `packages/coding-agent/src/core/session-summary-cache.ts`: callers that ask for the summary of one file at the same time share its read.
+- `packages/coding-agent/src/core/agent-session.ts`: `getSessionStats` reads the entries once.
+
+### Why
+
+- Other sessions read a session with `get_entries`. In a compacted session each such read loaded the whole file, and every page further back walked it from the start. On a file of 200 MB and more the asker had given up before the answer came and asked again, so the reads piled up until they held tens of gigabytes.
+
+### Why an extension could not handle it
+
+- The session file, its index and the mirror belong to the session manager.
+
+### Expected merge conflict zones
+
+- MEDIUM: `packages/coding-agent/src/core/session-manager.ts` (`entries`, `_historySnapshot`, `_openReader`).
+- LOW: `packages/coding-agent/src/core/session-history-reduce.ts`, `packages/coding-agent/src/core/session-summary-cache.ts`.
+
+## 2026-12-29 - Update checks run in the folder a package belongs to
+
+### What changed
+
+- `packages/coding-agent/src/core/package-manager.ts`: `npm view` runs in the home folder for a person's own packages and in the working folder for the packages listed there.
+
+### Why
+
+- npm takes its settings from the folder it runs in.
+
+### Why an extension could not handle it
+
+- The package manager installs the extensions.
+
+### Expected merge conflict zones
+
+- LOW: `getLatestNpmVersion()`.
+
+## 2026-12-28 - Validate the Anthropic request compression switch (senpi#9891)
+
+### What changed
+
+- `packages/coding-agent/src/core/model-config-schema.ts` checks the optional `supportsGzipRequestBody` boolean across the compatibility union for providers, models and overrides.
+- `packages/coding-agent/src/core/egress/classify.ts` classifies the boolean as public configuration at all three scopes.
+
+### Why
+
+- A quoted false value used to enable gzip. Each permissive union member could accept the field unchecked.
+
+### Why an extension could not handle it
+
+- Core parses the model configuration before provider extensions run.
+
+### Expected merge conflict zones
+
+- LOW: the compatibility fields in `packages/coding-agent/src/core/egress/classify.ts`.
+- LOW: the compatibility union in `packages/coding-agent/src/core/model-config-schema.ts`.
+
+## 2026-12-28 - Queued input can be taken as text (senpi#9594)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `steer()` and `followUp()` accept `expandPromptTemplates: false`, which skips the command check, skills and templates.
+
+### Why
+
+- A message passed on from someone else has to reach the model unchanged on a busy session, too.
+
+### Why an extension could not handle it
+
+- The session owns its input queue.
+
+### Expected merge conflict zones
+
+- LOW: `_admitQueuedInput()`.
+
+## 2026-12-28 - An unset goal backstop is reported as unset (senpi#3877)
+
+### What changed
+
+- `packages/coding-agent/src/core/settings-manager.ts`: `getPromptCacheGoalBackstopMaxSeconds()` answers `undefined` when the period is not set, instead of the default of 270.
+
+### Why
+
+- The goal may leave more time between its looks only when the user set no period. With the default filled in, a period of exactly 270 s that a user set looked the same as none.
+
+### Why an extension could not handle it
+
+- The settings manager owns the resolved setting.
+
+### Expected merge conflict zones
+
+- LOW: one getter.
+
+## 2026-12-23 - Reset fallback attempts when an idle wake starts on the primary (senpi#9519)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` resets the previous turn's fallback attempts and failure list after preparing an idle custom turn if no fallback remains active.
+
+### Why
+
+- A monitor wake does not start with a user message. If the primary failed again, the previous turn's fallback could be skipped as already tried. A wake still running on a fallback must keep its current attempts and network hold.
+
+### Why an extension could not handle it
+
+- The session prepares the model and owns the retry controller before it calls the extension hooks for the new turn.
+
+### Expected merge conflict zones
+
+- Idle custom turn admission between fallback preparation and model readiness in `packages/coding-agent/src/core/agent-session.ts`.
+
+## 2026-12-28 - A required question stays required after a restart
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/saved-question.ts` (new), `tool.ts`, `notify.ts`: an opening question is recorded in the session file as it was put to the user, with its time limit.
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/resume.ts`, `extension.ts`, `pending.ts`, `registry.ts`: a restart restores the question from that record with its remaining time; a required question without an answer ends as refused.
+- `packages/coding-agent/src/core/agent-session.ts`, `lifecycle-session-binding.ts`: a run that waited for a required question goes on only once the question is settled.
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/schema.ts`: a question is required if either parameter name says so.
+
+### Why
+
+- A question that must be answered has to stay so across a restart of the engine.
+
+### Why an extension could not handle it
+
+- The built-in question tool owns the record, and the session decides when a run goes on.
+
+### Expected merge conflict zones
+
+- LOW: `findDanglingQuestions()`, `_continueAfterHostRestart()`, `recordInterruptedTools()`.
+
+## 2026-12-25 - A failed import leaves no copy behind (senpi#9896)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session-runtime.ts`: `importFromJsonl()` removes the copy it made when the session cannot be opened.
+
+### Why
+
+- The copy showed up as a session of its own, and continuing the import stored a second one.
+
+### Why an extension could not handle it
+
+- The runtime makes the copy.
+
+### Expected merge conflict zones
+
+- LOW: the open and folder check in `importFromJsonl()`.
+
+## 2026-12-25 - An announced session switch is closed when it does not happen (senpi#9890)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session-runtime.ts`: `switchSession()`, `newSession()` and `importFromJsonl()` run through `announcedSwitch()`, which emits `session_switch_failed` when the running session stays.
+
+### Why
+
+- Extensions prepared for a switch at `session_before_switch` and were never told that it did not happen.
+
+### Why an extension could not handle it
+
+- Only the runtime knows that a replacement was refused or failed.
+
+### Expected merge conflict zones
+
+- MEDIUM: the first and last lines of the three methods.
+
+## 2026-12-25 - What is known about a message is kept with it (senpi#9886)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: the idle release, the secret scrub and the `message_end` replacement say which message they edited in place.
+- `packages/coding-agent/src/core/session-manager.ts`: the same for the copy the session keeps, in `adoptReleasedValue()` and `noteMessageEdited()`.
+
+### Why
+
+- Trusting a token estimate cost a full read of the message, about five times per request for every message.
+
+### Why an extension could not handle it
+
+- The estimates run in core for every request, and only core sees all its in-place edits.
+
+### Expected merge conflict zones
+
+- MEDIUM: the import block and three one-line calls in `agent-session.ts`; `adoptReleasedValue()`.
+
 ## 2026-12-27 - A session's holder is known by its kernel start stamp (senpi#9680, senpi#9857)
 
 ### What changed

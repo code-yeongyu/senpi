@@ -9,7 +9,7 @@ import {
 	projectModelUsabilityBudget,
 } from "../../../src/core/extensions/builtin/compaction/model-usability-budget.ts";
 import { createAgentSession } from "../../../src/core/sdk.ts";
-import { SessionLineSplitter } from "../../../src/core/session-entry-file.ts";
+import { SessionLineBytes } from "../../../src/core/session-entry-file.ts";
 import { type CompactionEntry, type SessionEntry, SessionManager } from "../../../src/core/session-manager.ts";
 import { createHarness, type Harness } from "../harness.ts";
 
@@ -184,7 +184,7 @@ describe("#1524 resume when live context exceeds the context window", () => {
 		if (first?.type !== "message") throw new Error("expected the original brief");
 		harness.sessionManager.dispose();
 		const sessionManager = await SessionManager.openAsync(file);
-		const scans = vi.spyOn(SessionLineSplitter.prototype, "finish");
+		const scans = vi.spyOn(SessionLineBytes.prototype, "finish");
 		try {
 			const resumed = await createAgentSession({
 				cwd: harness.tempDir,

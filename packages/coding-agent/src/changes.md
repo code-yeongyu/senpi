@@ -1,3 +1,241 @@
+## 2026-12-31 - A client's abort says that the session goes on (senpi#9479)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts`, `packages/coding-agent/src/modes/interactive/session-control-rpc-commands.ts`: `abort` and `interrupt` pass `goesOn`.
+
+### Why
+
+- An abort that leaves the session must not start a turn in it.
+
+### Why an extension could not handle it
+
+- The commands are the host's.
+
+### Expected merge conflict zones
+
+- LOW: the `abort` and `interrupt` commands.
+
+## 2026-12-31 - Print mode refuses to switch onto a held session (senpi#10053)
+
+### What changed
+
+- `packages/coding-agent/src/modes/print-mode.ts`: an extension's `switchSession` goes through `switchToUnheldSession`.
+
+### Why
+
+- The same second writer.
+
+### Why an extension could not handle it
+
+- The mode owns the switch.
+
+### Expected merge conflict zones
+
+- LOW: `switchSession`.
+
+## 2026-12-30 - The goal types of `ctx.goal` are exported (oh-my-openagent#17988)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: exports the types an extension needs for `ctx.goal`.
+
+### Why
+
+- Extensions import their types from the package's entry.
+
+### Why an extension could not handle it
+
+- The entry belongs to the package.
+
+### Expected merge conflict zones
+
+- LOW: the type exports.
+
+## 2026-12-29 - Exports the system shell value (senpi#10005)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: exports `SYSTEM_SHELL` and `shellLookupEnv` for `packages/senpi-codemode`.
+
+### Why
+
+- The eval kernel resolves the same shell as the bash tool.
+
+### Why an extension could not handle it
+
+- The kernel's PATH is set before a cell runs.
+
+### Expected merge conflict zones
+
+- LOW: the shell exports at the end of the file.
+
+## 2026-12-29 - The saved word on a project reaches the session as it is
+
+### What changed
+
+- `main.ts`, `modes/rpc/loopless-runtime-settings.ts`: a session opens with the saved word itself, `no_inherit` included, as the basis later looks compare with.
+
+### Why
+
+- A `no_inherit` that was already there when the session opened isn't a new decision.
+
+### Why an extension could not handle it
+
+- The basis is read before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: `createServices` in `main.ts`.
+
+## 2026-12-29 - The start decides trust by the person's decision
+
+### What changed
+
+- `main.ts`: `--approve` counts for the start folder, full access trusts no project, and one line says what `defaultProjectTrust` set to `"always"` lets run.
+
+### Why
+
+- The start is where the flag, the saved decision and the default meet.
+
+### Why an extension could not handle it
+
+- Trust is decided before a project's extensions load.
+
+### Expected merge conflict zones
+
+- LOW: the session runtime factory in `main.ts`.
+
+## 2026-12-29 - An open holds its session's identity until the session is loaded, not until it is answered (senpi#10023)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-retirement.ts`: the marker of a reopen that fails after it released the lock is put back under a new one. An open refused behind another open of the same host gets the caller's own refusal (`busy`), not `retirement_store_unavailable`.
+
+### Why
+
+- See the entry for `packages/coding-agent/src/modes/rpc/session-router-open-turn.ts`.
+
+### Why an extension could not handle it
+
+- The host admits opens before any session exists.
+
+### Expected merge conflict zones
+
+- LOW: `queueOpen` and `admitRetirement` in `packages/coding-agent/src/core/session-retirement.ts`.
+
+## 2026-12-29 - Log thrown print errors before displaying them (senpi#10011)
+
+### What changed
+
+`packages/coding-agent/src/modes/print-mode.ts` writes the original error through the session logger when it changes the wording for stderr.
+
+### Why
+
+A rejected prompt may leave no assistant message with the original diagnostic.
+
+### Why an extension could not handle it
+
+Print mode catches the exception outside extension callbacks.
+
+### Expected merge conflict zones
+
+The outer print-mode catch.
+
+## 2026-12-29 - Keep runtime advice out of print mode (senpi#9991)
+
+### What changed
+
+- `packages/coding-agent/src/modes/print-mode.ts` uses the shared cause for long waits and formats terminal and thrown errors on stderr.
+
+### Why
+
+The long-wait line and exception path could print the original fetch error.
+
+### Why an extension could not handle it
+
+Print mode writes directly to stderr.
+
+### Expected merge conflict zones
+
+The retry subscription and final stderr write in `packages/coding-agent/src/modes/print-mode.ts`.
+
+## 2026-12-29 - senpi starts its own programs on Bun with an explicit runtime config file
+
+### What changed
+
+- `packages/coding-agent/src/start-folder.ts` (new), `valid-cwd.ts`, `cli.ts`, `bun-runtime.ts`, `tool-child-main.ts`, `private-fd-token-handoff.ts`, `utils/runtime-exec-argv.ts`, `engine/launch-process.ts`, `cli/schedule-delivery.ts`, `beta/omo-local-update-worker.ts`: a program of senpi's that runs on Bun starts in its own folder, with the runtime config file it ships, and moves to the working folder with its first import.
+- `packages/coding-agent/src/config.ts`, `package-manager-cli.ts`, `self-update-bootstrap.ts`, `bun-global-launcher.ts`: the self-update steps run in the home folder, and the launcher starts senpi the same way.
+- `packages/coding-agent/src/modes/rpc/host-ensure-start.ts`, `host-successor.ts`, `host-lifecycle-launch.ts`, `tool-child/launch.ts`, `tool-child/shim-launch.ts`, `tool-child/gated-child-process.ts`, `tool-child/gated-bun.ts`: hosts and tool children start that way, too.
+- `packages/coding-agent/src/core/extensions/bun-extension-importer.ts`, `bun-extension-registry.ts`: a data file an extension imports is loaded by its own path.
+- `packages/coding-agent/src/core/kill-guard/shim-script.ts`: the check starts in its entry's folder.
+
+### Why
+
+- The runtime settings of senpi's own programs are senpi's, on every kind of installation.
+
+### Why an extension could not handle it
+
+- These programs start before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: the spawn options in the files above.
+
+## 2026-12-25 - `SessionSwitchFailedEvent` is exported (senpi#9890)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: exports the event type.
+
+### Why
+
+- Extensions type their handlers with it.
+
+### Why an extension could not handle it
+
+- It is the package's public entry.
+
+### Expected merge conflict zones
+
+- LOW: the list of exported event types.
+
+## 2026-12-25 - Extensions get an estimate that always reads its message (senpi#9886)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: the exported `estimateTokens` is the plain reading, not the one core keeps with the message.
+
+### Why
+
+- An extension may edit its own messages freely, without saying so.
+
+### Why an extension could not handle it
+
+- It is the public export.
+
+### Expected merge conflict zones
+
+- LOW: one export line.
+
+## 2026-12-25 - The binary registers provider loaders (senpi#9887)
+
+### What changed
+
+- `packages/coding-agent/src/bun/runtime-modules.ts`: `registerBunRuntimeModules()` passes loaders for Bedrock, Cursor and Devin.
+
+### Why
+
+- Loading them took about 62 ms of every start.
+
+### Why an extension could not handle it
+
+- It runs before the CLI graph is imported.
+
+### Expected merge conflict zones
+
+- LOW: `registerBunRuntimeModules()`.
+
 ## 2026-12-27 - The menus say that persistent runs as max (senpi#9839)
 
 ### What changed

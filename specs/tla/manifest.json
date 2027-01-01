@@ -2,6 +2,15 @@
   "version": 1,
   "models": [
     {
+      "id": "desktop-startup",
+      "spec": "specs/tla/desktop-startup.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/rpc/desktop-startup.ts",
+        "packages/coding-agent/src/modes/rpc/multi-session-host.ts"
+      ],
+      "description": "Desktop release cannot overtake a close, a newer hold or a stopped park (senpi#10019)"
+    },
+    {
       "id": "pty-registry-lifecycle",
       "spec": "specs/tla/pty-registry-lifecycle.tla.ts",
       "watch": [
@@ -9,6 +18,18 @@
         "packages/pty/src/registry-detached.ts"
       ],
       "description": "Atomic PTY capacity reservations and failure-isolating teardown clean every session"
+    },
+    {
+      "id": "session-client-attach",
+      "spec": "specs/tla/session-client-attach.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/interactive/session-client.ts",
+        "packages/coding-agent/src/modes/interactive/attach-client.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-attach.ts",
+        "packages/coding-agent/src/modes/rpc/get-snapshot.ts",
+        "packages/coding-agent/src/modes/rpc/session-record-stream.ts"
+      ],
+      "description": "Local and socket clients follow one owner log across attach and reconnect, apply answers and prompts at most once, and close settled dialogs"
     },
     {
       "id": "session-order",
@@ -27,6 +48,17 @@
         "packages/coding-agent/src/core/compaction/overflow-retry.ts"
       ],
       "description": "Minimal prefix removal preserves the latest request even below its cost"
+    },
+    {
+      "id": "message-facts",
+      "spec": "specs/tla/message-facts.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/message-facts.ts",
+        "packages/coding-agent/src/core/user-language.ts",
+        "packages/coding-agent/src/core/session-resident-store.ts",
+        "packages/coding-agent/src/core/extensions/context-dispatch.ts"
+      ],
+      "description": "A total never uses a fact read from text the message no longer holds, across streaming, message_end handlers, idle release and return, secret scrubs and context hooks (#9703)"
     },
     {
       "id": "queue-admission",
@@ -74,6 +106,18 @@
         "packages/senpi-codemode/src/kernels/shared/subprocess-queue.ts"
       ],
       "description": "Queued cancellation, FIFO handoff and retry after interpreter replacement"
+    },
+    {
+      "id": "terminal-host-restart",
+      "spec": "specs/tla/terminal-host-restart.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/terminal/lease-keeper.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/manifest-lease.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/orphan-reaper.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/restore-session.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/restore-handlers.ts"
+      ],
+      "description": "After a restart one host runs a session's watches, never ends a process that got a recorded pid, and says when the old watch may still run"
     },
     {
       "id": "monitor-restore-combined",
@@ -144,6 +188,18 @@
       "description": "Host-wide open positions, one live path per durable ID, alias attachment and rollback"
     },
     {
+      "id": "rpc-open-lock",
+      "spec": "specs/tla/rpc-open-lock.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/session-retirement.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-open-turn.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-open.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-open-binding.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-starting-binding.ts"
+      ],
+      "description": "An unfinished open never refuses a loaded session to another client, whether or not its own client is still there (#10023)"
+    },
+    {
       "id": "rpc-stdout-deltas",
       "spec": "specs/tla/rpc-stdout-deltas.tla.ts",
       "watch": [
@@ -179,7 +235,7 @@
         "packages/agent/src/harness/env/shell-config.ts",
         "packages/senpi-codemode/src/extension/kernel-path-env.ts"
       ],
-      "description": "Windows shell resolution per caller keeps working setups unchanged and adds the bundled shell last"
+      "description": "Windows shell resolution per caller runs the bundled shell first, with a bash of the machine as the way out, or last when set to installed"
     },
     {
       "id": "shell-pin-chain",
@@ -221,6 +277,16 @@
       "description": "A bundled shell build is accepted only after a clean Defender scan on both arches and four full conformance legs"
     },
     {
+      "id": "terminal-output-end",
+      "spec": "specs/tla/terminal-output-end.tla.ts",
+      "checkDeadlock": true,
+      "watch": [
+        "crates/senpi-pty/src/session.rs",
+        "crates/senpi-pty/src/session_reader_unix.rs"
+      ],
+      "description": "A native terminal reports the shell's exit beside a program that holds its output, loses none of the shell's text and delivers nothing after the exit"
+    },
+    {
       "id": "shell-proof-gate",
       "spec": "specs/tla/shell-proof-gate.tla.ts",
       "watch": [
@@ -231,12 +297,42 @@
       "description": "A pull request whose diff reaches the bundled Windows shell merges only after the proof passed on both arches, and any other starts no Windows job for it"
     },
     {
+      "id": "windows-plain-command",
+      "spec": "specs/tla/windows-plain-command.tla.ts",
+      "watch": [
+        "packages/machine-ops/src/process/exec-child.ts",
+        "packages/machine-ops/src/process/exec.ts"
+      ],
+      "description": "A plain Windows command gets its stdin also when Windows refuses the job, and a stopped one leaves no program"
+    },
+    {
+      "id": "shell-background-work",
+      "spec": "specs/tla/shell-background-work.tla.ts",
+      "watch": [
+        "native/shell/overlay/background-work.patch",
+        "packages/pty/runtime/windows-job-supervisor.mjs",
+        "packages/machine-ops/src/process/exec-child.ts",
+        "packages/machine-ops/src/process/wait-child.ts"
+      ],
+      "description": "What a command leaves with & in the bundled shell runs on after the answer, and a stop or the end of senpi leaves nothing"
+    },
+    {
       "id": "shell-timeout",
       "spec": "specs/tla/shell-timeout.tla.ts",
       "watch": [
         "native/shell/overlay/senpi-timeout/main.rs"
       ],
       "description": "The bundled shell's timeout puts the suspended command in its job before resuming it, so no descendant outlives the deadline"
+    },
+    {
+      "id": "windows-terminal-end",
+      "spec": "specs/tla/windows-terminal-end.tla.ts",
+      "watch": [
+        "crates/senpi-pty/src/session.rs",
+        "crates/senpi-pty/src/session_threads.rs",
+        "crates/senpi-pty/src/windows_job.rs"
+      ],
+      "description": "A native Windows terminal reports its exit, leaves no program after a stop and no console host, and keeps a program that let go of the console when the shell exits by itself"
     },
     {
       "id": "windows-stop-report",
@@ -308,6 +404,16 @@
         "packages/tui/src/tui-main-screen.ts"
       ],
       "description": "Coalesce resizes, erase removed rows and publish synchronized frames with in-bounds cursor requests"
+    },
+    {
+      "id": "tui-footer-scroll",
+      "spec": "specs/tla/tui-footer-scroll.tla.ts",
+      "watch": [
+        "packages/tui/src/viewport-insert-scroll.ts",
+        "packages/tui/src/tui.ts",
+        "packages/tui/src/viewport-shift.ts"
+      ],
+      "description": "A growth frame scrolls into history only when the viewport top advances by the same amount, so the live area never lands in scrollback below its own footer (senpi#9985)"
     },
     {
       "id": "tui-history",
@@ -613,6 +719,77 @@
         "packages/coding-agent/src/core/extensions/builtin/permission-system/external-dir.ts"
       ],
       "description": "Every path outside the folder that a shell command can open has its answer before the command runs, and nothing else is asked"
+    },
+    {
+      "id": "written-files-index",
+      "spec": "specs/tla/written-files-index.tla.ts",
+      "watch": [
+        "packages/senpi-codemode/src/written-files/private-index.ts",
+        "packages/senpi-codemode/src/written-files/scan-mode.ts",
+        "packages/senpi-codemode/src/written-files/scan-command.ts",
+        "packages/senpi-codemode/src/written-files/workspace-scan.ts",
+        "packages/senpi-codemode/src/written-files/tracker.ts",
+        "packages/senpi-codemode/src/written-files/written-files.ts"
+      ],
+      "description": "The private index copy keeps raciness, a refresh wait never strikes or saves an over_budget verdict, and closing a session ends its refresh (#9700)"
+    },
+    {
+      "id": "goal-quiet-wait",
+      "spec": "specs/tla/goal-quiet-wait.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/goal/cache-warm.ts",
+        "packages/coding-agent/src/core/extensions/builtin/goal/monitor-continuation.ts",
+        "packages/coding-agent/src/core/extensions/builtin/goal/parked-wait.ts",
+        "packages/coding-agent/src/core/extensions/builtin/goal/wait-channels.ts"
+      ],
+      "description": "A goal that waits on watched channels is re-checked early once and then rarely, one that waits on an unwatched channel at today's period, a restart costs no turn, a channel that cannot deliver any more is told, and no unfinished goal is left without a wake"
+    },
+    {
+      "id": "host-ensure-registration",
+      "spec": "specs/tla/host-ensure-registration.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/rpc/host-ensure-start.ts",
+        "packages/coding-agent/src/modes/rpc/host-lifecycle-startup.ts",
+        "packages/coding-agent/src/modes/rpc/host-startup-intent.ts",
+        "packages/coding-agent/src/modes/rpc/host-startup-run.ts",
+        "packages/coding-agent/src/modes/rpc/host-startup-wire.ts"
+      ],
+      "description": "An ensure reports registration over the existing startup pipe; EOF before it stops the host, while old handoffs and old ensures keep the host alive (senpi#9820)"
+    },
+    {
+      "id": "host-handover-parked-reopen",
+      "spec": "specs/tla/host-handover-parked-reopen.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/rpc/host-handover-reopen.ts",
+        "packages/coding-agent/src/modes/rpc/host-reservations.ts",
+        "packages/coding-agent/src/modes/rpc/session-held.ts",
+        "packages/coding-agent/src/core/session-holder-records.ts"
+      ],
+      "description": "A successor keeps a handover-parked session for a family holder (also without host_instance), still drops it for a standalone terminal, and does not count a reused pid as family"
+    },
+    {
+      "id": "resume-host-takeback",
+      "spec": "specs/tla/resume-host-takeback.tla.ts",
+      "checkDeadlock": true,
+      "watch": [
+        "packages/coding-agent/src/modes/interactive/interactive-mode.ts",
+        "packages/coding-agent/src/modes/interactive/host-session-takeover.ts",
+        "packages/coding-agent/src/core/foreign-session-holders.ts",
+        "packages/coding-agent/src/modes/rpc/session-release.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-attachments.ts",
+        "packages/coding-agent/src/modes/rpc/session-attachment-gate.ts"
+      ],
+      "description": "/resume takes back a host-held session only through the host's per-session release, never signals the host, keeps another session alive, waits for the holder record, retains the claim until switch, and restores handed-back queued text once (senpi#9979)"
+    },
+    {
+      "id": "response-end",
+      "spec": "specs/tla/response-end.tla.ts",
+      "watch": [
+        "packages/agent/src/agent-loop.ts",
+        "packages/agent/src/agent.ts",
+        "packages/coding-agent/src/core/extensions/builtin/ttsr/index.ts"
+      ],
+      "description": "A stream rule ends only the response it judged; queued input runs once, a person's stop wins and no truncated tool call runs"
     }
   ]
 }

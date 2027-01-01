@@ -3819,7 +3819,7 @@
     "authorization": "<redacted:sha256:01274dd5010dcac7>",
     "content-type": "application/json",
     "host": "<model-server-host>",
-    "user-agent": "pi (linux <host:release>; x64)",
+    "user-agent": "senpi (linux <host:release>; x64)",
     "x-stainless-arch": "x64",
     "x-stainless-lang": "js",
     "x-stainless-os": "Linux",
@@ -3835,7 +3835,7 @@
     "authorization": "<redacted:sha256:01274dd5010dcac7>",
     "content-type": "application/json",
     "host": "<model-server-host>",
-    "user-agent": "pi (linux <host:release>; x64)",
+    "user-agent": "senpi (linux <host:release>; x64)",
     "x-stainless-arch": "x64",
     "x-stainless-lang": "js",
     "x-stainless-os": "Linux",
@@ -3851,7 +3851,7 @@
     "authorization": "<redacted:sha256:01274dd5010dcac7>",
     "content-type": "application/json",
     "host": "<model-server-host>",
-    "user-agent": "pi (linux <host:release>; x64)",
+    "user-agent": "senpi (linux <host:release>; x64)",
     "x-stainless-arch": "x64",
     "x-stainless-lang": "js",
     "x-stainless-os": "Linux",
@@ -4193,7 +4193,8 @@
         ],
         "timestamp": "<ts:message.timestamp:5>"
        },
-       "inputSource": "rpc"
+       "inputSource": "rpc",
+       "inputAttribution": "agent"
       },
       "sessionId": "<id:1>"
      },
@@ -6696,35 +6697,7 @@
       "assistantMessageEvent": {
        "type": "text_start",
        "contentIndex": 0,
-       "partial": {
-        "role": "assistant",
-        "content": [
-         {
-          "type": "text",
-          "text": "E17-DONE"
-         }
-        ],
-        "api": "openai-completions",
-        "provider": "mock",
-        "model": "mock-model",
-        "usage": {
-         "input": 0,
-         "output": 0,
-         "cacheRead": 0,
-         "cacheWrite": 0,
-         "totalTokens": 0,
-         "cost": {
-          "input": 0,
-          "output": 0,
-          "cacheRead": 0,
-          "cacheWrite": 0,
-          "total": 0
-         }
-        },
-        "stopReason": "pending",
-        "timestamp": "<ts:partial.timestamp:7>",
-        "responseId": "<id:8>"
-       }
+       "partial": null
       },
       "message": {
        "role": "assistant",
@@ -6763,36 +6736,7 @@
        "type": "text_delta",
        "contentIndex": 0,
        "delta": "E17-DONE",
-       "partial": {
-        "role": "assistant",
-        "content": [
-         {
-          "type": "text",
-          "text": "E17-DONE"
-         }
-        ],
-        "api": "openai-completions",
-        "provider": "mock",
-        "model": "mock-model",
-        "usage": {
-         "input": 0,
-         "output": 0,
-         "cacheRead": 0,
-         "cacheWrite": 0,
-         "totalTokens": 0,
-         "cost": {
-          "input": 0,
-          "output": 0,
-          "cacheRead": 0,
-          "cacheWrite": 0,
-          "total": 0
-         }
-        },
-        "stopReason": "stop",
-        "timestamp": "<ts:partial.timestamp:8>",
-        "responseId": "<id:8>",
-        "rawStopReason": "stop"
-       }
+       "partial": null
       },
       "message": {
        "role": "assistant",
@@ -6832,36 +6776,7 @@
        "type": "text_end",
        "contentIndex": 0,
        "content": "E17-DONE",
-       "partial": {
-        "role": "assistant",
-        "content": [
-         {
-          "type": "text",
-          "text": "E17-DONE"
-         }
-        ],
-        "api": "openai-completions",
-        "provider": "mock",
-        "model": "mock-model",
-        "usage": {
-         "input": 1,
-         "output": 1,
-         "cacheRead": 0,
-         "cacheWrite": 0,
-         "totalTokens": 2,
-         "cost": {
-          "input": 0,
-          "output": 0,
-          "cacheRead": 0,
-          "cacheWrite": 0,
-          "total": 0
-         }
-        },
-        "stopReason": "stop",
-        "timestamp": "<ts:partial.timestamp:9>",
-        "responseId": "<id:8>",
-        "rawStopReason": "stop"
-       }
+       "partial": null
       },
       "message": {
        "role": "assistant",
@@ -7948,35 +7863,7 @@
       "assistantMessageEvent": {
        "type": "text_start",
        "contentIndex": 0,
-       "partial": {
-        "role": "assistant",
-        "content": [
-         {
-          "type": "text",
-          "text": "E17-DONE"
-         }
-        ],
-        "api": "openai-completions",
-        "provider": "mock",
-        "model": "mock-model",
-        "usage": {
-         "input": 0,
-         "output": 0,
-         "cacheRead": 0,
-         "cacheWrite": 0,
-         "totalTokens": 0,
-         "cost": {
-          "input": 0,
-          "output": 0,
-          "cacheRead": 0,
-          "cacheWrite": 0,
-          "total": 0
-         }
-        },
-        "stopReason": "pending",
-        "timestamp": "<ts:partial.timestamp:10>",
-        "responseId": "<id:8>"
-       }
+       "partial": null
       },
       "message": {
        "role": "assistant",
@@ -8015,36 +7902,7 @@
        "type": "text_delta",
        "contentIndex": 0,
        "delta": "E17-DONE",
-       "partial": {
-        "role": "assistant",
-        "content": [
-         {
-          "type": "text",
-          "text": "E17-DONE"
-         }
-        ],
-        "api": "openai-completions",
-        "provider": "mock",
-        "model": "mock-model",
-        "usage": {
-         "input": 0,
-         "output": 0,
-         "cacheRead": 0,
-         "cacheWrite": 0,
-         "totalTokens": 0,
-         "cost": {
-          "input": 0,
-          "output": 0,
-          "cacheRead": 0,
-          "cacheWrite": 0,
-          "total": 0
-         }
-        },
-        "stopReason": "stop",
-        "timestamp": "<ts:partial.timestamp:11>",
-        "responseId": "<id:8>",
-        "rawStopReason": "stop"
-       }
+       "partial": null
       },
       "message": {
        "role": "assistant",
@@ -8084,36 +7942,7 @@
        "type": "text_end",
        "contentIndex": 0,
        "content": "E17-DONE",
-       "partial": {
-        "role": "assistant",
-        "content": [
-         {
-          "type": "text",
-          "text": "E17-DONE"
-         }
-        ],
-        "api": "openai-completions",
-        "provider": "mock",
-        "model": "mock-model",
-        "usage": {
-         "input": 1,
-         "output": 1,
-         "cacheRead": 0,
-         "cacheWrite": 0,
-         "totalTokens": 2,
-         "cost": {
-          "input": 0,
-          "output": 0,
-          "cacheRead": 0,
-          "cacheWrite": 0,
-          "total": 0
-         }
-        },
-        "stopReason": "stop",
-        "timestamp": "<ts:partial.timestamp:12>",
-        "responseId": "<id:8>",
-        "rawStopReason": "stop"
-       }
+       "partial": null
       },
       "message": {
        "role": "assistant",
@@ -8932,7 +8761,8 @@
       ],
       "timestamp": "<ts:message.timestamp:1>"
      },
-     "inputSource": "rpc"
+     "inputSource": "rpc",
+     "inputAttribution": "agent"
     },
     {
      "type": "custom_message",

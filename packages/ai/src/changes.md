@@ -1,3 +1,71 @@
+## 2026-12-24 - AnthropicMessagesCompat.supportsResumption (senpi#9606)
+
+### What changed
+
+- `packages/ai/src/types.ts`: `AnthropicMessagesCompat` gains optional `supportsResumption`.
+
+### Why
+
+- Lets a model or provider opt in or out of resuming paused responses.
+
+### Why an extension could not handle it
+
+- The compat type is part of the public model contract in `pi-ai`.
+
+### Expected merge conflict zones
+
+- LOW: the end of `AnthropicMessagesCompat` in `packages/ai/src/types.ts`.
+
+## 2026-12-29 - Count usable logins after a limit (#9994)
+
+### What changed
+- `packages/ai/src/types.ts` adds `credentialPoolRemainingSlots` to failed assistant messages.
+
+### Why
+- A usage limit on one login need not end the turn.
+
+### Why an extension could not handle it
+- The retry decision reads the core message type synchronously.
+
+### Expected merge conflict zones
+- LOW: `AssistantMessage` error fields.
+
+## 2026-12-25 - Google credentials are looked up each time (senpi#9732)
+
+### What changed
+
+- `packages/ai/src/env-api-keys.ts`: `hasVertexAdcCredentials()` no longer keeps its first answer for the life of the process.
+
+### Why
+
+- Credentials created or removed after startup were not noticed until a restart.
+
+### Why an extension could not handle it
+
+- The lookup runs below the extension API, in `getEnvApiKey()`.
+
+### Expected merge conflict zones
+
+- LOW: `hasVertexAdcCredentials()`.
+
+## 2026-12-25 - The binary's sign-in flows load on first use (senpi#9887)
+
+### What changed
+
+- `packages/ai/src/bun-oauth.ts`: `registerBunOAuthFlows()` registers literal dynamic imports, which the bundler embeds, instead of loaded flows.
+
+### Why
+
+- Every start evaluated all eleven flows.
+
+### Why an extension could not handle it
+
+- The binary registers the flows before extensions load.
+
+### Expected merge conflict zones
+
+- MEDIUM: the import list and the loader table.
+
 ## 2026-12-27 - The persistent level runs as max (senpi#9837)
 
 ### What changed

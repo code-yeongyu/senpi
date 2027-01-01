@@ -1,7 +1,10 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { z } from "zod";
-import type { InputSource } from "./extensions/types.ts";
+import type { InputAttribution, InputSource } from "./extensions/types.ts";
 import type { PromptMedia } from "./tools/media-file.ts";
+
+/** Custom transcript entry for a client's message and what became of it; a waiting one holds its text. */
+export const CLIENT_ADMISSION_ENTRY = "rpc_client_message_admission";
 
 export const clientMessageIdentitySchema = z.object({
 	clientMessageId: z.string().min(1).max(256).optional(),
@@ -10,15 +13,20 @@ export const clientMessageIdentitySchema = z.object({
 
 export type ClientMessageIdentity = Readonly<z.infer<typeof clientMessageIdentitySchema>>;
 
-export type PreparedClientInput = ClientMessageIdentity & {
-	readonly text: string;
-	readonly images?: ImageContent[];
-	readonly content?: PromptMedia[];
-	readonly mode: "steer" | "followUp";
-	readonly enqueueOrder: number;
-	/** The input's `input` event source, kept so restored input is re-stamped with it. Absent: unknown origin. */
+/** The admission decision survives a restart even when the original connection is gone. */
+export interface PreparedInputOrigin {
 	readonly source?: InputSource;
-};
+	readonly inputAttribution?: InputAttribution;
+}
+
+export type PreparedClientInput = ClientMessageIdentity &
+	PreparedInputOrigin & {
+		readonly text: string;
+		readonly images?: ImageContent[];
+		readonly content?: PromptMedia[];
+		readonly mode: "steer" | "followUp";
+		readonly enqueueOrder: number;
+	};
 
 /** Copy only correlation metadata, never the rest of a prompt's options. */
 export function clientMessageIdentity(value: ClientMessageIdentity = {}): ClientMessageIdentity {

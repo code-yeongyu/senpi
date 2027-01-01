@@ -48,7 +48,7 @@ Prefixes encode role:
 - `publish.mjs`: stages the packages named in `registry-packages.mjs`. Sources stay `private` and are copied to temporary
   public manifests under the fork scope (`@code-yeongyu/senpi-server` stays excluded). In a release, `publish-npm.yml`
   runs it with `--pack-dir` to validate and pack, and `publish-tarballs.mjs` publishes those tarballs with npm OIDC.
-  Provenance requires GitHub Actions (`publish-command.mjs` throws outside it).
+  The publisher validates every packed manifest and reads current registry state on every attempt. Hosted readback compares npm integrity with the publisher’s SHA-512. Provenance requires GitHub Actions (`publish-command.mjs` throws outside it).
 - `local-release.mjs`: installs a packed release in a temp dir for smoke tests, without pushing tags.
 - `build-binaries.sh`: mirrors `.github/workflows/build-binaries.yml` locally;
   `prepare-bun-compile-assets.mjs` + `smoke-standalone-binary.mjs` cover standalone binaries.
@@ -98,7 +98,7 @@ first publish succeeds within 2 days, and an expired one must be deleted and cre
 3. Within 2 days dispatch `publish-npm.yml` on `main` with only `shell_run_id` set to that run: first with `dry_run`, then live.
 
 npm scans every new version before it is installable, usually for minutes, and answers 404 until then. A 404 after a publish is
-not a failed publish. The `shell-verify` job waits for both arches:
+not a failed publish. The `shell-wait` job waits for both arches. Then `shell-verify` checks their digests and provenance on GitHub-hosted Ubuntu.
 
 - It ends PENDING (exit 75) when the deadline passes first. Never dispatch the version again: re-run that run's failed job, which
   only waits. After the run can no longer be re-run, use `shell-availability.mjs` by hand with the uploaded record.

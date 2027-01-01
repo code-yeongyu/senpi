@@ -29,7 +29,7 @@ Commit `settings.json` (or `settings.jsonc`), `models.json`, and `mcp.json` afte
 
 On interactive startup, senpi asks before trusting a project folder that contains project-local settings, resources, or project `.agents/skills` and has no saved decision for the folder or a parent folder in `~/.senpi/agent/trust.json`. Trusting a project allows senpi to load `.senpi/settings.json` and `.senpi` resources, install missing project packages, and execute project extensions.
 
-Non-interactive modes (`-p`, `--mode json`, and `--mode rpc`) do not show a trust prompt. Without an applicable saved trust decision, they use `defaultProjectTrust` from global settings: `ask` (default) and `never` ignore those project resources, while `always` trusts them. Pass `--approve`/`-a` or `--no-approve`/`-na` to override project trust for one run.
+Non-interactive modes (`-p`, `--mode json`, and `--mode rpc`) do not show a trust prompt. Without an applicable saved trust decision, they use `defaultProjectTrust` from global settings: `ask` (default) and `never` ignore those project resources, while `always` loads them, except the [settings that need your own decision](security.md). Pass `--approve`/`-a` to trust the project in the folder senpi starts in for one run, or `--no-approve`/`-na` to trust no project in it.
 
 If no extension or saved decision applies, `defaultProjectTrust` controls the fallback behavior. Set it to `"ask"`, `"always"`, or `"never"` in `~/.senpi/agent/settings.json`, or change it with `/settings`.
 
@@ -92,6 +92,23 @@ Flat rules apply to all patterns for that permission:
 }
 ```
 
+A rule can also name a tool as you see it in the tool list. `write` counts as `edit`. `glob`, `find` and `ls` count as `list`, except that `"deny"` for the whole tool stops only that tool. Any other tool's name stands for that one tool, wherever it is called from:
+
+```json
+{
+  "permission": {
+    "write": { "docs/*": "deny" },
+    "todo": "deny"
+  }
+}
+```
+
+- `"allow"` under `write`, `glob`, `find` or `ls` is ignored with a notice; write it under `edit` or `list`.
+- Such a rule only makes things stricter. If `write` and `edit` disagree about a path in one file, the stricter one counts, whichever comes first. To open a folder again, write both rules under `edit`, where the last matching one wins.
+- A trusted project's rules can loosen your own rules; an untrusted or undecided project cannot.
+- A path pattern under a tool's own name follows the file's real path for tools that report one. A tool that reports no path cannot match a path pattern under its name, and a start notice says so.
+- A misspelled name gets a notice at the start, including on stderr in print and JSON modes. A name that resembles nothing senpi knows gets none, because its tool may be added later: check the spelling yourself.
+
 CLI overrides have the highest precedence:
 
 ```bash
@@ -111,7 +128,7 @@ Permission rules are a confirmation policy, not a sandbox. Senpi, extensions, pa
 | `defaultModel` | string | - | Startup model ID (saved with Ctrl+S in `/model`, or edited manually) |
 | `recommendedModels` | string[] | `claude-opus-5-6`, `claude-opus-5-5`, `claude-fable-5-2`, `kimi-k3.1-pro`, `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `glm-5.3` | Preferred default model ids in priority order. Built-in thinking levels are claude-opus-5-6/`medium`, claude-opus-5-5/`medium`, claude-fable-5-2/`xhigh`, kimi-k3.1-pro/`max`, gpt-6.3-astra/`medium`, gpt-6.2-astra/`xhigh`, gpt-6-astra/`xhigh`, gpt-6.2-sol/`medium`, gpt-6.1-sol/`medium`, glm-5.3/`max`. Override the list or disable auto-switch with `--no-recommended-models` / `warnings.offRecommendedModel`. |
 | `defaultThinkingLevel` | string | - | Startup thinking level (saved with Ctrl+S in `/thinking`, or edited manually): `"off"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` |
-| `promptPreset` | string | `"auto"` | Force a system prompt preset: `"auto"`, `"kimi-k2-6"`, `"kimi-k2-7"`, `"kimi-k2-8"`, `"kimi-k3"`, `"kimi-k3-1"`, `"glm-5.2"`, `"glm-5.3"`, `"grok-4.5"`, `"grok-4.6"`, `"grok-4.7"`, `"claude-fable-5"`, `"claude-fable-5-1"`, `"claude-fable-5-2"`, `"claude-opus-5-6"`, `"claude-opus-5-5"`, `"claude-opus-5"`, `"claude-sonnet-5-5"`, `"claude-haiku-5-5"`, `"claude-opus-4-5"`, `"claude-opus-4-6"`, `"claude-opus-4-7"`, `"claude-opus-4-8"`, `"deepseek-v4-flash"`, `"deepseek-v4-flash-0731"`, `"deepseek-v4-1-flash"`, `"deepseek-v4-pro"`, `"gemini-4-argon"`, `"gpt-5"`, `"gpt-5.2"`, `"gpt-5.3-codex"`, `"gpt-5.4"`, `"gpt-5.5"`, `"gpt-5.6"`, `"gpt-6-astra"`, `"gpt-6.2"`, or `"gpt-6.3"` |
+| `promptPreset` | string | `"auto"` | Force a system prompt preset: `"auto"`, `"kimi-k2-6"`, `"kimi-k2-7"`, `"kimi-k2-8"`, `"kimi-k3"`, `"kimi-k3-1"`, `"glm-5.2"`, `"glm-5.3"`, `"grok-4.5"`, `"grok-4.6"`, `"grok-4.7"`, `"claude-fable-5"`, `"claude-fable-5-1"`, `"claude-fable-5-2"`, `"claude-opus-5-6"`, `"claude-opus-5-5"`, `"claude-opus-5"`, `"claude-sonnet-5-5"`, `"claude-haiku-5-5"`, `"claude-opus-4-5"`, `"claude-opus-4-6"`, `"claude-opus-4-7"`, `"claude-opus-4-8"`, `"deepseek-v4-flash"`, `"deepseek-v4-flash-0731"`, `"deepseek-v4-1-flash"`, `"deepseek-v4-pro"`, `"gemini-4-argon"`, `"gemini-4-neon"`, `"gpt-5"`, `"gpt-5.2"`, `"gpt-5.3-codex"`, `"gpt-5.4"`, `"gpt-5.5"`, `"gpt-5.6"`, `"gpt-6-astra"`, `"gpt-6.2"`, or `"gpt-6.3"` |
 | `hideThinkingBlock` | boolean | `false` | Hide thinking blocks in output |
 | `showCacheMissNotices` | boolean | `false` | Show transcript notices for significant prompt-cache misses, compaction or branch-summary usage, and provider recovery diagnostics such as dropped Anthropic thinking blocks |
 | `thinkingBudgets` | object | - | Custom token budgets per thinking level. Anthropic, Google, and Bedrock use these natively. OpenAI-compatible models use them when `compat.thinkingTokenBudgetField` (or `supportsThinkingTokenBudget`) is set. |
@@ -307,6 +324,7 @@ See [compaction.md](compaction.md#proactive-compaction) for how each of these be
 | `retry.baseDelayMs` | number | `2000` | Base delay for agent-level exponential backoff (2s, 4s, 8s) |
 | `retry.modelFallback` | boolean | `true` | Let eligible retry failures advance through configured per-model fallback chains |
 | `retry.modelConfigFallback` | boolean | `false` | Let a model configuration error (a route that does not serve the model, such as a gateway's `unknown provider for model`) advance to the next fallback rung on another provider or model id; rungs of the failing model at other thinking levels are skipped. Off, the turn ends without retry or fallback |
+| `retry.policyRefusalRecovery` | boolean | `true` | Continue unfinished and queued work after removing a refused input. See [Policy refusals](#policy-refusals). |
 | `retry.fallbackChains` | `Record<string, string[]>` | shipped chains for Fable 5, 5.1, 5.2 and Opus 5.5 | Ordered exact model-selector to fallback-selector chains. Your keys are added to the shipped ones; see [Model fallback chains](#model-fallback-chains) |
 | `retry.fallbackRevertPolicy` | `"turn"` \| `"cooldown-expiry"` \| `"never"` | `"turn"` | When a model fallback ends: with its turn, or (opt-in) after the primary recovers or never |
 | `retry.abortServerSideFallback` | boolean | `true` | Abort a turn when the provider substitutes a different model after a classifier decline |
@@ -440,7 +458,17 @@ Billing-class failures — Anthropic's 400 *credit balance is too low*, OpenAI's
 
 #### Policy refusals
 
-A policy refusal is the model declining the content under its provider's usage policy: Anthropic's `stop_reason: "refusal"` and `"sensitive"` (typed `stopDetails`), and the same block delivered as error text (Anthropic's Usage Policy notice, the "safeguards flagged this message" notice the Claude subscription lane reports, OpenAI's cyber flag). Senpi never retries it and never moves it to a fallback model: another model answering the same content is not recovery. The turn ends with `agent_end.failure.category: "policy_refusal"`, and the refused turn (the input that started it through the refusal) never reaches the model again: not in the next request, not in a compaction or branch summary, not after a resume. One refused turn never blocks the next message in the same session. The new refusal is also marked with `context_edit` entries; a session recorded by an earlier version, where the refusal moved the session to a fallback model and every later message was refused as well, recovers on load: each refused turn is recognized from its recorded assistant message and left out, and the session resumes on the model selected before the fallback. The turns stay in the session file. These rules hold for every session, whoever opened it.
+A policy refusal is the model declining the content under its provider's usage policy: Anthropic's `stop_reason: "refusal"` and `"sensitive"`, `content_filter` on OpenAI-compatible completions and Responses, Gemini's `SAFETY`, `PROHIBITED_CONTENT`, `BLOCKLIST` and `SPII`, Bedrock's `guardrail_intervened` and `content_filtered` (typed `stopDetails`), and the same block delivered as error text (Anthropic's Usage Policy notice, the "safeguards flagged this message" notice the Claude subscription lane reports, OpenAI's cyber flag).
+
+By default, Senpi removes the refused input and the refusal from model context. A notice in the transcript identifies the removed entry and the selected model. It labels a held human input as a user message. You can find a removed message in `/tree` and send a new request in your own words.
+
+If a provider refuses the request carrying new tool results, Senpi keeps the calls and replaces each executed tool’s output with “The tool ran. Its result was removed because the provider refused it under its usage policy.” This also applies when the refusal comes on a retry, after an outage switches models or after compaction keeps the results. Local permission denials, invalid calls and other errors from before execution stay intact. Where the tool host cannot confirm execution, the replacement tells the model to check before repeating the operation. Senpi removes steering messages and notices that joined the results and identifies them in the transcript. The Anthropic subscription starts a fresh SDK transcript from the edited conversation.
+
+A refused prompt never restarts work you stopped or a tool ended. Senpi allows one automatic continuation on the selected model for unanswered work and automatic deliveries. If you have a prompt in the queue, even one you edited, the queue runs as usual without using that allowance. Your steering still reaches the model at the next tool boundary. If there is nothing left to do, it waits. It never resends the refused input or gives it to a fallback model. The session file keeps the exchange. Later requests, compactions and branch summaries omit it, including after a resume. Sessions recorded before Senpi marked removals with `context_edit` still filter refused turns when opened.
+
+If the provider refuses again after that automatic continuation and before an answer, Senpi pauses automatic work even if the input looks identical. Two consecutive refusals of different inputs on the same model also stop automatic work. The transcript says **Blocked by history** and automatic turns pause. Choose another model with `/model` or start fresh with `/new`. An answer or a model you choose clears the hold. Only an answer restores the automatic continuation. An automatic fallback revert leaves the hold in place. Use `/fallback` to add a different model to `retry.fallbackChains` for eligible provider failures. Adding a chain does not forward a refused input.
+
+Set `retry.policyRefusalRecovery` to `false` to restore the previous behavior. Senpi drops the entire refused turn, including a request that led to tool results, and keeps the previous queue and hold rules without the new notices.
 
 #### Fallback circuit breaker
 
@@ -543,7 +571,7 @@ Both ambient-auth providers are explicit opt-in: a vendor CLI being logged in on
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
 | `terminal.showImages` | boolean | `true` | Show images in terminal (if supported) |
-| `terminal.imageWidthCells` | number | `60` | Preferred inline image width in terminal cells |
+| `terminal.imageWidthCells` | number | `60` | Preferred inline image width in terminal cells. A tool's image is kept and sent as a preview scaled for this width, so a larger value shows sharper images only for results received after the change, or after the session is opened again |
 | `terminal.clearOnShrink` | boolean | `false` | Clear empty rows when content shrinks (can cause flicker) |
 | `terminal.mouse` | `"off"`, `"whilePending"`, `"always"` | `"whilePending"` | Capture regular-mode clicks while a question is pending; `always` keeps capture active in regular mode, and `off` disables mouse capture in both regular and fullscreen modes. Editable in `/settings`. |
 | `terminal.hyperlinks` | boolean or `"auto"` | `"auto"` | Override OSC 8 hyperlink support (advanced, JSON-only) |
@@ -565,7 +593,7 @@ unknown (e.g. Google models) or caching is off, no budget applies and timeout be
 | `promptCache.cacheAwareTimeouts` | boolean | `true` | Cap foreground tool waits at the model's prompt-cache TTL minus the safety buffer; `false` restores the fixed legacy ceilings |
 | `promptCache.safetyBufferSeconds` | number | `30` | Headroom subtracted from the cache TTL (a 5m TTL yields a 270s ceiling). If it consumes the whole TTL, no budget applies |
 | `promptCache.sessionAffinity` | boolean | `true` | Send a stable per-session key on Anthropic Messages requests (`metadata.user_id`, plus the session-affinity header where the model's compat sends one) so a gateway that spreads requests over several accounts keeps one session on one account and its prompt cache. The key is an HMAC of the session id under a random per-install salt: it never carries the session id or any account or user identity. `false` restores the earlier behavior: no `metadata.user_id`, and a model whose compat sends the affinity header sends the session id there as before. A model whose compat sets `sendSessionAffinityHeaders: false` sends neither |
-| `promptCache.goalBackstopMaxSeconds` | number | `270` | Longest a goal parked on live wake sources (terminal monitors, background sessions, detached `eval` cells, task children) waits before it re-checks with a full turn, clamped to 1..3600. The default lands inside the 5m cache TTL; raise it toward `3570` to trade re-check frequency for cost on a wait you trust |
+| `promptCache.goalBackstopMaxSeconds` | number | `270` | Longest a goal parked on live wake sources (terminal monitors, background sessions, detached `eval` cells, task children) waits before it re-checks with a full turn, clamped to 1..3600. Unset, the first re-check comes after 270 s, inside the 5m cache TTL; while nothing changes, the next ones come 1 h, 2 h and 4 h later, then every 4 h, as long as the goal waits only for terminal monitors, background sessions or sources that report stalled channels. A value you set, also 270, is a fixed period |
 
 `/goal-wake lanes` is an opt-in, session-scoped override for a session waiting on task lanes: while at least one child lane is live it parks the periodic re-check above, while real lane deliveries and safety recoveries still wake the goal. `/goal-wake default` restores the configured cadence, and `/goal-wake` (or `/goal-wake status`) reports the mode and live counts. The mode survives reload and resume of the same session, is not inherited by a fork or a new session, and never changes a goal.
 
@@ -612,7 +640,7 @@ whose output has nothing worth charting stay plain. It needs no setup; the views
 
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
-| `shellPath` | string | - | Custom shell path (e.g., for Cygwin on Windows); supports a leading `~` for the home directory |
+| `shellPath` | string | - | Custom shell path (e.g., for Cygwin on Windows); supports a leading `~` for the home directory. `system` puts the shell of your machine before the one senpi brings |
 | `shellCommandPrefix` | string | - | Prefix for every bash command (e.g., `"shopt -s expand_aliases"`) |
 | `tools.bash.redactSecretsInOutput` | boolean | `false` | Redact credential-shaped bash stdout and stderr before streaming, retaining output, or writing output spill files |
 | `npmCommand` | string[] | - | Command argv used for npm package lookup/install operations (e.g., `["mise", "exec", "node@20", "--", "npm"]`) |

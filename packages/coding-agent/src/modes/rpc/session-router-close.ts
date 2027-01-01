@@ -11,6 +11,7 @@ import type { RouterContext } from "./session-router-context.ts";
 import { code, error } from "./session-router-errors.ts";
 import { stopSweep } from "./session-router-occupancy.ts";
 import { clearRetainedRecord, recordRetainedSession } from "./session-router-residency.ts";
+import { endStartingBinding } from "./session-router-starting-binding.ts";
 import type { RpcSessionEntry } from "./session-registry-types.ts";
 
 /** How long a stop lets a cut turn settle before its teardown proceeds anyway: the default close grace. */
@@ -149,6 +150,20 @@ export async function close(
 	}
 }
 
+/** End a ready binding before its session's scope closes, even if disposal fails or stalls. */
+export async function disposeReadyBinding(
+	host: RouterContext,
+	sessionId: string,
+	binding: RpcSessionBinding | undefined,
+): Promise<void> {
+	try {
+		await disposeWithinGrace(binding, host.registry.closeGraceMs, sessionId);
+	} catch (cause) {
+		process.stderr.write(`senpi rpc binding dispose for session ${sessionId} failed: ${String(cause)}\n`);
+	}
+	host.bindings.delete(sessionId);
+}
+
 /**
  * Runs the finalizer side of a close for a handle whose beginClose() made this
  * caller the owner: dispose the binding, complete the registry teardown, emit
@@ -166,12 +181,8 @@ export async function finalizeClose(
 	host.finalizations.set(sessionId, finalization);
 	try {
 		const workerExit = host.registry.peek(sessionId)?.worker?.exited;
-		try {
-			await disposeWithinGrace(binding, host.registry.closeGraceMs, sessionId);
-		} catch (cause) {
-			process.stderr.write(`senpi rpc binding dispose for session ${sessionId} failed: ${String(cause)}\n`);
-		}
-		host.bindings.delete(sessionId);
+		endStartingBinding(host, sessionId);
+		await disposeReadyBinding(host, sessionId, binding);
 		try {
 			await host.registry.closeMarked(sessionId);
 		} catch (cause) {
@@ -280,7 +291,8 @@ export async function dispose(host: RouterContext): Promise<void> {
 	await host.parks.stop();
 	if (host.admissions) await host.admissions.dispose();
 	await Promise.all(
-		[...host.bindings.entries()].map(async ([sessionId, binding]) => {
+		[...new Set([...host.bindings.keys(), ...host.startingBindings.keys()])].map(async (sessionId) => {
+			const binding = host.bindings.get(sessionId);
 			const entry = host.registry.peek(sessionId);
 			// A retained session outlives this process: it parks under the transcript it is on now (its record stays
 			// for the next host on the endpoint, which reopens it) instead of closing, so attached clients do not read

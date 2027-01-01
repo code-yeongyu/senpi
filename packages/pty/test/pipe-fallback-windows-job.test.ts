@@ -263,6 +263,33 @@ describe("pipe fallback with the Windows job supervisor", () => {
 		}
 	});
 
+	// senpi#10129: the supervisor stays while its job still has a member, and every Git Bash command waited 250 ms for it.
+	it("settles once the shell exited and its output ended, however long the supervisor stays", async () => {
+		const { session, child, control } = installHarness();
+		await settle();
+		control.send({ event: "started", pid: 100 });
+		await settle();
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			let isSettled = false;
+			void session.waitExit().then(() => (isSettled = true));
+			control.send({ event: "exit", code: 3 });
+			await settle();
+			expect(isSettled).toBe(false);
+			child.stdout.emit("data", Buffer.from("last"));
+			child.stdout.emit("end");
+			await settle();
+			expect(isSettled).toBe(false);
+			child.stderr.emit("end");
+			await settle();
+			expect(isSettled).toBe(true);
+			expect(await session.waitExit()).toMatchObject({ exitCode: 3, signal: null });
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("reports the shell pid from the started event, not the supervisor's", async () => {
 		const { session, control, child } = installHarness();
 		await settle();
@@ -416,11 +443,12 @@ describe("pipe fallback with the Windows job supervisor", () => {
 	it("keeps a shell CreateProcess failure a spawn error instead of falling back", async () => {
 		const { session, control, child } = installHarness();
 		await settle();
-		control.send({ event: "error", stage: "shell", message: "CreateProcessW failed (win32 error 2)" });
+		const message = "CreateProcessW failed (win32 error 2)";
+		control.send({ event: "error", stage: "shell", message, errno: "ENOENT" });
 		child.exit(70);
 		control.finish();
 		const exit = await session.waitExit();
-		expect(exit.error?.code).toBe("spawn_error");
+		expect(exit.error).toMatchObject({ code: "spawn_error", errno: "ENOENT" });
 		expect(exit.error?.message).toContain("CreateProcessW failed");
 		expect(exit.exitCode).toBeNull();
 	});

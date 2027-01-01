@@ -8,6 +8,11 @@ import { isMainThread, parentPort, Worker, workerData } from "node:worker_thread
 
 // #9118: Change one transition at a time. Require both the invariant and the action that exposes the fault.
 const faults = {
+	"desktop-startup": [
+		["!pending || held || stopped", "!pending || stopped", "controlsFirst", "reopen"],
+		["closing || observed !== epoch", "closing", "noStaleRelease", "release"],
+		["!held || closing || observed", "!held || observed", "stopWins", "endClose"],
+	],
 	"prepare-child-lifetime": [
 		[
 			"if (parent !== \"joiningChild\" || child !== \"exited\") return",
@@ -37,6 +42,16 @@ const faults = {
 		],
 	],
 	"log-rotation-lock": [["if (guard !== \"none\") return;", "if (false) return;", "atMostOneRotator", "procCAcquiresAfterCleanup"]],
+	"message-facts": [
+		["  text++\n  known = nothing\n}\n\nexport function messageEnd", "  text++\n}\n\nexport function messageEnd", "totalUsesTheTextItPrices", "totalOfMessage"],
+		["  phase = \"ending\"\n  known = nothing\n", "  phase = \"ending\"\n", "totalUsesTheTextItPrices", "totalOfMessage"],
+		["  released = true\n  known = nothing\n", "  released = true\n", "nothingKeptWhileReleased", "bodyReleased"],
+		["  released = false\n  known = nothing\n", "  released = false\n", "totalUsesTheTextItPrices", "totalOfMessage"],
+		["released || text >= 5) return\n  text++\n  known = nothing\n", "released || text >= 5) return\n  text++\n", "totalUsesTheTextItPrices", "totalOfMessage"],
+		["  text++\n  known = nothing\n  mirrorKnown = nothing\n", "  text++\n  known = nothing\n", "totalUsesTheTextItPrices", "totalOfMirror"],
+		["  cloneText = held()\n  cloneKnown = nothing\n", "  cloneText = held()\n", "totalUsesTheTextItPrices", "totalOfClone"],
+		["  cloneBusy = false\n  cloneKnown = nothing\n", "  cloneBusy = false\n", "totalUsesTheTextItPrices", "totalOfClone"],
+	],
 	"prune-prefix": [["cut < 3", "cut < 4", "keepRequest", "advance"]],
 	"responses-stream-parse": [["parsed = raw", "parsed = raw.slice(0, -1)", "parsedMatchesPrefix", "append"]],
 	"queue-admission": [
@@ -89,6 +104,9 @@ const faults = {
 	"mcp-reconnect-combined": [["attempts === 5", "attempts === 6", "breakerBound", "automatic"]],
 	"mcp-catalog-combined": [['promoted ? "active" : "stub"', '"stub"', "promotionSurvivesRefresh", "finishList"]],
 	"rpc-retirement": [["if (!marked)", "if (true)", "oneMarker", "lockedRecord"]],
+	"rpc-open-lock": [
+		['const design: Design = "fixed"', 'const design: Design = "shipped"', "loadedSessionIsReachable", "laterOpenTimesOut"],
+	],
 	"rpc-identity-queue": [["failed || conflict", "failed", "oneLiveFile", "resolvePath"]],
 	"rpc-stdout-deltas": [
 		["writtenUsage = frozenUsage", "writtenUsage = liveUsage", "snapshotAtEnqueue", "flush"],
@@ -126,6 +144,7 @@ const faults = {
 	"tui-lifecycle": [["raw = savedRaw", "raw = false", "shellRestored", "emergency"]],
 	"tui-frame": [["col = boundary < frameWidth ? boundary + 1 : frameWidth", "col = boundary + 1", "cupInBounds", "positionCursor"]],
 	"tui-history": [["if (transcript) nativeReplays++", "nativeReplays++", "historyOnce", "exit"]],
+	"tui-footer-scroll": [["if (viewportTop - prevViewportTop !== lineCountDelta) plan = false", "if (false) plan = false", "noContentBelowFooter", "queueBatch"]],
 	"file-mutation-queue": [
 		['if (previous[id] === "b" && !released.b) return', "", "fifo", "turn"],
 		["relay[id] = true", "free(id)", "fifo", "abort"],
@@ -180,6 +199,14 @@ const faults = {
 		['if (!timer || buffer === "waiting") return', "if (!timer) return", "reserveHeld", "tick"],
 		["timer = paced < total", "timer = shown < total", "timerTracksBacklog", "append"],
 		['if (boundary === "end") syncTrailingText()', 'if (boundary === "end") return', "completeAtBoundary", "flush"],
+	],
+	"session-client-attach": [
+		["const SubscribeFirst = true", "const SubscribeFirst = false", "Converged", "recvB"],
+		["const FilterByMarker = true", "const FilterByMarker = false", "Contiguous", "recvB"],
+		["const AtomicClaim = true", "const AtomicClaim = false", "AnsweredOnce", "hostApplyB"],
+		["const ResyncOnReconnect = true", "const ResyncOnReconnect = false", "Converged", "connectB"],
+		["const DedupPrompt = true", "const DedupPrompt = false", "PromptOnce", "hostPromptB"],
+		["const BroadcastSettle = true", "const BroadcastSettle = false", "NoGhostDialog", "recvB"],
 	],
 	"session-order": [
 		['if (phase !== "first-ready" || crashed) return;\n\tflushPending();', 'if (phase !== "first-ready" || crashed) return;\n\t// skipped flush', "providerOrderMatchesReplay", "consumeSecondTicket"],
@@ -358,10 +385,34 @@ faults["shell-install"] = [
 	['  if (shell !== "ended") return\n', "", "retryNeedsNoShell", "retry"],
 ];
 
+faults["windows-plain-command"] = [
+	["  if (!started()) return\n  input = attempt", "  input = attempt", "inputReachesTheCommandThatRuns", "decide"],
+	['  if (program === "running") program = "ended"\n', "", "stoppedLeavesNoProgram", "report"],
+	["  if (killSent) return\n", "", "nothingStartsAfterAStop", "decide"],
+	['  if (command !== "running") return\n  command = "ended"', '  if (command !== "running") return\n  command = "ended"\n  program = "ended"', "backgroundStays", "commandExits"],
+];
+
+faults["shell-background-work"] = [
+	['  if (work === "inside") return\n  shell = "gone"', '  shell = "gone"', "insideWorkHasItsShell", "shellLeaves"],
+	['  if (work === "starting") return\n', "", "programIsStartedBeforeTheShellLeaves", "shellDecides"],
+	["    told = true\n", "", "stayingShellHasAnswered", "shellDecides"],
+	['  if (shell !== "running" || script !== "done") return', '  if (shell !== "running") return', "answerNeedsTheScriptsEnd", "exitSeen"],
+	['  endAll()\n  result = "stopped"', '  result = "stopped"', "stopLeavesNothing", "stop"],
+	['  senpi = "gone"\n  endAll()', '  senpi = "gone"', "senpiLeavesNothing", "senpiEnds"],
+];
+
 faults["shell-timeout"] = [
 	['  if (step !== "assigned") return', '  if (step !== "spawned") return\n  shellInJob = false', "noDescendantOutlivesDeadline", "deadlinePasses"],
 	['    shell = "dead"\n    result = "internalFailure"', '    result = "internalFailure"', "failedStartRanNothing", "assign"],
 	['  if (step !== "waiting" || shell !== "exited") return', '  if (step !== "waiting") return', "statusNeedsAnExit", "reportStatus"],
+];
+
+faults["windows-terminal-end"] = [
+	['  graceOver = true\n  if (inJob) program = "ended"', '  graceOver = true', "everyTerminalReports", "waitsForever"],
+	['  if (program === "running") inJob = true\n', "", "stopLeavesNoProgram", "report"],
+	['  if (console !== "gone" || exit !== "none") return', '  if (console === "open" || exit !== "none") return', "reportedMeansNoConsoleHost", "report"],
+	['  if (inJob && program === "running") program = "ended"\n', "", "stopLeavesNoProgram", "report"],
+	['  if (console !== "closing" || !consoleHeld() || graceOver) return', '  if (console !== "closing" || graceOver) return', "detachedProgramStays", "graceEnds"],
 ];
 
 faults["windows-stop-report"] = [
@@ -512,6 +563,108 @@ faults["cut-run-continuation"] = [
 	['if (phase === "down" || !drainHold) return', 'if (phase === "down") return', "acknowledgedDrainContinues", "reopen"],
 ];
 
+faults["host-ensure-registration"] = [
+	[
+		'  if (expectsReport && !reported && (supervisor === "starting" || supervisor === "running")) {\n    supervisor = "aborting"\n  }',
+		'',
+		"noUnregisteredOrphan",
+		"ensureKilled",
+	],
+	['  stop = registered ? "proved" : "refused"', '  stop = "proved"', "stopOnlyWhenProved", "requestStop"],
+	['  stop = "refused"\n}', '  stop = "refused"\n  signaledReused = true\n}', "neverSignalReused", "refuseReusedStop"],
+	[
+		'  if (supervisor !== "aborting") return\n  host = "ended"\n  supervisor = "ended"',
+		'  if (supervisor !== "aborting") return\n  supervisor = "ended"',
+		"noHostAfterSupervisorEnded",
+		"supervisorAborts",
+	],
+	['  reported = false\n  expectsReport = true\n  stop = "none"\n}', '  expectsReport = true\n  stop = "none"\n}', "normalEnsureLeavesHost", "ensureEnds"],
+];
+
+faults["host-handover-parked-reopen"] = [
+	[
+		'if (ownFamily()) return\n  park = "dropped"',
+		'if (holder === "family") return\n  park = "dropped"',
+		"familyIsNeverStandalone",
+		"successorProbes",
+	],
+];
+
+faults["resume-host-takeback"] = [
+	[
+		'if (phase !== "waiting" || hostHolder) return',
+		'if (phase !== "waiting") return',
+		"holderGoneBeforeSwitch",
+		"tSwitch",
+	],
+	[
+		'  hostOwns = false\n  phase = "waiting"',
+		'  phase = "waiting"',
+		"neverTwoWriters",
+		"tSwitch",
+	],
+	[
+		'  admission = "closed"\n  if (turn === "running")',
+		'  if (turn === "running")',
+		"acceptedMessageOnce",
+		"cSend",
+	],
+	[
+		'  if (message === "queued") message = "handed"\n',
+		'',
+		"noHandedTextLeftOnResume",
+		"tSwitch",
+	],
+	[
+		'  if (message === "handed") {\n    message = "restored"\n    givenBack++\n  }',
+		'  if (message === "handed") {\n  }',
+		"noHandedTextLeftOnResume",
+		"tSwitch",
+	],
+	[
+		'  if (message === "handed") {\n    message = "restored"\n    givenBack++\n  }',
+		'  if (message === "handed") {\n    message = "restored"\n    givenBack += 2\n  }',
+		"acceptedMessageOnce",
+		"tSwitch",
+	],
+	[
+		'export function tCancel() {\n  if (phase !== "choosing") return\n  phase = "cancelled"\n  claim = "none"\n}',
+		'export function tCancel() {\n  if (phase !== "choosing") return\n  phase = "cancelled"\n}',
+		"claimOwnedOrReleased",
+		"tCancel",
+	],
+	[
+		'  if (host !== "alive" || !hostOwns || !hostHolder) {\n    phase = "refused"\n    claim = "none"\n    return\n  }',
+		'  if (host !== "alive" || !hostOwns || !hostHolder) {\n    phase = "refused"\n    return\n  }',
+		"claimOwnedOrReleased",
+		"tProbe",
+	],
+	[
+		'  hostOwns = false\n  phase = "waiting"',
+		'  hostOwns = false\n  otherAlive = false\n  phase = "waiting"',
+		"otherSessionsSurvive",
+		"hostRelease",
+	],
+	[
+		'  hostOwns = false\n  phase = "waiting"',
+		'  hostOwns = false\n  hostSignalled = true\n  phase = "waiting"',
+		"neverSignalsHost",
+		"hostRelease",
+	],
+	[
+		'  if (message === "handed") message = "returned"\n  phase = "refused"\n  claim = "none"',
+		'  if (message === "handed") message = "returned"\n  tLocal = true\n  phase = "resumed"',
+		"neverTwoWriters",
+		"tTimeout",
+	],
+	[
+		'  if (claim !== "none") {\n    t2 = "refused"\n    return\n  }',
+		'  if (false) {\n    t2 = "refused"\n    return\n  }',
+		"claimOwnedOrReleased",
+		"t2Attempt",
+	],
+];
+
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");
 faults["turn-start-open-circuit"] = [
@@ -528,6 +681,29 @@ faults["turn-start-open-circuit"] = [
 		"noDuplicateTurn",
 		"fallbackAnswers",
 	],
+];
+
+faults["goal-quiet-wait"] = [
+	['if (answers === "check") grow();', "", "quietWaitIsCheap", "checkDue"],
+	['if (answers === "none") sameReplies++;', "sameReplies++;", "waitNeverBlocks", "endWithSameReply"],
+	["const lookSpendsTheCap = false;", "const lookSpendsTheCap = true;", "waitNeverBlocks", "checkDue"],
+	["armed = false;\n  afterWork = true;", "afterWork = true;", "workIsCheckedEarly", "endWithWork"],
+	["  armed = true;", "", "neverStallsUnnoticed", "endWithWork"],
+	[
+		'  wait = "early";\n  armed = false;',
+		'  wait = answers === "check" ? "first" : "early";\n  armed = false;',
+		"workIsCheckedEarly",
+		"endWithWork",
+	],
+	['armedWait = watched ? wait : "early";', "armedWait = wait;", "unwatchedIsLookedAtEarly", "endWithPoll"],
+	['if (armed) armedWait = "early";', "", "unwatchedIsLookedAtEarly", "unwatchedJoins"],
+	["  untold = true;\n  lookArmed = true;\n}\n\n// #watch", "  untold = true;\n}\n\n// #watch", "deadChannelIsTold", "oneChannelStalls"],
+	["const newlyStalled = 0;", "const newlyStalled = stalled;", "deadChannelIsTold", "oneChannelVanishes"],
+	["const dropsTheLook = false;", "const dropsTheLook = true;", "deadChannelIsTold", "unwatchedJoins"],
+	["const restoresAStoppedGoal = false;", "const restoresAStoppedGoal = true;", "stoppedStaysStopped", "restart"],
+	["  lookArmed = untold;", "", "deadChannelIsTold", "sourcesReport"],
+	["const countsAsEnded = false;", "const countsAsEnded = true;", "restartCostsNoTurn", "restart"],
+	["armedWait = before;", 'armedWait = "early";', "restartKeepsTheStep", "restart"],
 ];
 
 faults["same-model-wait-budget"] = [
@@ -626,6 +802,19 @@ faults["shell-resolve"].push(
 		"resolve",
 	],
 	['  if (withBundled && startUsable()) return "bundled"\n', "", "errorOnlyWithoutAnyShell", "resolve"],
+	['  if (withBundled && mode === "auto" && startUsable()) return "bundled"\n', "", "bundledRunsWithoutARealBash", "resolve"],
+	[
+		'  const onPath = pathMatch()\n  if (gitBash',
+		'  if (withBundled && mode === "auto" && startUsable()) return "bundled"\n  const onPath = pathMatch()\n  if (gitBash',
+		"realBashRunsFirst",
+		"resolve",
+	],
+	[
+		'if (withBundled && mode === "auto" && startUsable()) return "bundled"',
+		'if (withBundled && mode === "auto") return startUsable() ? "bundled" : nothing()',
+		"installedIsTheWayOut",
+		"resolve",
+	],
 );
 
 faults["codemode-idle-park-closed"] = [
@@ -634,12 +823,62 @@ faults["codemode-idle-park-closed"] = [
 	['  waiting = "cancelled"\n  inFlight--\n  phase = "ready"', '  inFlight--\n  phase = "ready"', "waitingCellSettles", "cancelWaiting"],
 	['if (phase !== "ready" || inFlight !== 0) return', 'if (phase === "parked") return', "parksOnlyWhenIdle", "park"],
 ];
+faults["terminal-host-restart"] = [
+	['  if (lease === "old" && oldHost === "running") return\n', "", "oneHostRunsTheWatches", "respawnWatch"],
+	['  if (reading === "unclear" || watchPid === "stranger") {', '  if (reading === "unclear") {', "noStrangerIsKilled", "endOldWatch"],
+	['    told = "unverified"', '    told = "clean"', "aSecondCopyIsSaid", "respawnWatch"],
+	['  restores++\n  newHost = "owner"', '  restores++', "restoredOnce", "respawnWatch"],
+	['  if (newHost !== "waiting") lease = "free"', '  if (newHost === "owner") lease = "free"', "leaseHasALiveOwner", "newHostQuits"],
+];
+
+faults["written-files-index"] = [
+	[
+		'  copyMtime = "source"',
+		'  copyMtime = "now"',
+		"editedFileNeverReportedClean",
+		"scan",
+	],
+	[
+		'  lastReport = "unchecked"\n  if (refreshing) return\n  strikes++',
+		'  lastReport = "unchecked"\n  strikes++',
+		"noStrikeWhileRefreshing",
+		"budgetEnds",
+	],
+	[
+		'  session = "closed"\n  refreshing = false',
+		'  session = "closed"',
+		"noRefreshOutlivesSession",
+		"closeSession",
+	],
+	[
+		'  if (lock === "stale") lock = "none"',
+		'  if (false) lock = "none"',
+		"refreshedCopyIsSaved",
+		"refreshCompletes",
+	],
+];
+
+faults["terminal-output-end"] = [
+	['if (!drained || program', 'if (shell !== "ended" || program', "shellTextIsNeverLost", "report"],
+	['shell !== "ended" || shellText === "waiting" || drained', 'shell !== "ended" || drained', "shellTextIsNeverLost", "report"],
+	['  if (!outputEnded && !waitOver) return\n', "", "shellTextIsNeverLost", "report"],
+	["  open = false\n  exit", "  exit", "nothingArrivesAfterTheExit", "deliver"],
+	['  exit = "reported"\n}\n\n// Keeps', '  exit = "reported"\n  if (program === "holding") program = "ended"\n}\n\n// Keeps', "theOtherProgramKeepsRunning", "report"],
+];
 
 faults["openai-ws-cache"] = [
 	["  if (!busy) {\n    open = false;", "  if (true) {\n    open = false;", "leasedSocketStaysOpen", "codexHintMismatch"],
 	["  if (busy) return;\n  open = false;", "  open = false;", "leasedSocketStaysOpen", "expireFirst"],
 	["  busy = false;\n  open = false;\n  if (cache === 1) cache = 0;", "  busy = false;\n  open = false;\n  cache = 0;", "replacementKeepsItsSlot", "releaseFirst"],
 	["  if (busy) return;\n  open = false;\n  if (cache === 1) cache = 0;", "  if (busy) return;\n  open = false;\n  cache = 0;", "replacementKeepsItsSlot", "expireFirst"],
+];
+
+faults["response-end"] = [
+	['  if (current() !== "first") return\n', "", "onlyTheJudgedResponseIsCut", "judge"],
+	["  if (callOpen) return\n", "", "noTruncatedCallRuns", "cutSettles"],
+	['  if (personStopped) {\n    first = "aborted"', '  if (false) {\n    first = "aborted"', "noReplyCompletesAfterTheStop", "cutSettles"],
+	["    deliveries++\n", "    deliveries += 2\n", "inputRunsOnce", "next"],
+	["  first = \"completed\"\n}\n\nexport function providerFinishes", "  first = \"completed\"\n  run = \"over\"\n}\n\nexport function providerFinishes", "inputRunsOnce", "cutSettles"],
 ];
 
 faults["tui-control-retirement"] = [

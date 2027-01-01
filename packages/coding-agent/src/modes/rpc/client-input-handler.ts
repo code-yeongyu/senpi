@@ -208,12 +208,16 @@ async function admitClientInput(
 								streamingBehavior: command.type === "steer" ? "steer" : "followUp",
 								enqueueOrder: command.enqueueOrder,
 								expectedTurnId: command.expectedTurnId,
+								expandPromptTemplates: command.expandPromptTemplates,
+								unknownCommandAsText: command.unknownCommandAsText,
 							});
 						const options = {
 							...clientMessageIdentity(hooks.identity),
 							enqueueOrder: command.enqueueOrder,
 							// Checked where the input enters the queue, in the same step (senpi#5776).
 							expectedTurnId: command.expectedTurnId,
+							expandPromptTemplates: command.expandPromptTemplates,
+							unknownCommandAsText: command.unknownCommandAsText,
 							source: "rpc" as const,
 							interactiveUser: client.interactiveUser,
 							...(client.connectionOrigin === undefined ? {} : { connectionOrigin: client.connectionOrigin }),

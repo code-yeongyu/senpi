@@ -1,3 +1,4 @@
+import { ProviderScope, runWithProviderScope } from "@earendil-works/pi-ai/node/provider-scope";
 import { describe, expect, it } from "vitest";
 import { AuthStorage } from "../../../src/core/auth-storage.ts";
 import { createEventBus } from "../../../src/core/event-bus.ts";
@@ -29,8 +30,7 @@ const deferred = (): Deferred => {
 };
 
 /** Synthetic environment: no override, no PATH, no bundled package, until the host handler sets the binary. */
-function createHarness() {
-	const env = new Map<string, string>();
+function createHarness(env = new Map<string, string>()) {
 	const handlerEntered = deferred();
 	const releaseHandler = deferred();
 	const events: ProviderLoginStartEvent[] = [];
@@ -91,7 +91,17 @@ function createHarness() {
 	return { env, handlerEntered, releaseHandler, events, resolvedExecutables, providerExtension, hostExtension };
 }
 
-async function bootHost(harness: ReturnType<typeof createHarness>) {
+async function createModels() {
+	const storage = AuthStorage.inMemory();
+	const modelRuntime = await ModelRuntime.create({ credentials: storage, modelsPath: null, allowModelNetwork: false });
+	return { storage, modelRuntime };
+}
+
+/** Loads the extensions and registers their provider, as a `warm` does: no runner ever owns this load. */
+async function loadExtensions(
+	harness: ReturnType<typeof createHarness>,
+	{ modelRuntime }: Awaited<ReturnType<typeof createModels>>,
+) {
 	const cwd = process.cwd();
 	const runtime = createExtensionRuntime();
 	const eventBus = createEventBus();
@@ -99,8 +109,6 @@ async function bootHost(harness: ReturnType<typeof createHarness>) {
 		await loadExtensionFromFactory(harness.providerExtension, cwd, eventBus, runtime, "<inline:provider>"),
 		await loadExtensionFromFactory(harness.hostExtension, cwd, eventBus, runtime, "<inline:host>"),
 	];
-	const storage = AuthStorage.inMemory();
-	const modelRuntime = await ModelRuntime.create({ credentials: storage, modelsPath: null, allowModelNetwork: false });
 	for (const registration of drainPendingProviderRegistrations(runtime)) {
 		if (registration.kind === "config") {
 			await modelRuntime.registerProvider(registration.name, registration.config, {
@@ -108,14 +116,23 @@ async function bootHost(harness: ReturnType<typeof createHarness>) {
 			});
 		}
 	}
-	new ExtensionRunner(
-		extensions,
-		runtime,
-		cwd,
-		SessionManager.inMemory(cwd),
-		new ModelRegistry(modelRuntime, storage),
-	);
-	return { storage, modelRuntime };
+	return { cwd, runtime, extensions };
+}
+
+/** Opens a session on `models`: the load, and the runner that owns it. */
+async function openSession(
+	harness: ReturnType<typeof createHarness>,
+	models: Awaited<ReturnType<typeof createModels>>,
+) {
+	const { cwd, runtime, extensions } = await loadExtensions(harness, models);
+	const registry = new ModelRegistry(models.modelRuntime, models.storage);
+	return new ExtensionRunner(extensions, runtime, cwd, SessionManager.inMemory(cwd), registry);
+}
+
+async function bootHost(harness: ReturnType<typeof createHarness>) {
+	const models = await createModels();
+	await openSession(harness, models);
+	return models;
 }
 
 async function expectHandlerFirst(harness: ReturnType<typeof createHarness>, login: Promise<unknown>) {
@@ -184,5 +201,102 @@ describe("provider_login_start (senpi#4436)", () => {
 		expect(event?.signal.aborted).toBe(true);
 		harness.releaseHandler.resolve();
 		await login.catch(() => undefined);
+	});
+});
+
+// senpi#10204: the sessions of a host share one ModelRuntime, where the last registration of a provider replaces the
+// others. The event belongs to the session that runs the login, whoever registered last.
+describe("provider_login_start on a host with several extension loads (senpi#10204)", () => {
+	type Models = Awaited<ReturnType<typeof createModels>>;
+	/** Two loads in one process, so with one environment. */
+	const twoLoads = () => {
+		const env = new Map<string, string>();
+		return [createHarness(env), createHarness(env)] as const;
+	};
+	const callbacks = {
+		onAuth: () => {},
+		onDeviceCode: () => {},
+		onPrompt: async () => "",
+		onSelect: async () => undefined,
+	};
+	/** Runs a login as a host runs a session's command: inside that session's scope. */
+	const loginIn = (scope: ProviderScope, { storage }: Models) =>
+		runWithProviderScope(scope, () => storage.login(PROVIDER, callbacks));
+
+	it("reaches the session's handler after a warm registered the provider last", async () => {
+		const [own, warm] = twoLoads();
+		const models = await createModels();
+		const [session, warmed] = [new ProviderScope(), new ProviderScope()];
+		await runWithProviderScope(session, () => openSession(own, models));
+		await runWithProviderScope(warmed, () => loadExtensions(warm, models));
+		warmed.close();
+
+		const login = loginIn(session, models);
+
+		await expectHandlerFirst(own, login);
+		own.releaseHandler.resolve();
+		await login;
+		expect(own.events.map((event) => event.provider)).toEqual([PROVIDER]);
+		expect(warm.events).toEqual([]);
+	});
+
+	it("reaches the session that logs in, not the one opened last", async () => {
+		const [first, second] = twoLoads();
+		const models = await createModels();
+		const [one, two] = [new ProviderScope(), new ProviderScope()];
+		await runWithProviderScope(one, () => openSession(first, models));
+		await runWithProviderScope(two, () => openSession(second, models));
+		first.releaseHandler.resolve();
+		second.releaseHandler.resolve();
+
+		await loginIn(one, models);
+
+		expect([first.events.length, second.events.length]).toEqual([1, 0]);
+	});
+
+	it("reaches the session's own handler when a subagent inside it registered last", async () => {
+		const [own, child] = twoLoads();
+		const models = await createModels();
+		const session = new ProviderScope();
+		await runWithProviderScope(session, () => openSession(own, models));
+		await runWithProviderScope(session, () => openSession(child, models));
+		own.releaseHandler.resolve();
+		child.releaseHandler.resolve();
+
+		await loginIn(session, models);
+
+		expect([own.events.length, child.events.length]).toEqual([1, 0]);
+	});
+
+	it("reaches the session's new runner after a reload while a subagent is alive", async () => {
+		const [before, child] = twoLoads();
+		const after = createHarness(child.env);
+		const models = await createModels();
+		const session = new ProviderScope();
+		const old = await runWithProviderScope(session, () => openSession(before, models));
+		await runWithProviderScope(session, () => openSession(child, models));
+		await old.emit({ type: "session_shutdown", reason: "reload" });
+		await runWithProviderScope(session, () => openSession(after, models));
+		old.invalidate();
+		for (const harness of [before, child, after]) harness.releaseHandler.resolve();
+
+		await loginIn(session, models);
+
+		expect([before.events.length, child.events.length, after.events.length]).toEqual([0, 0, 1]);
+	});
+
+	it("reaches the runner that replaced the session's first one on a reload", async () => {
+		const [before, after] = twoLoads();
+		const models = await createModels();
+		const session = new ProviderScope();
+		const old = await runWithProviderScope(session, () => openSession(before, models));
+		await runWithProviderScope(session, () => openSession(after, models));
+		old.invalidate();
+		before.releaseHandler.resolve();
+		after.releaseHandler.resolve();
+
+		await loginIn(session, models);
+
+		expect([before.events.length, after.events.length]).toEqual([0, 1]);
 	});
 });

@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "../../types.ts";
 import { parseGoalCommand } from "./command.ts";
 import { formatGoalForTool, goalStatusLabel } from "./format.ts";
 import { clearGoal, createGoal, readGoal, updateGoal } from "./store.ts";
-import type { Goal, GoalAccountingMode, GoalStoreRef } from "./types.ts";
+import type { Goal, GoalAccountingMode, GoalStoreRef, GoalUpdateSource } from "./types.ts";
 
 const GOAL_USAGE = "Usage: /goal <objective>";
 const GOAL_EMPTY_HINT = "No goal is currently set.";
@@ -40,18 +40,7 @@ export function registerGoalCommand(pi: ExtensionAPI, deps: GoalCommandRegistrat
 						return;
 					}
 					case "setStatus": {
-						if (command.status === "paused") {
-							await deps.accountCurrentAgentTurn(ctx, "active");
-						}
-						const goal = await updateGoal(deps.goalStoreRef(ctx), { status: command.status }, "user");
-						if (goal.status === "active") {
-							deps.beginAgentGoalAccounting(goal);
-						} else {
-							deps.stopAgentGoalAccounting(goal.id);
-						}
-						deps.refreshGoalUi(ctx, goal);
-						ctx.ui.notify(`Goal ${goalStatusLabel(goal.status)}\n${formatGoalForTool(goal)}`, "info");
-						deps.queueGoalContinuation(pi, ctx, goal);
+						await setGoalStatus(pi, ctx, { status: command.status, source: "user" }, deps);
 						return;
 					}
 					case "clear": {
@@ -71,6 +60,29 @@ export function registerGoalCommand(pi: ExtensionAPI, deps: GoalCommandRegistrat
 			}
 		},
 	});
+}
+
+/** `/goal pause`, `/goal resume` and `ctx.goal.setStatus`: the store first, then the accounting, footer and timers. */
+export async function setGoalStatus(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	change: { readonly status: "active" | "paused"; readonly source: GoalUpdateSource; readonly reason?: string },
+	deps: GoalCommandRegistrationDeps,
+): Promise<Goal> {
+	if (change.status === "paused") {
+		await deps.accountCurrentAgentTurn(ctx, "active");
+	}
+	const goal = await updateGoal(deps.goalStoreRef(ctx), { status: change.status }, change.source);
+	if (goal.status === "active") {
+		deps.beginAgentGoalAccounting(goal);
+	} else {
+		deps.stopAgentGoalAccounting(goal.id);
+	}
+	deps.refreshGoalUi(ctx, goal);
+	const reason = change.reason === undefined ? "" : ` (${change.reason})`;
+	ctx.ui.notify(`Goal ${goalStatusLabel(goal.status)}${reason}\n${formatGoalForTool(goal)}`, "info");
+	deps.queueGoalContinuation(pi, ctx, goal);
+	return goal;
 }
 
 async function setGoalObjective(

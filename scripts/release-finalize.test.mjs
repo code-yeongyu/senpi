@@ -53,11 +53,11 @@ describe("release-finalize.mjs: reading both halves (senpi#6851)", () => {
 
 	it("reads from the readback job whether npm serves the file", () => {
 		assert.equal(npmServes([job("verify-npm-readback", "completed", "success")], ""), true);
-		assert.equal(npmServes([job("verify-npm-readback", "completed", "skipped")], ""), true);
+		assert.equal(npmServes([job("verify-npm-readback", "completed", "skipped")], ""), false);
 		assert.equal(npmServes([job("verify-npm-readback", "completed", "failure")], ""), false);
 		assert.equal(npmServes([job("verify-npm-readback", "in_progress")], "in_progress"), false);
 		assert.equal(npmServes([], "in_progress"), false, "the job is listed only after release is done");
-		assert.equal(npmServes([], "completed"), true, "a finished run without the job checked nothing");
+		assert.equal(npmServes([], "completed"), false, "a finished run without the job checked nothing");
 	});
 
 	it("acts only when staging, every smoke row and npm are done, and publishes only when all three succeeded", () => {
@@ -154,11 +154,36 @@ esac`,
 	});
 
 	it("Build Binaries side, npm published but not serving the file yet: leaves the page to the publish run", () => {
-		for (const readback of [[], [job("verify-npm-readback", "in_progress")], [job("verify-npm-readback", "completed", "failure")]]) {
+		for (const readback of [[], [job("verify-npm-readback", "completed", "skipped")], [job("verify-npm-readback", "in_progress")], [job("verify-npm-readback", "completed", "failure")]]) {
 			const run = finalize({ publishJobs: [job("release", "completed", "success"), ...readback], env: { DISPATCH_RESULT: "success" } });
 			assert.equal(run.result.status, 0, run.output);
 			assert.match(run.output, /file not served yet.*-> wait/);
 			assert.deepEqual([...run.did("release"), ...run.did("issue")], []);
+		}
+	});
+
+	// senpi#10065: both completion orders require the hosted comparison for this publish run.
+	it("accepts the local comparison in the publish job and waits for that job on the binary side", () => {
+		const release = job("release", "completed", "success");
+		const manual = job("verify-npm-readback", "completed", "skipped");
+		const check = (status, conclusion, env, comparison = "success") => finalize({
+			publishJobs: [release, manual, {
+				...job("finalize-github-release", status, conclusion),
+				steps: [job("Compare npm packages with the uploaded tarballs", "completed", comparison)],
+			}], env,
+		});
+		const local = { GITHUB_RUN_ID: "22", READBACK_RESULT: "success" };
+		const remote = { ...local, GITHUB_RUN_ID: "11", DISPATCH_RESULT: "success" };
+		for (const env of [remote, { ...local, GITHUB_RUN_ID: "11" }, { ...local, READBACK_RESULT: "failure" }]) {
+			assert.deepEqual(check("in_progress", null, env).did("release edit"), []);
+		}
+		for (const result of ["failure", "skipped", "cancelled"]) {
+			assert.deepEqual(check("completed", result, remote).did("release edit"), []);
+			assert.deepEqual(check("completed", "success", remote, result).did("release edit"), []);
+		}
+		for (const run of [check("in_progress", null, local), check("completed", "success", remote)]) {
+			assert.equal(run.result.status, 0, run.output);
+			assert.deepEqual(run.did("release edit"), ["release edit v2026.11.16-1 --draft=false"]);
 		}
 	});
 

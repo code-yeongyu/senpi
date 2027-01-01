@@ -111,6 +111,7 @@ import { createProviderSemaphores } from "./provider-concurrency.ts";
 import { configuredAuthIsHeaderOnly } from "./provider-request-auth.ts";
 import { type ProviderOrigin, providerOriginOf } from "./provider-origin.ts";
 import { remoteCatalogServesProvider, withRemoteCatalog } from "./remote-catalog-provider.ts";
+import { RouteInputLimits } from "./route-input-limits.ts";
 import { RuntimeCredentials } from "./runtime-credentials.ts";
 import { ServedCredentials } from "./served-credentials.ts";
 import type { SettingsManager } from "./settings-manager.ts";
@@ -333,6 +334,8 @@ export class ModelRuntime implements Models {
 	/** Virtual models by provider id, then model id. */
 	private readonly virtualModels = new Map<string, Map<string, RegisteredVirtualModel>>();
 	private readonly compositionErrors = new Map<string, string>();
+	/** What routes stated they take when they refused a request. */
+	readonly routeInputLimits: RouteInputLimits;
 	private readonly modelsPath: string | undefined;
 	private readonly modelNetworkEnabled: boolean;
 	private readonly modelRefreshTimeoutMs: number;
@@ -398,6 +401,9 @@ export class ModelRuntime implements Models {
 		this.poolStatePath = poolStatePath;
 		this.config = config;
 		this.modelsPath = modelsPath;
+		this.routeInputLimits = new RouteInputLimits(
+			modelsPath === undefined ? undefined : join(dirname(modelsPath), "route-input-limits.json"),
+		);
 		this.modelNetworkEnabled = modelNetworkEnabled;
 		this.modelRefreshTimeoutMs = modelRefreshTimeoutMs;
 		this.catalogRefreshScopeKey = catalogRefreshScope?.scopeKey ?? "host:in-memory";
@@ -454,6 +460,7 @@ export class ModelRuntime implements Models {
 		);
 		runtime.rebuildProviders();
 		if (options.settingsManager) runtime.setSettingsManager(options.settingsManager);
+		await runtime.routeInputLimits.load();
 		const refreshFromNetwork = runtime.modelNetworkEnabled && options.allowModelNetwork === true;
 		const controller =
 			refreshFromNetwork && options.modelRefreshTimeoutMs !== undefined ? new AbortController() : undefined;
@@ -509,6 +516,7 @@ export class ModelRuntime implements Models {
 		);
 		runtime.rebuildProviders();
 		if (options.settingsManager) runtime.setSettingsManager(options.settingsManager);
+		void runtime.routeInputLimits.load();
 		return runtime;
 	}
 
@@ -733,10 +741,11 @@ export class ModelRuntime implements Models {
 		return this.models.getProvider(providerId);
 	}
 	getModels(providerId?: string): readonly Model<Api>[] {
-		return this.models.getModels(providerId);
+		return this.routeInputLimits.sizedAll(this.models.getModels(providerId));
 	}
 	getModel(providerId: string, modelId: string): Model<Api> | undefined {
-		return this.models.getModel(providerId, modelId);
+		const model = this.models.getModel(providerId, modelId);
+		return model && this.routeInputLimits.sized(model);
 	}
 
 	getModelsOfType<TType extends ModelType>(type: TType, providerId?: string): readonly ModelTypeMap[TType][] {
@@ -777,7 +786,7 @@ export class ModelRuntime implements Models {
 			try {
 				const available = await this.models.getAvailable(providerId, options);
 				if (errorSeq === this.availabilityErrorSeq) this.availabilityError = undefined;
-				return available;
+				return this.routeInputLimits.sizedAll(available);
 			} catch (error) {
 				if (errorSeq === this.availabilityErrorSeq && !options?.signal?.aborted) {
 					this.availabilityError = error instanceof Error ? error.message : String(error);
@@ -786,11 +795,11 @@ export class ModelRuntime implements Models {
 			}
 		}
 		await this.queueAvailabilityRefresh(options?.signal);
-		return this.snapshot.available;
+		return this.getAvailableSnapshot();
 	}
 
 	getAvailableSnapshot(): readonly Model<Api>[] {
-		return this.snapshot.available;
+		return this.routeInputLimits.sizedAll(this.snapshot.available);
 	}
 
 	/** True only when the most recent availability refresh completed without error. */
@@ -2068,7 +2077,7 @@ export class ModelRuntime implements Models {
 
 	/** A catalog chat model that is not virtual. */
 	getPhysicalModel(providerId: string, modelId: string): Model<Api> | undefined {
-		const model = this.models.getModel(providerId, modelId);
+		const model = this.getModel(providerId, modelId);
 		return model && !isVirtualModel(model) ? model : undefined;
 	}
 }

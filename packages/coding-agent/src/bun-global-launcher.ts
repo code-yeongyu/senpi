@@ -19,8 +19,8 @@ export interface BunLauncherRepairCommand {
  * ship. A missing entrypoint fails the step and leaves the launcher as it was rather than writing a broken one.
  */
 const BUN_LAUNCHER_REPAIR_SOURCE = `
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 const [launcher, packageDir, executable] = process.argv.slice(1);
 if (!launcher || !packageDir || !executable) throw new Error("Missing Bun launcher repair path");
 const bin = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")).bin;
@@ -30,7 +30,11 @@ const entrypoint = join(packageDir, relative);
 if (!existsSync(entrypoint)) throw new Error("Bun launcher entrypoint missing: " + entrypoint);
 const quote = (value) => "'" + value.replaceAll("'", "'\\"'\\"'") + "'";
 const temporary = launcher + "." + process.pid + ".tmp";
-writeFileSync(temporary, "#!/bin/sh\\nexec " + quote(process.execPath) + " " + quote(entrypoint) + " \\"$@\\"\\n", { mode: 0o755 });
+const folder = quote(realpathSync(dirname(entrypoint)));
+const start = "SENPI_START_WORK_FOLDER=$(pwd) SENPI_START_OWN_FOLDER=" + folder + "\\nexport SENPI_START_WORK_FOLDER SENPI_START_OWN_FOLDER\\ncd " + folder + " || exit 1\\n";
+const config = join(realpathSync(dirname(entrypoint)), "runtime-config.toml");
+const flags = existsSync(config) ? " --no-env-file " + quote("--config=" + config) : "";
+writeFileSync(temporary, "#!/bin/sh\\n" + start + "exec " + quote(process.execPath) + flags + " " + quote(entrypoint) + " \\"$@\\"\\n", { mode: 0o755 });
 renameSync(temporary, launcher);
 `.trim();
 

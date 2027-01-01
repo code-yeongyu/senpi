@@ -52,7 +52,7 @@ function heldPeer(socket?: string) {
 	return {
 		/** Queues updates until the queue overflowed; six are enough for a second overflow, which makes the recovery stale. */
 		overflow: (updates: number) => {
-			for (let index = 1; index <= updates; index++) writer.enqueue("rpc-1", update("x".repeat(40 * index)));
+			for (let index = 1; index <= updates; index++) writer.enqueue("rpc-1", update("x".repeat(80 * index)));
 		},
 		/** Offers the request's admission baseline to the queue; answers whether the queue took it. */
 		install: () => {

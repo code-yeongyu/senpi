@@ -2287,7 +2287,7 @@
     "authorization": "<redacted:sha256:01274dd5010dcac7>",
     "content-type": "application/json",
     "host": "<model-server-host>",
-    "user-agent": "pi (linux <host:release>; x64)",
+    "user-agent": "senpi (linux <host:release>; x64)",
     "x-stainless-arch": "x64",
     "x-stainless-lang": "js",
     "x-stainless-os": "Linux",
@@ -2303,7 +2303,7 @@
     "authorization": "<redacted:sha256:01274dd5010dcac7>",
     "content-type": "application/json",
     "host": "<model-server-host>",
-    "user-agent": "pi (linux <host:release>; x64)",
+    "user-agent": "senpi (linux <host:release>; x64)",
     "x-stainless-arch": "x64",
     "x-stainless-lang": "js",
     "x-stainless-os": "Linux",
@@ -2594,7 +2594,8 @@
         ],
         "timestamp": "<ts:message.timestamp:5>"
        },
-       "inputSource": "rpc"
+       "inputSource": "rpc",
+       "inputAttribution": "agent"
       }
      },
      {
@@ -4820,7 +4821,8 @@
       ],
       "timestamp": "<ts:message.timestamp:1>"
      },
-     "inputSource": "rpc"
+     "inputSource": "rpc",
+     "inputAttribution": "agent"
     },
     {
      "type": "custom_message",

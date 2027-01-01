@@ -1,5 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { access } from "node:fs/promises";
+import { join } from "node:path";
 
 const WINDOWS_FILETIME_EPOCH = 116444736000000000n;
 export const PROCESS_START_TOLERANCE_MS = 3_000;
@@ -176,6 +178,23 @@ const PRINT = "[Console]::Out.WriteLine";
 const CREATED = "[Management.ManagementDateTimeConverter]::ToDateTime";
 
 /**
+ * PowerShell by its full path, because PATH may lack its directory (senpi#9446); its bare name when that file does not
+ * exist. The engine's `windowsSystemTool` is out of reach here: the host supervisor loads this file and stays small.
+ */
+export async function windowsPowerShell(): Promise<string> {
+	for (const root of [process.env.SystemRoot, process.env.SYSTEMROOT, process.env.windir]) {
+		if (!root) continue;
+		const file = join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+		const found = await access(file).then(
+			() => true,
+			() => false,
+		);
+		if (found) return file;
+	}
+	return "powershell.exe";
+}
+
+/**
  * Prints the start of `pid` as a FILETIME, or the absent marker. WMI answers where Windows refuses .NET the process.
  * Cut to WMI's microseconds, so both answers and the records of an older build are the same text.
  */
@@ -216,7 +235,7 @@ export async function readProcessIdentity(
 	const command =
 		platform === "win32"
 			? {
-					executable: "powershell.exe",
+					executable: await windowsPowerShell(),
 					args: ["-NoProfile", "-NonInteractive", "-Command", windowsProcessStartCommand(pid)],
 				}
 			: // State and start time from ONE snapshot: an exited, unreaped process (state Z) keeps its start

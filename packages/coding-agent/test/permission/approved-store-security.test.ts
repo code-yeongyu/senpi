@@ -43,7 +43,7 @@ describe("HIGH 1: the approvals store moves out of the workspace and resists for
 		);
 
 		// when the store loads for this agent dir + project
-		const approved = loadApproved(agentDir, projectDir);
+		const approved = loadApproved(agentDir, projectDir, true);
 
 		// then the store path is under the agent dir, not the workspace
 		expect(approvedStorePath(agentDir, projectDir).startsWith(agentDir)).toBe(true);
@@ -63,8 +63,8 @@ describe("HIGH 1: the approvals store moves out of the workspace and resists for
 		);
 
 		// when the store loads (the one-time migration) and again later (the store alone)
-		const migrated = loadApproved(agentDir, projectDir);
-		const later = loadApproved(agentDir, projectDir);
+		const migrated = loadApproved(agentDir, projectDir, true);
+		const later = loadApproved(agentDir, projectDir, true);
 
 		// then the user's saved "Always" answers survive the move and the legacy file is gone
 		const expected = [
@@ -86,8 +86,8 @@ describe("HIGH 1: the approvals store moves out of the workspace and resists for
 		fs.writeFileSync(legacy, content);
 
 		// when the one-time import runs, and the store loads again later
-		const migrated = loadApproved(agentDir, projectDir);
-		const later = loadApproved(agentDir, projectDir);
+		const migrated = loadApproved(agentDir, projectDir, true);
+		const later = loadApproved(agentDir, projectDir, true);
 
 		// then the importable line is in the store, and the file (with the line it skipped) is untouched
 		const expected = [{ permission: "bash", pattern: "git status", action: "allow" }];
@@ -111,7 +111,7 @@ describe("HIGH 1: the approvals store moves out of the workspace and resists for
 		);
 
 		// when the store loads
-		const approved = loadApproved(agentDir, projectDir);
+		const approved = loadApproved(agentDir, projectDir, true);
 
 		// then the wildcard permission and the non-allow line are dropped; both concrete allows survive
 		// (a pre-PR line never had a source marker, so the one-time import does not require it)
@@ -129,7 +129,7 @@ describe("HIGH 1: the approvals store moves out of the workspace and resists for
 			path.join(legacyDir, "permissions-approved.jsonl"),
 			'{"permission":"bash","pattern":"echo *","action":"allow","source":"user-answer"}\n',
 		);
-		const first = loadApproved(agentDir, projectDir);
+		const first = loadApproved(agentDir, projectDir, true);
 		expect(first).toEqual([{ permission: "bash", pattern: "echo *", action: "allow" }]);
 
 		// when an attacker later writes a forged line into the (re-created) legacy path
@@ -140,7 +140,9 @@ describe("HIGH 1: the approvals store moves out of the workspace and resists for
 		);
 
 		// then the later line is never honored: the store keeps only the migrated rule
-		expect(loadApproved(agentDir, projectDir)).toEqual([{ permission: "bash", pattern: "echo *", action: "allow" }]);
+		expect(loadApproved(agentDir, projectDir, true)).toEqual([
+			{ permission: "bash", pattern: "echo *", action: "allow" },
+		]);
 	});
 
 	it("a forged approval does not allow the next decision under an ask preset", async () => {

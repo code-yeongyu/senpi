@@ -42,6 +42,8 @@ const steerOrFollowUp = <const T extends "steer" | "follow_up">(type: T) =>
 		images: Opt(Images),
 		enqueueOrder: OptNum,
 		whenIdle: Opt(literals("queue", "start")),
+		expandPromptTemplates: OptBool,
+		unknownCommandAsText: OptBool,
 		clientMessageId: OptId,
 		clientTurnId: OptId,
 		expectedTurnId: OptId,

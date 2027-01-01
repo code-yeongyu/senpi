@@ -37,6 +37,7 @@ export function createDispatchAuthorizer(
 			request.input,
 			ctx.cwd,
 			facts,
+			(name) => service.hasToolNameRule(name),
 		);
 		// The same session key the tool_call check gives its requests, so only this session's answers count.
 		const sessionID = ctx.sessionManager === undefined ? "" : ctx.sessionManager.getSessionId();

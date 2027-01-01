@@ -1,3 +1,85 @@
+## 2026-12-31 - The goal's stale check sees new tool effects (senpi#10156)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/continuation.ts`: `newToolEffect` on the verdict input; a turn with one is not stale.
+- `packages/coding-agent/src/core/extensions/builtin/goal/monitor-continuation.ts`: passes what the last turn's `#recordToolEffect` found.
+
+### Why
+
+- The first tool turn only seeds the progress guard, so its signature was compared with the idle turn's and matched.
+
+### Why an extension could not handle it
+
+- This is the built-in goal extension.
+
+### Expected merge conflict zones
+
+- LOW: `evaluateGoalContinuation` and `#buildVerdictInput`.
+
+## 2026-12-25 - A goal continuation declares the instructions it repeats (senpi#9750)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/prompt.ts`: the full continuation prompt is built from three parts (objective, usage, rules) with the same text as before. `repeatableContinuationText` names where the objective and the rules are.
+- `packages/coding-agent/src/core/extensions/builtin/goal/lifecycle-helpers.ts`, `session-start-continuation.ts` and `index.ts`: a continuation, also the one after `/goal`, a resume or a restart, carries these places in `details.repeatableText`.
+- `packages/coding-agent/src/core/extensions/builtin/goal/monitor-continuation.ts`: the name of the instructions is new in each process and after a change of the objective or the todo list.
+
+### Why
+
+- Every wake of a goal sent the whole instructions again, and every later request of the session carried all copies. The Claude subscription lane now sends a line that points to the earlier copy in the same request. The usage lines stay.
+- The lane decides on the messages it is about to send. When the earlier copy is not there (after a compaction, on another branch, in a child session), the continuation goes out whole.
+
+### Why an extension could not handle it
+
+- This is the extension.
+
+### Expected merge conflict zones
+
+- LOW: `buildContinuationPrompt` in `prompt.ts`, `queueHiddenGoalPrompt` in `lifecycle-helpers.ts`, `#admitAndQueue` in `monitor-continuation.ts`.
+
+## 2026-12-28 - No todo reminder for a blocked or paused goal (senpi#9921)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/todo-owed-backstop.ts`: the reminder stands down for every goal that shows as blocked or paused, as it already did for an active goal whose continuation stopped.
+
+### Why
+
+- The model could only repeat why it had stopped, twice per block, each time a paid turn.
+
+### Why an extension could not handle it
+
+- The builtin owns the reminder.
+
+### Expected merge conflict zones
+
+- LOW: one condition in `firstTodoOwedSuppression`.
+
+## 2026-12-28 - Back off while a goal only waits (senpi#3877)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/monitor-continuation.ts` and `cache-warm.ts`: without a configured `promptCache.goalBackstopMaxSeconds`, a timed look that changed nothing is followed by one 1 h, 2 h and 4 h later, then every 4 h, as long as every live source is watched. A new tool call, also inside a look, a todo change, input or a drained channel starts over with the early look. Only reading something is no change.
+- `packages/coding-agent/src/core/extensions/builtin/goal/wait-channels.ts` (new): owns what a goal waits for. Terminal monitors, background sessions and every source that sends a `stalled` list, also an empty one, are watched; a child task without it, a detached cell or an unknown source keeps the early look, and re-arms it when it joins a longer wait. A channel that cannot deliver any more does not count as live and wakes the goal once with the reason. One that has been silent for longer than its publisher expects wakes it once and still counts. A live channel that vanishes next to one that stalled before is still noticed: only newly stalled ones explain a lower count. A channel that ends without a turn while another one lives is looked at after 30 s, except under `/goal-wake lanes`. The reasons reach the model in `<goal_wait_notice>`.
+- `packages/coding-agent/src/core/extensions/builtin/goal/prompt.ts` and `cache-warm-renderer.ts`: a timed look asks for one line, "Still waiting: <what for>", and the wait after a quiet look is recorded with `quiet` and shows no card. The stall notification stays out of timed looks.
+- `packages/coding-agent/src/core/extensions/builtin/goal/continuation.ts` and `lifecycle-helpers.ts`: a timed look at a live wait spends neither the cap of 8 continuations in a row nor the no-progress budget, and the reply to it does not extend the repetition window. Deliveries still count.
+- `packages/coding-agent/src/core/extensions/builtin/goal/parked-wait.ts`, `index.ts` and `reload-reengagement.ts`: a restart keeps a parked wait with its due time and step and asks no model by itself. A goal whose continuation stopped stays stopped. The sources of the wait have 5 minutes to report again; one that does not, or that reports fewer channels, is named once. A new `goal-wait-parked` entry records a wait that a turn left armed.
+- `packages/coding-agent/src/core/extensions/builtin/monitor-state-event.ts` and `terminal/monitor-wake-state.ts`: `wake_source_state` can carry `stalled` and `silent` items; a paused monitor is reported as stalled.
+
+### Why
+
+- A goal that only waited asked the model every 270 s, about 250 turns a day, or was blocked for repeating "still waiting".
+- A long wait is only safe while each of its channels can still deliver, and a restart must not turn it into a paid turn.
+
+### Why an extension could not handle it
+
+- The builtin owns the timer, the channel counts, the continuation cap and the repetition window.
+
+### Expected merge conflict zones
+
+- MEDIUM: `afterAgentEnd`, `#schedule` and the channel handling in `monitor-continuation.ts`.
+
 ## 2026-12-24 - The goal builtin reads the branch once and then follows it (senpi#9607)
 
 ### What changed

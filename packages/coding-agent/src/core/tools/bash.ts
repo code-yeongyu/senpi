@@ -45,16 +45,17 @@ export type { BashOperations } from "./shell-operations.ts";
  */
 export function createLocalShellOperations(
 	shellName: string,
-	resolveShellConfig: () => ShellConfig,
+	resolveShellConfig: () => ShellConfig | Promise<ShellConfig>,
 	machine: ToolMachine = defaultToolMachine(),
 ): BashOperations {
 	return createShellOperations(shellName, machine, {
-		resolveShell: () => {
-			const shellConfig = resolveShellConfig();
+		resolveShell: async () => {
+			const shellConfig = await resolveShellConfig();
 			return {
 				path: shellConfig.shell,
 				args: shellConfig.args,
-				commandTransport: shellConfig.commandTransport === "stdin" ? "stdin" : "argv",
+				commandTransport: shellConfig.commandTransport ?? "argv",
+				...(shellConfig.env === undefined ? {} : { env: shellConfig.env }),
 			};
 		},
 		checkCwd: (cwd) => fsAccess(cwd, constants.F_OK),
@@ -86,7 +87,7 @@ export function createLocalBashOperations(options?: { shellPath?: string; machin
 		...operations,
 		exec: async (command, cwd, execOptions) =>
 			operations.exec(
-				commandForShell(command, () => machine.ops.info.host().os, resolveShell),
+				await commandForShell(command, () => machine.ops.info.host().os, resolveShell),
 				cwd,
 				execOptions,
 			),

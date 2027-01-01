@@ -155,7 +155,7 @@ describe("build-all", () => {
 		// Then
 		assert.equal(scripts.prebuild, undefined);
 		assert.doesNotMatch(buildScript, /generate-models/);
-		assert.match(buildScript, /^tsgo -p tsconfig\.build\.json/);
+		assert.match(buildScript, /^node \.\.\/\.\.\/scripts\/tsc\.mjs -p tsconfig\.build\.json/);
 		assert.match(buildScript, /shx chmod \+x dist\/cli\.js/);
 		assert.match(buildScript, /shx cp -r src\/providers\/data dist\/providers\/data$/);
 		assert.match(scripts["generate-models"], /generate-models\.ts/);

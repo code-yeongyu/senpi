@@ -5053,7 +5053,7 @@
     "authorization": "<redacted:sha256:01274dd5010dcac7>",
     "content-type": "application/json",
     "host": "<model-server-host>",
-    "user-agent": "pi (linux <host:release>; x64)",
+    "user-agent": "senpi (linux <host:release>; x64)",
     "x-stainless-arch": "x64",
     "x-stainless-lang": "js",
     "x-stainless-os": "Linux",
@@ -5069,7 +5069,7 @@
     "authorization": "<redacted:sha256:01274dd5010dcac7>",
     "content-type": "application/json",
     "host": "<model-server-host>",
-    "user-agent": "pi (linux <host:release>; x64)",
+    "user-agent": "senpi (linux <host:release>; x64)",
     "x-stainless-arch": "x64",
     "x-stainless-lang": "js",
     "x-stainless-os": "Linux",
@@ -5085,7 +5085,7 @@
     "authorization": "<redacted:sha256:01274dd5010dcac7>",
     "content-type": "application/json",
     "host": "<model-server-host>",
-    "user-agent": "pi (linux <host:release>; x64)",
+    "user-agent": "senpi (linux <host:release>; x64)",
     "x-stainless-arch": "x64",
     "x-stainless-lang": "js",
     "x-stainless-os": "Linux",
@@ -5101,7 +5101,7 @@
     "authorization": "<redacted:sha256:01274dd5010dcac7>",
     "content-type": "application/json",
     "host": "<model-server-host>",
-    "user-agent": "pi (linux <host:release>; x64)",
+    "user-agent": "senpi (linux <host:release>; x64)",
     "x-stainless-arch": "x64",
     "x-stainless-lang": "js",
     "x-stainless-os": "Linux",
@@ -5466,7 +5466,8 @@
         ],
         "timestamp": "<ts:message.timestamp:5>"
        },
-       "inputSource": "rpc"
+       "inputSource": "rpc",
+       "inputAttribution": "agent"
       },
       "sessionId": "<id:1>"
      },
@@ -6769,35 +6770,7 @@
       "assistantMessageEvent": {
        "type": "text_start",
        "contentIndex": 0,
-       "partial": {
-        "role": "assistant",
-        "content": [
-         {
-          "type": "text",
-          "text": "E30-A-DONE"
-         }
-        ],
-        "api": "openai-completions",
-        "provider": "mock",
-        "model": "mock-model",
-        "usage": {
-         "input": 0,
-         "output": 0,
-         "cacheRead": 0,
-         "cacheWrite": 0,
-         "totalTokens": 0,
-         "cost": {
-          "input": 0,
-          "output": 0,
-          "cacheRead": 0,
-          "cacheWrite": 0,
-          "total": 0
-         }
-        },
-        "stopReason": "pending",
-        "timestamp": "<ts:partial.timestamp:4>",
-        "responseId": "<id:9>"
-       }
+       "partial": null
       },
       "message": {
        "role": "assistant",
@@ -6836,36 +6809,7 @@
        "type": "text_delta",
        "contentIndex": 0,
        "delta": "E30-A-DONE",
-       "partial": {
-        "role": "assistant",
-        "content": [
-         {
-          "type": "text",
-          "text": "E30-A-DONE"
-         }
-        ],
-        "api": "openai-completions",
-        "provider": "mock",
-        "model": "mock-model",
-        "usage": {
-         "input": 0,
-         "output": 0,
-         "cacheRead": 0,
-         "cacheWrite": 0,
-         "totalTokens": 0,
-         "cost": {
-          "input": 0,
-          "output": 0,
-          "cacheRead": 0,
-          "cacheWrite": 0,
-          "total": 0
-         }
-        },
-        "stopReason": "stop",
-        "timestamp": "<ts:partial.timestamp:5>",
-        "responseId": "<id:9>",
-        "rawStopReason": "stop"
-       }
+       "partial": null
       },
       "message": {
        "role": "assistant",
@@ -6905,36 +6849,7 @@
        "type": "text_end",
        "contentIndex": 0,
        "content": "E30-A-DONE",
-       "partial": {
-        "role": "assistant",
-        "content": [
-         {
-          "type": "text",
-          "text": "E30-A-DONE"
-         }
-        ],
-        "api": "openai-completions",
-        "provider": "mock",
-        "model": "mock-model",
-        "usage": {
-         "input": 1,
-         "output": 1,
-         "cacheRead": 0,
-         "cacheWrite": 0,
-         "totalTokens": 2,
-         "cost": {
-          "input": 0,
-          "output": 0,
-          "cacheRead": 0,
-          "cacheWrite": 0,
-          "total": 0
-         }
-        },
-        "stopReason": "stop",
-        "timestamp": "<ts:partial.timestamp:6>",
-        "responseId": "<id:9>",
-        "rawStopReason": "stop"
-       }
+       "partial": null
       },
       "message": {
        "role": "assistant",
@@ -7812,7 +7727,8 @@
         ],
         "timestamp": "<ts:message.timestamp:29>"
        },
-       "inputSource": "rpc"
+       "inputSource": "rpc",
+       "inputAttribution": "agent"
       },
       "sessionId": "<id:4>"
      },
@@ -7949,7 +7865,7 @@
          }
         },
         "stopReason": "pending",
-        "timestamp": "<ts:partial.timestamp:7>",
+        "timestamp": "<ts:partial.timestamp:4>",
         "responseId": "<id:9>"
        }
       },
@@ -8029,7 +7945,7 @@
          }
         },
         "stopReason": "toolUse",
-        "timestamp": "<ts:partial.timestamp:8>",
+        "timestamp": "<ts:partial.timestamp:5>",
         "responseId": "<id:9>",
         "rawStopReason": "tool_calls"
        }
@@ -8119,7 +8035,7 @@
          }
         },
         "stopReason": "toolUse",
-        "timestamp": "<ts:partial.timestamp:9>",
+        "timestamp": "<ts:partial.timestamp:6>",
         "responseId": "<id:9>",
         "rawStopReason": "tool_calls"
        }
@@ -8842,35 +8758,7 @@
       "assistantMessageEvent": {
        "type": "text_start",
        "contentIndex": 0,
-       "partial": {
-        "role": "assistant",
-        "content": [
-         {
-          "type": "text",
-          "text": "E30-B-DONE"
-         }
-        ],
-        "api": "openai-completions",
-        "provider": "mock",
-        "model": "mock-model",
-        "usage": {
-         "input": 0,
-         "output": 0,
-         "cacheRead": 0,
-         "cacheWrite": 0,
-         "totalTokens": 0,
-         "cost": {
-          "input": 0,
-          "output": 0,
-          "cacheRead": 0,
-          "cacheWrite": 0,
-          "total": 0
-         }
-        },
-        "stopReason": "pending",
-        "timestamp": "<ts:partial.timestamp:10>",
-        "responseId": "<id:9>"
-       }
+       "partial": null
       },
       "message": {
        "role": "assistant",
@@ -8909,36 +8797,7 @@
        "type": "text_delta",
        "contentIndex": 0,
        "delta": "E30-B-DONE",
-       "partial": {
-        "role": "assistant",
-        "content": [
-         {
-          "type": "text",
-          "text": "E30-B-DONE"
-         }
-        ],
-        "api": "openai-completions",
-        "provider": "mock",
-        "model": "mock-model",
-        "usage": {
-         "input": 0,
-         "output": 0,
-         "cacheRead": 0,
-         "cacheWrite": 0,
-         "totalTokens": 0,
-         "cost": {
-          "input": 0,
-          "output": 0,
-          "cacheRead": 0,
-          "cacheWrite": 0,
-          "total": 0
-         }
-        },
-        "stopReason": "stop",
-        "timestamp": "<ts:partial.timestamp:11>",
-        "responseId": "<id:9>",
-        "rawStopReason": "stop"
-       }
+       "partial": null
       },
       "message": {
        "role": "assistant",
@@ -8978,36 +8837,7 @@
        "type": "text_end",
        "contentIndex": 0,
        "content": "E30-B-DONE",
-       "partial": {
-        "role": "assistant",
-        "content": [
-         {
-          "type": "text",
-          "text": "E30-B-DONE"
-         }
-        ],
-        "api": "openai-completions",
-        "provider": "mock",
-        "model": "mock-model",
-        "usage": {
-         "input": 1,
-         "output": 1,
-         "cacheRead": 0,
-         "cacheWrite": 0,
-         "totalTokens": 2,
-         "cost": {
-          "input": 0,
-          "output": 0,
-          "cacheRead": 0,
-          "cacheWrite": 0,
-          "total": 0
-         }
-        },
-        "stopReason": "stop",
-        "timestamp": "<ts:partial.timestamp:12>",
-        "responseId": "<id:9>",
-        "rawStopReason": "stop"
-       }
+       "partial": null
       },
       "message": {
        "role": "assistant",
@@ -9689,7 +9519,8 @@
       ],
       "timestamp": "<ts:message.timestamp:1>"
      },
-     "inputSource": "rpc"
+     "inputSource": "rpc",
+     "inputAttribution": "agent"
     },
     {
      "type": "custom_message",
@@ -9972,7 +9803,8 @@
        ],
        "timestamp": "<ts:message.timestamp:5>"
       },
-      "inputSource": "rpc"
+      "inputSource": "rpc",
+      "inputAttribution": "agent"
      },
      {
       "type": "custom_message",

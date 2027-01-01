@@ -1,5 +1,198 @@
 # changes — senpi-monorepo root
 
+## 2026-12-31 - What a command leaves with & runs on in the bundled shell (senpi#10133)
+
+### What changed
+
+- `native/shell/overlay/background-work.patch`: programs outlive the shell; for loops, subshells and pipes it says the command's status and stays.
+- `packages/pty/runtime/windows-job-supervisor.mjs` and its embedded copy, `packages/machine-ops/src/process/{exec-child,wait-child,exec}.ts`: take that answer.
+- `native/shell/pin.json`: candidate 1.1.1, the same engine commit with the patch.
+
+### Why
+
+- omp's standalone shell ends everything it started when it exits, and loops and pipes run inside its own process.
+
+### Why an extension could not handle it
+
+- The shell and the code that starts it have to agree on how the shell answers before it exits.
+
+### Expected merge conflict zones
+
+- LOW: these files exist only in this fork.
+
+## 2026-12-31 - ws 8.23.4 in every lock
+
+### What changed
+
+- `package.json`: the `ws` override is 8.23.4, as in `package-lock.json`, `bun.lock` and the coding agent's install lock.
+
+### Why
+
+- The daily npm audit names 8.23.3.
+
+### Why an extension could not handle it
+
+- The locks decide what a build contains.
+
+### Expected merge conflict zones
+
+- LOW: the `overrides` block in `package.json`.
+
+## 2026-12-31 - Windows takes a Bash of the machine first again, for a limited time (senpi#10133)
+
+### What changed
+
+- `packages/coding-agent/src/utils/windows-bash-shell.ts`, `packages/agent/src/harness/env/shell-config.ts` and `packages/senpi-codemode/src/extension/kernel-path-env.ts`: without a setting, Git Bash and any other real `bash.exe` on PATH come before the bundled shell, and a WSL launcher after it.
+
+### Why
+
+- A program that a command leaves with `&` ends together with its command in the bundled shell. In Git Bash it runs on. The order goes back when the bundled shell keeps such a program.
+
+### Why an extension could not handle it
+
+- The shell look-up runs before extensions can take part.
+
+### Expected merge conflict zones
+
+- LOW: `getShellConfig` in `shell-config.ts`.
+
+## 2026-12-31 - A Windows command is answered when its output ends (senpi#10129)
+
+### What changed
+
+- `packages/pty/runtime/windows-job-supervisor.mjs` and its embedded copy: the helper lets go of the command's input and output once the shell runs.
+- `packages/pty/src/pipe-fallback.ts`: a session in a job settles on the shell's exit plus the end of both streams. The 250 ms wait stays for output that a program left behind still holds.
+
+### Why
+
+- The helper outlives the shell while its job has a member, and it held the output. On one PC every Git Bash command waited 250 ms for it.
+
+### Why an extension could not handle it
+
+- The session owns the process and its pipes.
+
+### Expected merge conflict zones
+
+- LOW: `packages/pty` exists only in this fork.
+
+## 2026-12-30 - The workspaces' build scripts start the root's pinned compiler (senpi#9765)
+
+### What changed
+
+- `package.json`, `package-lock.json`, `bun.lock`: the alias `@typescript/native` (a preview of July) is gone.
+- `scripts/tsc.mjs` (new): runs the root's pinned `typescript`. Every workspace's build script calls it.
+
+### Why
+
+- The type check ran on TypeScript 7.1.2, but four packages were built by a preview of July and the others by 6.0.3, whose `tsc` a dependency puts in front.
+
+### Why an extension could not handle it
+
+- This is how the package is built.
+
+### Expected merge conflict zones
+
+- LOW: `scripts/`, root `package.json`.
+
+## 2026-12-29 - TLA-ts model for host-held /resume take-back (senpi#9979)
+
+### What changed
+
+- `specs/tla/resume-host-takeback.tla.ts`: bounded model of `/resume` taking back a host-held session with target S, other session O, racing terminal T2, one client message C, and host crash/timeout.
+- `specs/tla/manifest.json`: registers `resume-host-takeback` with deadlock checking and its watched files.
+- `specs/tla/MUTATIONS.md`: records the model's bounded scenario, host critical-section boundary, and planted faults.
+
+### Why
+
+- The take-back races the host's per-session release, holder records, the start claim, a second terminal and queued input; the model checks no two writers, other sessions surviving, no host signal, queued text restored once, the claim owned or released, and settlement.
+
+### Why an extension could not handle it
+
+- The model covers the interactive `/resume` admission + host `release_session` protocol in core and interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the end of the model list in `specs/tla/manifest.json`.
+- LOW: the `faults["resume-host-takeback"]` array before model loading in `scripts/check-tla-mutations.mjs`.
+
+## 2026-12-29 - The bundled shell candidate moves to omp v19.8.16 (senpi#10006)
+
+### What changed
+
+- `native/shell/pin.json`: `candidate` names commit 83588ff44170f7d425c20e3d09a708fb8ee18a76 (tag v19.8.16), version 1.1.0.
+
+### Why
+
+- Ten patch releases of the upstream shell engine since the published v19.8.6 carry fixes for overlapping-shell jobs, shared pipe/here-doc input on Windows and macOS, nested-script PATH lookup, minimized-chain variables and several builtins.
+
+### Why an extension could not handle it
+
+- The shell bytes are built and shipped before any extension runs.
+
+### Expected merge conflict zones
+
+- LOW: the `candidate` block in `native/shell/pin.json`.
+
+## 2026-12-29 - A plain Windows command runs in a Job Object (senpi#9952)
+
+### What changed
+
+- `packages/machine-ops/src/process/exec-child.ts`: new. Starts one command and waits for it. On Windows it uses the pipe session of `packages/pty`, which owns a Job Object; elsewhere it uses a process group as before.
+- `packages/machine-ops/src/process/exec.ts`: uses it, and stops a command through one abort signal.
+- `packages/pty/src/pipe-fallback.ts`: names the stream of each chunk, and can wait for output that still arrives after the shell's exit.
+- `packages/pty/runtime/windows-job-supervisor.mjs`: says why a program could not start as Node does (`errno`), so a missing shell is still reported as a missing file.
+
+### Why
+
+- Git Bash starts programs whose parent exits at once. The search by parent missed them, so they kept running after a timeout or an abort.
+
+### Why an extension could not handle it
+
+- The operation layer starts and stops the process.
+
+### Expected merge conflict zones
+
+- LOW: `packages/machine-ops` exists only in this fork.
+
+## 2026-12-29 - node-forge moves to 1.5.0 (senpi#10051)
+
+### What changed
+
+- `package.json` `overrides`: the scoped `node-forge` pins under `@anthropic-ai/sandbox-runtime` and `@earendil-works/gondolin` 1.4.5 -> 1.5.0. `package-lock.json`, `bun.lock` and the locks of the two example extensions (sandbox, gondolin) follow.
+
+### Why
+
+- Seven advisories cover `node-forge` up to 1.4.5, two of them high, so `scripts/npm-audit-gate.mjs` failed on `main`. 1.5.0 is the first release outside all seven, inside the ranges both parents declare (`^1.4.0`, `^1.3.3`).
+
+### Why an extension could not handle it
+
+- Dependency resolution for the monorepo is set by the root manifest.
+
+### Expected merge conflict zones
+
+- LOW: the two `node-forge` lines in the root `overrides`; the lockfiles regenerate on any conflict.
+
+## 2026-12-29 - Model the short-frame growth scrollback boundary (senpi#9985)
+
+### What changed
+
+- `specs/tla/tui-footer-scroll.tla.ts`: bounded model of short/medium frames, transcript growth/queue batches, detach, content updates, resize, hold and scroll replay, with `noContentBelowFooter` and `liveAreaStaysOnScreen`.
+- `specs/tla/manifest.json` and `specs/tla/MUTATIONS.md`: register the model with its watched renderer files and bounded scenario.
+- `specs/tla/FooterScroll.tla` and `specs/tla/FooterScroll.cfg`: check the history and screen directly in TLC, including held history and a switch to reproduce the old scroll.
+
+### Why
+
+- A short frame can grow past the screen. The checked bounds cover the point where the first rows enter history.
+
+### Why an extension could not handle it
+
+- The model checks the pi-tui main-screen frame/scrollback transition, which is internal to the renderer.
+
+### Expected merge conflict zones
+
+- LOW: the TUI entries in `specs/tla/manifest.json`.
+- LOW: the `tui-footer-scroll` row in `specs/tla/MUTATIONS.md`.
+
 ## 2026-12-26 - Windows pipe sessions own their programs through a job object (senpi#9474, senpi#9480)
 
 ### What changed
