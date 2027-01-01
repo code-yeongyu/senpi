@@ -3,6 +3,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import { prepareBranchEntries } from "../../../src/core/compaction/branch-summarization.ts";
+import { REFUSED_TOOL_RESULT } from "../../../src/core/refused-tool-result.ts";
 import { registerFallbackModels } from "../fallback-provider-fixture.ts";
 import { createHarness, getAssistantTexts, getMessageText, type Harness, type HarnessOptions } from "../harness.ts";
 
@@ -88,7 +89,7 @@ it("continues a released automatic delivery when the message that released it is
 	expect(h.session.holds).toEqual([]);
 });
 
-const replacement = "The tool ran. Its result was removed because the provider refused it under its usage policy.";
+const replacement = REFUSED_TOOL_RESULT;
 
 it.each([
 	["", undefined],
