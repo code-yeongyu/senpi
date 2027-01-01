@@ -4,6 +4,7 @@ import { Type } from "typebox";
 import { afterEach, expect, it } from "vitest";
 import { DEFAULT_COMPACTION_SETTINGS, prepareCompaction } from "../../../src/core/compaction/index.ts";
 import askUserExtension from "../../../src/core/extensions/builtin/ask-user/index.ts";
+import type { ExtensionAPI } from "../../../src/core/extensions/types.ts";
 import { convertToLlm } from "../../../src/core/messages.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
 import { registerFallbackModels } from "../fallback-provider-fixture.ts";
@@ -227,6 +228,111 @@ const declines =
 	(pattern: RegExp): Parameters<Harness["setResponses"]>[0][number] =>
 	(ctx) =>
 		pattern.test(ctx.messages.map(getMessageText).join("\n")) ? refused : answer;
+
+// senpi#10102. An older refusal must not count across a finished tool turn written without outcomes.
+it("keeps the completed request and result through two refusals after enabling recovery", async () => {
+	const first = await setup({
+		settings: { retry: { policyRefusalRecovery: false } },
+		tools: [
+			{
+				name: "finish",
+				label: "Finish",
+				description: "Finish the turn",
+				parameters: Type.Object({}),
+				execute: async () => ({
+					content: [{ type: "text", text: "completed result" }],
+					details: {},
+					terminate: true,
+				}),
+			},
+		],
+	});
+	first.setResponses([refused, assistantCalls(fauxToolCall("finish", {}))]);
+	await first.session.prompt("earlier refusal");
+	await first.session.prompt("completed request");
+	await first.session.waitForIdle();
+	const file = first.sessionManager.getSessionFile();
+	if (!file) throw new Error("Missing session file");
+	first.session.dispose();
+	const h = await setup({ sessionManager: SessionManager.open(file), restoreSessionContext: true });
+	h.setResponses([refused, refused, answer]);
+	await h.session.prompt("unrelated one");
+	expect(h.session.blockedByHistory).toBeUndefined();
+	await h.session.prompt("unrelated two");
+	expect(h.session.blockedByHistory?.refusals).toBe(2);
+	await h.session.prompt("fresh");
+	await h.session.waitForIdle();
+	expect(requests(h)).toHaveLength(3);
+	for (const text of requests(h)) {
+		expect(text).toContain("completed request");
+		expect(text).toContain("completed result");
+	}
+});
+
+// senpi#10102. senpi-task's buildCompletionMessage sends an array. The idle coordinator wraps each
+// completion in a wake, and the engine stores each item's own details if Stop holds the batch.
+it.each(["direct", "batch", "held"])("keeps the task_output IDs from a %s child completion", async (route) => {
+	let api: ExtensionAPI | undefined;
+	const h = await setup({
+		extensionFactories: [
+			(pi) => {
+				api = pi;
+			},
+		],
+	});
+	if (!api) throw new Error("Extension API was not loaded");
+	const items = ["st_deadbeef", "st_0a1b2c3d"].map((task_id, index) => {
+		const runRef = { kind: "task", id: task_id } as const;
+		const detail = {
+			task_id,
+			runRef,
+			name: "private-title-" + index,
+			status: "completed",
+			model: "faux-1",
+			duration_ms: 3,
+			final_response: "flagged result",
+			continuation_hint: "",
+		};
+		return {
+			itemId: String(index),
+			producer: "task-completion",
+			runRef,
+			customType: "senpi-task.completion",
+			content: `task completion name:${detail.name} id:${task_id} status:completed duration:3ms\nresult:"${detail.final_response}"`,
+			details: [detail],
+		};
+	});
+	const content = items.map((item) => item.content).join("\n\n");
+	h.setResponses([declines(/flagged/), declines(/flagged/)]);
+	if (route === "direct") {
+		await h.session.sendCustomMessage(
+			{
+				customType: "senpi-task.completion",
+				display: false,
+				content,
+				details: items.flatMap((item) => item.details),
+			},
+			{ triggerTurn: true, deliverAs: "steer" },
+		);
+	} else {
+		if (route === "held") await h.session.stop();
+		const details = items.map(({ customType, details }) => ({ customType, details }));
+		const receipts = await api.sendMessage(
+			{ customType: "omo-senpi:wake", display: false, content, details },
+			{ triggerTurn: true, deliverAs: "steer", items },
+		);
+		expect(receipts).toHaveLength(2);
+		if (route === "held") await h.session.resumeSession();
+	}
+	await h.session.waitForIdle();
+	await h.session.prompt("what finished?");
+	await h.session.waitForIdle();
+	const sent = requests(h);
+	expect(sent).toHaveLength(2);
+	expect(sent[0]).toContain("flagged result");
+	for (const item of items) expect(sent[1]).toContain(`task_output({task_id: "${item.runRef.id}"})`);
+	expect(sent[1]).not.toMatch(/flagged|private-title/);
+});
 
 it.each(["monitor", "engine", "peer", "child"])(
 	"removes a held %s payload on the first refusal and keeps only routing information",

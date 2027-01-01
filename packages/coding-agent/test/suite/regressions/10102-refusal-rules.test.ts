@@ -1,4 +1,5 @@
 // senpi#10102. Exercise the provider, transcript and both summary inputs on the same path.
+import { readFile, writeFile } from "node:fs/promises";
 import { fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { expect, it } from "vitest";
@@ -6,7 +7,7 @@ import { prepareBranchEntries } from "../../../src/core/compaction/branch-summar
 import { DEFAULT_COMPACTION_SETTINGS, prepareCompaction } from "../../../src/core/compaction/index.ts";
 import askUserExtension from "../../../src/core/extensions/builtin/ask-user/index.ts";
 import { convertToLlm } from "../../../src/core/messages.ts";
-import { SessionManager } from "../../../src/core/session-manager.ts";
+import { type FileEntry, SessionManager } from "../../../src/core/session-manager.ts";
 import { registerFallbackModels } from "../fallback-provider-fixture.ts";
 import { createHarness, createTestUiContext, getMessageText, type Harness } from "../harness.ts";
 import { ANSWER, askCall, assistantCalls, TYPED } from "../helpers/ask-user-words-fixture.ts";
@@ -230,14 +231,25 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 			await step(operation, () => h.session.prompt("accepted " + i));
 		}
 		if (source === "legacy") {
-			h.settingsManager.applyOverrides({ retry: { policyRefusalRecovery: false } });
+			mark = "DECLINE-before-" + seed;
+			await step("earlier refusal", () => h.session.prompt(mark));
 			result = "finished";
 			action = "tool";
 			await step("terminate", () => h.session.prompt("finished before recovery"));
-			const file = h.sessionManager.getSessionFile();
-			if (!file) throw new Error("Missing file");
-			h.session.dispose();
-			await open(file);
+			await step("old file", async () => {
+				const file = h.sessionManager.getSessionFile();
+				if (!file) throw new Error("Missing file");
+				h.session.dispose();
+				const lines = (await readFile(file, "utf8")).trimEnd().split("\n");
+				const entries = lines.map((line) => JSON.parse(line) as FileEntry);
+				expect(entries.some((entry) => entry.type === "message" && entry.toolOutcome === "terminated")).toBe(true);
+				const old = entries.map((entry) => {
+					if (entry.type === "message") delete entry.toolOutcome;
+					return JSON.stringify(entry);
+				});
+				await writeFile(file, old.join("\n") + "\n");
+				await open(file);
+			});
 		}
 		const anchor = h.sessionManager.getLeafId();
 		mark = source === "ask" ? TYPED : source === "late" ? "LATE-" + seed : "DECLINE-" + seed;
@@ -331,8 +343,10 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 				else expect(notices).toContain("shell output (entry " + entry.id + ")");
 			}
 		}
-		if (source === "legacy")
+		if (source === "legacy") {
 			expect(getMessageText(h.session.messages.findLast((m) => m.role === "toolResult"))).toBe("finished");
+			expect(h.session.blockedByHistory).toBeUndefined();
+		}
 		if (source === "late") {
 			for (const request of sent.slice(1)) expect(request.text).toContain('"path":"' + mark);
 			const pair = h.session.messages.filter((m) =>
