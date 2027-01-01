@@ -1,12 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2027.1.1-2] - 2027-01-01
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- The OpenGateway model catalog now matches the gateway: it removes `moonshotai/kimi-k2.6`.
 
 ### Fixed
 
