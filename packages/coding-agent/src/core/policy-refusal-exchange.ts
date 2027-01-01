@@ -1,5 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { type AssistantMessage, isClassifierRefusal } from "@earendil-works/pi-ai";
+import { ENVIRONMENT_CONTEXT_MESSAGE_TYPE } from "./environment-context.ts";
 import type { ContextEditEntryDraft } from "./extensions/types.ts";
 import { HELD_INPUT_ENTRY } from "./held-inputs.ts";
 import { MODEL_SWITCH_MARKER_TYPE } from "./model-switch-marker.ts";
@@ -13,19 +14,33 @@ import { STOP_RESUME_CUSTOM_TYPE } from "./stop-resume-directive.ts";
  * refusal, so a reopened session and a compaction know them too.
  */
 export function waitingRefusedInputs(path: readonly SessionEntry[]): ReadonlySet<string> {
+	const omitted = new Set<string>();
+	// Before this record existed, only the removal of the declined reply shows a refusal: what an extension or the
+	// engine had sent ahead of it, back to the last answer, was in that request.
+	const unrecorded = new Set<string>();
+	let refusedBefore = false;
 	for (let index = path.length - 1; index >= 0; index--) {
 		const entry = path[index];
+		if (entry.type === "context_edit" && entry.replacement === null) omitted.add(entry.targetId);
 		if (entry.type === "message" && entry.message.role === "assistant") {
 			const { stopReason } = entry.message;
 			if ((stopReason === "stop" || stopReason === "length") && !isClassifierRefusal(entry.message)) break;
+			refusedBefore ||= omitted.has(entry.id);
 		}
+		if (
+			refusedBefore &&
+			entry.type === "custom_message" &&
+			entry.customType !== ENVIRONMENT_CONTEXT_MESSAGE_TYPE &&
+			!omitted.has(entry.id)
+		)
+			unrecorded.add(entry.id);
 		if (entry.type !== "custom" || entry.customType !== POLICY_REFUSAL_ENTRY) continue;
 		const data = entry.data;
 		if (typeof data !== "object" || data === null || !("waitingEntryIds" in data)) continue;
 		if (Array.isArray(data.waitingEntryIds))
 			return new Set(data.waitingEntryIds.filter((id): id is string => typeof id === "string"));
 	}
-	return new Set();
+	return unrecorded;
 }
 
 function isExchangeMessage(message: AgentMessage): boolean {

@@ -70,6 +70,26 @@ it("leaves after its second refusal when the session was opened again in between
 	expect(h.session.blockedByHistory).toBeUndefined();
 });
 
+it("leaves after its second refusal when the first one was recorded before this version", async () => {
+	const first = await open({ settings: { retry: { policyRefusalRecovery: false } } });
+	await holdNotice(first, "flagged");
+	await say(first, "go");
+	expect(
+		(await first.sessionManager.getBranch()).some((e) => e.type === "custom" && e.customType === "policy-refusal"),
+	).toBe(false);
+	const h = await reopen(first);
+	h.setResponses([
+		async (...args) => {
+			await h.session.followUp("waiting");
+			return typeof classify === "function" ? classify(...args) : classify;
+		},
+		...steps,
+	]);
+	await say(h, "later", "last");
+	expect(carrying(first, "flagged") + carrying(h, "flagged")).toBe(2);
+	expect(h.session.blockedByHistory).toBeUndefined();
+});
+
 it("stays after an answer when the session was opened again", async () => {
 	const first = await open();
 	await holdNotice(first, "useful");
