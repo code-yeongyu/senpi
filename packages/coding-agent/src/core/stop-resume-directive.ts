@@ -1,4 +1,5 @@
 import type { CustomMessage } from "./messages.ts";
+import type { SessionEntry } from "./session-manager.ts";
 
 export const STOP_RESUME_CUSTOM_TYPE = "session-resumed";
 
@@ -14,8 +15,24 @@ const DIRECTIVE =
 	"that writes, sends, spends or changes anything outside your working directory, check what it already did. Then " +
 	"continue the work.</system-reminder>";
 
-/** What a Resume continues: a person's Stop, an interrupted run, or a session the engine-turn cap paused (senpi#7138). */
-export type ResumeCause = "stop" | "interrupted" | "engine_turn_cap";
+/** Recorded when a person ends everything the session runs (`session_stop`), so that it still holds after a reopen. */
+export const FULL_STOP_ENTRY = "session-full-stop";
+
+/** Whether the person has said nothing on this path since a full stop. The answer it cut may be saved after it. */
+export function endedByFullStop(path: readonly SessionEntry[]): boolean {
+	const last = path.findLast(
+		(entry) =>
+			(entry.type === "message" && entry.message.role === "user") ||
+			(entry.type === "custom" && entry.customType === FULL_STOP_ENTRY),
+	);
+	return last?.type === "custom";
+}
+
+/**
+ * What a Resume continues: a person's Stop, an interrupted run, or a session the engine-turn cap paused (senpi#7138).
+ * After a full stop nothing continues: the person's next message stands alone (senpi#10251).
+ */
+export type ResumeCause = "stop" | "interrupted" | "engine_turn_cap" | "full_stop";
 
 /** A resume message's `details`: what it continues, and the held peer deliveries it carries (senpi#7628). */
 export interface StopResumeDetails {
@@ -33,6 +50,16 @@ export function stopResumeDirective(
 			content:
 				"<system-reminder>Automatic turns were paused after the engine-turn limit, and the user has now resumed. " +
 				"Answer any message that arrived while paused, then go on with what the user asked.</system-reminder>",
+			display: false,
+			details: { resumeCause: cause },
+		};
+	if (cause === "full_stop")
+		return {
+			customType: STOP_RESUME_CUSTOM_TYPE,
+			content:
+				"<system-reminder>The user stopped everything this session was doing, for good. What was asked before is over: " +
+				"do not go on with it or start any of it again unless the user asks for it. Tool calls that the Stop interrupted " +
+				"show an aborted result, and their side effects may be partial.</system-reminder>",
 			display: false,
 			details: { resumeCause: cause },
 		};

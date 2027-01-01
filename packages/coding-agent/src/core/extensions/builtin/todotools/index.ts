@@ -13,6 +13,7 @@ import {
 	clonePhases,
 	getLatestTodoStateFromBranchEntries,
 	getTodoStateFromToolResult,
+	isIncompleteTodo,
 	nextActionableTask,
 	type TodoAsk,
 	type TodoCompletionTransition,
@@ -99,6 +100,30 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 	pi.on("agent_end", clearPendingForce, LOOP);
 	pi.on("session_abort", clearPendingForce, LOOP);
 	pi.on("session_shutdown", clearPendingForce, LOOP);
+
+	// A full stop ends the planned work too (senpi#10251): a list left open makes the turn-end reminder start it again.
+	// The tasks keep their text, so a person can still ask to go on with them.
+	pi.on(
+		"session_stop",
+		(_event, ctx) => {
+			clearPendingForce();
+			const open = currentState.phases.flatMap((phase) => phase.tasks.filter(isIncompleteTodo));
+			if (open.length === 0) return undefined;
+			setCurrentPhases(
+				currentState.phases.map((phase) => ({
+					...phase,
+					tasks: phase.tasks.map((task) => (isIncompleteTodo(task) ? { ...task, status: "abandoned" } : task)),
+				})),
+			);
+			pi.appendEntry(TODO_STATE_ENTRY_TYPE, { schema: "v2", ...currentState });
+			syncWidget(ctx);
+			return {
+				stopped: open.map(({ content }) => ({ kind: "todo", id: content, label: content })),
+				failed: [],
+			};
+		},
+		LOOP,
+	);
 
 	pi.on(
 		"message_end",

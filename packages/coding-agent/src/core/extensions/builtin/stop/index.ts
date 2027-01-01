@@ -1,5 +1,6 @@
 import { basename, dirname, extname } from "node:path";
 import { Type } from "typebox";
+import { FULL_STOP_ENTRY } from "../../../stop-resume-directive.ts";
 import type {
 	ExtensionAPI,
 	ExtensionContext,
@@ -9,7 +10,7 @@ import type {
 } from "../../types.ts";
 
 const STOP_USAGE =
-	"Usage: /stop all - end the goal, every monitor (persistent ones included), background shells and child tasks, so nothing resumes or comes back after a restart.";
+	"Usage: /stop all - end the goal, the open todos, every monitor (persistent ones included), background shells and child tasks, so nothing resumes or comes back after a restart.";
 const LABEL_MAX = 60;
 
 /**
@@ -60,6 +61,12 @@ async function stopSession(ctx: ExtensionContext, requestedBy: SessionStopEvent[
  * model (so "do this, then stop" can be obeyed inside a turn). Both emit `session_stop`, which every owner answers.
  */
 export default function stopExtension(pi: ExtensionAPI): void {
+	// The model's own stop ends inside a turn that it still answers. A person's stop has to hold for the next message.
+	pi.on("session_stop", (event) => {
+		if (event.requestedBy === "user") pi.appendEntry(FULL_STOP_ENTRY);
+		return undefined;
+	});
+
 	pi.registerCommand("stop", {
 		description: "Stop everything this session runs: /stop all",
 		handler: async (rawArgs, ctx) => {
@@ -88,7 +95,7 @@ export default function stopExtension(pi: ExtensionAPI): void {
 		sessionBound: true,
 		label: "Stop Session",
 		description:
-			"Stop everything this session runs, for good: clears the goal, kills every monitor (persistent ones included, so none is restored after a restart), every background shell, and every child task. Use it when the user asked to stop after the current step. Returns what was stopped and what could not be.",
+			"Stop everything this session runs, for good: clears the goal, closes the open todos, kills every monitor (persistent ones included, so none is restored after a restart), every background shell, and every child task. Use it when the user asked to stop after the current step. Returns what was stopped and what could not be.",
 		exposure: "search",
 		allowLazyActivation: true,
 		searchKeywords: ["stop all", "stop everything", "then stop", "kill all monitors", "clear goal"],

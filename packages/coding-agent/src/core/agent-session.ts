@@ -596,7 +596,7 @@ import {
 	STALL_WARNING_MS,
 	watchForStall,
 } from "./stall-warning.ts";
-import { type ResumeCause, stopResumeDirective } from "./stop-resume-directive.ts";
+import { endedByFullStop, type ResumeCause, stopResumeDirective } from "./stop-resume-directive.ts";
 import { type AgentSessionStructuredRecord, StructuredSessionLane } from "./structured-session-lane.ts";
 import {
 	type ClampedThinkingSelection,
@@ -10260,8 +10260,10 @@ export class AgentSession {
 	private _captureReleaseExtras(): void {
 		if (!this._engineTurnHold.held || this._engineTurnHold.releasing || this._releaseExtras.length > 0) return;
 		this._releaseExtrasGeneration = this._userAbortGeneration;
-		if (this._stopHoldLive())
-			this._releaseExtras.push({ role: "custom", ...stopResumeDirective(this._resumeCause()), timestamp: Date.now() });
+		if (this._stopHoldLive()) {
+			const cause = endedByFullStop(this.sessionManager.getBranchStructure()) ? "full_stop" : this._resumeCause();
+			this._releaseExtras.push({ role: "custom", ...stopResumeDirective(cause), timestamp: Date.now() });
+		}
 		const { messages, commands } = this._takeHeldInputs();
 		this._releaseExtras.push(...messages);
 		// A later capture that finds no commands keeps the run an earlier one (a question answer's) still owes.
