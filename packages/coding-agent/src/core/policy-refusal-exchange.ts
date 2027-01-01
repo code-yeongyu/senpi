@@ -137,17 +137,32 @@ function deliveryReceipt(
 		const deliveries = [...new Set(ids.map(reference))].join(", ");
 		return receipt(`Delivery ${deliveries} from ${from}`, "was removed. Ask the sender for an update.");
 	}
+	const child = (id: string) =>
+		receipt(
+			`Child task ${id}`,
+			id === local
+				? "sent an update. Ask the user about it."
+				: `sent an update. Check task_output({task_id: "${id}"}) for its result.`,
+		);
+	if ((customType === "senpi-task.completion" || customType === "omo-senpi:wake") && Array.isArray(details)) {
+		// A wake wraps each completion array. A held item keeps just its own array.
+		const tasks = new Set<string>();
+		for (const item of details) {
+			const batch =
+				item?.customType === "senpi-task.completion" && Array.isArray(item.details) ? item.details : [item];
+			for (const detail of batch) {
+				if (detail?.task_id === undefined) continue;
+				const id = reference(detail.task_id);
+				tasks.add(id.startsWith("st_") ? id : local);
+			}
+		}
+		if (!tasks.size) return undefined;
+		const children = [...tasks].map(child);
+		return { label: children.map((c) => c.label).join(", "), text: children.map((c) => c.text).join(" ") };
+	}
 	if (details && typeof details === "object") {
 		const task = "taskId" in details ? details.taskId : "task_id" in details ? details.task_id : undefined;
-		if (task !== undefined) {
-			const id = reference(task);
-			return receipt(
-				`Child task ${id}`,
-				id === local
-					? "sent an update. Ask the user about it."
-					: "sent an update. Check task_output for its status.",
-			);
-		}
+		if (task !== undefined) return child(reference(task));
 		if ("monitors" in details && Array.isArray(details.monitors)) {
 			const monitors = details.monitors.map((m: unknown) =>
 				m && typeof m === "object" && "id" in m ? reference(m.id) : local,
