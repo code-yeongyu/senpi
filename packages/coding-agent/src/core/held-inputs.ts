@@ -1,4 +1,5 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { PreparedInputOrigin } from "./client-message-identity.ts";
 import type { InputAttribution, InputSource } from "./extensions/types.ts";
 import type { PromptMedia } from "./tools/media-file.ts";
 import type { HistoryReducer } from "./session-history-reduce.ts";
@@ -15,7 +16,7 @@ export interface UnjudgedInput {
 	readonly chainCount?: number;
 }
 
-export interface HeldInput {
+export interface HeldInput extends PreparedInputOrigin {
 	readonly inputId: string;
 	readonly revision: number;
 	readonly text: string;
@@ -49,16 +50,7 @@ export const heldInputHistory: HistoryReducer<SessionEntry[]> = {
 	},
 };
 
-type HeldInputData = {
-	inputId: string;
-	revision: number;
-	text: string;
-	images?: ImageContent[];
-	content?: PromptMedia[];
-	prepare?: true;
-	unjudged?: UnjudgedInput;
-	details?: Record<string, unknown>;
-};
+type HeldInputData = Omit<HeldInput, "entryId">;
 type SettledInput = { inputId: string; revision: number };
 
 function isHeldInputData(value: unknown): value is HeldInputData {
@@ -68,6 +60,10 @@ function isHeldInputData(value: unknown): value is HeldInputData {
 		typeof data.inputId === "string" &&
 		typeof data.revision === "number" &&
 		typeof data.text === "string" &&
+		(data.inputAttribution === undefined || data.inputAttribution === "user" || data.inputAttribution === "agent") &&
+		(data.inputProof === undefined || data.inputProof === "terminal" || data.inputProof === "interactive_user") &&
+		(data.inputText === undefined || typeof data.inputText === "string") &&
+		(data.inputUnchanged === undefined || data.inputUnchanged === true) &&
 		(data.content === undefined ||
 			(Array.isArray(data.content) &&
 				data.content.every(

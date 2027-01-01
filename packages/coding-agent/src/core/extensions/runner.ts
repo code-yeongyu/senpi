@@ -64,6 +64,7 @@ import {
 import { recordExtensionFailure } from "./error-notice.ts";
 import { activeKernelToolInvoker, activeKernelTools, type ExtensionKernelTools } from "./kernel-tools-context.ts";
 import { drainPendingProviderRegistrations } from "./loader.ts";
+import { joinSessionLogins } from "./provider-login-start.ts";
 import { emitReportedToolResult, type ReportedToolResult } from "./reported-tool-result.ts";
 import { startShutdownHandlersOnRetirement } from "./retirement-shutdown.ts";
 import { runSessionMoveHandlers, type SessionMoveEmission, type SessionMoveFailure } from "./session-move-emit.ts";
@@ -845,6 +846,7 @@ export class ExtensionRunner {
 	private staleMessage: string | undefined;
 	/** Set once `session_shutdown` dispatch began for this generation, by the host or by `invalidate()`. */
 	private shutdownStarted = false;
+	private readonly leaveSessionLogins: () => void;
 	private retirementShutdown: Promise<void> = Promise.resolve();
 	private toolHookLifecycleObserver: ExtensionToolHookLifecycleObserver | undefined;
 	private nextToolHookRunIndex = 0;
@@ -866,6 +868,10 @@ export class ExtensionRunner {
 		runtime.mcpServers.bind(extensions);
 		runtime.evalBindings.bind(extensions);
 		runtime.emitProviderLoginStart = (event) => this.emitProviderLoginStart(event);
+		this.leaveSessionLogins = joinSessionLogins({
+			emitProviderLoginStart: (event) => this.emitProviderLoginStart(event),
+			isRunning: () => !this.shutdownStarted,
+		});
 		this.uiContext = noOpUIContext;
 		this.cwd = cwd;
 		this.sessionManager = sessionManager;
@@ -1556,6 +1562,7 @@ export class ExtensionRunner {
 		// extension's teardown and left its timers armed against this generation's ctx.
 		if (!this.shutdownStarted) this.startShutdownOnRetirement(shutdown);
 		this.staleMessage = message;
+		this.leaveSessionLogins();
 		this.runtime.invalidate(message);
 	}
 

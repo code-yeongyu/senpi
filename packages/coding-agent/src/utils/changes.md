@@ -1,5 +1,41 @@
 # changes
 
+## 2027-01-01 - A command comes back while its background program keeps printing (senpi#10202)
+
+### What changed
+
+- `packages/coding-agent/src/utils/child-process.ts`: the second copy of `waitForChildProcess` is gone. Its callers take the one of machine-ops.
+
+### Why
+
+- Every chunk after the exit started the wait anew, without an end. A server left with `&` that prints held its command until the time limit.
+
+### Why an extension could not handle it
+
+- The wait is inside the process helper, below every tool.
+
+### Expected merge conflict zones
+
+- MEDIUM: upstream keeps `waitForChildProcess` in this file. A change there belongs into `packages/machine-ops/src/process/wait-child.ts`.
+
+## 2026-12-31 - What a command leaves with & runs on in the bundled shell (senpi#10133)
+
+### What changed
+
+- `packages/coding-agent/src/utils/shell.ts`: a shell configuration can name what the shell needs in its environment.
+
+### Why
+
+- omp's standalone shell ends everything it started when it exits, and loops and pipes run inside its own process.
+
+### Why an extension could not handle it
+
+- The shell and the code that starts it have to agree on how the shell answers before it exits.
+
+### Expected merge conflict zones
+
+- LOW: the object that `createLocalShellOperations` returns.
+
 ## 2026-12-31 - Move streaming PNG scaling to preview workers (senpi#10147)
 
 ### What changed

@@ -97,6 +97,7 @@ function findProjectCandidates(
 				candidates.push({
 					path: scannedFile.path,
 					realPath: resolveRealPath(scannedFile.path),
+					directory: walkDirectory.directory,
 					source,
 					distance: targetFile === null ? 0 : walkDirectory.distance,
 					isGlobal: false,
@@ -108,10 +109,10 @@ function findProjectCandidates(
 	}
 
 	for (const walkDirectory of walkDirectories) {
-		let overrideFound = false;
+		let overriddenBy: string | undefined;
 		for (const ruleFile of PROJECT_SINGLE_FILES) {
 			const source = toProjectSingleFileSource(ruleFile);
-			if (disabledSources.has(source) || (overrideFound && OVERRIDDEN_SINGLE_FILES.has(ruleFile))) {
+			if (disabledSources.has(source)) {
 				continue;
 			}
 
@@ -121,10 +122,12 @@ function findProjectCandidates(
 				continue;
 			}
 
-			overrideFound ||= source === "AGENTS.override.md";
+			if (source === "AGENTS.override.md") overriddenBy = fileInfo.path;
 			candidates.push({
 				path: fileInfo.path,
 				realPath: fileInfo.realPath,
+				directory: walkDirectory.directory,
+				...(overriddenBy !== undefined && OVERRIDDEN_SINGLE_FILES.has(ruleFile) ? { overriddenBy } : {}),
 				source,
 				distance: targetFile === null ? 0 : walkDirectory.distance,
 				isGlobal: false,

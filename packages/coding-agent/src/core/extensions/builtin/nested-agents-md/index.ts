@@ -27,6 +27,7 @@ export default function nestedAgentsMd(pi: ExtensionAPI): void {
 	const cache = new InjectionCache();
 	const filesPerSession = new Map<string, Map<string, InjectedFileMeta>>();
 	const errorsPerSession = new Map<string, boolean>();
+	const reportedPerSession = new Map<string, Set<string>>();
 	// Widget visibility is extension-scoped because command registration currently has no session-local state hook.
 	let widgetVisible = false;
 	let disabled = false;
@@ -63,6 +64,14 @@ export default function nestedAgentsMd(pi: ExtensionAPI): void {
 			const errorsRecorded = errorsPerSession.get(sessionKey) === true;
 			const hasErrors = errorsRecorded || result.errors.length > 0;
 			if (result.errors.length > 0) errorsPerSession.set(sessionKey, true);
+			const reported = reportedPerSession.get(sessionKey) ?? new Set<string>();
+			reportedPerSession.set(sessionKey, reported);
+			for (const { path, error } of result.errors) {
+				if (reported.has(path)) continue;
+				reported.add(path);
+				if (ctx.hasUI) ctx.ui.notify(error.message, "warning");
+				else process.stderr.write(`Warning: ${error.message}\n`);
+			}
 
 			if (!result.injectedText) {
 				updateStatus(ctx, cache, sessionKey, hasErrors);
@@ -106,6 +115,7 @@ export default function nestedAgentsMd(pi: ExtensionAPI): void {
 		cache.clearSession(sessionKey);
 		filesPerSession.delete(sessionKey);
 		errorsPerSession.delete(sessionKey);
+		reportedPerSession.delete(sessionKey);
 	});
 
 	pi.registerCommand(COMMAND_TOGGLE, {

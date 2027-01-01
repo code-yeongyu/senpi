@@ -11,6 +11,7 @@ const session = {
 	env: {} as Record<string, string | undefined>,
 	ownership: { kind: "job" } as JobSession["windowsJobOwnership"],
 	cleaned: Promise.withResolvers<undefined>(),
+	programsGone: Promise.withResolvers<void>(),
 };
 const openSession = async ({ env }: { env?: Record<string, string | undefined> }): Promise<JobSession> => {
 	session.env = env ?? {};
@@ -22,8 +23,13 @@ const openSession = async ({ env }: { env?: Record<string, string | undefined> }
 		pid: 7,
 		windowsJobOwnership: session.ownership,
 		programsUnaccounted: () => session.cleaned.promise,
+		outputCut: false,
 		onData: () => () => {},
-		onExit: () => () => {},
+		onExit: (handler) => {
+			void session.exited.promise.then(handler);
+			return () => {};
+		},
+		whenProgramsGone: () => session.programsGone.promise,
 		kill: () => {
 			session.exited.resolve({ exitCode: 1, signal: null, timedOut: false });
 			return { ok: true, note: "" };
@@ -44,6 +50,7 @@ beforeEach(() => {
 		received: [],
 		ownership: { kind: "job" },
 		cleaned: Promise.withResolvers(),
+		programsGone: Promise.withResolvers(),
 	});
 	Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
 });
@@ -129,4 +136,18 @@ it("leaves no timer when the caller aborts on the last output", async () => {
 	session.exited.resolve({ exitCode: 0, signal: null, timedOut: false });
 	await runExecChild(request({ killed: killed.signal, onEnd: () => killed.abort() }), openSession);
 	expect(vi.getTimerCount()).toBe(0);
+});
+
+// senpi#10133: whoever cleans up drops a command when it is told of its exit, and could not end what it left with `&`.
+it("tells the exit of a command only once the programs it left have ended", async () => {
+	const told: number[] = [];
+	session.started.resolve();
+	session.exited.resolve({ exitCode: 0, signal: null, timedOut: false });
+	expect(await runExecChild(request({ onExit: (pid) => told.push(pid) }), openSession)).toEqual({
+		exitCode: 0,
+		signal: null,
+	});
+	expect(told).toEqual([]);
+	session.programsGone.resolve();
+	await vi.waitFor(() => expect(told).toEqual([7]));
 });

@@ -173,6 +173,7 @@ export async function runExec(req: ExecRequest, ctx: OpContext, deps: ExecDepend
 		pid: spawned.pid,
 		exitCode: exit.exitCode,
 		signal: exit.signal,
+		...(exit.outputCut ? { outputCut: true } : {}),
 		stdout: stdout.bytes(),
 		stderr: stderr.bytes(),
 		stdoutTruncated: stdout.truncated,

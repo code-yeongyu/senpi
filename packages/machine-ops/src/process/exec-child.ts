@@ -27,6 +27,8 @@ export interface ExecChildRequest {
 export interface ExecChildExit {
 	readonly exitCode: number | null;
 	readonly signal: NodeJS.Signals | null;
+	/** A program the command left running was still printing when the wait for output ended. */
+	readonly outputCut?: true;
 }
 
 export type JobSession = Pick<
@@ -40,6 +42,8 @@ export type JobSession = Pick<
 	| "closeInput"
 	| "whenStarted"
 	| "waitExit"
+	| "whenProgramsGone"
+	| "outputCut"
 	| "programsUnaccounted"
 >;
 type OpenSession = (options: Parameters<typeof createPipeFallbackSession>[0]) => Promise<JobSession>;
@@ -88,19 +92,27 @@ async function runInProcessGroup(request: ExecChildRequest): Promise<ExecChildEx
 		child.once("exit", () => request.onExit(pid));
 		whenKilled(request.killed, () => request.killTree(pid));
 	}
-	for (const stream of ["stdout", "stderr"] as const) {
+	const open = new Set<"stdout" | "stderr">(["stdout", "stderr"]);
+	const end = (stream: "stdout" | "stderr") => {
+		if (open.delete(stream)) request.onEnd(stream);
+	};
+	for (const stream of open) {
 		child[stream]?.on("data", (chunk: Buffer) => request.onData(chunk, stream));
-		child[stream]?.once("end", () => request.onEnd(stream));
+		child[stream]?.once("end", () => end(stream));
 	}
+	let outputCut = false;
 	try {
-		return {
-			exitCode: await waitForChildProcess(child, {
-				signal: request.killed,
-				answer: child.stdio[3] as Readable | undefined,
-			}),
-			signal: child.signalCode,
-		};
+		const exitCode = await waitForChildProcess(child, {
+			signal: request.killed,
+			answer: child.stdio[3] as Readable | undefined,
+			onOutputCut: () => {
+				outputCut = true;
+			},
+		});
+		return { exitCode, signal: child.signalCode, ...(outputCut ? { outputCut } : {}) };
 	} finally {
+		// A program left running holds its pipe, which then never ends by itself.
+		for (const stream of open) end(stream);
 		// The kill grace released the wait while the child is still alive: it must not pin the event loop.
 		if (child.exitCode === null && child.signalCode === null) child.unref();
 	}
@@ -142,13 +154,18 @@ async function runInWindowsJob(request: ExecChildRequest, openSession: OpenSessi
 		const pid = session.pid;
 		if (pid !== undefined) {
 			request.onSpawn(pid, inJob() ? endSession : undefined);
-			session.onExit(() => request.onExit(pid));
+			// The job stays until its last program ends, and whoever ends the tree has to reach these programs until then.
+			session.onExit(() => void session.whenProgramsGone().then(() => request.onExit(pid)));
 		}
 		const exit = await Promise.race([session.waitExit(), givenUp]);
 		if (request.killed.aborted && !inJob())
 			await Promise.race([session.programsUnaccounted(KILLED_EXIT_GRACE_MS), givenUp]);
 		if (exit?.error !== undefined) throw Object.assign(new Error(exit.error.message), { code: exit.error.errno });
-		return { exitCode: exit?.exitCode ?? null, signal: exit?.signal ?? null };
+		return {
+			exitCode: exit?.exitCode ?? null,
+			signal: exit?.signal ?? null,
+			...(session.outputCut ? { outputCut: true } : {}),
+		};
 	} finally {
 		stopData();
 		request.onEnd("stdout");

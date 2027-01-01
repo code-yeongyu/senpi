@@ -178,7 +178,7 @@ test("the install matrix runs on both Windows architectures after a merge, and o
 	assert.deepEqual(Object.keys(on).sort(), ["push", "workflow_dispatch"]);
 	assert.deepEqual(on.push, {
 		branches: ["main"],
-		paths: ["native/shell/pin.json", "scripts/stage-bundled-shell.mjs", "scripts/shell-install-matrix.mjs",
+		paths: ["native/shell/pin.json", "scripts/stage-bundled-shell.mjs", "scripts/shell-install-matrix.mjs", "scripts/packed-registry.mjs",
 			"scripts/generate-senpi-shell-platform-lock.mjs", ".github/workflows/shell-e2e.yml"],
 	});
 	const matrix = jobs["install-matrix"];
@@ -193,6 +193,14 @@ test("the install matrix runs on both Windows architectures after a merge, and o
 	assert.equal(upload.with.path, "shell-install-logs");
 	for (const item of [matrix, ...matrix.steps]) assert.equal(item["continue-on-error"], undefined);
 	assert.ok(jobs.pack.steps.some(({ run }) => run?.includes("shell-install-matrix.mjs --pack ")));
+	// A release commit is tested before its tag: its packages, with this commit's test.
+	const checkoutRef = (job, ref) => {
+		const wanted = job.steps.find(({ uses }) => uses?.startsWith("actions/checkout@")).with.ref;
+		return wanted && evaluateExpression(wanted.replace(/^\$\{\{|\}\}$/g, "").trim(), { inputs: { ref }, github: { sha: "started" } });
+	};
+	assert.deepEqual([checkoutRef(jobs.pack, "release"), checkoutRef(jobs.pack, "")], ["release", "started"]);
+	assert.equal(checkoutRef(matrix, "release"), undefined);
+	assert.equal(matrix.steps[measure].env.SHELL_PUBLISHED, "${{ needs.pack.outputs.published }}", "the shell of the packed commit");
 });
 
 test("pin-verify runs for every change that chooses the shell an install gets, and ends with the staged tree", () => {

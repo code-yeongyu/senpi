@@ -12,6 +12,102 @@
 
 ### Removed
 
+## [2027.1.1-4] - 2027-01-01
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- `retry.policyRefusalRecovery` (off by default) works by a new rule: after a declined request everything that had come in since the last accepted reply leaves the conversation at once, and after a second one the whole unfinished turn. Nothing is sent again by itself. The transcript names each message that left, and the model is told which tools already ran ([#10102](https://github.com/code-yeongyu/senpi/issues/10102))
+- When `webfetch` is refused with a 4xx or a bot challenge, the agent is told to read the page in a browser before reporting it as unreadable ([#10242](https://github.com/code-yeongyu/senpi/pull/10242))
+- After a refused `webfetch`, a browser that is signed in as you is used only for a page you asked for, or if you agree. A 429 no longer sends the agent to a browser ([#10243](https://github.com/code-yeongyu/senpi/pull/10243))
+
+### Fixed
+
+- A command that starts a server with `&` comes back within about a second also when the server keeps printing. The server runs on, and the result says that its output stops there ([#10202](https://github.com/code-yeongyu/senpi/issues/10202))
+- Recorded terminal input preserves leading and trailing whitespace without changing what the model receives.
+- Delivered steering messages and follow-ups leave the queue even if their text changed while they waited.
+- `senpi -p` ends with exit code 1 and names the reason when the model declines the request ([#10238](https://github.com/code-yeongyu/senpi/issues/10238))
+
+### Removed
+
+## [2027.1.1-3] - 2027-01-01
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- After a policy refusal the session waits for your next message. Set `retry.policyRefusalRecovery` to `true` to let it go on by itself with the work that is left ([#10102](https://github.com/code-yeongyu/senpi/issues/10102))
+
+### Fixed
+
+### Removed
+
+## [2027.1.1-2] - 2027-01-01
+
+### Breaking Changes
+
+### Added
+
+- Session entries record original text only for confirmed terminal or interactive RPC input, including question answers. Read `inputText` for changed text or `inputUnchanged: true` for an exact match. Startup prompts and generated messages leave both fields absent. Typed text is masked in every stored copy ([#7395](https://github.com/code-yeongyu/senpi/issues/7395)).
+
+### Changed
+
+- senpi now checks that a project's `AGENTS.md`, `CLAUDE.md` and rules-folder files lie inside the project, and leaves out files that fail the check. The session you are working in shows a note when that happens. If you miss a file, put a copy into the project, or use your own global file. In a project that isn't a Git repository, each of these files has to lie in the folder it is for; to share one file between folders, run `git init` in the project's root folder. ([#10185](https://github.com/code-yeongyu/senpi/issues/10185))
+
+### Fixed
+
+- Messages from other sessions that waited behind repeated policy refusals are no longer lost to a model switch: the next message or `/resume` hands them over, and they stop filling the limit of 64 ([#10191](https://github.com/code-yeongyu/senpi/pull/10191))
+- After a policy refusal, sessions leave stopped work alone, replace refused tool output even after retries or fallback switches and honor steering during queued work ([#10192](https://github.com/code-yeongyu/senpi/pull/10192)).
+- A sign-in on a host with several sessions runs the `provider_login_start` handlers of its own session, so "Sign in with Claude" fetches Claude Code again when it is missing ([#10205](https://github.com/code-yeongyu/senpi/pull/10205))
+
+### Removed
+
+## [2026.12.31-6] - 2026-12-31
+
+### Breaking Changes
+
+### Added
+
+- Extensions can call `ctx.endResponse()` from `message_update` to end one response without aborting the run ([#10165](https://github.com/code-yeongyu/senpi/pull/10165))
+
+### Changed
+
+### Fixed
+
+- Two sessions of one program that declare an MCP server under the same name, with different settings or credentials, have a connection each. Status, test, logs and reconnect act on the session's own, and one session no longer takes the other's tools away. A server of a project's own configuration runs once per folder ([#9615](https://github.com/code-yeongyu/senpi/issues/9615))
+- A reply that finishes and then loops over the engine's context tags is ended: the answer is kept, the loop is dropped, and queued input goes on ([#10165](https://github.com/code-yeongyu/senpi/pull/10165))
+- Stream rules catch long repetition loops of up to 64 lines, blank lines included ([#10165](https://github.com/code-yeongyu/senpi/pull/10165))
+- Prompts that several stops kept go out once each: none is sent again with a later prompt, and none is left out ([#10175](https://github.com/code-yeongyu/senpi/pull/10175))
+- A message from another session whose turn fails at once no longer makes a second request past the retry settings or after a Stop, and its error stays in the conversation ([#10179](https://github.com/code-yeongyu/senpi/pull/10179))
+
+### Removed
+
+## [2026.12.31-5] - 2026-12-31
+
+### Breaking Changes
+
+### Added
+
+- Extensions can call `ctx.endResponse()` from `message_update` to end one response without aborting the run ([#10151](https://github.com/code-yeongyu/senpi/pull/10151))
+
+### Changed
+
+### Fixed
+
+- An interrupt ends a prompt that an extension's `input` or `before_agent_start` handler still holds, and messages queued behind it run. Another session's message no longer waits behind such a prompt once its handler was reported as stalled. The ended prompt is refused to its sender and never runs without its handler; after Esc it is kept and goes with the next `/resume` ([#9479](https://github.com/code-yeongyu/senpi/issues/9479))
+- A reply that finishes and then echoes the engine's context tags ends there: the answer is kept, the tail is dropped, and queued input goes on ([#10151](https://github.com/code-yeongyu/senpi/pull/10151))
+- Stream rules catch repetition loops of up to 64 lines, blank lines included ([#10151](https://github.com/code-yeongyu/senpi/pull/10151))
+- A goal no longer stops as stale after its first turn that used tools, when that turn closed with the same text as the idle one before ([#10157](https://github.com/code-yeongyu/senpi/pull/10157))
+
+### Removed
+
+- The rule of #10151, before it was in any release: it ended a reply that echoes engine context tags, but also cut right answers ([#10161](https://github.com/code-yeongyu/senpi/pull/10161))
+
 ## [2026.12.31-4] - 2026-12-31
 
 ### Breaking Changes

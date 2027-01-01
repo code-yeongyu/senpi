@@ -226,14 +226,14 @@ describe("MCP manager structured dispatch", () => {
 					expect(details.some((text) => text.includes("Unknown MCP server:"))).toBe(false);
 					break;
 				case "reconnect":
-					expect(reconnect).toHaveBeenCalledExactlyOnceWith(name);
+					expect(reconnect).toHaveBeenCalledExactlyOnceWith(name, expect.anything());
 					break;
 				case "auth":
 					expect(beginAuth).toHaveBeenCalledExactlyOnceWith(name);
 					break;
 				case "logout":
 					expect(store.read()).toBeUndefined();
-					expect(reconnect).toHaveBeenCalledExactlyOnceWith(name);
+					expect(reconnect).toHaveBeenCalledExactlyOnceWith(name, expect.anything());
 					break;
 				default:
 					throw new Error(`Unexpected manager action: ${action satisfies never}`);
@@ -252,6 +252,6 @@ describe("MCP manager structured dispatch", () => {
 		// When: a textual subcommand uses the existing quoting/escaping syntax.
 		await harness.session.prompt(`/mcp ${args}`);
 		// Then: parsing still resolves the same server identity.
-		expect(logs).toHaveBeenCalledExactlyOnceWith(name, 20);
+		expect(logs).toHaveBeenCalledExactlyOnceWith(name, 20, expect.anything());
 	});
 });

@@ -1,3 +1,5 @@
+import { joinUserTextBlocks } from "../user-text-blocks.ts";
+
 /** What a scrubbed secret reads as in every output of the session. */
 export const FILLED_SECRET_MASK = "[secret]";
 /** A shorter value would blank unrelated text; the browser library masks its own reads of the filled field instead. */
@@ -99,6 +101,13 @@ export class FilledSecretScrub {
 		return copy;
 	}
 
+	inputCopy<T>(record: T): T {
+		if (!this.active) return record;
+		const copy = structuredClone(record);
+		this.rewrite(copy, true);
+		return copy;
+	}
+
 	/**
 	 * Rewrites every string key and string value in a graph in place, so the object agent state keeps, the transcript
 	 * persists and every listener reads is the scrubbed one. Only an image block's `data` bytes are left as they are.
@@ -106,6 +115,27 @@ export class FilledSecretScrub {
 	 * Returns whether anything was rewritten.
 	 */
 	inPlace(root: unknown): boolean {
+		return this.rewrite(root, false);
+	}
+
+	private maskTextBlocks(content: unknown[]): boolean {
+		if (content.length < 2) return false;
+		const blocks: string[] = [];
+		const media: unknown[] = [];
+		for (const part of content) {
+			if (typeof part !== "object" || part === null || !("type" in part)) return false;
+			if (part.type !== "text") media.push(part);
+			else if ("text" in part && typeof part.text === "string") blocks.push(part.text);
+			else return false;
+		}
+		if (blocks.length < 2) return false;
+		const joined = this.text(joinUserTextBlocks(blocks));
+		if (joined === joinUserTextBlocks(blocks.map((block) => this.text(block)))) return false;
+		content.splice(0, content.length, { type: "text", text: joined }, ...media);
+		return true;
+	}
+
+	private rewrite(root: unknown, inputOnly: boolean): boolean {
 		if (!this.active || typeof root !== "object" || root === null) return false;
 		let rewritten = false;
 		const seen = new WeakSet<object>();
@@ -116,7 +146,7 @@ export class FilledSecretScrub {
 			for (const key of Object.keys(node)) {
 				const child: unknown = Reflect.get(node, key);
 				let target = key;
-				const scrubbedKey = this.text(key);
+				const scrubbedKey = inputOnly ? key : this.text(key);
 				if (scrubbedKey !== key) {
 					if (
 						!Reflect.defineProperty(node, scrubbedKey, {
@@ -133,12 +163,16 @@ export class FilledSecretScrub {
 					rewritten = true;
 				}
 				if (typeof child === "string") {
+					const edit = key === "fingerprint" && child.startsWith('["edit",');
+					if (inputOnly && !edit && key !== "text" && key !== "inputText" && key !== "content") continue;
 					if (isImageBytes(node, key)) continue;
 					const scrubbed = this.text(child);
 					if (scrubbed === child) continue;
 					if (!Reflect.set(node, target, scrubbed)) throw new FilledSecretScrubError();
 					rewritten = true;
 				} else if (typeof child === "object" && child !== null) {
+					if (inputOnly && key === "content" && Array.isArray(child) && this.maskTextBlocks(child))
+						rewritten = true;
 					pending.push(child);
 				}
 			}

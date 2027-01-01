@@ -1,7 +1,6 @@
-import { existsSync, readFileSync, type Stats, statSync } from "node:fs";
+import { lstatSync, type Stats, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
-import chalk from "chalk";
 import { canonicalizePath, resolvePath } from "../utils/paths.ts";
 import { CONTEXT_FILE_NAMES } from "./context-file-names.ts";
 import { stripBom } from "../utils/text.ts";
@@ -13,6 +12,7 @@ import {
 	instructionPathKey,
 	instructionWalkStep,
 } from "./instruction-scope.ts";
+import { isInside, type OwnerFolder, readOwnedTextFile } from "./owned-text-file.ts";
 
 export interface ContextFile {
 	path: string;
@@ -47,24 +47,59 @@ const DEFAULT_CONTEXT_FILE_MAX_BYTES = 64 * 1024;
 const DEFAULT_CONTEXT_FILES_MAX_TOTAL_BYTES = 128 * 1024;
 const MIN_USEFUL_BYTES = 1024;
 
-function loadContextFileFromDir(dir: string): ContextFile | null {
+/**
+ * The first context file of a directory. `owner` is the folder the file must really lie in (see `contextFileOwner`);
+ * `undefined` is the user's own global file, which may be a link to anywhere. A refused file is reported and the next
+ * name is tried, as for a file that cannot be read.
+ */
+function loadContextFileFromDir(
+	dir: string,
+	owner: OwnerFolder | undefined,
+	diagnostics: ResourceDiagnostic[],
+): ContextFile | null {
+	const reported = new Set<string>();
 	for (const filename of CONTEXT_FILE_NAMES) {
 		const filePath = join(dir, filename);
-		if (existsSync(filePath)) {
-			try {
-				if (!statSync(filePath).isFile()) {
-					continue;
-				}
-				return {
-					path: filePath,
-					content: stripBom(readFileSync(filePath, "utf-8")),
-				};
-			} catch (error) {
-				console.error(chalk.yellow(`Warning: Could not read ${filePath}: ${error}`));
-			}
+		const file = readOwnedTextFile(filePath, owner);
+		if (file.kind === "text") return { path: filePath, content: stripBom(file.text) };
+		if (file.kind === "refused") {
+			// Where the file system ignores case, AGENTS.md and AGENTS.MD are one entry: report it once.
+			const entry = directoryEntryKey(file.at);
+			if (reported.has(entry)) continue;
+			reported.add(entry);
+			diagnostics.push({
+				type: "warning",
+				category: "context-refused",
+				path: file.at,
+				message: `Context file was not loaded: ${file.reason}.`,
+			});
 		}
 	}
 	return null;
+}
+
+function directoryEntryKey(path: string): string {
+	try {
+		const entry = lstatSync(path, { bigint: true });
+		return `${entry.dev}:${entry.ino}`;
+	} catch {
+		return path;
+	}
+}
+
+/**
+ * The folder the instruction file of `dir` must really lie in: the git checkout `dir` belongs to, whatever its depth, and
+ * never more than `contextFiles.stopAt`. Outside a checkout nobody vouches for more than `dir` itself. A checkout that
+ * holds the home directory (dotfiles kept in place) says nothing about the folders below it.
+ */
+export function contextFileOwner(dir: string, scope: InstructionScope): OwnerFolder {
+	const checkout = findGitPaths(dir)?.repoDir;
+	const holdsHome = checkout !== undefined && isInside(canonicalizePath(checkout), canonicalizePath(scope.homeDir));
+	const owner = checkout === undefined || holdsHome ? dir : checkout;
+	const { stopAt } = scope;
+	const stopsInside =
+		stopAt !== undefined && isInside(stopAt, instructionPathKey(dir)) && isInside(instructionPathKey(owner), stopAt);
+	return { dir: owner, home: scope.homeDir, ...(stopsInside ? { limit: stopAt } : {}) };
 }
 
 interface GlobalContextFileResult {
@@ -80,12 +115,16 @@ interface GlobalContextFileResult {
  * configured target that is missing, unreadable, a special file, or a directory with no candidates
  * falls back to the agent-dir probe and returns one warning naming the configured path.
  */
-function loadGlobalContextFile(agentDir: string, globalPath: string | undefined): GlobalContextFileResult {
+function loadGlobalContextFile(
+	agentDir: string,
+	globalPath: string | undefined,
+	diagnostics: ResourceDiagnostic[],
+): GlobalContextFileResult {
 	const explicit = typeof globalPath === "string" ? globalPath.trim() : "";
-	if (explicit === "") return { file: loadContextFileFromDir(agentDir) };
+	if (explicit === "") return { file: loadContextFileFromDir(agentDir, undefined, diagnostics) };
 	const resolved = resolvePath(explicit, agentDir);
 	const fallBack = (problem: string): GlobalContextFileResult => ({
-		file: loadContextFileFromDir(agentDir),
+		file: loadContextFileFromDir(agentDir, undefined, diagnostics),
 		diagnostic: {
 			type: "warning",
 			path: resolved,
@@ -102,15 +141,15 @@ function loadGlobalContextFile(agentDir: string, globalPath: string | undefined)
 		);
 	}
 	if (stats.isDirectory()) {
-		const file = loadContextFileFromDir(resolved);
+		const file = loadContextFileFromDir(resolved, undefined, diagnostics);
 		return file ? { file } : fallBack("is a directory with no AGENTS.md or CLAUDE.md");
 	}
 	if (!stats.isFile()) return fallBack("is not a regular file or directory");
-	try {
-		return { file: { path: resolved, content: stripBom(readFileSync(resolved, "utf-8")) } };
-	} catch (error) {
-		return fallBack(`could not be read (${String(error)})`);
-	}
+	const file = readOwnedTextFile(resolved, undefined);
+	if (file.kind === "text") return { file: { path: resolved, content: stripBom(file.text) } };
+	return fallBack(
+		file.kind === "refused" ? `could not be read (${file.reason})` : "is not a regular file or directory",
+	);
 }
 
 /**
@@ -136,7 +175,8 @@ function findShadowedContextFile(cwd: string): string | undefined {
 	// `proj/main`) it is just the directory holding `.bare`, which tracks nothing; a
 	// submodule's gitdir has no `commondir`, so it lands under `.git/modules`.
 	if (canonicalizePath(join(mainRepoRoot, ".git")) !== commonGitDir) return undefined;
-	const worktreeContextFile = loadContextFileFromDir(worktreeRoot);
+	// Only the name matters here; the walk reads and reports this file itself.
+	const worktreeContextFile = loadContextFileFromDir(worktreeRoot, { dir: worktreeRoot }, []);
 	return worktreeContextFile ? join(mainRepoRoot, basename(worktreeContextFile.path)) : undefined;
 }
 
@@ -246,7 +286,8 @@ export function loadProjectContextFiles(
 	// Real-path keys: a symlinked ancestor file that points at an already loaded file is the same file.
 	const seenPaths = new Set<string>();
 
-	const globalContext = loadGlobalContextFile(resolvedAgentDir, options.globalPath);
+	const refused: ResourceDiagnostic[] = [];
+	const globalContext = loadGlobalContextFile(resolvedAgentDir, options.globalPath, refused);
 	if (globalContext.file) {
 		contextFiles.push({ ...globalContext.file, scope: "user" });
 		seenPaths.add(instructionPathKey(globalContext.file.path));
@@ -260,7 +301,7 @@ export function loadProjectContextFiles(
 	while (true) {
 		const step = walkStep(currentDir);
 		if (step === "stop") break;
-		const contextFile = loadContextFileFromDir(currentDir);
+		const contextFile = loadContextFileFromDir(currentDir, contextFileOwner(currentDir, scope), refused);
 		const isShadowed =
 			shadowedContextFile !== undefined && canonicalizePath(contextFile?.path ?? "") === shadowedContextFile;
 		const contextFileKey = contextFile ? instructionPathKey(contextFile.path) : undefined;
@@ -280,6 +321,7 @@ export function loadProjectContextFiles(
 	contextFiles.push(...ancestorContextFiles);
 
 	const limited = applyContextFileLimits(contextFiles, options);
+	limited.diagnostics.unshift(...refused);
 	if (globalContext.diagnostic) limited.diagnostics.unshift(globalContext.diagnostic);
 	return limited;
 }
