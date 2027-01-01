@@ -1,0 +1,266 @@
+// senpi#10102. Exercise the provider, transcript and both summary inputs on the same path.
+import { fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
+import { expect, it } from "vitest";
+import { prepareBranchEntries } from "../../../src/core/compaction/branch-summarization.ts";
+import { DEFAULT_COMPACTION_SETTINGS, prepareCompaction } from "../../../src/core/compaction/index.ts";
+import askUserExtension from "../../../src/core/extensions/builtin/ask-user/index.ts";
+import { convertToLlm } from "../../../src/core/messages.ts";
+import { SessionManager } from "../../../src/core/session-manager.ts";
+import { registerFallbackModels } from "../fallback-provider-fixture.ts";
+import { createHarness, createTestUiContext, getMessageText, type Harness } from "../harness.ts";
+import { ANSWER, askCall, assistantCalls, TYPED } from "../helpers/ask-user-words-fixture.ts";
+import { nextSessionEvent } from "../lifecycle-test-harness.ts";
+
+const refusal = reply("", { stopReason: "error", stopDetails: { type: "refusal" }, errorMessage: "Provider policy" });
+const sources = [
+	"prompt",
+	"steer",
+	"one-at-a-time",
+	"all",
+	"monitor",
+	"engine",
+	"peer",
+	"kept",
+	"resume",
+	"ask",
+	"result",
+	"late",
+	"large",
+];
+const moves = ["reopen", "fork", "tree", "switch", "compact"];
+const seeds = Number(process.env.SENPI_REFUSAL_SEEDS ?? 40);
+
+it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session path %i", async (seed) => {
+	let state = Math.imul(seed + 1, 7919);
+	const pick = (items: string[]) => items[((state = Math.imul(state, 1664525) + 1013904223) >>> 8) % items.length];
+	const trace: string[] = [];
+	const harnesses: Harness[] = [];
+	const answered = new Set<string>();
+	const retired = new Set<string>();
+	const calls: { text: string; outcome: string }[] = [];
+	let h!: Harness;
+	let action = "";
+	let result = "";
+	let mark = "";
+	let queue = "";
+	let late = "";
+	let notices = "";
+
+	async function open(file?: string, contextWindow = 128000) {
+		h = await createHarness({
+			persistSession: true,
+			...(file && { sessionManager: SessionManager.open(file), restoreSessionContext: true }),
+			models: [
+				{ id: "faux-1", contextWindow },
+				{ id: "faux-2", contextWindow },
+			],
+			extensionFactories: [{ factory: askUserExtension }],
+			settings: {
+				askUser: { enabled: true },
+				compaction: { keepRecentTokens: 128, reserveTokens: 1024 },
+				retry: {
+					policyRefusalRecovery: true,
+					enabled: true,
+					maxRetries: 0,
+					baseDelayMs: 0,
+					fallbackChains: { "faux/faux-1": ["other/faux-2"] },
+				},
+			},
+			tools: [
+				{
+					name: "look",
+					label: "Look",
+					description: "Look",
+					parameters: Type.Object({}),
+					execute: async () => ({
+						content: [{ type: "text", text: result }],
+						details: {},
+						terminate: result === "finished",
+					}),
+				},
+			],
+		});
+		harnesses.push(h);
+		registerFallbackModels(h, "other", ["faux-2"]);
+		await h.session.bindExtensions({ uiContext: createTestUiContext({ question: async () => ANSWER }), mode: "tui" });
+		h.session.subscribe((event) => {
+			if (
+				event.type === "message_start" &&
+				event.message.role === "custom" &&
+				event.message.customType === "policy-refusal" &&
+				event.message.display
+			)
+				notices += getMessageText(event.message);
+		});
+		type Step = Parameters<Harness["setResponses"]>[0][number];
+		h.setResponses(
+			Array.from({ length: 48 }, (): Step => async (ctx) => {
+				const text = ctx.messages.map(getMessageText).join("\n");
+				const call = { text, outcome: "answer" };
+				calls.push(call);
+				if (queue) {
+					const mode = queue;
+					queue = "";
+					if (mode === "steer") await h.session.steer(mark);
+					else {
+						h.session.setFollowUpMode(mode === "all" ? "all" : "one-at-a-time");
+						await h.session.followUp(mark);
+						await h.session.followUp("companion");
+					}
+				}
+				// A provider can accept the prompt for a tool step and decline it once the result arrives.
+				if (/DECLINE-/.test(text) || text.includes(TYPED) || (late && text.includes(late) && action !== "tool")) {
+					call.outcome = "declined";
+					return refusal;
+				}
+				const next = action;
+				action = "";
+				if (next) call.outcome = next;
+				if (next === "timeout") return reply("", { stopReason: "aborted", errorMessage: "Request timed out." });
+				if (next === "outage") return reply("", { stopReason: "error", errorMessage: "overloaded_error" });
+				if (next === "ask") return assistantCalls(askCall(true));
+				if (next === "tool") return assistantCalls(fauxToolCall("look", {}));
+				return reply("answered");
+			}),
+		);
+	}
+
+	async function step(name: string, run: () => Promise<unknown>) {
+		trace.push(name);
+		const start = calls.length;
+		await run();
+		await h.session.waitForIdle();
+		const sent = calls.slice(start);
+		const branch = await h.sessionManager.getFullBranch();
+		const edits = new Set<string>();
+		for (const entry of branch) {
+			if (entry.type !== "context_edit") continue;
+			const target = branch.find((item) => item.id === entry.targetId);
+			if (target?.type !== "custom_message" && (target?.type !== "message" || target.message.role === "assistant"))
+				continue;
+			expect(notices).toContain(entry.targetId);
+			expect(answered.has(entry.targetId), entry.targetId).toBe(false);
+			edits.add(entry.targetId);
+		}
+		let declined = 0;
+		for (const call of sent) {
+			for (const word of retired) expect(call.text).not.toContain(word);
+			if (call.outcome === "answer") declined = 0;
+			if (call.outcome !== "declined") continue;
+			expect(++declined).toBeLessThanOrEqual(2);
+			// Only a mark accepted at a tool step can still be present on the second request.
+			if (mark && call.text.includes(mark) && (mark !== late || declined === 2)) retired.add(mark);
+		}
+		if (sent.at(-1)?.outcome === "answer" || name === "terminate") {
+			for (const e of branch)
+				if (
+					!edits.has(e.id) &&
+					(e.type === "custom_message" || (e.type === "message" && e.message.role === "user"))
+				)
+					answered.add(e.id);
+		}
+		const prep = prepareCompaction(
+			await h.sessionManager.getBranch(),
+			{ ...DEFAULT_COMPACTION_SETTINGS, keepRecentTokens: 1 },
+			true,
+		);
+		const views = [
+			(await h.sessionManager.buildSessionContext()).messages,
+			prepareBranchEntries(branch).messages,
+			...(prep ? [prep.messagesToSummarize, prep.turnPrefixMessages] : []),
+		];
+		for (const view of views) {
+			const text = JSON.stringify(convertToLlm(view));
+			for (const word of retired) expect(text).not.toContain(word);
+		}
+		return sent;
+	}
+
+	try {
+		await open();
+		const source = sources[seed % sources.length];
+		const move = source === "large" ? "reopen" : pick(moves);
+		const failure = pick(["timeout", "outage", "terminate", "tool"]);
+		result = failure === "terminate" ? "finished" : "ok";
+		action = failure === "terminate" ? "tool" : failure;
+		await step(failure, () => h.session.prompt("prior " + (move === "compact" ? "x".repeat(18000) : seed)));
+		for (let i = 0, n = Number(pick(["0", "1", "2"])); i < n; i++) {
+			const operation = pick(["tool", "terminate", "prompt"]);
+			result = operation === "terminate" ? "finished" : "ok";
+			action = operation === "prompt" ? "" : "tool";
+			await step(operation, () => h.session.prompt("accepted " + i));
+		}
+		const anchor = h.sessionManager.getLeafId();
+		mark = source === "ask" ? TYPED : source === "late" ? "LATE-" + seed : "DECLINE-" + seed;
+		if (["monitor", "engine", "peer", "kept", "resume", "large"].includes(source)) {
+			await step("Stop", () => h.session.stop());
+			await step(source, async () => {
+				if (source === "kept" || source === "resume") {
+					h.session.holdInput({ inputId: "held", revision: 1, text: mark });
+					return;
+				}
+				const held = nextSessionEvent(
+					h,
+					(e) => e.type === "session_notice" && e.disposition === "notice_persisted",
+				);
+				if (source === "peer")
+					h.session.externalAdmission.admit({
+						delivery_id: "delivery",
+						sender: { kind: "agent", session_id: "sender" },
+						deliverAs: "followUp",
+						text: mark,
+					});
+				else if (source === "monitor")
+					await h.session.sendCustomMessage(
+						{ customType: "senpi-monitor:watch", content: mark, display: true },
+						{ triggerTurn: true },
+					);
+				else h.session.noteAutomaticInput(mark + (source === "large" ? "y".repeat(24000) : ""));
+				await held;
+			});
+		}
+		if (source === "late") late = mark;
+		if (source === "ask") action = "ask";
+		if (source === "result" || source === "late") {
+			result = source === "result" ? mark : "ok";
+			action = "tool";
+		}
+		if (["steer", "one-at-a-time", "all"].includes(source)) queue = source;
+		const sent = await step(source === "resume" ? "Resume" : "prompt with " + source, () =>
+			source === "resume"
+				? h.session.resumeSession()
+				: h.session.prompt(source === "prompt" || source === "late" ? mark : "go"),
+		);
+		expect(sent.filter((c) => c.outcome === "declined")).toHaveLength(source === "late" ? 2 : 1);
+		await step(move, async () => {
+			if (move === "compact") return h.session.compact();
+			if (move === "switch") {
+				const model = h.getModel("faux-2");
+				if (!model) throw new Error("Missing second model");
+				return h.session.setModel(model);
+			}
+			if (!anchor) throw new Error("Missing prior turn");
+			if (move === "tree") return h.session.navigateTree(anchor, { summarize: false });
+			const leaf = h.sessionManager.getLeafId();
+			if (!leaf) throw new Error("Missing leaf");
+			const file =
+				move === "fork" ? await h.sessionManager.createBranchedSession(leaf) : h.sessionManager.getSessionFile();
+			if (!file) throw new Error("Missing file");
+			h.session.dispose();
+			await open(file, source === "large" ? 8192 : undefined);
+		});
+		for (const prompt of ["fresh", "last"]) {
+			const requests = await step(prompt, () => h.session.prompt(prompt));
+			expect(requests.slice(0, 2).some((c) => c.outcome === "answer" && c.text.includes(prompt))).toBe(true);
+			expect(h.session.blockedByHistory).toBeUndefined();
+			expect(h.session.getQueuedInputs()).toHaveLength(0);
+		}
+	} catch (error) {
+		throw new Error("Seed " + seed + " " + trace.join(" -> ") + " [" + calls.map((c) => c.outcome).join(", ") + "]", {
+			cause: error,
+		});
+	} finally {
+		while (harnesses.length) harnesses.pop()?.cleanup();
+	}
+});
