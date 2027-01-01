@@ -5,11 +5,6 @@ import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import type { DynamicSystemPromptPart } from "./dynamic-prompt/build.ts";
 import type { BuildSystemPromptOptions } from "./extensions/types.ts";
 import type { PromptSizeStartupNotes } from "./prompt-size-startup.ts";
-import {
-	COMPACT_SKILL_CATALOG_COUNT,
-	COMPACT_SKILL_CATALOG_DESCRIPTION_BYTES,
-	MAX_SKILL_CATALOG_BYTES,
-} from "./skills-prompt.ts";
 
 export interface PromptSizeEntry {
 	readonly name: string;
@@ -113,9 +108,9 @@ export class PromptSizeAccounting {
 							...part,
 							count: this.#skillCount,
 							boundingSettings: [
-								`MAX_SKILL_CATALOG_BYTES (${MAX_SKILL_CATALOG_BYTES})`,
-								`COMPACT_SKILL_CATALOG_COUNT (${COMPACT_SKILL_CATALOG_COUNT})`,
-								`COMPACT_SKILL_CATALOG_DESCRIPTION_BYTES (${COMPACT_SKILL_CATALOG_DESCRIPTION_BYTES})`,
+								"skillCatalog.maxBytes",
+								"skillCatalog.compactSkillCount",
+								"skillCatalog.compactDescriptionBytes",
 							],
 						}
 					: part,

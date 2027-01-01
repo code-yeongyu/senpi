@@ -9,7 +9,15 @@ import type { PromptPresetSettings } from "./settings.ts";
 
 export type BuildDynamicSystemPromptOptions = Pick<
 	NativeOptions,
-	"appName" | "cwd" | "selectedTools" | "toolSnippets" | "promptGuidelines" | "contextFiles" | "skills" | "surface"
+	| "appName"
+	| "cwd"
+	| "selectedTools"
+	| "toolSnippets"
+	| "promptGuidelines"
+	| "contextFiles"
+	| "skills"
+	| "skillCatalog"
+	| "surface"
 >;
 
 export const buildDynamicSystemPrompt: (options: BuildDynamicSystemPromptOptions) => string = nativeDefault;

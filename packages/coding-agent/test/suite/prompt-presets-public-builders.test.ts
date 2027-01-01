@@ -16,7 +16,9 @@ import {
 	resolvePreset,
 	resolvePresetName,
 } from "../../src/core/extensions/builtin/prompt-preset/public.ts";
+import { createTestExtensionsResult, createTestResourceLoader } from "../utilities.ts";
 import { createHarness, type Harness } from "./harness.ts";
+import { fixtureSkill } from "./regressions/3483-print-prompt-sizes-fixtures.ts";
 
 const options: BuildDynamicSystemPromptOptions = {
 	cwd: "/synthetic-project",
@@ -90,6 +92,27 @@ describe("public output matches real Native session callbacks", () => {
 	const harnesses: Harness[] = [];
 	afterEach(() => {
 		for (const harness of harnesses.splice(0)) harness.cleanup();
+	});
+
+	// senpi#6491: the preset replaces the original prompt on before_agent_start.
+	it("retains the session's compact catalog when GPT-5.5 rebuilds the prompt", async () => {
+		const skills = [fixtureSkill(0), fixtureSkill(1)];
+		const extensionsResult = await createTestExtensionsResult([promptPresetExtension]);
+		const harness = await createHarness({
+			models: [{ id: "gpt-5.5", name: "gpt-5.5", reasoning: true }],
+			settings: { skillCatalog: { compactSkillCount: 1 } },
+			resourceLoader: {
+				...createTestResourceLoader({ extensionsResult }),
+				getSkills: () => ({ skills, diagnostics: [] }),
+			},
+		});
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("done")]);
+		await harness.session.prompt("Return the synthetic response.");
+
+		expect(harness.session.systemPrompt).toContain("- skill-0 [r0]: ");
+		expect(harness.session.systemPrompt).toContain("- skill-1 [r1]: ");
+		expect(harness.session.systemPrompt).not.toContain("<description>");
 	});
 
 	it.each(modelBuilders)("matches the actual session prompt for $id", async ({ id }) => {

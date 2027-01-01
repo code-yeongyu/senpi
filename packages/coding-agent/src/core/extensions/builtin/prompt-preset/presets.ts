@@ -189,6 +189,7 @@ function withDefaults(options: Partial<BuildDynamicSystemPromptOptions> = {}): B
 		...(options.fullToolPrompt === undefined ? {} : { fullToolPrompt: options.fullToolPrompt }),
 		contextFiles: options.contextFiles ?? [],
 		skills: options.skills ?? [],
+		skillCatalog: options.skillCatalog,
 		surface: options.surface ?? "terminal",
 		appName: options.appName,
 	};

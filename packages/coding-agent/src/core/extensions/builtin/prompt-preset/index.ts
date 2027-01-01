@@ -21,6 +21,7 @@ interface SystemPromptOptionsLike {
 	fullToolPrompt?: FullToolPrompt;
 	contextFiles?: Array<{ path: string; content: string }>;
 	skills?: BuildDynamicSystemPromptOptions["skills"];
+	skillCatalog?: BuildDynamicSystemPromptOptions["skillCatalog"];
 	surface?: BuildDynamicSystemPromptOptions["surface"];
 	/** User override from --system-prompt / SDK loader; outranks any preset. */
 	customPrompt?: string;
@@ -47,6 +48,7 @@ function eventOptionsToBuilderInput(
 		fullToolPrompt: options.fullToolPrompt,
 		contextFiles: options.contextFiles,
 		skills: options.skills,
+		skillCatalog: options.skillCatalog,
 		surface: options.surface,
 		nativeSearchAvailable: hasNativeAnthropicSearch(model),
 	};

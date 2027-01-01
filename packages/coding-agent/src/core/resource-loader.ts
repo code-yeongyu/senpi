@@ -1245,7 +1245,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 			...resolvedSkills.diagnostics,
 			...ignoredSkillDiagnostics(this.ignoredSkillFiles, this.skills, this.ignoredSkillProvenance),
 			...untrustedProjectSkillDiagnostics(this.untrustedSkills),
-			...warnIfLargeSkillCatalog(this.skills),
+			...warnIfLargeSkillCatalog(this.skills, this.settingsManager.getSkillCatalogLimits()),
 		];
 	}
 

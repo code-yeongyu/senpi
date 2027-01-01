@@ -7445,6 +7445,7 @@ export class AgentSession {
 		this._baseSystemPromptOptions = {
 			cwd: this._cwd,
 			skills: loadedSkills,
+			skillCatalog: this.settingsManager.getSkillCatalogLimits(),
 			contextFiles: loadedContextFiles,
 			selectedTools: validToolNames,
 			toolSnippets,

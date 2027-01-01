@@ -44,6 +44,7 @@ import {
 } from "./compaction-settings-access.ts";
 import { type ResolvedCompactionSettings, resolveCompactionSettings } from "./compaction-settings-resolver.ts";
 import type { ContextFileLimits } from "./context-files.ts";
+import type { SkillCatalogLimits } from "./skills-prompt.ts";
 import { type InstructionScope, type InstructionScopeSettings, resolveInstructionScope } from "./instruction-scope.ts";
 import {
 	MAX_ENGINE_TURNS_PER_RESUME_WINDOW,
@@ -241,6 +242,7 @@ export interface Settings {
 	theme?: string;
 	compaction?: CompactionSettings & { model?: string };
 	contextFiles?: ContextFileLimits & InstructionScopeSettings;
+	skillCatalog?: SkillCatalogLimits;
 	branchSummary?: BranchSummarySettings;
 	retry?: RetrySettingsConfig;
 	fallback?: FallbackCircuitSettings;
@@ -2853,6 +2855,11 @@ export class SettingsManager {
 		this.updateProjectSettings("extensions", (settings) => {
 			settings.extensions = paths;
 		});
+	}
+
+	getSkillCatalogLimits(): SkillCatalogLimits | undefined {
+		const limits = this.settings.skillCatalog;
+		return limits && { ...limits };
 	}
 
 	getSkillPaths(): string[] {

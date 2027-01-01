@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { basename, dirname } from "node:path";
+import { basename, dirname, sep } from "node:path";
 import type { Skill } from "./skills.ts";
 
 const SCHEME = "skill://";
@@ -10,7 +10,7 @@ const SCHEME = "skill://";
  */
 export function skillDisplayRoot(root: string, sessionId: string): string {
 	const key = createHash("sha256")
-		.update(JSON.stringify([sessionId, root]))
+		.update(JSON.stringify([sessionId, sep === "\\" ? root.replaceAll("/", "\\") : root]))
 		.digest("hex");
 	return `${SCHEME}${key}`;
 }
