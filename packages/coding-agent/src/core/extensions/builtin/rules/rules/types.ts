@@ -45,6 +45,10 @@ export interface ParsedRule {
 export interface RuleCandidate {
 	path: string;
 	realPath: string;
+	/** The folder a project rule was found for: it, or the checkout around it, has to hold the file. Unset for global rules. */
+	directory?: string;
+	/** The `AGENTS.override.md` beside this file, which replaces it unless it cannot be read itself. */
+	overriddenBy?: string;
 	source: RuleSource;
 	/**
 	 * Distance from the target file directory to the directory containing this rule.
@@ -143,6 +147,8 @@ export interface SessionState {
 
 export interface RuleDiagnostic {
 	severity: "warning" | "error";
+	/** Set for a file that was left out because it does not lie in its project. */
+	category?: "context-refused";
 	source: string;
 	message: string;
 }

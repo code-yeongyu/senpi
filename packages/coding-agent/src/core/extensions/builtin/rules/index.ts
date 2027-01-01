@@ -19,7 +19,7 @@ import { createEngine } from "./rules/engine.ts";
 import { findRuleCandidates } from "./rules/finder.ts";
 import { findProjectRoot } from "./rules/project-root.ts";
 import { extractToolPaths } from "./rules/tool-paths.ts";
-import type { PiRulesConfig } from "./rules/types.ts";
+import type { PiRulesConfig, RuleDiagnostic } from "./rules/types.ts";
 
 type PiRulesMode = PiRulesConfig["mode"];
 
@@ -70,6 +70,18 @@ export default function piRulesExtension(pi: ExtensionAPI): void {
 	 * read re-injects a context file that is already in the system prompt.
 	 */
 	const nativeContextPaths = new Set<string>();
+	const reportedFiles = new Set<string>();
+
+	/** Tells the person once per session about each file that was left out because it does not lie in its project. */
+	function reportRefused(diagnostics: ReadonlyArray<RuleDiagnostic>, ctx: ExtensionContext): void {
+		for (const { category, message, source } of diagnostics) {
+			if (category !== "context-refused" || reportedFiles.has(source)) continue;
+			reportedFiles.add(source);
+			const text = `${message} (${source})`;
+			if (ctx.hasUI) ctx.ui.notify(text, "warning");
+			else process.stderr.write(`Warning: ${text}\n`);
+		}
+	}
 
 	function syncConfig(ctx: ExtensionContext): void {
 		engine.config.instructionScope = ctx.instructionScope;
@@ -89,6 +101,7 @@ export default function piRulesExtension(pi: ExtensionAPI): void {
 
 	pi.on("session_start", async (event, ctx) => {
 		syncConfig(ctx);
+		reportedFiles.clear();
 		engine.resetSession(ctx.cwd);
 		if (engine.config.disabled) {
 			return undefined;
@@ -119,6 +132,7 @@ export default function piRulesExtension(pi: ExtensionAPI): void {
 		// A preview composes the same block but leaves the injection marks the dynamic
 		// tool_result path reads untouched: no turn follows it.
 		const commit = event.preview !== true;
+		if (commit) reportRefused(loaded.diagnostics, ctx);
 		const contextPaths = commit ? nativeContextPaths : new Set<string>();
 		contextPaths.clear();
 		for (const path of event.systemPromptOptions.contextFiles?.flatMap((contextFile) => pathKeys(contextFile.path)) ??
@@ -174,6 +188,7 @@ export default function piRulesExtension(pi: ExtensionAPI): void {
 			pendingFingerprints.map((target) => target.targetPath),
 		);
 		engine.commitDynamicTargetFingerprints(fingerprints);
+		reportRefused(loaded.diagnostics, ctx);
 		for (const rule of loaded.rules) {
 			if (nativeContextPaths.has(rule.path) || nativeContextPaths.has(rule.realPath)) {
 				engine.markStaticInjected(rule);
