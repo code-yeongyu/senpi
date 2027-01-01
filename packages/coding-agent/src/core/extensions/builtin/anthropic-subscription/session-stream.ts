@@ -1,6 +1,6 @@
 import { rmSync } from "node:fs";
 import type { Api, Context, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { REFUSED_TOOL_RESULT, UNCERTAIN_TOOL_RESULT } from "../../../policy-refusal-exchange.ts";
+import { isRefusedToolResult } from "../../../refused-tool-result.ts";
 import { initializationOrAbort } from "./auth-attempt.ts";
 import { type AuthenticatedAttemptInput, queryWithAuthLane } from "./auth-lane.ts";
 import {
@@ -174,12 +174,7 @@ async function createResidentAttempt(
 		input.context.messages
 			.slice(lastAnswer + 1)
 			.some(
-				(message) =>
-					message.role === "toolResult" &&
-					message.content.some(
-						(part) =>
-							part.type === "text" && (part.text === REFUSED_TOOL_RESULT || part.text === UNCERTAIN_TOOL_RESULT),
-					),
+				(message) => message.role === "toolResult" && message.content.some((part) => isRefusedToolResult([part])),
 			)
 	) {
 		decision = { kind: "flatten", reason: "sent_stream_diverged" };

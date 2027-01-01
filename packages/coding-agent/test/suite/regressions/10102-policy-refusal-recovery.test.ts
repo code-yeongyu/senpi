@@ -3,6 +3,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import { prepareBranchEntries } from "../../../src/core/compaction/branch-summarization.ts";
+import { REFUSED_TOOL_RESULT } from "../../../src/core/refused-tool-result.ts";
 import { registerFallbackModels } from "../fallback-provider-fixture.ts";
 import { createHarness, getAssistantTexts, getMessageText, type Harness, type HarnessOptions } from "../harness.ts";
 
@@ -24,12 +25,10 @@ const classify: Step = (context) =>
 	context.messages.some((m) => getMessageText(m).includes(marker)) ? refused : answered;
 
 async function setup(options: HarnessOptions = {}) {
-	// Recovery is opt-in: every test here turns it on unless it says otherwise.
-	const { retry, ...settings } = options.settings ?? {};
 	const h = await createHarness({
 		persistSession: true,
 		...options,
-		settings: { ...settings, retry: { policyRefusalRecovery: true, ...retry } },
+		settings: { ...options.settings, retry: { policyRefusalRecovery: true, ...options.settings?.retry } },
 	});
 	harnesses.push(h);
 	return h;
@@ -80,21 +79,25 @@ it("starts queued work on the chosen model even when removing the refusal emptie
 	expect(h.session.holds).toEqual([]);
 });
 
-it("continues a released automatic delivery when the message that released it is refused", async () => {
+it("removes a held automatic input with the prompt that released it", async () => {
 	const h = await setup();
 	h.session["_engineTurnHold"].addHold("session_hold", { key: "session_hold:1", data: { localSeq: 1 } });
 	expect(h.session.noteAutomaticInput("review ready")).toBe(true);
 	h.setResponses([classify, classify]);
 	await h.session.prompt(marker);
 	await h.session.waitForIdle();
-	expect(calls(h)).toHaveLength(2);
-	expect(calls(h)[1]?.text).toContain("review ready");
-	expect(calls(h)[1]?.text).not.toContain(marker);
+	expect(calls(h)).toHaveLength(1);
+	expect(calls(h)[0]?.text).toContain("review ready");
+	await h.session.prompt("next");
+	const next = calls(h)[1]?.text;
+	expect(next).toMatch(/An automatic message \(entry [^)]+\) was removed\. Ask the user about it\.\nnext$/);
+	expect(next).not.toContain("review ready");
+	expect(next).not.toContain(marker);
 	expect(h.session.pausedNoticeCount).toBe(0);
 	expect(h.session.holds).toEqual([]);
 });
 
-const replacement = "The tool ran. Its result was removed because the provider refused it under its usage policy.";
+const replacement = REFUSED_TOOL_RESULT;
 
 it.each([
 	["", undefined],
@@ -147,17 +150,22 @@ it.each([
 	expect(JSON.stringify(branch.messages)).not.toContain(marker);
 });
 
-it("resumes an earlier unfinished request when recovery is on and leaves it waiting by default", async () => {
-	for (const enabled of [false, true]) {
-		const h = await setup(enabled ? {} : { settings: { retry: { policyRefusalRecovery: undefined } } });
+it("removes unanswered prompts together only when recovery is enabled", async () => {
+	for (const enabled of [undefined, false, true]) {
+		const h = await createHarness({
+			persistSession: true,
+			settings: enabled === undefined ? {} : { retry: { policyRefusalRecovery: enabled } },
+		});
+		harnesses.push(h);
 		h.sessionManager.appendMessage({ role: "user", content: "unfinished task", timestamp: 1 });
 		await h.session.refreshContext();
 		h.setResponses([classify, classify]);
 		await h.session.prompt(marker);
 		await h.session.waitForIdle();
 		if (enabled) {
-			expect(calls(h)[1]).toEqual({ model: "faux-1", text: "unfinished task" });
-			expect(getAssistantTexts(h)).toEqual(["finished"]);
+			expect(calls(h)).toHaveLength(1);
+			expect(h.session.messages.map(getMessageText)).not.toContain("unfinished task");
+			expect(notices(h).match(/user message/g)).toHaveLength(2);
 		} else {
 			expect(calls(h)).toHaveLength(1);
 			expect(notices(h)).toBe("");
@@ -169,10 +177,10 @@ it("resumes an earlier unfinished request when recovery is on and leaves it wait
 it("holds on a second distinct input refused with the same summary and releases held input on an answer", async () => {
 	const h = await setup();
 	h.sessionManager.appendCompaction(marker, null, 300);
-	h.sessionManager.appendMessage({ role: "user", content: "pending task", timestamp: 1 });
 	await h.session.refreshContext();
 	h.setResponses([classify, classify, answered]);
 	await h.session.prompt("newest request");
+	await h.session.prompt("pending task");
 	await h.session.waitForIdle();
 	expect(calls(h)).toHaveLength(2);
 	expect(calls(h)[1]?.text).toContain(marker);
@@ -248,23 +256,29 @@ it("removes a refused monitor wake after a shell command without replaying it", 
 	expect(h.session.messages.map(getMessageText)).not.toContain(marker);
 });
 
-it("answers held human input after removing the prompt that released it", async () => {
+it("names both the held input and the prompt without sending either again", async () => {
 	const h = await setup();
 	h.session["_engineTurnHold"].addHold("session_hold", { key: "session_hold:1", data: { localSeq: 1 } });
 	h.session.holdInput({ inputId: "held", revision: 1, text: "human request" });
 	h.setResponses([classify, classify]);
 	await h.session.prompt(marker);
 	await h.session.waitForIdle();
-	expect(calls(h)[1]?.text).toContain("human request");
-	expect(calls(h)[1]?.text).not.toContain(marker);
-	expect(getAssistantTexts(h)).toEqual(["finished"]);
+	expect(calls(h)).toHaveLength(1);
+	expect(calls(h)[0]?.text).toContain("human request");
+	expect(notices(h).match(/user message/g)).toHaveLength(2);
+	await h.session.prompt("next");
+	expect(calls(h)[1]?.text).toBe("next");
 });
 
 it("does not start a continuation after a listener disposes the session during the notice", async () => {
 	const h = await setup({ settings: { compaction: { enabled: false } } });
-	h.sessionManager.appendMessage({ role: "user", content: "earlier work", timestamp: 1 });
-	await h.session.refreshContext();
-	h.setResponses([classify, answered]);
+	h.setResponses([
+		async () => {
+			await h.session.followUp("waiting");
+			return refused;
+		},
+		answered,
+	]);
 	let disposedFromNotice = false;
 	const restarted = new Promise<string>((resolve) => {
 		h.session.subscribe((event) => {
@@ -661,7 +675,9 @@ it("identifies a refused held prompt as a person's message", async () => {
 	h.setResponses([refused, refused]);
 	await h.session.prompt("release");
 	await h.session.waitForIdle();
-	expect(calls(h)[1].text).toContain("held prompt");
+	expect(calls(h)[0].text).toContain("held prompt");
+	expect(calls(h)).toHaveLength(1);
+	await h.session.prompt("another prompt");
 	expect(notices(h)).not.toContain("automatic message");
 	expect(notices(h)).toMatch(/user message.*Blocked by history/i);
 });

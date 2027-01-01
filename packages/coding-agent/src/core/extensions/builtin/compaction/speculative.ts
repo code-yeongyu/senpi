@@ -1,4 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { reusableAnchor } from "./speculative-job.ts";
+import { readModelPath } from "../../../policy-refusal-exchange.ts";
 import { observeSummaryRetries } from "../../../delivery-timing.ts";
 import {
 	type AssistantMessage,
@@ -26,11 +28,7 @@ import {
 	summarizationMaxDurationMs,
 	summarizationTotalBudgetMs,
 } from "../../../compaction/stream-watchdog.ts";
-import {
-	createWarmAnchorSnapshot,
-	isWarmSummaryAnchorValid,
-	type WarmAnchorSnapshot,
-} from "../../../compaction/warm-anchor.ts";
+import { isWarmSummaryAnchorValid, type WarmAnchorSnapshot } from "../../../compaction/warm-anchor.ts";
 import { CredentialFailoverError, TURN_RETRY_SUPPRESSION_PREFIX } from "../../../credential-pool/failover.ts";
 import { convertToLlm } from "../../../messages.ts";
 import { appendChunkLog, renderLog } from "../../../compaction/chunks/chunk-log.ts";
@@ -250,11 +248,15 @@ export async function createSpeculativeCompactionSnapshot(
 	if (!model) return undefined;
 
 	const expectedRevision = context.getMessageRevision();
-	const branchEntries = await context.sessionManager.getBranch();
+	const view = await readModelPath(
+		context.sessionManager,
+		"summary",
+		new Set(options.tools?.map((tool) => tool.name)),
+	);
 	const contextWindow = context.getContextUsage()?.contextWindow ?? model.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
 	const settings = context.getCompactionSettings?.() ?? DEFAULT_COMPACTION_SETTINGS;
 	const thresholdRatio = computeEffectiveThreshold(contextWindow);
-	const preparation = prepareCompaction(branchEntries, {
+	const preparation = prepareCompaction(view, {
 		...settings,
 		keepRecentTokens: computeEffectiveKeepRecentTokens(settings.keepRecentTokens, contextWindow, thresholdRatio),
 	});
@@ -266,7 +268,7 @@ export async function createSpeculativeCompactionSnapshot(
 		model,
 		contextWindow,
 		preparation,
-		branchEntries,
+		branchEntries: view.entries,
 		promptVariant: getPromptVariant({ reason: "extension", preparation }),
 		systemPrompt: context.getSystemPrompt?.(),
 		systemPromptStablePrefix: context.getSystemPromptStablePrefix?.(),
@@ -360,7 +362,7 @@ export async function runExtensionCompaction(
 	const deadline = createSummarizationDeadline(
 		summarizationTotalBudgetMs(requestSnapshot.preparation.settings.summarizationMaxDurationMs),
 	);
-	if (selectedModel === snapshot.model) {
+	if (selectedModel === snapshot.model && !snapshot.preparation.requiresSeparateRequest) {
 		const forkBudgetMs = summarizationMaxDurationMs(
 			context.getContextUsage()?.tokens ?? 0,
 			snapshot.preparation.settings.summarizationMaxDurationMs,
@@ -669,7 +671,7 @@ export async function applyGeneratedCompaction(
 	if (!snapshot || !compaction) return { applied: false, reason: "unavailable" };
 
 	const revisionUnchanged = snapshot.expectedRevision === context.getMessageRevision();
-	const warmAnchor = createWarmAnchorSnapshot(snapshot.preparation.firstKeptEntryId, snapshot.branchEntries ?? []);
+	const warmAnchor = reusableAnchor(snapshot);
 	if (
 		!revisionUnchanged &&
 		(!warmAnchor || !isWarmSummaryAnchorValid(warmAnchor, await context.sessionManager.getBranch()))

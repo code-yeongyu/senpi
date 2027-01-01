@@ -1,8 +1,10 @@
+import { POLICY_REFUSAL_ENTRY } from "../policy-refusal-entry.ts";
 import type { SessionEntry } from "../session-manager.ts";
 
 export interface WarmAnchorSnapshot {
 	firstKeptEntryId: string;
 	prefixEntryIds: readonly string[];
+	readonly prefixEditIds?: readonly string[];
 	latestCompactionEntryId: string | null;
 }
 
@@ -14,15 +16,34 @@ function latestCompactionEntryId(entries: readonly SessionEntry[]): string | nul
 	return null;
 }
 
+/** Edits live after their targets, sometimes even after the retained cut. */
+function prefixEdits(entries: readonly SessionEntry[], prefix: readonly string[]): string[] {
+	let ids: Set<string> | undefined;
+	const edits: string[] = [];
+	for (let i = prefix.length; i < entries.length; i++) {
+		const entry = entries[i];
+		// Even a receipt in the retained tail can put an earlier tool step
+		// outside the summary while the refusal is unresolved.
+		if (entry.type === "custom" && entry.customType === POLICY_REFUSAL_ENTRY) edits.push(entry.id);
+		if (entry.type !== "context_edit") continue;
+		ids ??= new Set(prefix);
+		if (ids.has(entry.targetId)) edits.push(entry.id);
+	}
+	return edits;
+}
+
 export function createWarmAnchorSnapshot(
 	firstKeptEntryId: string,
 	branchEntries: readonly SessionEntry[],
 ): WarmAnchorSnapshot | undefined {
 	const anchorIndex = branchEntries.findIndex((entry) => entry.id === firstKeptEntryId);
 	if (anchorIndex === -1) return undefined;
+	const prefixEntryIds = branchEntries.slice(0, anchorIndex).map((entry) => entry.id);
+	const edits = prefixEdits(branchEntries, prefixEntryIds);
 	return {
 		firstKeptEntryId,
-		prefixEntryIds: branchEntries.slice(0, anchorIndex).map((entry) => entry.id),
+		prefixEntryIds,
+		...(edits.length ? { prefixEditIds: edits } : {}),
 		latestCompactionEntryId: latestCompactionEntryId(branchEntries),
 	};
 }
@@ -49,5 +70,7 @@ export function isWarmSummaryAnchorValid(
 	for (let index = 0; index < anchorIndex; index++) {
 		if (currentBranchEntries[index]?.id !== snapshot.prefixEntryIds[index]) return false;
 	}
-	return true;
+	const expected = snapshot.prefixEditIds ?? [];
+	const current = prefixEdits(currentBranchEntries, snapshot.prefixEntryIds);
+	return current.length === expected.length && current.every((id, i) => id === expected[i]);
 }
