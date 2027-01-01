@@ -261,11 +261,12 @@ export function refusedRequest(path: readonly SessionEntry[]) {
 		const message = entry.message;
 		if (message.role === "user" && entry.inputAttribution !== "agent") laterPrompt = true;
 		if (message.role === "toolResult") {
-			// Results written with recovery off lack outcomes. A later prompt protects the older task,
-			// but an unknown outcome cannot reset the refusal limit.
-			if (laterPrompt && !entry.toolOutcome && !omitted.has(entry.id)) start ||= i + 1;
 			lastResult ||= i + 1;
-			terminated &&= entry.toolOutcome === "terminated";
+			// Older files and sessions written with recovery off lack outcomes. A later human
+			// prompt marks the previous batch as finished unless that result was itself refused.
+			terminated &&=
+				entry.toolOutcome === "terminated" ||
+				(laterPrompt && entry.toolOutcome === undefined && !omitted.has(entry.id));
 		}
 		if (message.role !== "assistant") continue;
 		if (isClassifierRefusal(message)) again = true;
