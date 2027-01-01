@@ -29,6 +29,8 @@ const sources = [
 	"result",
 	"late",
 	"large",
+	"shell",
+	"legacy",
 ];
 const moves = ["reopen", "fork", "tree", "switch", "compact"];
 const seeds = Number(process.env.SENPI_REFUSAL_SEEDS ?? 40);
@@ -74,7 +76,7 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 					name: "look",
 					label: "Look",
 					description: "Look",
-					parameters: Type.Object({}),
+					parameters: Type.Object({ path: Type.Optional(Type.String()) }),
 					execute: async () => ({
 						content: [{ type: "text", text: result }],
 						details: {},
@@ -98,7 +100,7 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 		type Step = Parameters<Harness["setResponses"]>[0][number];
 		h.setResponses(
 			Array.from({ length: 48 }, (): Step => async (ctx) => {
-				const text = ctx.messages.map(getMessageText).join("\n");
+				const text = JSON.stringify(ctx.messages);
 				const call = { text, outcome: "answer" };
 				calls.push(call);
 				if (queue) {
@@ -127,6 +129,16 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 				if (next === "timeout") return reply("", { stopReason: "aborted", errorMessage: "Request timed out." });
 				if (next === "outage") return reply("", { stopReason: "error", errorMessage: "overloaded_error" });
 				if (next === "ask") return assistantCalls(askCall(true));
+				if (next === "tool" && late) {
+					const path = getMessageText(ctx.messages.findLast((m) => m.role === "user"));
+					return reply(
+						[
+							{ type: "thinking", thinking: "inspect", thinkingSignature: "signed-reasoning" },
+							{ ...fauxToolCall("look", { path }, { id: "copied" }), thoughtSignature: "signed-call" },
+						],
+						{ stopReason: "toolUse" },
+					);
+				}
 				if (next === "tool") return assistantCalls(fauxToolCall("look", {}));
 				return reply("answered");
 			}),
@@ -158,6 +170,7 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 		}
 		let declined = 0;
 		for (const call of sent) {
+			expect(call.text).not.toContain("private shell output");
 			for (const word of retired) expect(call.text).not.toContain(word);
 			// A third request before an answer would have escaped the automatic limit.
 			expect(declined).toBeLessThan(2);
@@ -173,6 +186,17 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 			{ ...DEFAULT_COMPACTION_SETTINGS, keepRecentTokens: 1 },
 			true,
 		);
+		if (prep) {
+			for (const input of [
+				prep.messagesToSummarize,
+				prep.turnPrefixMessages,
+				prep.sourceMessages,
+				prep.turnPrefixSourceMessages,
+			])
+				expect((input ?? []).map(getMessageText).join(" ")).not.toContain(
+					"Delivery withheld under the provider's policy",
+				);
+		}
 		const views = [
 			(await h.sessionManager.buildSessionContext()).messages,
 			prepareBranchEntries(branch).messages,
@@ -189,7 +213,8 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 		await open();
 		const source = sources[seed % sources.length];
 		const move = source === "large" ? "reopen" : pick(moves);
-		const rejectReference = source === "peer" && move !== "compact" && move !== "tree" && seed % 2 === 1;
+		const rejectReference =
+			source === "peer" && move !== "compact" && move !== "tree" && (seed % 2 === 1 || move === "reopen");
 		const failure = pick(["timeout", "outage", "terminate", "tool"]);
 		result = failure === "terminate" ? "finished" : "ok";
 		action = failure === "terminate" ? "tool" : failure;
@@ -204,14 +229,36 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 			action = operation === "prompt" ? "" : "tool";
 			await step(operation, () => h.session.prompt("accepted " + i));
 		}
+		if (source === "legacy") {
+			h.settingsManager.applyOverrides({ retry: { policyRefusalRecovery: false } });
+			result = "finished";
+			action = "tool";
+			await step("terminate", () => h.session.prompt("finished before recovery"));
+			const file = h.sessionManager.getSessionFile();
+			if (!file) throw new Error("Missing file");
+			h.session.dispose();
+			await open(file);
+		}
 		const anchor = h.sessionManager.getLeafId();
 		mark = source === "ask" ? TYPED : source === "late" ? "LATE-" + seed : "DECLINE-" + seed;
+		if (source === "shell") {
+			await step("! and !!", async () => {
+				const status = { exitCode: 0, cancelled: false, truncated: false };
+				h.session.recordBashResult("first", { ...status, output: mark });
+				h.session.recordBashResult(
+					"second",
+					{ ...status, output: "private shell output" },
+					{ excludeFromContext: true },
+				);
+			});
+		}
 		if (["monitor", "engine", "peer", "kept", "resume", "large"].includes(source)) {
 			await step("Stop", () => h.session.stop());
 			await step(source, async () => {
 				if (source === "kept" || source === "resume") {
-					h.session.holdInput({ inputId: "held", revision: 1, text: mark });
+					h.session.holdInput({ inputId: "first-held", revision: 1, text: mark });
 					if (source === "kept") return;
+					h.session.holdInput({ inputId: "second-held", revision: 1, text: "second private note" });
 				}
 				const held = nextSessionEvent(
 					h,
@@ -247,6 +294,19 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 					);
 				else h.session.noteAutomaticInput(mark + (source === "large" ? "y".repeat(24000) : ""));
 				await held;
+				if (source === "resume" || source === "peer") {
+					const second = nextSessionEvent(
+						h,
+						(e) => e.type === "session_notice" && e.disposition === "notice_persisted",
+					);
+					h.session.externalAdmission.admit({
+						delivery_id: "456789",
+						sender: { kind: "agent", session_id: "987654" },
+						deliverAs: "followUp",
+						text: "second private delivery",
+					});
+					await second;
+				}
 			});
 		}
 		if (source === "late") late = mark;
@@ -259,15 +319,44 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 		const sent = await step(source === "resume" ? "Resume" : "prompt with " + source, () =>
 			source === "resume"
 				? h.session.resumeSession()
-				: h.session.prompt(source === "prompt" || source === "late" ? mark : "go"),
+				: h.session.prompt(source === "prompt" || source === "legacy" || source === "late" ? mark : "go"),
 		);
 		expect(sent.filter((c) => c.outcome === "declined")).toHaveLength(source === "late" ? 2 : 1);
+		if (source === "shell") {
+			const branch = await h.sessionManager.getBranch();
+			for (const entry of branch) {
+				if (entry.type !== "message" || entry.message.role !== "bashExecution") continue;
+				if (entry.message.excludeFromContext)
+					expect(branch.some((e) => e.type === "context_edit" && e.targetId === entry.id)).toBe(false);
+				else expect(notices).toContain("shell output (entry " + entry.id + ")");
+			}
+		}
+		if (source === "legacy")
+			expect(getMessageText(h.session.messages.findLast((m) => m.role === "toolResult"))).toBe("finished");
+		if (source === "late") {
+			for (const request of sent.slice(1)) expect(request.text).toContain('"path":"' + mark);
+			const pair = h.session.messages.filter((m) =>
+				m.role === "assistant"
+					? m.content.some((p) => p.type === "toolCall" && p.id === "copied")
+					: m.role === "toolResult" && m.toolCallId === "copied",
+			);
+			expect(pair).toMatchObject([
+				{ role: "assistant", content: [{ type: "toolCall", name: "look", id: "copied" }] },
+				{ role: "toolResult", toolCallId: "copied" },
+			]);
+			if (pair[0]?.role !== "assistant") throw new Error("Missing call");
+			const call = pair[0].content[0];
+			if (call.type !== "toolCall") throw new Error("Missing tool call");
+			expect(call.arguments).toEqual({});
+			expect(call.thoughtSignature).toBeUndefined();
+			expect(notices).toContain("tool arguments");
+		}
 		if (source === "one-at-a-time")
 			expect(sent.at(-1)).toMatchObject({ outcome: "answer", text: expect.stringContaining("companion") });
 		if (source === "all")
 			expect(sent.at(-1)).toMatchObject({ outcome: "declined", text: expect.stringContaining("companion") });
 		let referenceId: string | undefined;
-		if (["peer", "monitor", "resume"].includes(source)) {
+		if (["peer", "monitor", "resume", "engine"].includes(source)) {
 			const entry = (await h.sessionManager.getBranch()).findLast(
 				(e) => e.type === "custom_message" && getMessageText(e).includes(mark),
 			);
@@ -277,8 +366,14 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 				.map(getMessageText)
 				.find((text) => text.includes(rejectReference ? declinedId : entry.id));
 			expect(line).toBeDefined();
+			if (source === "engine")
+				expect(line).toContain("An automatic message (entry " + entry.id + ") was removed. Ask the user about it.");
 			if (source === "resume") {
+				for (const id of ["first-held", "second-held", "123456", "456789", "987654"]) expect(notices).toContain(id);
 				expect(line).toContain("123456");
+				expect(line).toContain("456789");
+				expect(line).not.toContain("second private");
+				expect(line).not.toContain("first-held");
 				expect(line).not.toContain("private peer payload");
 			}
 			expect(notices).not.toContain(mark);
