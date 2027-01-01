@@ -148,6 +148,31 @@ describe("issue #10225 non-string shellPath", () => {
 			expect(manager.getShellPath()).toBeUndefined();
 			expect(manager.drainErrors().map((entry) => entry.error.message)).toEqual([noticeFor(projectPath, "number")]);
 		});
+
+		it("classifies an undecided project's invalid shellPath as untrusted and withholds the type notice until trusted", async () => {
+			writeSettings("project", { shellPath: 5, defaultThinkingLevel: "high" });
+			const manager = SettingsManager.create(projectDir, agentDir);
+
+			expect(manager.getShellPath()).toBeUndefined();
+			const undecided = manager.drainErrors();
+			expect(undecided.some((entry) => entry.error.message.includes("must be a string"))).toBe(false);
+			expect(
+				undecided.some(
+					(entry) =>
+						entry.error.message.includes("shellPath") &&
+						entry.error.message.includes("haven't trusted this project"),
+				),
+			).toBe(true);
+			expect(manager.getProjectSettings().shellPath).toBeUndefined();
+			expect(manager.getProjectSettings().defaultThinkingLevel).toBe("high");
+
+			await new ProjectTrustStore(agentDir).set(projectDir, true);
+			const trusted = SettingsManager.create(projectDir, agentDir);
+			expect(trusted.getShellPath()).toBeUndefined();
+			expect(trusted.drainErrors().map((entry) => entry.error.message)).toEqual([
+				noticeFor(getSettingsPath(projectDir, agentDir, "project"), "number"),
+			]);
+		});
 	});
 
 	describe("4. reload, repeated reads, runtime overrides, and broken files", () => {
@@ -183,7 +208,7 @@ describe("issue #10225 non-string shellPath", () => {
 			expect(manager.getShellPath()).toBeUndefined();
 		});
 
-		it("keeps existing behavior for empty, truncated, and unreadable settings files", async () => {
+		it("keeps existing behavior for empty and truncated settings files", async () => {
 			const path = getSettingsPath(projectDir, agentDir, "global");
 			mkdirSync(dirname(path), { recursive: true });
 
@@ -196,25 +221,34 @@ describe("issue #10225 non-string shellPath", () => {
 			const truncated = await start(true);
 			expect(truncated.getShellPath()).toBeUndefined();
 			expect(truncated.drainErrors()).toMatchObject([{ scope: "global", path, kind: "load" }]);
-
-			writeFileSync(path, JSON.stringify({ shellPath: "/bin/bash" }));
-			chmodSync(path, 0o000);
-			try {
-				const unreadable = await start(true);
-				expect(unreadable.getShellPath()).toBeUndefined();
-				const errors = unreadable.drainErrors();
-				expect(errors).toHaveLength(1);
-				expect(errors[0]?.kind).toBe("load");
-				expect(errors[0]?.error.message).toMatch(/EACCES|permission denied/i);
-			} finally {
-				chmodSync(path, 0o644);
-			}
 		});
+
+		it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+			"keeps existing behavior for an unreadable settings file",
+			async () => {
+				const path = getSettingsPath(projectDir, agentDir, "global");
+				mkdirSync(dirname(path), { recursive: true });
+				writeFileSync(path, JSON.stringify({ shellPath: "/bin/bash" }));
+				chmodSync(path, 0o000);
+				try {
+					const unreadable = await start(true);
+					expect(unreadable.getShellPath()).toBeUndefined();
+					const errors = unreadable.drainErrors();
+					expect(errors).toHaveLength(1);
+					expect(errors[0]?.kind).toBe("load");
+					expect(errors[0]?.error.message).toMatch(/EACCES|permission denied/i);
+				} finally {
+					chmodSync(path, 0o644);
+				}
+			},
+		);
 	});
 
 	describe("5. CLI print mode", () => {
 		it("prints the notice once and continues with the default shell", async () => {
 			const path = writeSettings("global", { shellPath: 5 });
+			const controller = new AbortController();
+			const timeout = setTimeout(() => controller.abort(), 20_000);
 			const child = spawn("bun", [CLI, "--print-prompt-sizes", "--offline", "--approve"], {
 				cwd: projectDir,
 				env: {
@@ -226,30 +260,36 @@ describe("issue #10225 non-string shellPath", () => {
 					PI_SKIP_RUNTIME_NOTICE: "1",
 				},
 				stdio: ["ignore", "pipe", "pipe"],
+				signal: controller.signal,
 			});
-			let stdout = "";
-			let stderr = "";
-			child.stdout.setEncoding("utf8").on("data", (text: string) => {
-				stdout += text;
-			});
-			child.stderr.setEncoding("utf8").on("data", (text: string) => {
-				stderr += text;
-			});
-			const code = await new Promise<number | null>((resolve, reject) => {
-				child.once("error", reject);
-				child.once("close", resolve);
-			});
+			try {
+				let stdout = "";
+				let stderr = "";
+				child.stdout.setEncoding("utf8").on("data", (text: string) => {
+					stdout += text;
+				});
+				child.stderr.setEncoding("utf8").on("data", (text: string) => {
+					stderr += text;
+				});
+				const code = await new Promise<number | null>((resolve, reject) => {
+					child.once("error", reject);
+					child.once("close", resolve);
+				});
 
-			const notice = noticeFor(path, "number");
-			expect(stderr).not.toContain("startsWith is not a function");
-			expect(stdout).not.toContain("startsWith is not a function");
-			expect(stderr.split(notice).length - 1).toBe(1);
-			expect(code).toBe(0);
-			expect(JSON.parse(stdout)).toMatchObject({ total: expect.any(Object) });
-			expect(readFileSync(path, "utf8")).toBe(JSON.stringify({ shellPath: 5 }));
+				const notice = noticeFor(path, "number");
+				expect(stderr).not.toContain("startsWith is not a function");
+				expect(stdout).not.toContain("startsWith is not a function");
+				expect(stderr.split(notice).length - 1).toBe(1);
+				expect(code).toBe(0);
+				expect(JSON.parse(stdout)).toMatchObject({ total: expect.any(Object) });
+				expect(readFileSync(path, "utf8")).toBe(JSON.stringify({ shellPath: 5 }));
 
-			const defaultShell = await getShellConfig(undefined);
-			expect(defaultShell.shell.length).toBeGreaterThan(0);
-		}, 60_000);
+				const defaultShell = await getShellConfig(undefined);
+				expect(defaultShell.shell.length).toBeGreaterThan(0);
+			} finally {
+				clearTimeout(timeout);
+				if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+			}
+		});
 	});
 });

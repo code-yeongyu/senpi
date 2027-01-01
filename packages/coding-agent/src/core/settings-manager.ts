@@ -1054,8 +1054,9 @@ export class SettingsManager {
 		manager.savedTrustFolder = savedTrustFolder;
 		manager.trustStoreFolder = trustStoreFolder;
 		manager.savedProjectTrust = options.projectTrustBasis;
-		if (manager.dropUntrustedProjectKeys(saved))
-			manager.settings = deepMergeSettings(manager.globalSettings, manager.projectSettings);
+		const dropped = manager.dropUntrustedProjectKeys(saved);
+		const sanitized = manager.sanitizeTrustedProjectShellPath();
+		if (dropped || sanitized) manager.settings = deepMergeSettings(manager.globalSettings, manager.projectSettings);
 		return manager;
 	}
 
@@ -1129,6 +1130,17 @@ export class SettingsManager {
 		return true;
 	}
 
+	/**
+	 * Validates `shellPath` only after the project trust filter has run, so an undecided project's invalid
+	 * value is still classified as an untrusted executable key (senpi#10225, #6362).
+	 */
+	private sanitizeTrustedProjectShellPath(): boolean {
+		const file = this.selectedPath("project") ?? this.settingsPaths.project ?? "project settings";
+		const notices = dropInvalidShellPath(this.projectSettings, file);
+		for (const notice of notices) this.recordError("project", notice, "notice");
+		return notices.length > 0;
+	}
+
 	/** Create an in-memory SettingsManager (no file I/O) */
 	static inMemory(settings: Partial<Settings> = {}, options: SettingsManagerCreateOptions = {}): SettingsManager {
 		const storage = new InMemorySettingsStorage();
@@ -1165,7 +1177,8 @@ export class SettingsManager {
 			const settings = SettingsManager.loadFromStorage(storage, scope);
 			const file = path ?? `${scope} settings`;
 			const warnings = [...dropInvalidResourceLists(settings, file), ...misplacedSettingsKeyWarnings(settings)];
-			const notices = dropInvalidShellPath(settings, file);
+			// Project `shellPath` stays until `dropUntrustedProjectKeys()` can classify it; global settings are always trusted.
+			const notices = scope === "global" ? dropInvalidShellPath(settings, file) : [];
 			return { settings, error: null, warnings, notices };
 		} catch (error) {
 			return { settings: {}, error: error as Error, warnings: [], notices: [] };
@@ -1539,7 +1552,9 @@ export class SettingsManager {
 		if (withdrawal === undefined) return;
 		folder.decided();
 		settlePersonTrust(folder.cwd, folder.agentDir, withdrawal);
-		if (this.dropUntrustedProjectKeys(savedTrustOf(withdrawal))) this.updateSettings(this.mergedSettings());
+		const dropped = this.dropUntrustedProjectKeys(savedTrustOf(withdrawal));
+		const sanitized = this.sanitizeTrustedProjectShellPath();
+		if (dropped || sanitized) this.updateSettings(this.mergedSettings());
 		if (this.projectTrusted === true && !this.projectTrustLocked) this.applyProjectTrusted(false);
 	}
 
@@ -1609,6 +1624,7 @@ export class SettingsManager {
 		for (const warning of projectLoad.warnings) this.recordError("project", warning);
 		for (const notice of projectLoad.notices) this.recordError("project", notice, "notice");
 		this.dropUntrustedProjectKeys();
+		this.sanitizeTrustedProjectShellPath();
 		this.updateSettings(this.mergedSettings());
 	}
 
@@ -1648,6 +1664,7 @@ export class SettingsManager {
 			// The look above is what a reader without a decision follows. Nothing saved says nothing against a decision given.
 			const saved = this.trustFolder?.saved;
 			this.dropUntrustedProjectKeys(this.savedTrustFolder === undefined ? (saved ?? undefined) : saved);
+			this.sanitizeTrustedProjectShellPath();
 		} else {
 			this.projectSettingsLoadError = projectLoad.error;
 			this.recordError("project", projectLoad.error);
