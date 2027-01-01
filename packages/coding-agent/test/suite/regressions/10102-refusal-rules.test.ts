@@ -13,7 +13,6 @@ import {
 	type SpeculativeCompactionContext,
 } from "../../../src/core/extensions/builtin/compaction/speculative.ts";
 import { convertToLlm } from "../../../src/core/messages.ts";
-import { serializeSessionBranch } from "../../../src/core/session-export.ts";
 import { type FileEntry, SessionManager } from "../../../src/core/session-manager.ts";
 import { registerFallbackModels } from "../fallback-provider-fixture.ts";
 import { createHarness, createTestUiContext, getMessageText, type Harness } from "../harness.ts";
@@ -812,7 +811,8 @@ it.each([
 		if (route === "stop at commit") expect(interrupted).toBe(true);
 		if (["disk full", "stop at commit", "checkpoint only"].includes(route)) {
 			// Reopen the exported path ending exactly at the checkpoint, with no later writes.
-			const lines = (await serializeSessionBranch(h.sessionManager)).trimEnd().split("\n");
+			const exported = await h.session.exportToJsonl(h.tempDir + "/export.jsonl");
+			const lines = (await readFile(exported, "utf8")).trimEnd().split("\n");
 			const last = lines.findLastIndex((line) => JSON.parse(line).type === "compaction");
 			expect(last).toBeGreaterThan(0);
 			const file = h.tempDir + "/checkpoint.jsonl";
