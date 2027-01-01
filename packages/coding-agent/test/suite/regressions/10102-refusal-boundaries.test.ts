@@ -1,0 +1,230 @@
+// senpi#10102. Check what crosses the provider and tool boundaries after a refusal.
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
+import { afterEach, expect, it } from "vitest";
+import { DEFAULT_COMPACTION_SETTINGS, prepareCompaction } from "../../../src/core/compaction/index.ts";
+import askUserExtension from "../../../src/core/extensions/builtin/ask-user/index.ts";
+import { convertToLlm } from "../../../src/core/messages.ts";
+import { SessionManager } from "../../../src/core/session-manager.ts";
+import { registerFallbackModels } from "../fallback-provider-fixture.ts";
+import { createHarness, createTestUiContext, getMessageText, type Harness, type HarnessOptions } from "../harness.ts";
+import { ANSWER, askCall, assistantCalls, COMMENT, TYPED } from "../helpers/ask-user-words-fixture.ts";
+import { createBoundLifecycleHarness, nextSessionEvent } from "../lifecycle-test-harness.ts";
+
+const refused = fauxAssistantMessage("", {
+	stopReason: "error",
+	stopDetails: { type: "refusal" },
+	errorMessage: "Provider policy",
+});
+const answer = fauxAssistantMessage("finished");
+const harnesses: Harness[] = [];
+afterEach(() => {
+	while (harnesses.length) harnesses.pop()?.cleanup();
+});
+
+async function setup(options: HarnessOptions = {}) {
+	const h = await createHarness({ persistSession: true, ...options });
+	harnesses.push(h);
+	return h;
+}
+
+function requests(h: Harness) {
+	return h.faux.getCallLog().map((call) => call.context.messages.map(getMessageText).join("\n"));
+}
+
+function notices(h: Harness) {
+	return h
+		.eventsOfType("message_start")
+		.flatMap(({ message }) =>
+			message.role === "custom" && message.customType === "policy-refusal" && message.display
+				? [getMessageText(message)]
+				: [],
+		)
+		.join("\n");
+}
+
+it.each([false, true])(
+	"removes refused Ask User words from requests, compaction and reopen (fallback %s)",
+	async (fallback) => {
+		const h = await setup({
+			models: [{ id: "faux-1" }, { id: "faux-2" }],
+			extensionFactories: [{ factory: askUserExtension }],
+			settings: {
+				askUser: { enabled: true },
+				retry: { enabled: true, maxRetries: 0, fallbackChains: { "faux/faux-1": ["other/faux-2"] } },
+			},
+		});
+		registerFallbackModels(h, "other", ["faux-2"]);
+		await h.session.bindExtensions({ uiContext: createTestUiContext({ question: async () => ANSWER }), mode: "tui" });
+		const classify: Parameters<Harness["setResponses"]>[0][number] = (ctx) =>
+			ctx.messages.some((message) => getMessageText(message).includes(TYPED)) ? refused : answer;
+		h.setResponses([
+			assistantCalls(askCall(true)),
+			...(fallback ? [fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" })] : []),
+			classify,
+			classify,
+			classify,
+			classify,
+		]);
+		await h.session.prompt("Set up auth");
+		await h.session.waitForIdle();
+		await h.session.prompt("unrelated prompt");
+		await h.session.waitForIdle();
+		const index = fallback ? 2 : 1;
+		const calls = requests(h);
+		expect(calls[index]).toContain(TYPED);
+		expect(h.faux.getCallLog()[index].modelId).toBe(fallback ? "faux-2" : "faux-1");
+		expect(calls[index + 1]).toContain("The tool ran.");
+		expect(calls[index + 2]).toContain("unrelated prompt");
+		expect(h.faux.getCallLog()[index + 2].modelId).toBe("faux-1");
+		const prep = prepareCompaction(
+			await h.sessionManager.getBranch(),
+			{ ...DEFAULT_COMPACTION_SETTINGS, keepRecentTokens: 1 },
+			true,
+		);
+		if (!prep) throw new Error("Missing compaction preparation");
+		const summaryInput = convertToLlm([...prep.messagesToSummarize, ...prep.turnPrefixMessages]);
+		expect(summaryInput.map(getMessageText).join("\n")).toContain("The tool ran.");
+		const file = h.sessionManager.getSessionFile();
+		if (!file) throw new Error("Missing session file");
+		const reopened = SessionManager.open(file);
+		try {
+			const restored = convertToLlm((await reopened.buildSessionContext()).messages);
+			expect(restored.map(getMessageText).join("\n")).toContain("The tool ran.");
+			for (const text of [...calls.slice(index + 1), JSON.stringify(summaryInput), JSON.stringify(restored)]) {
+				expect(text).not.toContain(TYPED);
+				expect(text).not.toContain(COMMENT);
+			}
+		} finally {
+			reopened.dispose();
+		}
+	},
+);
+
+it.each(["steer", "followUp"] as const)(
+	"a waiting person goes before automatic %s input and cannot unlock more attempts",
+	async (mode) => {
+		const h = await setup();
+		let attempts = 0;
+		const step = async () => {
+			if (++attempts === 1) {
+				if (mode === "followUp") {
+					for (let i = 0; i < 5; i++)
+						await h.session.followUp("automatic " + i, undefined, { source: "extension" });
+				}
+				await h.session.followUp("person");
+			}
+			if (mode === "steer" && attempts <= 9) await h.session.steer("same", undefined, { source: "extension" });
+			return refused;
+		};
+		h.setResponses(Array.from({ length: 12 }, () => step));
+		await h.session.prompt("same");
+		await h.session.waitForIdle();
+		expect(requests(h)).toEqual(["same", "person"]);
+		expect(h.session.blockedByHistory).toBeDefined();
+		expect(h.session.getQueuedInputs()).toHaveLength(mode === "steer" ? 2 : 5);
+	},
+);
+
+it("removes and identifies every follow-up in a refused all-mode batch while later input goes on", async () => {
+	const h = await setup();
+	h.session.setFollowUpMode("all");
+	h.setResponses([
+		async () => {
+			await h.session.followUp("flagged");
+			await h.session.followUp("clean");
+			return answer;
+		},
+		async (ctx) => {
+			await h.session.followUp("later");
+			return ctx.messages.some((m) => getMessageText(m).includes("flagged")) ? refused : answer;
+		},
+		answer,
+	]);
+	await h.session.prompt("start");
+	await h.session.waitForIdle();
+	const calls = requests(h);
+	expect(calls[1]).toContain("flagged\nclean");
+	expect(calls[2]).toContain("later");
+	expect(calls[2]).not.toMatch(/flagged|clean/);
+	const batch = (await h.sessionManager.getBranch()).filter(
+		(e) =>
+			e.type === "message" && e.message.role === "user" && ["flagged", "clean"].includes(getMessageText(e.message)),
+	);
+	expect(batch).toHaveLength(2);
+	for (const entry of batch) expect(notices(h)).toContain(entry.id);
+});
+
+it("does not execute a second append with a fresh call id during recovery", async () => {
+	const writes: string[] = [];
+	const h = await setup({
+		tools: [
+			{
+				name: "append",
+				label: "Append",
+				description: "Append one item",
+				parameters: Type.Object({ item: Type.String() }),
+				execute: async (id) => {
+					writes.push(id);
+					return { content: [{ type: "text", text: "flagged output" }], details: {} };
+				},
+			},
+		],
+	});
+	const append = (id: string) => assistantCalls(fauxToolCall("append", { item: "one" }, { id }));
+	h.setResponses([
+		append("original"),
+		(ctx) => (ctx.messages.some((m) => getMessageText(m).includes("flagged output")) ? refused : answer),
+		append("retry"),
+		answer,
+	]);
+	await h.session.prompt("append one item");
+	await h.session.waitForIdle();
+	expect(requests(h)[1]).toContain("flagged output");
+	expect(writes).toEqual(["original"]);
+	expect(notices(h)).toMatch(/append.*repeat/i);
+	h.setResponses([append("requested"), answer]);
+	await h.session.prompt("append another item");
+	await h.session.waitForIdle();
+	expect(writes).toEqual(["original", "requested"]);
+});
+
+it("names the person's held input when Resume delivers it", async () => {
+	const h = await setup();
+	await h.session.stop();
+	h.session.holdInput({ inputId: "held", revision: 1, text: "my request" });
+	h.setResponses([refused]);
+	await h.session.resumeSession();
+	expect(requests(h)[0]).toContain("my request");
+	expect(notices(h)).toContain("user message");
+});
+
+it("stops releasing alternating peers when a new history hold appears", async () => {
+	const h = await createBoundLifecycleHarness({ persistSession: true, models: [{ id: "first" }, { id: "second" }] });
+	harnesses.push(h);
+	h.setResponses(Array.from({ length: 7 }, () => refused));
+	await h.session.prompt("one");
+	await h.session.prompt("two");
+	const written = nextSessionEvent(
+		h,
+		(e) => e.type === "session_notice" && e.disposition === "notice_persisted" && e.noticeCount === 5,
+	);
+	for (let i = 0; i < 5; i++) {
+		expect(
+			h.session.externalAdmission.admit({
+				delivery_id: "delivery-" + i,
+				sender: { kind: "agent", session_id: "sender-" + (i % 2) },
+				deliverAs: "followUp",
+				text: "payload-" + i,
+			}).kind,
+		).toBe("held");
+	}
+	await written;
+	const next = h.getModel("second");
+	if (!next) throw new Error("Missing second model");
+	await h.session.setModel(next);
+	await h.session.resumeSession();
+	expect(requests(h)).toHaveLength(4);
+	expect(h.session.heldPeerDeliveryIds).toEqual(["delivery-2", "delivery-3", "delivery-4"]);
+	expect(h.session.blockedByHistory).toBeDefined();
+});
