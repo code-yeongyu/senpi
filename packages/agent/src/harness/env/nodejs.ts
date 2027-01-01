@@ -44,6 +44,8 @@ import { shellInvocation, wslLauncherFailed } from "./windows-bash.ts";
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const MAX_TIMEOUT_SECONDS = MAX_TIMEOUT_MS / 1000;
 const EXIT_STDIO_GRACE_MS = 100;
+/** Chunks stop re-arming the grace this long after `exit`: a program left with `&` can print forever (senpi#10202). */
+const EXIT_STDIO_REARM_MS = 750;
 const SPILL_HIGH_WATER_MARK = 8 * 1024 * 1024;
 
 type SpillChunk = string | Uint8Array;
@@ -283,6 +285,7 @@ function waitForChildProcess(
 	return new Promise((resolvePromise, reject) => {
 		let settled = false;
 		let exited = false;
+		let rearmUntil = 0;
 		let exitCode: number | null = null;
 		let exitSignal: NodeJS.Signals | null = null;
 		let postExitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -318,7 +321,7 @@ function waitForChildProcess(
 			}, EXIT_STDIO_GRACE_MS);
 		};
 		const onData = (): void => {
-			if (exited && !settled) armIdleTimer();
+			if (exited && !settled && performance.now() < rearmUntil) armIdleTimer();
 		};
 		const onStdoutEnd = (): void => {
 			stdoutEnded = true;
@@ -336,6 +339,7 @@ function waitForChildProcess(
 		};
 		const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
 			exited = true;
+			rearmUntil = performance.now() + EXIT_STDIO_REARM_MS;
 			exitCode = code;
 			exitSignal = signal;
 			maybeFinalizeAfterExit();

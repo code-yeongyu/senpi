@@ -138,6 +138,7 @@ import {
 	type PreparedClientInput,
 	readClientMessageIdentity,
 	INPUT_SENDER,
+	TERMINAL_INPUT_TEXT,
 	inputSenderOptions,
 	type InputSenderProof,
 	type InputSurface,
@@ -150,6 +151,7 @@ import {
 	type CacheFriendlySummaryOptions,
 	type CompactionPreparation,
 	type CompactionResult,
+	branchModelPath,
 	calculateContextTokens,
 	collectEntriesForBranchSummary,
 	compact,
@@ -356,7 +358,6 @@ import {
 	copyInputTurnMark,
 	endTurnContinuation,
 	hasInputTurnMark,
-	inputJoinsTurn,
 	inputPersonStarted,
 	inputTurnMark,
 	markInputTurnOrigin,
@@ -431,7 +432,8 @@ import {
 	type SelectedModel,
 	selectedModelOf,
 } from "./provider-failure.ts";
-import { newestTurnInput, policyRefusalRemoval, type RefusalToolBatch } from "./policy-refusal-exchange.ts";
+import { POLICY_REFUSAL_ENTRY } from "./policy-refusal-entry.ts";
+import { isToolStep, readModelPath, refusedTurn } from "./policy-refusal-exchange.ts";
 import { type BlockedByHistory, BLOCKED_BY_HISTORY_HOLD_KEY, PolicyRefusalStreak } from "./policy-refusal-streak.ts";
 import { rejectedImageSources } from "./provider-rejected-images.ts";
 import { createProviderTimeoutRetryPlan, runBoundedRetryContinuation } from "./provider-timeout-retry.ts";
@@ -524,7 +526,7 @@ import { foldAtLoad, type HistoryReducer, primedHistory } from "./session-histor
 import type { ChildLifecycleReport, LifecycleApi, SessionLifecycleEvent } from "./session-lifecycle-types.ts";
 import { createSessionLogger, type SessionLogger } from "./session-log.ts";
 import { compactionReplyLanguageFields } from "./compaction-reply-language.ts";
-import type { BranchSummaryEntry, CompactionEntry, SessionEntry, SessionProjection } from "./session-manager.ts";
+import type { BranchSummaryEntry, CompactionEntry, SessionEntry, SessionMessageEntry, SessionProjection } from "./session-manager.ts";
 import { messageEdited } from "./message-facts.ts";
 import { withoutResidentTokens } from "./session-resident-tokens.ts";
 import {
@@ -1839,15 +1841,9 @@ export class AgentSession {
 	private readonly _engineTurnHold: EngineTurnHold;
 	/** Consecutive policy refusals on one model (senpi#8003); two for different inputs mean the history is refused. */
 	private readonly _policyRefusals = new PolicyRefusalStreak();
-	/** One automatic continuation until an answer, regardless of the next input's identity. */
-	private _policyContinuations = 0;
-	private readonly _refusalTools: RefusalToolBatch = {
-		closed: false,
-		executed: new Set(),
-		skipped: new Set(),
-		terminated: new Set(),
-		steering: new Set(),
-	};
+	/** Execution facts between a tool's postflight hook and its transcript entry. */
+	private readonly _toolOutcomes = new Map<string, SessionMessageEntry["toolOutcome"]>();
+	private _toolBatchOpen = false;
 	private _lifecycleBinding: LifecycleSessionBinding;
 	/** Itemized batches waiting for the entry their one message is written to (senpi#3811). */
 	private readonly _persistWatchers = new WeakMap<object, PersistWatcher>();
@@ -2385,6 +2381,11 @@ export class AgentSession {
 					// prompt batch never crosses this boundary and must keep that person's allowance (senpi#6727).
 					for (const message of messages) {
 						if (message.role === "custom" && !hasInputTurnMark(message)) markInputTurnOrigin(message, "engine");
+					}
+				} else {
+					// A notice steers the running request like a person's message: a refusal of that request covers both.
+					for (const message of messages) {
+						if (message.role === "custom" && !hasInputTurnMark(message)) markInputTurnOrigin(message, "join");
 					}
 				}
 				return queuedInputPort.commitConsumption(queue, messages);
@@ -3000,7 +3001,7 @@ export class AgentSession {
 
 		this.agent.afterToolCall = async ({ toolCall, args, result, isError }) => {
 			// Preflight failures also emit tool_execution_start, but only executed bodies reach this hook.
-			this._refusalTools.executed.add(toolCall.id);
+			this._toolOutcomes.set(toolCall.id, "executed");
 			try {
 				const override = await this._emitAfterToolCallHooks(toolCall, args, result, isError);
 				return markInterrupted(this._stopInterrupt, isError, result.details, override);
@@ -4326,6 +4327,7 @@ export class AgentSession {
 		// Input that arrived during the wait above has no other reader: the core is done with its queue (senpi#9618).
 		if (!interrupted && queueMayContinue?.()) return true;
 		this._isAgentRunActive = false;
+		this._toolBatchOpen = false;
 		// No later tool boundary writes a message this run accepted after its last one.
 		try {
 			this._flushPendingCustomMessages();
@@ -4643,19 +4645,16 @@ export class AgentSession {
 		if (
 			event.type === "message_end" &&
 			event.message.role === "assistant" &&
-			event.message.stopReason === "toolUse" &&
-			event.message.content.some((part) => part.type === "toolCall")
+			isToolStep(event.message)
 		) {
-			this._refusalTools.closed = false;
-			this._refusalTools.steering.clear();
-			this._refusalTools.executed.clear();
-			this._refusalTools.skipped.clear();
-			this._refusalTools.terminated.clear();
+			this._toolBatchOpen = true;
+			this._toolOutcomes.clear();
 		} else if (event.type === "tool_execution_end") {
-			if (event.result?.terminate === true) this._refusalTools.terminated.add(event.toolCallId);
-			if (!event.isError) this._refusalTools.executed.add(event.toolCallId);
-			else if (!this.agent.toolHost && !this._refusalTools.executed.has(event.toolCallId))
-				this._refusalTools.skipped.add(event.toolCallId);
+			if (!this._toolBatchOpen) this._toolOutcomes.set(event.toolCallId, "interrupted");
+			else if (event.result?.terminate === true) this._toolOutcomes.set(event.toolCallId, "terminated");
+			else if (!event.isError) this._toolOutcomes.set(event.toolCallId, "executed");
+			else if (!this.agent.toolHost && !this._toolOutcomes.has(event.toolCallId))
+				this._toolOutcomes.set(event.toolCallId, "skipped");
 		}
 		// Before any listener, the transcript or agent state reads it: the event's message is the state's own object.
 		if (event.type === "message_start" || event.type === "message_end")
@@ -5220,30 +5219,21 @@ export class AgentSession {
 			this._modelPoolRetried.clear();
 			this._forcedToolChoiceRecovery.reset();
 			this._poolFailoverRetry = undefined;
-			const messageText = userMessageText(event.message.content);
-			// Image-only input has no text to match: find it by the message the queue handed to the agent (#3592).
-			const imageOnlyQueued = messageText
-				? undefined
-				: this._queuedInputOrder.find((input) => this._queuedMessages.get(input.queuedId) === event.message);
-			if (messageText || imageOnlyQueued !== undefined) {
+			// The agent delivers the queued object even when its text has changed or it has only images.
+			let index = this._queuedInputOrder.findIndex((input) => this._queuedMessages.get(input.queuedId) === event.message);
+			if (index === -1) {
 				const { clientMessageId } = readClientMessageIdentity(event.message);
-				const queued =
-					imageOnlyQueued ??
-					(clientMessageId === undefined
-						? undefined
-						: this._queuedInputOrder.find((input) => input.clientMessageId === clientMessageId));
-				if (queued !== undefined || clientMessageId === undefined) {
-					const mode = queued?.mode ?? (this._steeringMessages.includes(messageText) ? "steer" : "followUp");
-					const texts = mode === "steer" ? this._steeringMessages : this._followUpMessages;
-					const index = queued === undefined
-						? this._queuedInputOrder.findIndex((input) => input.mode === mode && input.text === messageText)
-						: this._queuedInputOrder.indexOf(queued);
-					const textIndex = queued === undefined ? texts.indexOf(messageText) : this._queuedTextIndex(queued, index, texts);
-					if (textIndex !== -1) {
-						texts.splice(textIndex, 1);
-						this._removeQueuedInput(index);
-						this._emitQueueUpdate();
-					}
+				if (clientMessageId !== undefined)
+					index = this._queuedInputOrder.findIndex((input) => input.clientMessageId === clientMessageId);
+			}
+			const queued = this._queuedInputOrder[index];
+			if (queued) {
+				const texts = queued.mode === "steer" ? this._steeringMessages : this._followUpMessages;
+				const textIndex = this._queuedTextIndex(queued, index, texts);
+				if (textIndex !== -1) {
+					texts.splice(textIndex, 1);
+					this._removeQueuedInput(index);
+					this._emitQueueUpdate();
 				}
 			}
 			await this._queuedInputDispositions.delivered(event.message);
@@ -5331,6 +5321,10 @@ export class AgentSession {
 					assistantMsg.stopReason !== "aborted" &&
 					!isClassifierRefusal(assistantMsg);
 				if (succeeded) {
+					// A queued turn can start before agent_end. Only an answer restores automatic recovery.
+					if (!isToolStep(assistantMsg) && this.settingsManager.getPolicyRefusalRecovery()) {
+						this._clearBlockedByHistory();
+					}
 					this._poolFailoverRetry = undefined;
 					this._retryFallback.noteServed(baseSelector(this._retryFallback.askedModel(assistantMsg)));
 					this._forcedToolChoiceRecovery.recordSuccess(this._modelForMessage(assistantMsg) ?? this.model);
@@ -5405,8 +5399,12 @@ export class AgentSession {
 			if (recoveringRefusal) {
 				// The title request would send the original prompt again after the context edits.
 				this._pendingSessionTitlePrompt = undefined;
-			} else if (msg.stopReason !== "error" && msg.stopReason !== "aborted") {
-				this._policyContinuations = 0;
+			} else if (
+				this.settingsManager.getPolicyRefusalRecovery()
+					? msg.stopReason === "toolUse" && this._toolOutcomes.size > 0 &&
+						[...this._toolOutcomes.values()].every((outcome) => outcome === "terminated")
+					: msg.stopReason !== "error" && msg.stopReason !== "aborted"
+			) {
 				this._clearBlockedByHistory();
 			}
 			if (endedInProviderError && !poolFailoverRetry) {
@@ -5688,10 +5686,7 @@ export class AgentSession {
 				!this._lifecycleBinding.controller.ledger.cutByThisHost &&
 				(!policyRecovery || !this._disposed);
 			const allowsAutomaticWork = () =>
-				policyRecovery !== "person-only" &&
-				!this._disposed &&
-				this._policyContinuations === 0 &&
-				!this._engineTurnHold.held;
+				policyRecovery !== "person-only" && !this._disposed && !this._engineTurnHold.held;
 			const personWaiting = () =>
 				policyRecovery &&
 				this.holds.every((hold) => hold.kind === "blocked_by_history" || hold.kind === "run_fence") &&
@@ -5731,11 +5726,7 @@ export class AgentSession {
 			if (!launchedContinuation) {
 				let continuesWithQueue = queueMayContinue();
 				const resumesTask =
-					policyRecovery !== undefined &&
-					!continuesWithQueue &&
-					canContinue() &&
-					allowsAutomaticWork() &&
-					this._hasUnansweredInput(policyRecovery === "tools");
+					policyRecovery === "tools" && !continuesWithQueue && canContinue() && allowsAutomaticWork();
 				// agent_before_settle (D-15): handlers may append entries or ask for one more request before
 				// the run settles. A user abort or a blocked retry settles without it.
 				const boundary =
@@ -5760,10 +5751,11 @@ export class AgentSession {
 					// A cancelled retry may have removed the failed assistant. Start with the queue,
 					// since continuing from that transcript would send the original request again.
 					// Removing a refused input may have left no transcript to continue from.
-					if (policyRecovery && !(continuesWithQueue && personWaiting())) this._policyContinuations++;
+					// Only the person's own batch can pass without spending the automatic attempt.
+					const personFirst = continuesWithQueue && personWaiting();
 					if (continuesWithQueue && (deadlineStopReleasesQueue || retryCancelled || policyRecovery))
 						this._continueWithQueuedInput = true;
-					this._scheduleContinuationAfterCurrentEvent();
+					this._scheduleContinuationAfterCurrentEvent(personFirst ? { queuedInputFilter: inputPersonStarted } : {});
 				}
 			}
 			if (launchedContinuation) this._abortProvenance.closeAgentEndBoundary();
@@ -5805,6 +5797,9 @@ export class AgentSession {
 				// Regular LLM message - persist as SessionMessageEntry
 				entryId = this.sessionManager.appendOwnedMessage(event.message, {
 					...metadata,
+					...(event.message.role === "toolResult" && this.settingsManager.getPolicyRefusalRecovery()
+						? { toolOutcome: this._toolOutcomes.get(event.message.toolCallId) }
+						: {}),
 					[INPUT_SENDER]: metadata?.[INPUT_SENDER],
 					recoveryOwner: recoveryCarrier(event),
 					...(event.message.role === "assistant" ? { bridgedCalls: this._bridgedCallKeys.take() } : {}),
@@ -5834,8 +5829,6 @@ export class AgentSession {
 		}
 		if (entryId) {
 			this._entryIdsByMessage.set(event.message, entryId);
-			// A projection after compaction keeps entry IDs but can replace the marked message objects.
-			if (event.message.role === "user" && inputJoinsTurn(event.message)) this._refusalTools.steering.add(entryId);
 		}
 		// Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere
 	}
@@ -6820,7 +6813,7 @@ export class AgentSession {
 	/** Adapter for the deadline owner interface: end the turn through the normal system abort. */
 	async abortTurnForDeadline(): Promise<void> {
 		// Input queued behind it starts new work; a refusal of that input must not restart the timed-out tools.
-		this._refusalTools.closed = true;
+		this._toolBatchOpen = false;
 		await this._abortActiveAgentAndRetry("system");
 		// An abort that joined an open agent_end boundary returns at once; the run is still held until it settles.
 		if (!this.isIdle) await this._waitForIdleAfterAbort();
@@ -8998,9 +8991,10 @@ export class AgentSession {
 		attribution: InputAttribution | undefined,
 		original: string,
 		delivered: string,
-		options?: Pick<PromptOptions, "source" | "details" | "textBlocks">,
+		options?: InputSurface & Pick<PromptOptions, "source" | "details" | "textBlocks">,
 	): RecordedInputText {
 		if (!isPersonalInput(sender) || attribution !== "user") return {};
+		if (sender === "terminal") original = options?.[TERMINAL_INPUT_TEXT] ?? original;
 		// The engine supplies the question frame and labels. Only the answer blocks are the person's words.
 		if (options?.source === "extension" && options.details?.origin === "ask-user-answer") {
 			const blocks = options.textBlocks?.slice(1) ?? [];
@@ -10071,7 +10065,8 @@ export class AgentSession {
 					this._engineTurnHold.rejectInput();
 					return false;
 				}
-				return true;
+				// A refusal during this send can put the remaining deliveries back on hold.
+				return !this.settingsManager.getPolicyRefusalRecovery() || !this._engineTurnHold.held;
 			},
 			(sources) => this._extensionRunner.emitHeldWakesReleased(sources),
 		);
@@ -10720,63 +10715,54 @@ export class AgentSession {
 		};
 	}
 
-	/**
-	 * Only actual work can start another request. A summary or a session directive alone cannot, but a directive that an
-	 * extension put behind the input (the first turn's reminder) does not answer it either.
-	 */
-	private _hasUnansweredInput(resumeTools: boolean): boolean {
-		const wakes = [
-			HELD_INPUT_ENTRY,
-			SESSION_CONTROL_DELIVERY_TYPE,
-			"rpc-automatic-input",
-			"goal",
-			"monitor",
-			"codemode",
-		];
-		const last = this.agent.state.messages.findLast(
-			(message) => message.role !== "custom" || wakes.includes(engineWakeSource(message.customType)),
-		);
-		return last?.role === "user" || (resumeTools && last?.role === "toolResult") || last?.role === "custom";
-	}
-
 	/** Remove the refused input before the session decides whether any other work can run (senpi#10102). */
 	private async _handlePolicyRefusal(
-		message: AssistantMessage,
+		message: AssistantMessage | undefined,
+		compacted?: Awaited<ReturnType<typeof readModelPath>>["exchange"],
 	): Promise<"continue" | "tools" | "person-only" | "blocked" | "legacy"> {
 		const recover = this.settingsManager.getPolicyRefusalRecovery();
-		const model = `${message.provider}/${message.model}`;
-		const { edits, input, removed } = policyRefusalRemoval(
-			this.agent.state.messages,
-			(item) => this._entryIdsByMessage.get(item) ?? (recover ? getSessionContextEntryId(item) : undefined),
-			recover ? this._refusalTools : undefined,
-		);
-		this._policyRefusals.refused(
-			{ model, input, at: new Date().toISOString() },
-			recover && this._policyContinuations > 0,
-		);
-		const blocked = this.blockedByHistory;
-		if (blocked)
-			this._engineTurnHold.addHold("blocked_by_history", { key: BLOCKED_BY_HISTORY_HOLD_KEY, data: blocked });
-
-		const lastResult = edits.findLast((edit) => edit.replacement !== null);
-		let edited = false;
+		const model = message ? `${message.provider}/${message.model}` : "unknown";
+		let exchange = compacted;
+		let view: Awaited<ReturnType<typeof readModelPath>> | undefined;
 		try {
-			if (lastResult) {
-				// Retry hides failed attempts only in memory. Rebuilding context from the file would
-				// put them after the receipt and leave no tool result to continue from.
-				const branch = this.sessionManager.getBranchStructure();
-				const refusalId = edits.at(-1)?.targetId; // Tool edits end with the refusal itself.
-				const end = branch.findLastIndex((entry) => entry.id === refusalId);
-				for (let i = end - 1; i >= 0 && branch[i].id !== lastResult.targetId; i--) {
-					const entry = branch[i];
-					if (entry.type !== "message" || entry.message.role !== "assistant") continue;
-					if (entry.message.stopReason === "error") {
-						edits.push({ type: "context_edit", targetId: entry.id, replacement: null });
-					}
-				}
+			if (!exchange && recover) {
+				view = await readModelPath(this.sessionManager, "request", this._toolRegistry);
+				exchange = view.exchange;
 			}
-			await this._commitBoundaryDrafts(edits);
-			edited = edits.length > 0;
+		} catch (error) {
+			this._sessionLogger.warn("refused_turn_read_failed", { error: String(error) });
+		}
+		const { edits, input, removed, again, tools, removedEntryIds } =
+			exchange ?? refusedTurn(recover ? [] : this.agent.state.messages, (item) => this._entryIdsByMessage.get(item));
+		if (!compacted) {
+			if (recover && !again) this._policyRefusals.reset();
+			this._policyRefusals.refused({ model, input, at: new Date().toISOString() }, again);
+		}
+		const blocked = this.blockedByHistory;
+		let edited = compacted !== undefined;
+		try {
+			let id: string | undefined;
+			try {
+				if (view && exchange?.rebuild) {
+					const { summary, firstKeptEntryId, tokensBefore } = exchange.rebuild;
+					id = this.sessionManager.appendCompaction(
+						summary, firstKeptEntryId, tokensBefore, undefined, undefined, undefined, undefined,
+						view.source, view.entries, exchange.plan,
+					);
+					this._emitEntryAppended(id);
+				}
+			} finally {
+				// A hold appends to the path. Install it after using the snapshot, even on write failure.
+				if (blocked && !compacted)
+					this._engineTurnHold.addHold("blocked_by_history", { key: BLOCKED_BY_HISTORY_HOLD_KEY, data: blocked });
+			}
+			if (id) {
+				await this._refreshFinalizedContext();
+				edited = true;
+			} else if (!compacted) {
+				await this._commitBoundaryDrafts(edits);
+				edited = edits.length > 0;
+			}
 		} catch (error) {
 			this._sessionLogger.warn("refused_turn_edit_failed", { error: String(error) });
 		}
@@ -10788,36 +10774,37 @@ export class AgentSession {
 			: removed ? `Removed ${removed} from context.` : "Removed the refusal. No new input was removed.";
 		const content =
 			`Policy refusal. ${removal}` +
-			(edited && lastResult ? " The tool calls remain in context." : "") +
+			(edited && tools ? " The tool calls remain in context." : "") +
+			(edited && exchange?.rebuild ? " Replaced the affected summary with a short text recap of earlier answers. The full conversation is in /tree." : "") +
 			` The selected model is ${selected}.` +
 			(blocked ? ` Blocked by history. ${blocked.action}` : "");
 		// A display event and a metadata entry keep the notice out of requests, summaries and future turns.
 		const notice: CustomMessage = {
 			role: "custom",
-			customType: "policy-refusal",
+			customType: POLICY_REFUSAL_ENTRY,
 			content,
 			display: true,
 			timestamp: Date.now(),
 		};
-		try {
-			// Branch summaries read raw entries. Identify only removals committed by this recovery.
-			const removedEntryIds = edited
-				? edits.filter((edit) => edit.replacement === null).map((edit) => edit.targetId)
-				: [];
-			this._emitEntryAppended(
-				this.sessionManager.appendCustomEntry(notice.customType, { content, removedEntryIds }),
-			);
-		} catch (error) {
-			this._sessionLogger.warn("refusal_notice_write_failed", { error: String(error) });
+		if (!compacted && !exchange?.rebuild) {
+			try {
+				// Branch summaries read raw entries. Identify only removals committed by this recovery.
+				this._emitEntryAppended(
+					this.sessionManager.appendCustomEntry(notice.customType, {
+						content,
+						removedEntryIds: edited ? removedEntryIds : [],
+					}),
+				);
+			} catch (error) {
+				this._sessionLogger.warn("refusal_notice_write_failed", { error: String(error) });
+			}
 		}
 		this._emit({ type: "message_start", message: notice });
 		this._emit({ type: "message_end", message: notice });
 
 		if (!edited) return "blocked";
-		const remaining = this.agent.state.messages;
-		if (blocked || (remaining.at(-1)?.role === "user" && newestTurnInput(remaining) === input))
-			return "person-only";
-		return lastResult ? "tools" : "continue";
+		if (blocked) return "person-only";
+		return tools && this._toolBatchOpen ? "tools" : "continue";
 	}
 
 	/**
@@ -13430,7 +13417,7 @@ export class AgentSession {
 
 	private _recordUserAbort(): void {
 		// A kept steer or a monitor wake starts new work even if the transcript ends on interrupted tools.
-		this._refusalTools.closed = true;
+		this._toolBatchOpen = false;
 		this._suppressQueuedContinuationAfterUserAbort = true;
 		this._userAbortGeneration += 1;
 		this._userAbortedTurnEpoch = this.externalAdmission.turnEpoch;
@@ -13487,7 +13474,7 @@ export class AgentSession {
 	): Promise<CompactionResult> {
 		let cacheFriendly: CacheFriendlySummaryOptions | undefined;
 
-		if (areExperimentalFeaturesEnabled()) {
+		if (areExperimentalFeaturesEnabled() && !preparation.requiresSeparateRequest) {
 			const systemPrompt = this.agent.state.systemPrompt;
 			const systemPromptStablePrefix = this.systemPromptStablePrefix;
 			const tools = this.agent.state.tools.slice();
@@ -13905,7 +13892,8 @@ export class AgentSession {
 			if (signal.aborted) {
 				throw new CompactionCancelledError();
 			}
-			const pathEntries = await this.sessionManager.getBranch();
+			const view = await readModelPath(this.sessionManager, "summary", this._toolRegistry, signal);
+			const pathEntries = view.entries;
 			// An abort that landed while the branch was read cancels before any handler sees an aborted signal.
 			if (signal.aborted) {
 				throw new CompactionCancelledError();
@@ -13924,7 +13912,7 @@ export class AgentSession {
 
 			if (!compactionResult) {
 				const preparation = prepareCompaction(
-					pathEntries,
+					view,
 					settings,
 					request.reason === "overflow",
 					request.allowSummaryOnly,
@@ -14076,9 +14064,8 @@ export class AgentSession {
 				(entry) => entry.type === "configuration_update",
 			)?.reasoning.effort;
 			// The reply language is read here, off the awaited branch, so the append reads no history (omo#11527).
-			const replyLanguage = compactionReplyLanguageFields(
-				buildSessionProjection(source, this.sessionManager.getLeafId()).messages,
-			);
+			const preview = view.exchange?.plan ? pathEntries : undefined;
+			const replyLanguage = compactionReplyLanguageFields(buildSessionProjection(preview ?? source).messages);
 			const compactionEntryId = this.sessionManager.appendCompaction(
 				compactionResult.summary,
 				compactionResult.firstKeptEntryId,
@@ -14088,7 +14075,10 @@ export class AgentSession {
 				compactionResult.usage,
 				replyLanguage,
 				source,
+				preview,
+				view.exchange?.plan,
 			);
+			if (view.exchange?.plan) this._compactionLifecycle.markCommitted(operationId);
 			const savedEntry = await this.sessionManager.getEntry(compactionEntryId);
 			if (savedEntry?.type !== "compaction") {
 				throw new Error("Compaction entry was not saved");
@@ -14144,6 +14134,9 @@ export class AgentSession {
 				this._compactionAbortController = undefined;
 			}
 
+			// The checkpoint already owns the removals. A Stop from the notice cannot
+			// cancel a decision that has finished.
+			if (view.exchange?.plan) await this._handlePolicyRefusal(undefined, view.exchange);
 			this._emit({
 				type: "compaction_end",
 				reason: request.reason,
@@ -17814,12 +17807,14 @@ export class AgentSession {
 		}
 
 		// Collect entries to summarize (from old leaf to common ancestor)
-		const { entries: entriesToSummarize, commonAncestorId } = await collectEntriesForBranchSummary(
+		const { entries: abandoned, commonAncestorId } = await collectEntriesForBranchSummary(
 			this.sessionManager,
 			oldLeafId,
 			targetId,
 		);
 
+		const branch = branchModelPath(abandoned, this._toolRegistry);
+		const entriesToSummarize = branch.entries;
 		// Prepare event data - mutable so extensions can override
 		let customInstructions = options.customInstructions;
 		let replaceInstructions = options.replaceInstructions;
@@ -17890,7 +17885,7 @@ export class AgentSession {
 						extraBody,
 						env,
 					} = await this._getCompactionRequestAuth(candidate, signal);
-					const summary = await generateBranchSummary(entriesToSummarize, {
+					const summary = await generateBranchSummary(branch, {
 						model: requestModel,
 						apiKey,
 						headers,

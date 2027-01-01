@@ -25,7 +25,12 @@ export default function register(api) {
 }`;
 
 it("continues after a refused tool result and reports a second refusal through the real RPC host", async () => {
-	const host = await startWorkerHost(extension, { node: true, sessionRuntime: "in-process", waitForReady: true });
+	const host = await startWorkerHost(extension, {
+		node: true,
+		sessionRuntime: "in-process",
+		waitForReady: true,
+		settings: { retry: { policyRefusalRecovery: true } },
+	});
 	try {
 		const opened = await host.request({ type: "open_session", provider: "refusal-test", modelId: "faux-1" });
 		const sessionId = opened.data?.sessionId;
@@ -50,7 +55,7 @@ it("continues after a refused tool result and reports a second refusal through t
 		);
 		expect(notices).toEqual([
 			expect.stringMatching(/tool result.*inspect_fixture/i),
-			expect.stringMatching(/No new input was removed.*blocked.*retry\.fallbackChains/i),
+			expect.stringMatching(/user message .*entry .*blocked.*retry\.fallbackChains/i),
 		]);
 	} finally {
 		await host.dispose();

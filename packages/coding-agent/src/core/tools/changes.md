@@ -1,5 +1,24 @@
 # core/tools changes
 
+## 2027-01-01 - A command comes back while its background program keeps printing (senpi#10202)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/shell-operations.ts`: the output ends with a note when a program that the command left was still printing.
+- `packages/coding-agent/src/core/tools/bash.ts`: gives that note as a `Buffer`.
+
+### Why
+
+- What such a program prints later is not kept, and a cut that nobody mentions reads like the end of the output.
+
+### Why an extension could not handle it
+
+- Only the shell operations know that the wait for output was ended.
+
+### Expected merge conflict zones
+
+- LOW: the end of `exec` in `createShellOperations`.
+
 ## 2026-12-31 - What a command leaves with & runs on in the bundled shell (senpi#10133)
 
 ### What changed

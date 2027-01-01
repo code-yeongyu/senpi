@@ -65,6 +65,7 @@ import {
 	sharedSessionStoreDirs,
 	sharedStoreSummaryDir,
 } from "./shared-session-stores.ts";
+import { isRefusedReceipt, toolReceipt } from "./refused-tool-result.ts";
 import type { RepositoryIdentity } from "./repository-identity.ts";
 import {
 	ALL_SESSION_LIST_PUBLISH_INTERVAL,
@@ -315,9 +316,12 @@ type MessageAppendOptions = (InputWrite | (SessionInputMetadata & {
 	readonly recoveryOwner?: RecoveryCarrier;
 	/** The message's bridge-started calls, content index to the key minted with their start (RULING-127 (b)). */
 	readonly bridgedCalls?: ReadonlyMap<number, string>;
+	readonly toolOutcome?: SessionMessageEntry["toolOutcome"];
 };
 
 export interface SessionMessageEntry extends SessionEntryBase, SessionInputMetadata {
+	/** The execution event distinguishes a finished turn, a preflight denial and a tool that ran. */
+	toolOutcome?: "terminated" | "skipped" | "executed" | "interrupted";
 	type: "message";
 	message: AgentMessage;
 }
@@ -403,6 +407,8 @@ export interface UsageEntry extends SessionEntryBase {
 }
 
 export interface CompactionEntry<T = unknown> extends SessionEntryBase {
+	/** The checkpoint and its omissions take effect at the same path entry (senpi#10102). */
+	refusalPlan?: { removedEntryIds: string[]; warning?: string };
 	type: "compaction";
 	summary: string;
 	firstKeptEntryId: string;
@@ -966,6 +972,14 @@ export function sessionEntryToContextMessages(entry: SessionEntry): AgentMessage
 			...(entry.systemMessage ? [withContextEntryId(entry.id, entry.systemMessage)] : []),
 			...(entry.firstUserMessage ? [withContextEntryId(entry.id, entry.firstUserMessage.message)] : []),
 			summary,
+			...(entry.refusalPlan?.warning
+				? [
+						withContextEntryId(
+							entry.id,
+							createCustomMessage("policy-refusal-tools", entry.refusalPlan.warning, false, undefined, entry.timestamp),
+						),
+					]
+				: []),
 		];
 	}
 	return [];
@@ -1019,10 +1033,22 @@ function contextEntriesOfPath(path: SessionEntry[]): SessionEntry[] {
 	for (let i = compactionIdx + 1; i < path.length; i++) {
 		contextEntries[next++] = path[i];
 	}
-	return contextEntries;
+	// Apply the recorded decision after locating the cut. Its first entry may itself
+	// be omitted. Older checkpoints inside the kept range still own their edits.
+	let removed: Set<string> | undefined;
+	for (const entry of path) {
+		if (entry.type !== "compaction" || !Array.isArray(entry.refusalPlan?.removedEntryIds)) continue;
+		removed ??= new Set();
+		for (const id of entry.refusalPlan.removedEntryIds) removed.add(id);
+	}
+	return removed ? contextEntries.filter((entry) => !removed.has(entry.id)) : contextEntries;
 }
 
-function projectContextEntry(entry: SessionEntry, edit: ContextEditEntry | undefined): AgentMessage[] {
+function projectContextEntry(
+	entry: SessionEntry,
+	edit: ContextEditEntry | undefined,
+	refusedReceipt = false,
+): AgentMessage[] {
 	const messages = sessionEntryToContextMessages(entry);
 	if (!edit) return messages;
 	const replacement = edit.replacement;
@@ -1041,8 +1067,12 @@ function projectContextEntry(entry: SessionEntry, edit: ContextEditEntry | undef
 			(message.role === "assistant" || message.role === "toolResult") && typeof replacement.content === "string"
 				? [{ type: "text" as const, text: replacement.content }]
 				: replacement.content;
+		const edited = { ...message, content } as AgentMessage;
+		if (edited.role === "custom" && refusedReceipt) delete edited.details;
+		if (edited.role === "toolResult" && refusedReceipt)
+			return withContextEntryId(entry.id, toolReceipt(edited, edited.content));
 		// The edited copy keeps the entry identity of the message it replaces.
-		return withContextEntryId(entry.id, { ...message, content } as AgentMessage);
+		return withContextEntryId(entry.id, edited);
 	});
 }
 
@@ -1073,8 +1103,13 @@ function projectSession(
 	const settings = getSessionContextSettings(path);
 	const contextEntries = contextEntriesOfPath(path);
 	const edits = new Map<string, ContextEditEntry>();
+	const refusedReceipts = new Set<string>();
 	for (const entry of contextEntries) {
-		if (entry.type === "context_edit") edits.set(entry.targetId, entry);
+		if (entry.type !== "context_edit") continue;
+		edits.set(entry.targetId, entry);
+		const content = entry.replacement?.content;
+		// A later edit of the receipt must not bring the refused result's details back.
+		if (isRefusedReceipt(content)) refusedReceipts.add(entry.targetId);
 	}
 	const projectedEntries = contextEntries.map(
 		(sourceEntry, index): ProjectedSessionEntry => ({
@@ -1085,7 +1120,10 @@ function projectSession(
 			messages:
 				sourceEntry.type === "compaction" && index > 0
 					? []
-					: projectContextEntry(sourceEntry, edits.get(sourceEntry.id)),
+					: sourceEntry.type === "compaction" && sourceEntry.firstUserMessage &&
+						edits.get(sourceEntry.firstUserMessage.entryId)?.replacement === null
+						? sessionEntryToContextMessages(sourceEntry).filter((message) => message.role !== "user")
+						: projectContextEntry(sourceEntry, edits.get(sourceEntry.id), refusedReceipts.has(sourceEntry.id)),
 		}),
 	);
 	annotateCompactionUserLanguage(projectedEntries[0], path);
@@ -2934,6 +2972,7 @@ export class SessionManager {
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 			message,
+			...(options?.toolOutcome && { toolOutcome: options.toolOutcome }),
 			...(inputSource === undefined ? {} : { inputSource }),
 			...(inputAttribution === undefined ? {} : { inputAttribution }),
 			...(message.role === "user" ? recordedInputText(options?.[INPUT_SENDER], options) : {}),
@@ -3113,9 +3152,13 @@ export class SessionManager {
 		usage?: Usage,
 		replyLanguage?: CompactionReplyLanguageFields,
 		source?: SessionEntry[],
+		modelEntries?: SessionEntry[],
+		refusalPlan?: CompactionEntry["refusalPlan"],
 	): string {
 		const timestamp = new Date().toISOString();
-		const current = source && this.compactionRevisions.get(source) === this.mutationCount ? source : undefined;
+		const current =
+			source && this.compactionRevisions.get(source) === this.mutationCount ? modelEntries ?? source : undefined;
+		if (refusalPlan && !current) throw new Error("The session changed before the refusal checkpoint was saved");
 		const from = current
 			? projectSession(current, this.leafId, undefined, current).projection
 			: this._structuralProjection();
@@ -3132,6 +3175,7 @@ export class SessionManager {
 			timestamp,
 			summary,
 			firstKeptEntryId: firstKeptEntryId ?? id,
+			...(refusalPlan ? { refusalPlan } : {}),
 			tokensBefore,
 			details,
 			usage,
@@ -3141,7 +3185,10 @@ export class SessionManager {
 			...(firstUserMessage ? { firstUserMessage } : {}),
 		};
 		this._appendEntry(entry, undefined, undefined, () =>
-			compactionFlow(from.entries, this._structuralProjection().entries),
+			compactionFlow(
+				modelEntries && source ? buildSessionProjection(source).entries : from.entries,
+				this._structuralProjection().entries,
+			),
 		);
 		this._trimMirrorAfterCompaction(entry);
 		return entry.id;
@@ -3381,18 +3428,22 @@ export class SessionManager {
 			throw new Error("Context edit replacement must be null or contain string/array content");
 		}
 		const target = this.byId.get(targetId);
-		if (!target) throw new Error(`Entry ${targetId} not found`);
-		if (!this._structuralBranch().some((entry) => entry.id === targetId)) {
+		const path = this._structuralBranch();
+		// A compaction can keep the first prompt after trimming its original entry from the mirror.
+		const pinned = replacement === null && getLatestCompactionEntry(path)?.firstUserMessage?.entryId === targetId;
+		if (!target && !pinned) throw new Error(`Entry ${targetId} not found`);
+		if (!pinned && !path.some((entry) => entry.id === targetId)) {
 			throw new Error(`Entry ${targetId} is not on the active branch`);
 		}
 		const editable =
-			target.type === "custom_message" ||
-			(target.type === "message" &&
+			pinned || target?.type === "custom_message" ||
+			(target?.type === "message" &&
 				(target.message.role === "user" ||
 					target.message.role === "assistant" ||
-					target.message.role === "toolResult"));
+					target.message.role === "toolResult" ||
+					(target.message.role === "bashExecution" && !target.message.excludeFromContext && replacement === null)));
 		if (!editable) throw new Error(`Entry ${targetId} does not contribute editable model content`);
-		const targetRole = target.type === "message" ? target.message.role : "custom";
+		const targetRole = target?.type === "message" ? target.message.role : "custom";
 		const normalizedReplacement =
 			replacement !== null &&
 			(targetRole === "assistant" || targetRole === "toolResult") &&
