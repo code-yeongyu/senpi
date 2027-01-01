@@ -136,14 +136,21 @@ async function runInWindowsJob(request: ExecChildRequest, openSession: OpenSessi
 	});
 	const stopData = session.onData(request.onData);
 	let release: NodeJS.Timeout | undefined;
+	let givenUpAt = Number.POSITIVE_INFINITY;
 	const inJob = () => session.windowsJobOwnership?.kind === "job";
 	const endSession = () => void session.kill("SIGKILL");
 	const givenUp = new Promise<undefined>((resolve) => {
 		whenKilled(request.killed, () => {
+			givenUpAt = performance.now() + KILLED_EXIT_GRACE_MS;
 			// Without a job (no Bun on this machine) the session looks its programs up, beside this thread. The host's own
-			// tree kill lists them synchronously, which held every session for up to 5 s (senpi#9483).
-			endSession();
-			release = setTimeout(() => resolve(undefined), KILLED_EXIT_GRACE_MS);
+			// tree kill lists them synchronously, which held every session for up to 5 s (senpi#9483). SIGKILL would end the
+			// shell before its start time is read, and without that nothing it started can be found.
+			if (inJob()) endSession();
+			else session.kill("SIGTERM");
+			release = setTimeout(() => {
+				endSession();
+				resolve(undefined);
+			}, KILLED_EXIT_GRACE_MS);
 		});
 	});
 	try {
@@ -158,8 +165,8 @@ async function runInWindowsJob(request: ExecChildRequest, openSession: OpenSessi
 			session.onExit(() => void session.whenProgramsGone().then(() => request.onExit(pid)));
 		}
 		const exit = await Promise.race([session.waitExit(), givenUp]);
-		if (request.killed.aborted && !inJob())
-			await Promise.race([session.programsUnaccounted(KILLED_EXIT_GRACE_MS), givenUp]);
+		if (exit !== undefined && request.killed.aborted && !inJob())
+			await session.programsUnaccounted(givenUpAt - performance.now());
 		if (exit?.error !== undefined) throw Object.assign(new Error(exit.error.message), { code: exit.error.errno });
 		return {
 			exitCode: exit?.exitCode ?? null,
