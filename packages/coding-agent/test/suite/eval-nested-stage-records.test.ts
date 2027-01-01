@@ -1,10 +1,13 @@
-import { writeFile } from "node:fs/promises";
+import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { expect, it } from "vitest";
 import codemode from "../../../senpi-codemode/src/index.ts";
+import { EVAL_EXECUTION_EVENT } from "../../../senpi-codemode/src/tool/eval-execution-event.ts";
 import { createInterpreterDetector } from "../../../senpi-codemode/src/interpreters/detect.ts";
+import { loadEntriesFromFile } from "../../src/core/session-manager.ts";
 import { createHarness, getToolResult } from "./harness.ts";
 import type { ExtensionToolContext } from "../../src/core/extensions/types.ts";
 
@@ -187,3 +190,97 @@ for (const language of ["js", "py"] as const)
 			}
 		},
 	);
+
+const sample = `ghp_${"q".repeat(32)}`;
+const prefix = `${"a".repeat(148)} `;
+const errorPrefix = `${"b".repeat(489)} `;
+const argumentPrefix = `${"c".repeat(500)} `;
+const ordinary = "report/Δ.txt  42\n  done";
+it.each([
+	{ text: `${sample} sk-${"z".repeat(24)}`, preview: "[REDACTED] [REDACTED]", render: true },
+	{ text: `${prefix}${sample}`, preview: `${prefix}[REDACTED]` },
+	{ text: ordinary, preview: "report/Δ.txt 42 done", argument: true },
+	{ text: `${errorPrefix}${sample}`, error: `${errorPrefix}[REDACTED]` },
+	{ text: sample, error: "[REDACTED]", thrown: true },
+	{ text: ordinary, preview: "report/Δ.txt 42 done" },
+])(
+	"previews of inner tool calls are redacted like other stored text %#",
+	async ({ text, preview, error, render, argument, thrown }) => {
+		const events: unknown[] = [];
+		const h = await createHarness({
+			persistSession: true,
+			extensionFactories: [
+				codemode,
+				(pi) => {
+					pi.events.on(EVAL_EXECUTION_EVENT, (event) => events.push(event));
+					pi.registerTool({
+						name: "sample",
+						label: "sample",
+						description: "sample",
+						parameters: Type.Object({ items: Type.Array(Type.String()) }),
+						execute: async () => {
+							if (thrown) throw new Error(text);
+							return {
+								content: [{ type: "text", text }],
+								details: { rows: [text] },
+								isError: error !== undefined,
+							};
+						},
+						...(render ? { renderResult: () => ({ render: () => [], invalidate: () => {} }) } : {}),
+					});
+				},
+			],
+		});
+		try {
+			await h.session.bindExtensions({ mode: "print" });
+			const value = argument ? '"c".repeat(500) + " " + "ghp_" + "q".repeat(32)' : '"file name"';
+			const expected = JSON.stringify(Array.from(text, (c) => c.codePointAt(0)));
+			const code = `const r = await tool.sample({ items: [${value}] }).catch(e => ({ text: e.message })); print(r.text === String.fromCodePoint(...${expected}))`;
+			h.setResponses([
+				fauxAssistantMessage(fauxToolCall("eval", { language: "js", code, summary: "sample" }), {
+					stopReason: "toolUse",
+				}),
+				fauxAssistantMessage("done"),
+			]);
+			await h.session.prompt("sample");
+			const model = h.faux.getCallLog()[1]?.context.messages.findLast((message) => message.role === "toolResult");
+			expect(model?.content).toEqual([{ type: "text", text: "true" }]);
+			const live = {
+				args: { items: [argument ? `${argumentPrefix}ghp_qqqqqqq…` : "file name"] },
+				...(error === undefined
+					? { resultPreview: text === ordinary ? preview : text.length > 160 ? `${text.slice(0, 160)}…` : text }
+					: { error: text.length > 512 ? `${text.slice(0, 512)}…` : text }),
+			};
+			expect(events).toMatchObject([{ toolCalls: [live] }]);
+			expect(h.eventsOfType("tool_execution_update").map((event) => event.partialResult.details)).toContainEqual(
+				expect.objectContaining({ toolCalls: [expect.objectContaining(live)] }),
+			);
+			await h.sessionManager.transcriptCommitted();
+			const file = h.sessionManager.getSessionFile();
+			assert(file);
+			const jsonl = await readFile(file, "utf8");
+			const args = { items: [argument ? `${argumentPrefix}[REDACTED]` : "file name"] };
+			expect(jsonl.includes(sample.slice(0, 10))).toBe(false);
+			expect(jsonl.includes("z".repeat(24))).toBe(false);
+			const entry = loadEntriesFromFile(file).find(
+				(item) => item.type === "message" && item.message.role === "toolResult",
+			);
+			assert(entry?.type === "message" && entry.message.role === "toolResult");
+			expect(entry.message.details).toMatchObject({
+				toolCalls: [
+					{
+						args,
+						...(error === undefined ? { resultPreview: preview } : { error }),
+						...(render ? { details: { rows: [preview] } } : {}),
+					},
+				],
+			});
+			expect(entry.message.nestedCalls?.calls).toMatchObject([
+				{ arguments: args, ...(error === undefined ? {} : { error }) },
+			]);
+		} finally {
+			await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+			h.cleanup();
+		}
+	},
+);

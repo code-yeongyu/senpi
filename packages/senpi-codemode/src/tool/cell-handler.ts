@@ -24,6 +24,7 @@ import {
 import { completionCallOptions, reservedDispatchContext } from "./cell-reserved-dispatch.ts";
 import { CellResultBuilder, type CellState } from "./cell-runtime.ts";
 import type { EvalImageResizer } from "./image.ts";
+import type { LiveResult } from "./managed-cell.ts";
 import { type ResolvedToolReply, runNestedTool } from "./nested-tool-call.ts";
 import type { CellToolUpdateSink } from "./nested-tool-output.ts";
 import { ScopedWatches } from "./scoped-watches.ts";
@@ -145,8 +146,8 @@ export class CellHandler {
 		await this.#resultBuilder.flushOutput();
 	}
 
-	liveResult(): AgentToolResult<EvalToolDetails> {
-		return this.#resultBuilder.liveResult();
+	liveResult(view: "live" | "stored" = "live"): LiveResult {
+		return this.#resultBuilder.liveResult(view);
 	}
 
 	/** Where the cell's bridge calls (py/rb/jl kernels) stream their nested tools' partial results. */
@@ -158,14 +159,13 @@ export class CellHandler {
 		const startedAt = Date.now();
 		const metric = createToolCallMetric(message.toolName, startedAt);
 		this.#state.toolCallMetrics.push(metric);
-		const capturedArgs = boundToolCallArgs(message.args);
 		const capture: ToolCallCapture = {
 			callId: capCodePoints(message.callId, MAX_CAPTURED_IDENTIFIER_CODE_POINTS),
-			args: capturedArgs.args,
+			args: boundToolCallArgs(message.args),
+			storedArgs: boundToolCallArgs(message.args, true),
 			startedAt,
 			metric,
 			includeDetails: message.toolName !== RESERVED_SCHEMA_TOOL,
-			...(capturedArgs.truncated ? { argsTruncated: true } : {}),
 		};
 		if (message.toolName === "eval") {
 			const error = "recursive eval is not allowed";

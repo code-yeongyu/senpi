@@ -60,10 +60,10 @@ export class NestedToolOutput {
 		this.#held = undefined;
 	}
 
-	appendTo(output: string): string {
+	appendTo(output: string, transform?: (text: string) => string): string {
 		let combined = output;
 		for (const text of this.#held === undefined ? this.#byCall.values() : [this.#held, ...this.#byCall.values()]) {
-			const tail = truncateTailBytes(text, DEFAULT_MAX_BYTES).text;
+			const tail = truncateTailBytes(transform ? transform(text) : text, DEFAULT_MAX_BYTES).text;
 			combined = combined.length === 0 || combined.endsWith("\n") ? `${combined}${tail}` : `${combined}\n${tail}`;
 		}
 		return combined;

@@ -20,15 +20,19 @@ function textOf(resultValue: AgentToolResult<unknown>): string {
 		.join("\n");
 }
 
-function createTool(manager: EvalDetachedCellManager, kernelManager: FakeManager) {
+function createTool(manager: EvalDetachedCellManager, kernelManager: FakeManager, partial?: string) {
 	return createEvalTool({
 		enabledLanguages: { js: true, py: false, rb: false, jl: false },
 		kernelManager,
 		cellTimeoutSeconds: 1,
-		executeTool: async () => ({
-			content: [{ type: "text", text: "loaded configuration" }],
-			details: {},
-		}),
+		executeTool: async (_name, _args, options) => {
+			const reply: AgentToolResult<unknown> = {
+				content: [{ type: "text", text: partial ?? "loaded configuration" }],
+				details: {},
+			};
+			if (partial) options?.onUpdate?.(reply);
+			return reply;
+		},
 		cellManager: manager,
 	});
 }
@@ -39,13 +43,13 @@ function requireCell(resultValue: AgentToolResult<EvalToolDetails>) {
 	return cell;
 }
 
-async function startRichDetachedCell() {
+async function startRichDetachedCell(partial?: string) {
 	vi.useFakeTimers();
 	const manager = new EvalDetachedCellManager();
 	const kernel = new FakeKernel([]);
-	const tool = createTool(manager, new FakeManager([["js", kernel]]));
+	const tool = createTool(manager, new FakeManager([["js", kernel]]), partial);
 	const started = kernel.deferNextRun();
-	const richUpdate = new Deferred<void>();
+	const richUpdate = new Deferred<AgentToolResult<EvalToolDetails>>();
 	const laterUpdate = new Deferred<void>();
 	const source = "await new Promise(() => {})";
 	const execution = tool.execute(
@@ -63,7 +67,7 @@ async function startRichDetachedCell() {
 				update.details.toolCalls.length === 1 &&
 				update.details.statusEvents?.some((event) => event.op === "read")
 			) {
-				richUpdate.resolve(undefined);
+				richUpdate.resolve(update);
 			}
 			if (update.details.phase === "finishing") laterUpdate.resolve(undefined);
 		},
@@ -74,13 +78,27 @@ async function startRichDetachedCell() {
 	kernel.emit({ type: "text", stream: "stdout", data: "before detach\n" });
 	kernel.emit({ type: "status", event: { op: "read", path: "/tmp/input.json", chars: 12 } });
 	kernel.emit({ type: "tool-call", callId: "read-1", toolName: "read", args: { path: "/tmp/input.json" } });
-	await richUpdate.promise;
+	const live = await richUpdate.promise;
 	await vi.advanceTimersByTimeAsync(1_000);
-	await execution;
-	return { kernel, laterUpdate, manager, source, tool };
+	const detached = await execution;
+	return { detached, live, kernel, laterUpdate, manager, source, tool };
 }
 
 describe("detached eval peek", () => {
+	it("previews of inner tool calls are redacted like other stored text", async () => {
+		const partial = `sk-${"q".repeat(24)}`;
+		const { detached, live, manager } = await startRichDetachedCell(partial);
+		try {
+			expect(requireCell(live).output).toContain(partial);
+			expect(manager.peek("rich-cell").outputTail).toContain(partial);
+			expect(requireCell(detached).output).toBe("before detach\n[REDACTED]");
+			expect(detached.details.toolCalls[0]?.resultPreview).toBe("[REDACTED]");
+		} finally {
+			await manager.stop("rich-cell");
+			await manager.flushNotifications();
+		}
+	});
+
 	it("returns the latest rich detached result", async () => {
 		const { manager, source, tool } = await startRichDetachedCell();
 

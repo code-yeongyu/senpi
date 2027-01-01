@@ -1,7 +1,7 @@
 import { sanitizeTerminalLabel } from "@code-yeongyu/senpi";
 import type { KernelToHostMessage } from "../bridge/protocol.ts";
 import type { AgentExecuteTool } from "../bridges/agent-bridge.ts";
-import { capCodePoints, toolCallResultDetails, toolCallResultPreview } from "./call-capture.ts";
+import { toolCallResultDetails, toolCallResultPreview } from "./call-capture.ts";
 import type { CellResultBuilder } from "./cell-runtime.ts";
 import { marshalToolResult, toolResultIsError } from "./image.ts";
 import { withNestedToolDeadline } from "./nested-tool-deadline.ts";
@@ -50,7 +50,7 @@ export async function runNestedTool(
 	let errorText: string | undefined;
 	for (const part of result.content) {
 		if (part.type !== "text") continue;
-		errorText = capCodePoints(sanitizeTerminalLabel(part.text), 512);
+		errorText = sanitizeTerminalLabel(part.text);
 		break;
 	}
 	return {
