@@ -3,6 +3,7 @@ import { type AssistantMessage, isClassifierRefusal } from "@earendil-works/pi-a
 import type { ContextEditEntryDraft } from "./extensions/types.ts";
 import { HELD_INPUT_ENTRY } from "./held-inputs.ts";
 import { MODEL_SWITCH_MARKER_TYPE } from "./model-switch-marker.ts";
+import { STOP_RESUME_CUSTOM_TYPE } from "./stop-resume-directive.ts";
 
 function isExchangeMessage(message: AgentMessage): boolean {
 	return message.role === "user" || message.role === "assistant" || message.role === "toolResult";
@@ -120,7 +121,10 @@ export interface RefusalToolBatch {
 }
 
 function humanMessage(message: AgentMessage | undefined): boolean {
-	return message?.role === "user" || (message?.role === "custom" && message.customType === HELD_INPUT_ENTRY);
+	if (message?.role !== "custom") return message?.role === "user";
+	return (
+		message.customType === HELD_INPUT_ENTRY || (message.customType === STOP_RESUME_CUSTOM_TYPE && message.display)
+	);
 }
 
 /** Only the current batch and the steering that joined it belong to this request. */
