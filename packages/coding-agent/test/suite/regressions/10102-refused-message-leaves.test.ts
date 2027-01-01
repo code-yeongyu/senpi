@@ -1,4 +1,4 @@
-// senpi#10102. A message that went along with a declined prompt gets one more request, whatever comes in between.
+// senpi#10102. Unanswered inputs leave together, even across session boundaries.
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, expect, it } from "vitest";
@@ -23,7 +23,11 @@ afterEach(() => {
 });
 
 async function open(options: HarnessOptions = {}) {
-	const h = await createBoundLifecycleHarness({ persistSession: true, ...options });
+	const h = await createBoundLifecycleHarness({
+		persistSession: true,
+		...options,
+		settings: { ...options.settings, retry: { policyRefusalRecovery: true, ...options.settings?.retry } },
+	});
 	harnesses.push(h);
 	h.setResponses(steps);
 	return h;
@@ -52,7 +56,7 @@ async function reopen(h: Harness) {
 	return open({ sessionManager: SessionManager.open(file), restoreSessionContext: true });
 }
 
-it("leaves after its second refusal when the session was opened again in between", async () => {
+it("leaves on the first refusal and stays out after reopening", async () => {
 	const first = await open();
 	await holdNotice(first, "flagged");
 	await say(first, "go");
@@ -65,7 +69,7 @@ it("leaves after its second refusal when the session was opened again in between
 		...steps,
 	]);
 	await say(h, "later", "last");
-	expect(carrying(first, "flagged") + carrying(h, "flagged")).toBe(2);
+	expect(carrying(first, "flagged") + carrying(h, "flagged")).toBe(1);
 	expect(requests(h).at(-1)).toContain("last");
 	expect(h.session.blockedByHistory).toBeUndefined();
 });
@@ -93,7 +97,7 @@ it("leaves after its second refusal when the first one was recorded before this 
 it("stays after an answer when the session was opened again", async () => {
 	const first = await open();
 	await holdNotice(first, "useful");
-	await say(first, "bad three", "accepted");
+	await say(first, "accepted");
 	const h = await reopen(first);
 	await say(h, "bad four", "last");
 	expect(requests(h).at(-1)).toContain("useful");
@@ -111,8 +115,7 @@ it("removes a prompt and the message that joined it when the retry after a timeo
 	await joined;
 	await say(h, "later", "last");
 	expect(carrying(h, "flagged prompt")).toBe(2);
-	expect(requests(h).at(-1)).not.toMatch(/flagged|joined/);
-	expect(requests(h).at(-1)).toContain("useful");
+	expect(requests(h).at(-1)).not.toMatch(/flagged|joined|useful/);
 	expect(h.session.blockedByHistory).toBeUndefined();
 });
 
@@ -128,8 +131,10 @@ it.each(["flagged", "useful"])("decides about a %s message apart from a declined
 			},
 		],
 	});
-	await holdNotice(h, word);
-	await say(h, "bad three");
+	await h.session.stop();
+	const held = nextSessionEvent(h, (e) => e.type === "session_notice" && e.disposition === "notice_persisted");
+	expect(h.session.noteAutomaticInput(word)).toBe(true);
+	await held;
 	h.setResponses([fauxAssistantMessage(fauxToolCall("look", {}), { stopReason: "toolUse" }), refused, ...steps]);
 	await say(h, "use it", "later", "last");
 	expect(carrying(h, "tool output")).toBe(1);
@@ -137,7 +142,7 @@ it.each(["flagged", "useful"])("decides about a %s message apart from a declined
 	expect(h.session.blockedByHistory).toBeUndefined();
 });
 
-it("keeps a message that waits for its second request out of a compaction summary", async () => {
+it("keeps a declined held message out of a compaction summary", async () => {
 	const h = await open({ settings: { compaction: { keepRecentTokens: 128 } } });
 	for (const index of [1, 2, 3]) await say(h, `past ${index} ${"x".repeat(18_000)}`);
 	await holdNotice(h, "flagged " + "x".repeat(20_000));
@@ -158,4 +163,43 @@ it("keeps a message that waits for its second request out of a compaction summar
 	await say(h, "later", "last");
 	expect(requests(h).at(-1)).not.toContain("flagged");
 	expect(h.session.blockedByHistory).toBeUndefined();
+});
+
+// senpi#10102. The first prompt survives a mid-turn compaction as a copy on the summary.
+it("removes a pinned prompt when the provider accepts the tool call but refuses both later requests", async () => {
+	const h = await open({
+		tools: [
+			{
+				name: "look",
+				label: "Look",
+				description: "Look",
+				parameters: Type.Object({}),
+				execute: async () => ({ content: [{ type: "text", text: "result" }], details: {} }),
+			},
+		],
+		extensionFactories: [
+			(pi) => {
+				pi.on("turn_end", (event) => {
+					if (!event.toolResults.length) return;
+					return {
+						entries: [
+							{ type: "compaction", summary: "work in progress", firstKeptEntryId: event.messageEntryId },
+						],
+					};
+				});
+			},
+		],
+	});
+	h.setResponses([fauxAssistantMessage(fauxToolCall("look", {}), { stopReason: "toolUse" }), ...steps]);
+	await say(h, "flagged task");
+	expect(requests(h)).toHaveLength(3);
+	expect(carrying(h, "flagged task")).toBe(3);
+	expect(requests(h)[2]).toContain("The tool ran.");
+	expect(h.session.blockedByHistory).toBeDefined();
+	const restored = await reopen(h);
+	await say(restored, "fresh");
+	expect(requests(restored)[0]).not.toContain("flagged task");
+	expect(requests(restored)[0]).toContain("work in progress");
+	expect(requests(restored)[0]).toContain("fresh");
+	expect(restored.session.blockedByHistory).toBeUndefined();
 });

@@ -23,7 +23,11 @@ afterEach(() => {
 });
 
 async function setup(options: HarnessOptions = {}) {
-	const h = await createHarness({ persistSession: true, ...options });
+	const h = await createHarness({
+		persistSession: true,
+		...options,
+		settings: { ...options.settings, retry: { policyRefusalRecovery: true, ...options.settings?.retry } },
+	});
 	harnesses.push(h);
 	return h;
 }
@@ -224,35 +228,54 @@ const declines =
 	(ctx) =>
 		pattern.test(ctx.messages.map(getMessageText).join("\n")) ? refused : answer;
 
-it.each(["monitor", "engine", "peer"])(
-	"tries a held %s message once more after a refusal and then drops it",
+it.each(["monitor", "engine", "peer", "child"])(
+	"removes a held %s payload on the first refusal and keeps only routing information",
 	async (source) => {
-		const h = await createBoundLifecycleHarness({ persistSession: true });
+		const h = await createBoundLifecycleHarness({
+			settings: { retry: { policyRefusalRecovery: true } },
+			persistSession: true,
+		});
 		harnesses.push(h);
 		h.setResponses(Array.from({ length: 12 }, () => declines(/flagged|bad/)));
 		await h.session.prompt("bad one");
 		await h.session.prompt("bad two");
 		const held = nextSessionEvent(h, (e) => e.type === "session_notice" && e.disposition === "notice_persisted");
 		if (source === "engine") h.session.noteAutomaticInput("flagged");
-		else if (source === "monitor")
+		else if (source === "monitor" || source === "child")
 			await h.session.sendCustomMessage(
-				{ customType: "senpi-monitor:test", content: "flagged", display: true },
+				{
+					customType: source === "monitor" ? "senpi-monitor:notification" : "task-notification",
+					details:
+						source === "monitor"
+							? { monitors: [{ id: "watch-42", description: "private title", kinds: [] }] }
+							: { task_id: "st_42", title: "private title" },
+					content: "flagged",
+					display: true,
+				},
 				{ triggerTurn: true },
 			);
 		else
 			h.session.externalAdmission.admit({
 				delivery_id: "delivery",
-				sender: { kind: "agent", session_id: "sender" },
+				sender: { kind: "agent", session_id: "sender", name: "private title" },
 				deliverAs: "followUp",
 				text: "flagged",
 			});
 		await held;
 		for (const text of ["third", "fourth"]) await h.session.prompt(text);
-		expect(notices(h)).toContain("an earlier held message");
+		const entry = (await h.sessionManager.getBranch()).find(
+			(item) => item.type === "custom_message" && JSON.stringify(item.content).includes("flagged"),
+		);
+		if (!entry) throw new Error("Missing held message");
+		expect(notices(h)).toContain(entry.id);
 		for (const text of ["fifth", "sixth"]) await h.session.prompt(text);
 		await h.session.waitForIdle();
 		const sent = requests(h);
-		expect(sent.filter((text) => text.includes("flagged"))).toHaveLength(2);
+		expect(sent.filter((text) => text.includes("flagged"))).toHaveLength(1);
+		if (source === "peer") expect(sent.at(-1)).toMatch(/delivery.*sender.*ask/i);
+		if (source === "monitor") expect(sent.at(-1)).toMatch(/watch-42.*bash_output/);
+		if (source === "child") expect(sent.at(-1)).toMatch(/st_42.*task_output/);
+		expect(sent.at(-1)).not.toContain("private title");
 		expect(sent.at(-1)).toContain("sixth");
 		expect(h.session.blockedByHistory).toBeUndefined();
 		const prep = prepareCompaction(
@@ -267,7 +290,7 @@ it.each(["monitor", "engine", "peer"])(
 	},
 );
 
-it("tries a message that Stop had kept exactly once more when the next prompt is refused", async () => {
+it("never retries a message that Stop kept when the next prompt is refused", async () => {
 	const h = await setup();
 	h.setResponses(Array.from({ length: 8 }, () => declines(/kept words|my prompt/)));
 	await h.session.stop();
@@ -275,10 +298,10 @@ it("tries a message that Stop had kept exactly once more when the next prompt is
 	await h.session.prompt("my prompt");
 	await h.session.waitForIdle();
 	const count = (text: string) => requests(h).filter((request) => request.includes(text)).length;
-	expect([count("kept words"), count("my prompt")]).toEqual([2, 1]);
+	expect([count("kept words"), count("my prompt")]).toEqual([1, 1]);
 	await h.session.prompt("next");
 	await h.session.waitForIdle();
-	expect([count("kept words"), count("my prompt")]).toEqual([2, 1]);
+	expect([count("kept words"), count("my prompt")]).toEqual([1, 1]);
 	expect(requests(h).at(-1)).toContain("next");
 	expect(h.session.blockedByHistory).toBeUndefined();
 });
@@ -326,7 +349,7 @@ it("keeps a held notice that was answered when a later prompt is refused", async
 		{ customType: "monitor-test", content: "useful notice", display: true },
 		{ triggerTurn: true },
 	);
-	for (const text of ["bad three", "fine", "bad four", "last"]) await h.session.prompt(text);
+	for (const text of ["fine", "bad three", "bad four", "last"]) await h.session.prompt(text);
 	await h.session.waitForIdle();
 	expect(requests(h).at(-1)).toContain("useful notice");
 	expect(requests(h).at(-1)).toContain("fine");
@@ -403,7 +426,11 @@ it("names the person's held input when Resume delivers it", async () => {
 });
 
 it("stops releasing alternating peers when a new history hold appears", async () => {
-	const h = await createBoundLifecycleHarness({ persistSession: true, models: [{ id: "first" }, { id: "second" }] });
+	const h = await createBoundLifecycleHarness({
+		settings: { retry: { policyRefusalRecovery: true } },
+		persistSession: true,
+		models: [{ id: "first" }, { id: "second" }],
+	});
 	harnesses.push(h);
 	h.setResponses(Array.from({ length: 7 }, () => refused));
 	await h.session.prompt("one");
@@ -427,7 +454,8 @@ it("stops releasing alternating peers when a new history hold appears", async ()
 	if (!next) throw new Error("Missing second model");
 	await h.session.setModel(next);
 	await h.session.resumeSession();
-	expect(requests(h)).toHaveLength(4);
-	expect(h.session.heldPeerDeliveryIds).toEqual(["delivery-2", "delivery-3", "delivery-4"]);
+	// A switch lifts the hold, but the first released request still follows a refusal on this path.
+	expect(requests(h)).toHaveLength(3);
+	expect(h.session.heldPeerDeliveryIds).toEqual(["delivery-1", "delivery-2", "delivery-3", "delivery-4"]);
 	expect(h.session.blockedByHistory).toBeDefined();
 });
