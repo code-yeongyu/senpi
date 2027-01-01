@@ -8,7 +8,7 @@ import {
 	drainPendingProviderRegistrations,
 	loadExtensionFromFactory,
 } from "../../../src/core/extensions/loader.ts";
-import { ExtensionRunner } from "../../../src/core/extensions/runner.ts";
+import { emitSessionShutdownEvent, ExtensionRunner } from "../../../src/core/extensions/runner.ts";
 import type { ExtensionAPI, ProviderLoginStartEvent } from "../../../src/core/extensions/types.ts";
 import { ModelRegistry } from "../../../src/core/model-registry.ts";
 import { ModelRuntime } from "../../../src/core/model-runtime.ts";
@@ -253,6 +253,28 @@ describe("provider_login_start on a host with several extension loads (senpi#102
 
 		expect([first.events.length, second.events.length]).toEqual([1, 0]);
 	});
+
+	// What runs after every answer: a short helper opens, registers the provider once more and ends. Then the sign-in.
+	it.each(["a scope of its own", "the session's scope"])(
+		"reaches the session's handler after a helper in %s registered last and ended",
+		async (where) => {
+			const [own, helper] = twoLoads();
+			const models = await createModels();
+			const session = new ProviderScope();
+			const scope = where === "the session's scope" ? session : new ProviderScope();
+			await runWithProviderScope(session, () => openSession(own, models));
+			const helping = await runWithProviderScope(scope, () => openSession(helper, models));
+			await emitSessionShutdownEvent(helping, { type: "session_shutdown", reason: "quit" });
+			helping.invalidate();
+			if (scope !== session) scope.close();
+			own.releaseHandler.resolve();
+			helper.releaseHandler.resolve();
+
+			await loginIn(session, models);
+
+			expect([own.events.length, helper.events.length]).toEqual([1, 0]);
+		},
+	);
 
 	it("reaches the session's own handler when a subagent inside it registered last", async () => {
 		const [own, child] = twoLoads();
