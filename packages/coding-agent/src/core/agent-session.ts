@@ -138,6 +138,7 @@ import {
 	type PreparedClientInput,
 	readClientMessageIdentity,
 	INPUT_SENDER,
+	TERMINAL_INPUT_TEXT,
 	inputSenderOptions,
 	type InputSenderProof,
 	type InputSurface,
@@ -8990,9 +8991,10 @@ export class AgentSession {
 		attribution: InputAttribution | undefined,
 		original: string,
 		delivered: string,
-		options?: Pick<PromptOptions, "source" | "details" | "textBlocks">,
+		options?: InputSurface & Pick<PromptOptions, "source" | "details" | "textBlocks">,
 	): RecordedInputText {
 		if (!isPersonalInput(sender) || attribution !== "user") return {};
+		if (sender === "terminal") original = options?.[TERMINAL_INPUT_TEXT] ?? original;
 		// The engine supplies the question frame and labels. Only the answer blocks are the person's words.
 		if (options?.source === "extension" && options.details?.origin === "ask-user-answer") {
 			const blocks = options.textBlocks?.slice(1) ?? [];
