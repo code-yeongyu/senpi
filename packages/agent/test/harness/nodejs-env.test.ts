@@ -4,7 +4,7 @@ import { access, chmod, realpath, symlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "../../src/harness/context.ts";
 import { NodeExecutionEnv } from "../../src/harness/env/nodejs.ts";
 import { FileError, getOrThrow, type ShellExecOptions, type ShellOutputView } from "../../src/harness/types.ts";
@@ -195,6 +195,23 @@ describe("NodeExecutionEnv", () => {
 		getOrThrow(await env.remove("nested/child/file.txt", undefined, BACKGROUND_CONTEXT));
 		expect(getOrThrow(await env.exists("nested/child/file.txt", BACKGROUND_CONTEXT))).toBe(false);
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"leaves a program that prints on running after the answer (senpi#10202)",
+		async () => {
+			const root = createTempDir();
+			const env = new NodeExecutionEnv({ cwd: root });
+			const loop = "until [ -e stop ]; do echo tick; printf x >>beat; sleep 0.05; done &";
+			getOrThrow(await env.exec(`${loop}\necho up`, { timeout: 20 }, BACKGROUND_CONTEXT));
+			const beats = () => readFileSync(join(root, "beat"), "utf8").length;
+			const atTheAnswer = beats();
+			try {
+				await vi.waitFor(() => expect(beats()).toBeGreaterThan(atTheAnswer + 3), 5_000);
+			} finally {
+				getOrThrow(await env.writeFile("stop", "", BACKGROUND_CONTEXT));
+			}
+		},
+	);
 
 	it("expands home-relative paths and file URLs", async () => {
 		const root = createTempDir();

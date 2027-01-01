@@ -11698,6 +11698,10 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
+    "packages/machine-ops/src/process/wait-child.ts#keptPipes": {
+      "class": "per-copy-safe",
+      "reason": "pipes this copy opened and reads on; another copy counts and closes only its own"
+    },
     "packages/protocol/src/cbor/options.ts#textDecoder": {
       "class": "constant",
       "reason": "stateless helper instance; holds no mutable state"

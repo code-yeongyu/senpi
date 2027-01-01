@@ -85,6 +85,20 @@ describe("issue #5303 bash output truncation past exit", () => {
 		expect(output).toBe(answered);
 	});
 
+	it("keeps the pipes of the last 128 waits open, and lets the oldest go beyond that", async () => {
+		const children = Array.from({ length: 70 }, createChild);
+		const waits = children.map((child) => waitForChildProcess(child));
+		for (const child of children) child.emit("exit", 0, null);
+		await vi.advanceTimersByTimeAsync(250);
+		await Promise.all(waits);
+
+		const closed = children.map((child) => [child.stdout.destroyed, child.stderr.destroyed]);
+		expect(closed.slice(0, 6).flat()).not.toContain(false);
+		expect(closed.slice(6).flat()).not.toContain(true);
+		for (const child of children) child.stdout.destroy();
+		for (const child of children) child.stderr.destroy();
+	});
+
 	it("resolves after the grace when a descendant holds stdout open but stays quiet", async () => {
 		const child = createChild();
 		let resolved = false;

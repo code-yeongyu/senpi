@@ -18,6 +18,7 @@ import {
 } from "node:fs/promises";
 import { homedir, constants as osConstants, tmpdir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
+import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type { Context } from "../context.ts";
 import {
@@ -306,8 +307,14 @@ function waitForChildProcess(
 			if (settled) return;
 			settled = true;
 			cleanup();
-			child.stdout?.destroy();
-			child.stderr?.destroy();
+			// Closing a pipe ends the program that was left running on it at its next line, so it is read on and thrown away.
+			for (const stream of [child.stdout, child.stderr]) {
+				if (stream === null || stream.destroyed || stream.readableEnded) continue;
+				stream.removeAllListeners("data");
+				stream.on("error", () => {});
+				stream.resume();
+				(stream as Readable & { unref?: () => void }).unref?.();
+			}
 			resolvePromise({ code: exitCode, signal: exitSignal });
 		};
 		const maybeFinalizeAfterExit = (): void => {
