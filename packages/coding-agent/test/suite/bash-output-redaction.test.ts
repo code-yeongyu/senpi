@@ -108,7 +108,8 @@ describe("opt-in bash output redaction", () => {
 		);
 	});
 	it("keeps names that only begin like a token", async () => {
-		const ordinary = "npm_lifecycle_event=test npm_config_cache=/tmp/npm cfk_table phx_server";
+		const ordinary =
+			"npm_lifecycle_event=test npm_config_cache=/tmp/npm cfk_table xapp-symbolic-icons 50%2B phx_server";
 		const tool = createBashTool(process.cwd(), {
 			redactSecretsInOutput: true,
 			operations: {

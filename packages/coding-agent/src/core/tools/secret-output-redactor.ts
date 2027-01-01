@@ -19,7 +19,7 @@ const SECRET_PREFIXES = [
 	"xoxo-",
 	"xoxr-",
 	"xoxs-",
-	"xapp-",
+	"xapp-1-",
 	"sk-ant-",
 	"sk-proj-",
 	"sk-",
@@ -31,6 +31,8 @@ const PREFIX = new RegExp(
 );
 const STARTED_PREFIX = new RegExp(`(?:^|[^A-Za-z0-9])(?:${SECRET_PREFIXES.join("|")}|AKIA|AIza|eyJ)`);
 const STARTED_LONG_PREFIX = new RegExp(`(?:^|[^A-Za-z0-9])${LONG_PREFIX}[A-Za-z0-9]*$`);
+// A browser session value is stored percent-encoded; only there "%" belongs to the token.
+const ENCODED_VALUE = /(?:^|[^A-Za-z0-9])xoxd-[A-Za-z0-9_./+~=%-]*$/;
 const CLOUD_KEY = /(?:^|[^A-Za-z0-9])(?:AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35})/;
 const BEARER_VALUE = /^(?=.{8,}$)(?=.*[0-9_./+~=-])[A-Za-z0-9_./+~=-]+$/;
 const JWT = /^([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*\.?$/;
@@ -186,7 +188,7 @@ export class SecretOutputRedactor {
 				if (secret) this.value = "start";
 				continue;
 			}
-			if (TOKEN_CHAR.test(character)) {
+			if (TOKEN_CHAR.test(character) || (character === "%" && ENCODED_VALUE.test(this.token))) {
 				if (this.oversized) continue;
 				this.token += character;
 				this.rawToken += character;

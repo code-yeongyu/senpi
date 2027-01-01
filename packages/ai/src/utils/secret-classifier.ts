@@ -155,7 +155,7 @@ const PREFIX_RULES: readonly PrefixRule[] = [
 	{ prefixes: ["sk_live_", "sk_test_", "rk_live_", "rk_test_"], min: 16, chars: isAlnum },
 	{ prefixes: ["gsk_", "xai-", "hf_"], min: 20, chars: isAlnum },
 	{
-		prefixes: ["xoxa-", "xoxb-", "xoxc-", "xoxe-", "xoxo-", "xoxp-", "xoxr-", "xoxs-", "xapp-"],
+		prefixes: ["xoxa-", "xoxb-", "xoxc-", "xoxe-", "xoxo-", "xoxp-", "xoxr-", "xoxs-", "xapp-1-"],
 		min: 10,
 		chars: isSlackChar,
 	},

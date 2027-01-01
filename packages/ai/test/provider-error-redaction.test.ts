@@ -23,7 +23,7 @@ const SUFFIX_SHAPES = [
 		["sk-", 12],
 		...["sk_live_", "sk_test_", "rk_live_", "rk_test_"].map((prefix) => [prefix, 24] as const),
 		...["gsk_", "xai-", "hf_"].map((prefix) => [prefix, 24] as const),
-		...["xoxa-", "xoxb-", "xoxc-", "xoxe-", "xoxo-", "xoxp-", "xoxr-", "xoxs-", "xapp-"].map(
+		...["xoxa-", "xoxb-", "xoxc-", "xoxe-", "xoxo-", "xoxp-", "xoxr-", "xoxs-", "xapp-1-"].map(
 			(prefix) => [prefix, 24] as const,
 		),
 		...["npm_", "cfat_", "cfut_", "cfk_", "phx_", "whsec_"].map((prefix) => [prefix, 24] as const),
@@ -99,7 +99,8 @@ it("redacts a browser session value with its encoded characters and keeps ordina
 	const value = `xoxd-${"F".repeat(20)}%2B${"F".repeat(12)}%2F${"F".repeat(8)}`;
 	expect(redactSecrets(`d=${value}; path`)).toBe("d=[REDACTED]; path");
 	expect(redactCredentialShapes(`sent ${value} ok`)).toBe("sent [REDACTED] ok");
-	const ordinary = "npm_config_cache=/tmp/npm npm_lifecycle_event phx_server cfk_table whsec_note";
+	const ordinary =
+		"npm_config_cache=/tmp/npm npm_lifecycle_event phx_server cfk_table xapp-symbolic-icons xapp-sn-watcher-package whsec_note";
 	expect(redactSecrets(ordinary)).toBe(ordinary);
 });
 
