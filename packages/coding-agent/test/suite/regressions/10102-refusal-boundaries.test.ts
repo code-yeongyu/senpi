@@ -256,8 +256,8 @@ it.each(["monitor", "engine", "peer", "child"])(
 			);
 		else
 			h.session.externalAdmission.admit({
-				delivery_id: "delivery",
-				sender: { kind: "agent", session_id: "sender", name: "private title" },
+				delivery_id: "654321",
+				sender: { kind: "agent", session_id: "01954fc3-10e1-7812-b24e-3cb29ed605bf", name: "private title" },
 				deliverAs: "followUp",
 				text: "flagged",
 			});
@@ -272,8 +272,12 @@ it.each(["monitor", "engine", "peer", "child"])(
 		await h.session.waitForIdle();
 		const sent = requests(h);
 		expect(sent.filter((text) => text.includes("flagged"))).toHaveLength(1);
-		if (source === "peer") expect(sent.at(-1)).toMatch(/delivery.*sender.*ask/i);
-		if (source === "monitor") expect(sent.at(-1)).toMatch(/watch-42.*bash_output/);
+		if (source === "peer") expect(sent.at(-1)).toMatch(/654321.*01954fc3-10e1-7812-b24e-3cb29ed605bf.*ask/i);
+		if (source === "monitor") {
+			expect(sent.at(-1)).toContain(entry.id);
+			expect(sent.at(-1)).not.toContain("watch-42");
+			expect(sent.at(-1)).toContain("bash_output");
+		}
 		if (source === "child") expect(sent.at(-1)).toMatch(/st_42.*task_output/);
 		expect(sent.at(-1)).not.toContain("private title");
 		expect(sent.at(-1)).toContain("sixth");

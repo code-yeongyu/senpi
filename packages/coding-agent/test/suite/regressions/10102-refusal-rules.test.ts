@@ -13,6 +13,8 @@ import { ANSWER, askCall, assistantCalls, TYPED } from "../helpers/ask-user-word
 import { nextSessionEvent } from "../lifecycle-test-harness.ts";
 
 const refusal = reply("", { stopReason: "error", stopDetails: { type: "refusal" }, errorMessage: "Provider policy" });
+// This looks like a machine ID and can legitimately reach the model in the first reference.
+const declinedId = "712348012970163219";
 const sources = [
 	"prompt",
 	"steer",
@@ -110,7 +112,12 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 					}
 				}
 				// A provider can accept the prompt for a tool step and decline it once the result arrives.
-				if (/DECLINE-/.test(text) || text.includes(TYPED) || (late && text.includes(late) && action !== "tool")) {
+				if (
+					/DECLINE-/.test(text) ||
+					text.includes(declinedId) ||
+					text.includes(TYPED) ||
+					(late && text.includes(late) && action !== "tool")
+				) {
 					call.outcome = "declined";
 					return refusal;
 				}
@@ -182,6 +189,7 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 		await open();
 		const source = sources[seed % sources.length];
 		const move = source === "large" ? "reopen" : pick(moves);
+		const rejectReference = source === "peer" && move !== "compact" && move !== "tree" && seed % 2 === 1;
 		const failure = pick(["timeout", "outage", "terminate", "tool"]);
 		result = failure === "terminate" ? "finished" : "ok";
 		action = failure === "terminate" ? "tool" : failure;
@@ -211,14 +219,29 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 				);
 				if (source === "peer" || source === "resume")
 					h.session.externalAdmission.admit({
-						delivery_id: "delivery",
-						sender: { kind: "agent", session_id: "sender" },
+						delivery_id: source === "peer" && !rejectReference ? mark : "123456",
+						sender: {
+							kind: "agent",
+							session_id: source === "resume" ? mark : rejectReference ? declinedId : "67890",
+						},
 						deliverAs: "followUp",
 						text: source === "resume" ? "private peer payload" : mark,
 					});
 				else if (source === "monitor")
 					await h.session.sendCustomMessage(
-						{ customType: "senpi-monitor:watch", content: mark, display: true },
+						{
+							customType: "senpi-monitor:" + mark,
+							details: {
+								source: mark,
+								monitors: [
+									{ id: mark, description: mark },
+									{ id: "st_" + mark + " title" },
+									{ id: "st_" + mark + "x".repeat(80) },
+								],
+							},
+							content: mark,
+							display: true,
+						},
 						{ triggerTurn: true },
 					);
 				else h.session.noteAutomaticInput(mark + (source === "large" ? "y".repeat(24000) : ""));
@@ -242,6 +265,23 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 			expect(sent.at(-1)).toMatchObject({ outcome: "answer", text: expect.stringContaining("companion") });
 		if (source === "all")
 			expect(sent.at(-1)).toMatchObject({ outcome: "declined", text: expect.stringContaining("companion") });
+		let referenceId: string | undefined;
+		if (["peer", "monitor", "resume"].includes(source)) {
+			const entry = (await h.sessionManager.getBranch()).findLast(
+				(e) => e.type === "custom_message" && getMessageText(e).includes(mark),
+			);
+			if (!entry) throw new Error("Missing delivery entry");
+			referenceId = entry.id;
+			const line = h.session.messages
+				.map(getMessageText)
+				.find((text) => text.includes(rejectReference ? declinedId : entry.id));
+			expect(line).toBeDefined();
+			if (source === "resume") {
+				expect(line).toContain("123456");
+				expect(line).not.toContain("private peer payload");
+			}
+			expect(notices).not.toContain(mark);
+		}
 		// Selecting the release prompt in /tree discards its edits. The new path still has the held notice.
 		const rewind = move === "tree" && ["engine", "monitor", "kept"].includes(source);
 		await step(move, async () => {
@@ -274,16 +314,23 @@ it.each(Array.from({ length: seeds }, (_, i) => i))("refusal rules on session pa
 			expect(replacement.map((call) => call.outcome)).toEqual(["declined"]);
 		}
 		if (move !== "tree" && source !== "late" && sent.at(-1)?.outcome === "declined") {
-			mark = "DECLINE-again-" + seed;
-			const next = await step("second refusal", () => h.session.prompt(mark));
+			// For peers the reference alone causes this refusal. The person sent a clean prompt.
+			const before = notices.length;
+			mark = rejectReference ? declinedId : "DECLINE-again-" + seed;
+			const next = await step("second refusal", () => h.session.prompt(rejectReference ? "check status" : mark));
 			expect(next.filter((call) => call.outcome === "declined")).toHaveLength(1);
 			expect(h.session.blockedByHistory).toBeDefined();
+			if (referenceId && move !== "compact") {
+				expect(notices.slice(before)).toContain(referenceId);
+				expect(notices.slice(before)).toMatch(/delivery reference/i);
+				expect(notices.slice(before)).not.toContain(declinedId);
+			}
 		}
 		for (const prompt of ["fresh", "last"]) {
 			const requests = await step(prompt, () => h.session.prompt(prompt));
 			expect(requests.slice(0, 2).some((c) => c.outcome === "answer" && c.text.includes(prompt))).toBe(true);
-			if (source === "resume" && move !== "tree" && move !== "compact") {
-				expect(requests.at(-1)?.text).toMatch(/delivery.*sender.*ask/i);
+			if (referenceId && move !== "tree" && move !== "compact") {
+				expect(requests.at(-1)?.text).not.toContain(referenceId);
 				expect(requests.at(-1)?.text).not.toContain("private peer payload");
 			}
 			expect(h.session.blockedByHistory).toBeUndefined();
