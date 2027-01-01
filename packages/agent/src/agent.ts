@@ -208,6 +208,8 @@ export interface QueuedInputPort {
 }
 
 export interface AgentContinuationOptions {
+	/** Limit the opening batch of continueWithQueuedMessages to these inputs. An empty match leaves the run idle. */
+	queuedInputFilter?: (message: AgentMessage) => boolean;
 	/** Keep queued steering and follow-up input out of the continuation's first provider request only. */
 	deferQueuedMessages?: boolean;
 	/** Override the provider stream idle timeout for the continuation's first provider request only. */
@@ -236,8 +238,8 @@ class PendingMessageQueue {
 		this.messages.push(message);
 	}
 
-	hasItems(): boolean {
-		return this.messages.length > 0;
+	hasItems(accept?: AgentContinuationOptions["queuedInputFilter"]): boolean {
+		return accept ? this.messages.some(accept) : this.messages.length > 0;
 	}
 
 	getClearGeneration(): number {
@@ -264,7 +266,13 @@ class PendingMessageQueue {
 		return this.messages.slice();
 	}
 
-	drain(): AgentMessage[] {
+	drain(accept?: AgentContinuationOptions["queuedInputFilter"]): AgentMessage[] {
+		if (accept) {
+			const eligible = this.messages.filter(accept);
+			const drained = this.mode === "all" ? eligible : eligible.slice(0, 1);
+			for (const message of drained) this.remove(message);
+			return drained;
+		}
 		const drained = this.peek();
 		this.messages = this.messages.slice(drained.length);
 		return drained;
@@ -662,29 +670,27 @@ export class Agent {
 			throw new Error("Agent is already processing. Wait for completion before continuing.");
 		}
 
-		if (this._state.messages[this._state.messages.length - 1]?.role === "assistant") {
+		const filter = options.queuedInputFilter;
+		if (!filter && this._state.messages[this._state.messages.length - 1]?.role === "assistant") {
 			await this.continue(options);
 			return;
 		}
 
-		if (this.steeringQueue.hasItems()) {
-			await this.runQueuedMessages("steering", {
-				skipInitialSteeringPoll: true,
-				initialRequestTimeoutMs: options.timeoutMs,
-				initialRequestStreamStartTimeoutMs: options.streamStartTimeoutMs,
-			});
+		const steering = this.steeringQueue.hasItems(filter);
+		if (steering || this.followUpQueue.hasItems(filter)) {
+			await this.runQueuedMessages(
+				steering ? "steering" : "followUp",
+				{
+					skipInitialSteeringPoll: steering || !!filter,
+					initialRequestTimeoutMs: options.timeoutMs,
+					initialRequestStreamStartTimeoutMs: options.streamStartTimeoutMs,
+				},
+				filter,
+			);
 			return;
 		}
 
-		if (this.followUpQueue.hasItems()) {
-			await this.runQueuedMessages("followUp", {
-				initialRequestTimeoutMs: options.timeoutMs,
-				initialRequestStreamStartTimeoutMs: options.streamStartTimeoutMs,
-			});
-			return;
-		}
-
-		await this.continue(options);
+		if (!filter) await this.continue(options);
 	}
 
 	/**
@@ -774,18 +780,24 @@ export class Agent {
 	private async runQueuedMessages(
 		queue: "steering" | "followUp",
 		options: Parameters<Agent["runPromptMessages"]>[1],
+		filter?: AgentContinuationOptions["queuedInputFilter"],
 	): Promise<void> {
 		const pendingQueue = queue === "steering" ? this.steeringQueue : this.followUpQueue;
 		const port = this.queuedInputPort;
 		// This run starts from the queue itself, so it takes the parked input in the queue's own drain order.
 		this.followUpsParked = false;
 		if (!port) {
-			await this.runPromptMessages(pendingQueue.drain(), options);
+			const messages = pendingQueue.drain(filter);
+			if (messages.length) await this.runPromptMessages(messages, options);
 			return;
 		}
 		await this.runWithLifecycle(async (signal) => {
-			const messages = await this.takeQueuedMessages(queue);
-			if (messages.length === 0) return;
+			const messages = await this.takeQueuedMessages(queue, filter);
+			if (messages.length === 0) {
+				// A cleared or withdrawn match cannot authorize a drain of the other inputs.
+				if (filter) this.suppressQueuedMessageDrain();
+				return;
+			}
 			await runAgentLoop(
 				messages,
 				this.createContextSnapshot(),
@@ -801,16 +813,27 @@ export class Agent {
 	 * Takes one queue's messages for a run: a plain drain without a port; with one, a claim whose consumption is
 	 * committed before the caller puts anything into the context, released again if that commit fails.
 	 */
-	private async takeQueuedMessages(queue: "steering" | "followUp"): Promise<AgentMessage[]> {
+	private async takeQueuedMessages(
+		queue: "steering" | "followUp",
+		filter?: AgentContinuationOptions["queuedInputFilter"],
+	): Promise<AgentMessage[]> {
 		const pendingQueue = queue === "steering" ? this.steeringQueue : this.followUpQueue;
 		const port = this.queuedInputPort && localFailurePort(this.queuedInputPort);
-		if (!port) return pendingQueue.drain();
+		if (!port) return pendingQueue.drain(filter);
 		let generation = pendingQueue.getClearGeneration();
-		const messages = await port.claim(queue, () => {
+		let messages = await port.claim(queue, () => {
 			generation = pendingQueue.getClearGeneration();
-			return pendingQueue.drain();
+			return pendingQueue.drain(filter);
 		});
-		if (messages.length === 0) return messages;
+		// A durable port can also return inputs retained after a failed transaction.
+		if (filter) {
+			const other = messages.filter((message) => !filter(message));
+			if (other.length) {
+				await port.release(queue, other, this.giveBack(queue, other, generation));
+				messages = messages.filter(filter);
+			}
+		}
+		if (!messages.length) return messages;
 		try {
 			await port.commitConsumption(queue, messages);
 		} catch (error) {

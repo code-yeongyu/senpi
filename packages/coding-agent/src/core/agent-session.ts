@@ -5331,6 +5331,11 @@ export class AgentSession {
 					assistantMsg.stopReason !== "aborted" &&
 					!isClassifierRefusal(assistantMsg);
 				if (succeeded) {
+					// A queued turn can start before agent_end. Only an answer restores automatic recovery.
+					if (assistantMsg.stopReason !== "toolUse" && this.settingsManager.getPolicyRefusalRecovery()) {
+						this._policyContinuations = 0;
+						this._clearBlockedByHistory();
+					}
 					this._poolFailoverRetry = undefined;
 					this._retryFallback.noteServed(baseSelector(this._retryFallback.askedModel(assistantMsg)));
 					this._forcedToolChoiceRecovery.recordSuccess(this._modelForMessage(assistantMsg) ?? this.model);
@@ -5405,7 +5410,11 @@ export class AgentSession {
 			if (recoveringRefusal) {
 				// The title request would send the original prompt again after the context edits.
 				this._pendingSessionTitlePrompt = undefined;
-			} else if (msg.stopReason !== "error" && msg.stopReason !== "aborted") {
+			} else if (
+				!this.settingsManager.getPolicyRefusalRecovery() &&
+				msg.stopReason !== "error" &&
+				msg.stopReason !== "aborted"
+			) {
 				this._policyContinuations = 0;
 				this._clearBlockedByHistory();
 			}
@@ -5760,10 +5769,12 @@ export class AgentSession {
 					// A cancelled retry may have removed the failed assistant. Start with the queue,
 					// since continuing from that transcript would send the original request again.
 					// Removing a refused input may have left no transcript to continue from.
-					if (policyRecovery && !(continuesWithQueue && personWaiting())) this._policyContinuations++;
+					// Only the person's own batch can pass without spending the automatic attempt.
+					const personFirst = continuesWithQueue && personWaiting();
+					if (policyRecovery && !personFirst) this._policyContinuations++;
 					if (continuesWithQueue && (deadlineStopReleasesQueue || retryCancelled || policyRecovery))
 						this._continueWithQueuedInput = true;
-					this._scheduleContinuationAfterCurrentEvent();
+					this._scheduleContinuationAfterCurrentEvent(personFirst ? { queuedInputFilter: inputPersonStarted } : {});
 				}
 			}
 			if (launchedContinuation) this._abortProvenance.closeAgentEndBoundary();
