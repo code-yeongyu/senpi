@@ -11,6 +11,7 @@ import {
 	type MonitorFireWindow,
 	type MonitorRecordBase,
 	type MonitorSourceHost,
+	type MonitorSummaryEvent,
 } from "./monitor-types.ts";
 import type { TerminalRuntimeSession } from "./runtime-session.ts";
 import { FIRE_BUDGET_WINDOW_MS, runawayPauseSummary } from "./shared.ts";
@@ -224,16 +225,20 @@ export class CommandMonitorSource {
 		const exit = record.runtime.exitResult;
 		const warning = stopWarning(outcome);
 		const warningText = warning === undefined ? "" : `. ${warning}`;
-		this.#host.emit(record, {
+		const { endedByFullStop } = record.runtime;
+		const summary: MonitorSummaryEvent = {
 			type: "summary",
 			id: record.id,
 			description: record.description,
+			...(endedByFullStop ? { endedByFullStop: true } : {}),
 			// A timed-out watch was KILLED by its own timeout_ms deadline; say so instead of a
 			// passive "timed_out" that reads like a mere observation. The exit code is
 			// deliberately omitted in this branch: a killed child's code is noise, and
 			// "killed at deadline" names the cause instead.
 			summary: `${exit?.timedOut ? `watcher killed at deadline (${describeExit(record.runtime)})` : `watcher ${describeExitInFull(record.runtime)}`}${warningText}`,
-		});
+		};
+		// The stop's report names the watch. Only a failed start and programs that may still run are worth more words.
+		if (!endedByFullStop || warning !== undefined || exit?.error !== undefined) this.#host.emit(record, summary);
 		this.#host.ended(
 			record,
 			exit?.timedOut ? "timeout" : exit?.cancelled ? "killed" : "exit",

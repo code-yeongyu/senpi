@@ -81,6 +81,8 @@ export interface TerminalExitView {
 	 * turn that started it; absent when the stop took the session's whole background set (senpi#7862).
 	 */
 	readonly stoppedByInterrupt?: { readonly turnId?: string };
+	/** A full stop ended the session: a notice goes out only for programs that may still run, and it does not wake. */
+	readonly endedByFullStop?: boolean;
 	/**
 	 * What the stop that ended the session could not account for (`StoppedSession`); undefined when it accounted for all,
 	 * or nothing stopped it. Required, so that a view cannot leave it out unnoticed.

@@ -4417,6 +4417,8 @@ export interface ExtensionContextActions {
 	fenceRun?: (runRef: { kind: "dag" | "task" | "workpool" | "team"; id: string }) => void;
 	releaseRunFence?: (runRef: { kind: "dag" | "task" | "workpool" | "team"; id: string }) => void;
 	registerRunBackgroundJob?: (job: RunBackgroundJob) => () => void;
+	/** A person's full stop begins: recorded before anything is stopped, so a message sent meanwhile already stands alone. */
+	fullStopRequested?: () => void;
 	/** Internal delivery for a human-settled builtin question, never exposed on ExtensionAPI. */
 	questionInput?: () => void;
 	isProjectTrusted: () => boolean;

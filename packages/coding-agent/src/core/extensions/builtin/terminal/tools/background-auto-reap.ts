@@ -58,6 +58,7 @@ function exitView(
 	return {
 		exitResult: runtime.exitResult,
 		...(reapedAfterMinutes === undefined ? {} : { autoReapedAfterMinutes: reapedAfterMinutes }),
+		endedByFullStop: runtime.endedByFullStop,
 		programsWarning: stopWarning(outcome),
 		fullOutput: () => runtime.fullOutput(),
 	};
