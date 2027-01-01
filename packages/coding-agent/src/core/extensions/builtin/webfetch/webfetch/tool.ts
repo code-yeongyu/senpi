@@ -244,7 +244,7 @@ export function createWebfetchTool(options: WebfetchToolOptions = {}) {
 				raw: renderedHtml ?? raw,
 				isHtml,
 				text,
-				emptyExplained: renderSkipped !== undefined,
+				browserRead: rendered ? "read" : renderSkipped ? "skipped" : "not-tried",
 			});
 			const capped = capWebfetchOutput(text);
 
