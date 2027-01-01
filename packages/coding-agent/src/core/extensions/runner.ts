@@ -666,6 +666,7 @@ function createNoOpSessionSettings(): ExtensionContextActions["sessionSettings"]
 		},
 		reload: () => settings.reload(),
 		getFallbackStatus: () => undefined,
+		getStreamBounds: () => settings.getAgentStreamBounds(),
 	};
 }
 

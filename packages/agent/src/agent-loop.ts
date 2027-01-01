@@ -4,7 +4,9 @@
  */
 
 import {
+	type Api,
 	type AssistantMessage,
+	type AssistantMessageEvent,
 	type AssistantMessageEventStream,
 	type AssistantProgress,
 	type AssistantRecord,
@@ -20,8 +22,10 @@ import {
 	getToolStateChanges,
 	isCursorExecResolved,
 	isAssistantProgress,
+	type Model,
 	normalizeContext,
 	sendsTransportKeepAlives,
+	type SimpleStreamOptions,
 	type SystemMessage,
 	supportsAllowedToolChoice,
 	type Tool,
@@ -1195,6 +1199,68 @@ async function readNextAssistantEvent(
 			(error: unknown) => settle(() => reject(error)),
 		);
 	});
+}
+
+/** The silence bounds of one provider request. An unset or non-positive bound is off. */
+export type AssistantStreamBounds = Pick<
+	AgentLoopConfig,
+	"timeoutMs" | "streamStartTimeoutMs" | "streamKeepAliveTimeoutMs" | "transportSilenceTimeoutMs"
+>;
+
+/**
+ * The events of one provider request outside the loop, held to the same silence bounds as a turn's request.
+ * `openStream` must pass the given options on to the provider: they carry the request's abort signal and report its
+ * received bytes. A bound that fires, or an abort of `signal`, ends the iteration with that error.
+ */
+export async function* streamWithinBounds(
+	model: Pick<Model<Api>, "api" | "baseUrl">,
+	bounds: AssistantStreamBounds,
+	signal: AbortSignal | undefined,
+	openStream: (
+		options: Pick<SimpleStreamOptions, "signal" | "timeoutMs" | "onTransportActivity">,
+	) => AssistantMessageEventStream,
+): AsyncGenerator<AssistantMessageEvent, void, undefined> {
+	signal?.throwIfAborted();
+	const request = new AbortController();
+	const onCallerAbort = (): void => request.abort(signal?.reason);
+	signal?.addEventListener("abort", onCallerAbort, { once: true });
+	const startTimeoutMs = normalizeTimeoutMs(bounds.streamStartTimeoutMs);
+	const liveness = createTransportLiveness(normalizeTimeoutMs(bounds.streamKeepAliveTimeoutMs));
+	const silence = watchTransportSilence({
+		timeoutMs: sendsTransportKeepAlives(model) ? normalizeTimeoutMs(bounds.transportSilenceTimeoutMs) : undefined,
+		onExpire: (error) => request.abort(error),
+		onStatus: undefined,
+	});
+	try {
+		const stream = openStream({
+			signal: request.signal,
+			timeoutMs: bounds.timeoutMs,
+			onTransportActivity: () => {
+				silence.activity();
+				liveness.noteActivity();
+			},
+		});
+		const reader = createAssistantEventReader(
+			stream[Symbol.asyncIterator](),
+			bounds.timeoutMs,
+			request.signal,
+			(error) => request.abort(error),
+			startTimeoutMs,
+			stream,
+			startTimeoutMs,
+			liveness,
+		);
+		while (true) {
+			const next = await reader.next();
+			if (next.done) return;
+			silence.activity();
+			if (!isAssistantProgress(next.value)) yield next.value;
+		}
+	} finally {
+		silence.dispose();
+		request.abort();
+		signal?.removeEventListener("abort", onCallerAbort);
+	}
 }
 
 function createIncompleteToolCallErrorMessage(toolName: string, errorMessage?: string): string {

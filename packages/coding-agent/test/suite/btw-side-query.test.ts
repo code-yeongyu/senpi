@@ -214,7 +214,7 @@ describe("runSideQuery", () => {
 				model: faux.getModel(),
 				auth: { apiKey: "faux-key" },
 				sessionId: "session-1",
-				establishmentTimeoutMs: 5_000,
+				streamBounds: { streamStartTimeoutMs: 5_000 },
 			},
 			buildSideQueryContext({ systemPrompt: "BASE", history: [], question: "2+2?" }),
 			{ onTextDelta: (delta) => deltas.push(delta) },
@@ -264,6 +264,7 @@ describe("runSideQuery", () => {
 					model,
 					auth: { apiKey: "btw-fixture-key" },
 					sessionId: "btw-native-fixture",
+					streamBounds: {},
 					streamFn: (requestModel, context, options) =>
 						streamSimple(requestModel, context, {
 							...options,
@@ -301,7 +302,7 @@ describe("runSideQuery", () => {
 					model: faux.getModel(),
 					auth: { apiKey: "faux-key" },
 					sessionId: "session-1",
-					establishmentTimeoutMs: 5_000,
+					streamBounds: { streamStartTimeoutMs: 5_000 },
 				},
 				buildSideQueryContext({ systemPrompt: "BASE", history: [], question: "q" }),
 				{},
@@ -319,7 +320,7 @@ describe("runSideQuery", () => {
 					model: faux.getModel(),
 					auth: { apiKey: "faux-key" },
 					sessionId: "session-1",
-					establishmentTimeoutMs: 25,
+					streamBounds: { streamStartTimeoutMs: 25 },
 					streamFn: ((_model: unknown, _context: unknown, options?: { signal?: AbortSignal }) =>
 						// oxlint-disable-next-line eslint/require-yield -- the generator throws before its first yield by design
 						(async function* () {
@@ -331,7 +332,7 @@ describe("runSideQuery", () => {
 				buildSideQueryContext({ systemPrompt: "BASE", history: [], question: "q" }),
 				{},
 			),
-		).rejects.toThrow(/timed? ?out|did not produce/i);
+		).rejects.toThrow(/retry\.provider\.streamStartTimeoutMs/);
 	});
 
 	it("rejects immediately when the signal is already aborted", async () => {
@@ -346,7 +347,7 @@ describe("runSideQuery", () => {
 					model: faux.getModel(),
 					auth: { apiKey: "faux-key" },
 					sessionId: "session-1",
-					establishmentTimeoutMs: 5_000,
+					streamBounds: { streamStartTimeoutMs: 5_000 },
 				},
 				buildSideQueryContext({ systemPrompt: "BASE", history: [], question: "q" }),
 				{ signal: controller.signal },
