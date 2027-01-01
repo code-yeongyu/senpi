@@ -1037,6 +1037,7 @@ export function createCliRuntimeFactory(
 			...(local.modelRuntime === undefined ? {} : { modelRuntime: local.modelRuntime }),
 			mcpRegistry,
 			modelRuntimeSignal: AbortSignal.timeout(15_000),
+			skipStartupModelCatalogRefresh: parsed.noStartupModelCatalogRefresh,
 			extensionFlagValues: sessionExtensionFlagValues(parsed.unknownFlags, launchProfile),
 			resourceLoaderReloadOptions: shouldResolveProjectTrust
 				? {

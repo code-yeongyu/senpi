@@ -387,6 +387,28 @@ describe("remote catalog provider", () => {
 		},
 	);
 
+	// omo-desktop-app#9335: a picker that reads a forced result must not spend a second request.
+	it.each(["success", "HTTP 400", "HTTP 500", "invalid body", "disconnect"])(
+		"honors a forced refresh on the next unforced read after %s",
+		async (outcome) => {
+			vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
+			const store = new InMemoryModelsStore();
+			const network = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+				if (outcome === "disconnect") throw new TypeError("disconnected");
+				if (outcome === "HTTP 400" || outcome === "HTTP 500")
+					return new Response(null, { status: outcome === "HTTP 400" ? 400 : 500 });
+				if (outcome === "invalid body") return new Response("not JSON");
+				return Response.json([model("forced")]);
+			});
+			const forced = refreshProvider(testProvider(), store, { force: true });
+			if (outcome === "success") await forced;
+			else await expect(forced).rejects.toThrow();
+			expect(network).toHaveBeenCalledOnce();
+			await refreshProvider(testProvider(), store);
+			expect(network).toHaveBeenCalledOnce();
+		},
+	);
+
 	it("pauses later unforced requests after a transport failure without lastModified, while force retries at once", async () => {
 		vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
 		const failure = new TypeError("fetch failed");

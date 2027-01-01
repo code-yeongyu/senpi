@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
+import { lockOwnerRecord, reclaimDeadDirectoryLock } from "../../src/core/lock-owner.ts";
 import { endpoint } from "./rpc-host-endpoint.ts";
 
 const providers = ["anthropic", "openai"];
@@ -43,7 +44,16 @@ async function fixture() {
 		preload,
 		// Node entry points can install Undici after preload. Keep the local redirect through that assignment.
 		`const target = new URL(process.env.SENPI_TEST_CATALOG_ORIGIN);
-// Only the crash fixture pauses the real writer, just before unlinking its lock.
+// Pause the writer at a deterministic boundary for the crash tests.
+if (process.env.SENPI_TEST_CRASH_AFTER_SAVE) {
+	const fs = require("node:fs");
+	const rename = fs.renameSync;
+	fs.renameSync = (from, to) => {
+		rename(from, to);
+		if (to === process.env.SENPI_TEST_CRASH_AFTER_SAVE) process.kill(process.pid, "SIGKILL");
+	};
+	require("node:module").syncBuiltinESMExports();
+}
 if (process.env.SENPI_TEST_HOLD_RELEASE) {
 	const fs = require("node:fs/promises");
 	const remove = fs.rm;
@@ -61,6 +71,11 @@ async function localFetch(input, init) {
 	const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
 	if (url.hostname === "api.anthropic.com" && url.pathname === "/api/oauth/usage") return send(new URL("/usage", target));
 	if (url.hostname !== "pi.dev") throw new Error("unexpected outbound request");
+	const hold = process.env.SENPI_TEST_HOLD_FETCH;
+	if (hold && (hold === "all" || url.pathname.endsWith(hold))) {
+		process.stderr.write("catalog waiting to fetch\\n");
+		return new Promise(() => {});
+	}
 	url.protocol = target.protocol;
 	url.host = target.host;
 	return send(url, init);
@@ -110,7 +125,10 @@ Object.defineProperty(globalThis, "fetch", {
 	if (!address || typeof address === "string") throw new Error("Expected TCP server");
 	const origin = "http://127.0.0.1:" + address.port;
 
-	async function open(mode: "flag" | "env" | "offline" | "default" | "hold-release" = "flag", poll = false) {
+	async function open(
+		mode: "flag" | "env" | "offline" | "default" | "hold-release" | "hold-fetch" | "hold-openai" = "flag",
+		poll = false,
+	) {
 		const args = [
 			join(import.meta.dirname, "../../dist/cli-main.js"),
 			"--mode",
@@ -122,8 +140,7 @@ Object.defineProperty(globalThis, "fetch", {
 			"--no-skills",
 			"--no-context-files",
 		];
-		if (mode === "flag" || mode === "offline" || mode === "hold-release")
-			args.push("--no-startup-model-catalog-refresh");
+		if (mode !== "env" && mode !== "default") args.push("--no-startup-model-catalog-refresh");
 		const child = spawn(process.execPath, args, {
 			cwd: root,
 			env: {
@@ -140,6 +157,11 @@ Object.defineProperty(globalThis, "fetch", {
 				OPENAI_API_KEY: "test-key",
 				NODE_OPTIONS: '--require="' + preload + '"',
 				SENPI_TEST_CATALOG_ORIGIN: origin,
+				...(mode === "hold-fetch" && { SENPI_TEST_HOLD_FETCH: "all" }),
+				...(mode === "hold-openai" && {
+					SENPI_TEST_HOLD_FETCH: "/openai",
+					SENPI_TEST_CRASH_AFTER_SAVE: store,
+				}),
 				...(mode === "hold-release" && { SENPI_TEST_HOLD_RELEASE: store + ".refresh.lock" }),
 				HTTPS_PROXY: "http://127.0.0.1:1",
 				NO_PROXY: "127.0.0.1",
@@ -148,17 +170,19 @@ Object.defineProperty(globalThis, "fetch", {
 				...(poll && { CLAUDE_CODE_OAUTH_TOKEN: "env-" + "t".repeat(48) }),
 			},
 		});
+		const fetching = Promise.withResolvers<void>();
 		const releasing = Promise.withResolvers<void>();
 		let stderr = "";
 		child.stderr.on("data", (data) => {
 			stderr += data;
+			if (stderr.includes("catalog waiting to fetch")) fetching.resolve();
 			if (stderr.includes("catalog waiting to release")) releasing.resolve();
 		});
 		const rpc = endpoint(child.stdout, child.stdin, () => stderr.slice(-800));
+		const exited = once(child, "exit");
 		async function stop(signal: NodeJS.Signals = "SIGTERM") {
-			if (child.exitCode !== null || child.signalCode !== null) return;
 			rpc.dispose();
-			const exited = once(child, "exit");
+			if (child.exitCode !== null || child.signalCode !== null) return;
 			child.kill(signal);
 			await exited;
 		}
@@ -175,7 +199,9 @@ Object.defineProperty(globalThis, "fetch", {
 		}
 		return {
 			stop,
+			exited,
 			pid: child.pid,
+			fetching: fetching.promise,
 			releasing: releasing.promise,
 			list,
 			sessionId,
@@ -301,6 +327,46 @@ test("a second host joins neither the network request nor its retries and reads 
 	await reread;
 	expect(rig.counts).toEqual(oneEach);
 });
+
+test("catalog recovery leaves both unidentified and live store writers alone", async () => {
+	const rig = await fixture();
+	const lock = rig.store + ".lock";
+	mkdirSync(lock);
+	await reclaimDeadDirectoryLock(lock);
+	expect(existsSync(lock)).toBe(true);
+	const owner = lockOwnerRecord();
+	writeFileSync(lock + ".owner", owner);
+	await reclaimDeadDirectoryLock(lock);
+	expect(existsSync(lock)).toBe(true);
+	expect(readFileSync(lock + ".owner", "utf8")).toBe(owner);
+});
+
+test.each(["hold-fetch", "hold-openai"] as const)(
+	"a waiter fetches only the unsaved providers after the owner dies (%s)",
+	async (mode) => {
+		const rig = await fixture();
+		const [first, second] = await Promise.all([rig.open(mode), rig.open("hold-release")]);
+		await first.list(true);
+		await first.fetching;
+		const contending = rig.contending(second.pid);
+		await second.list(true);
+		await contending;
+		if (mode === "hold-openai") {
+			// Die after the atomic rename but before dropping the separate store write lock.
+			rig.reply();
+			await first.exited;
+			expect(JSON.parse(readFileSync(rig.store, "utf8")).anthropic.checkedAt).toEqual(expect.any(Number));
+		} else {
+			expect(rig.counts).toEqual({});
+			await first.stop("SIGKILL");
+			rig.reply();
+		}
+		// Even a disk-only pass reaches release. A missing request fails an assertion instead of timing out.
+		await second.releasing;
+		expect(rig.counts).toEqual(oneEach);
+		expect(await second.list()).toEqual(expect.arrayContaining(remoteIds));
+	},
+);
 
 test("a follower reloads the published list even if the host dies before releasing the lock", async () => {
 	const rig = await fixture();

@@ -6620,7 +6620,8 @@ List all configured models, refreshing credential availability on each request s
 
 Pass `"refresh": true` (capability `model_catalog_refresh_v1`) to ask for a background model catalog refresh. The reply
 carries the saved list at once. `PI_OFFLINE=1` prevents the request. When hosts share a file-backed store, one host fetches
-and the others wait in the background up to the model refresh timeout, then read the result from disk without fetching.
+and the others wait in the background up to the model refresh timeout. With the startup switch, each waiter reads
+the saved results under the lock. If the writer dies, the next host requests only providers still due for a check.
 Each host emits `available_models_changed` to its clients if its available chat models change. Read `get_available_models`
 again to receive the updated list. `RpcClient.getAvailableModels({ refresh: true })` requests the same refresh.
 
@@ -6631,7 +6632,8 @@ even if the list stayed the same. A completed pass can still contain individual 
 With `--no-startup-model-catalog-refresh`, each eligible provider gets one pi.dev attempt. An HTTP answer, including
 an error, starts a four-hour pause. If the connection fails or times out before an answer, the pause is 60 seconds.
 Both pauses survive a restart. Failures preserve the saved models. The same limits apply to unforced remote catalog
-checks from SDK and registration refreshes in that process.
+checks from SDK and registration refreshes in that process. A forced update bypasses an existing pause and
+records its own result for the next unforced check.
 
 The host also reloads a newer `models-store.json` written by another engine
 process (without network) before answering `get_available_models` or resolving `set_model`, so a model found by one host is

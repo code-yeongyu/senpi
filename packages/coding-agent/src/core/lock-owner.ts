@@ -117,6 +117,12 @@ function* reclaim(lock: string): Steps<boolean> {
 	return judged.file ? yield* reclaimFile(lock, judged) : yield* reclaimDirectory(lock, judged);
 }
 
+/** Recover an abandoned store directory without taking a file lock in its place. */
+export async function reclaimDeadDirectoryLock(lock: string): Promise<void> {
+	const judged = await runAsync(ask<LockIdentity | undefined>({ kind: "stat", path: lock }));
+	if (judged && !judged.file) await runAsync(reclaimDirectory(lock, judged));
+}
+
 /** Publishes this process's record as `lock`: the record, or undefined when a lock is already there. */
 function* publish(lock: string): Steps<string | undefined> {
 	const record = lockOwnerRecord();

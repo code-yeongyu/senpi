@@ -51,6 +51,8 @@ export interface CreateAgentSessionServicesOptions {
 	modelRuntime?: ModelRuntime;
 	mcpRegistry?: HostMcpRegistry;
 	modelRuntimeSignal?: AbortSignal;
+	/** Per-call startup policy for engine queries that share the caller’s process. */
+	skipStartupModelCatalogRefresh?: boolean;
 	extensionFlagValues?: Map<string, boolean | string>;
 	resourceLoaderOptions?: Omit<DefaultResourceLoaderOptions, "cwd" | "agentDir" | "settingsManager">;
 	resourceLoaderReloadOptions?: ResourceLoaderReloadOptions;
@@ -250,7 +252,7 @@ export async function createAgentSessionServices(
 	let catalogRefresh: Promise<void> | undefined;
 	if (options.modelRuntime === undefined) {
 		await modelRuntime.refresh({ allowNetwork: false });
-		catalogRefresh = modelRuntime.startBackgroundCatalogRefresh();
+		if (!options.skipStartupModelCatalogRefresh) catalogRefresh = modelRuntime.startBackgroundCatalogRefresh();
 	} else if (await modelRuntime.refreshIfConfigChanged({ allowNetwork: false })) {
 		// The full rebuild composed this open's registrations too.
 	} else if (registeredProviders.size > 0) {

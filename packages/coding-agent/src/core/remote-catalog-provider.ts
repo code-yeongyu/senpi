@@ -158,9 +158,11 @@ export function withRemoteCatalog(
 			if (!context.allowNetwork || context.signal.aborted) return;
 			// An HTTP answer starts the four-hour pause. No answer costs only a minute.
 			// Ordinary startup still requires a completed catalog (lastModified) to skip a check.
-			const picker = startupModelCatalogRefreshDisabled() && !context.force;
+			// Force bypasses a previous pause but still records this attempt for the next reader.
+			const quietStartup = startupModelCatalogRefreshDisabled();
 			if (
-				picker &&
+				!context.force &&
+				quietStartup &&
 				stored?.transportFailedAt !== undefined &&
 				Date.now() - stored.transportFailedAt < TRANSPORT_RETRY_MS
 			)
@@ -168,7 +170,7 @@ export function withRemoteCatalog(
 			if (
 				!context.force &&
 				stored?.checkedAt !== undefined &&
-				(picker || stored.lastModified !== undefined) &&
+				(quietStartup || stored.lastModified !== undefined) &&
 				Date.now() - stored.checkedAt < REMOTE_CATALOG_REFRESH_INTERVAL_MS
 			) {
 				return;
@@ -193,10 +195,10 @@ export function withRemoteCatalog(
 						},
 						signal: context.signal,
 					},
-					{ attemptTimeoutMs: REMOTE_CATALOG_ATTEMPT_TIMEOUT_MS, maxRetries: picker ? 0 : undefined },
+					{ attemptTimeoutMs: REMOTE_CATALOG_ATTEMPT_TIMEOUT_MS, maxRetries: quietStartup ? 0 : undefined },
 				);
 			} catch (error) {
-				if (picker && !context.signal.aborted) {
+				if (quietStartup && !context.signal.aborted) {
 					const failed: RemoteCatalogEntry = { ...(stored ?? { models: [] }), transportFailedAt: Date.now() };
 					await context.publish({ persist: failed });
 				}
@@ -231,7 +233,7 @@ export function withRemoteCatalog(
 			try {
 				refreshed = parseCatalog(provider.id, await response.json());
 			} catch (error) {
-				if (picker && !context.signal.aborted) {
+				if (quietStartup && !context.signal.aborted) {
 					await context.publish({ persist: { ...(stored ?? { models: [] }), checkedAt } });
 				}
 				throw error;
