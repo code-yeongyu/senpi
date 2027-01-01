@@ -13,7 +13,7 @@ import {
 	REFUSED_TOOL_RESULT,
 	UNCERTAIN_TOOL_RESULT,
 } from "./refused-tool-result.ts";
-import type { CustomMessageEntry, SessionEntry } from "./session-manager.ts";
+import type { ContextEditableContent, CustomMessageEntry, SessionEntry } from "./session-manager.ts";
 import { STOP_RESUME_CUSTOM_TYPE } from "./stop-resume-directive.ts";
 
 function isExchangeMessage(message: AgentMessage): boolean {
@@ -151,6 +151,28 @@ function deliveryReceipt(
 	return undefined;
 }
 
+/** Keep the call IDs paired. Reasoning and replay signatures belong to the original step. */
+function withoutToolArguments(content: ContextEditableContent): AssistantMessage["content"] | undefined {
+	if (
+		!Array.isArray(content) ||
+		!content.some((part) => part.type === "toolCall" && Object.keys(part.arguments ?? {}).length)
+	)
+		return undefined;
+	const edited: AssistantMessage["content"] = [];
+	for (const part of content) {
+		if (part.type === "toolCall") {
+			const call = { ...part, arguments: {} };
+			delete call.thoughtSignature;
+			delete call.openAICompletionsGoogleThoughtSignature;
+			edited.push(call);
+		} else if (part.type === "text" && part.text) {
+			const { textSignature: _signature, ...text } = part;
+			edited.push(text);
+		}
+	}
+	return edited;
+}
+
 /** Find the accepted step and the finished turn independently. Timeouts and outage retries count as neither. */
 export function refusedRequest(path: readonly SessionEntry[]) {
 	const end = path.findLastIndex((e) => e.type === "message" && e.message.role === "assistant");
@@ -165,10 +187,12 @@ export function refusedRequest(path: readonly SessionEntry[]) {
 	let terminated = true;
 	const omitted = new Set<string>();
 	const references = new Set<string>();
+	const replacements = new Map<string, ContextEditableContent>();
 	for (let i = end - 1; i >= 0; i--) {
 		const entry = path[i];
 		if (entry.type === "context_edit") {
 			const content = entry.replacement?.content;
+			if (content !== undefined && !replacements.has(entry.targetId)) replacements.set(entry.targetId, content);
 			// A second decline can be caused by the reference itself. Tool receipts still pair with their calls.
 			if (!entry.replacement) omitted.add(entry.targetId);
 			else if (isRefusedReceipt(content)) {
@@ -210,7 +234,7 @@ export function refusedRequest(path: readonly SessionEntry[]) {
 		const targetId = entry.id;
 		if (omitted.has(targetId) || (i < kept && targetId !== summary?.firstUserMessage?.entryId)) continue;
 		let kind: string;
-		let content: string | undefined;
+		let content: ContextEditableContent | undefined;
 		if (entry.type === "custom_message" && references.has(targetId)) kind = "delivery reference";
 		else if (entry.type === "custom_message") {
 			const type = entry.customType;
@@ -244,9 +268,11 @@ export function refusedRequest(path: readonly SessionEntry[]) {
 				// Retry hides failed attempts only in memory. Keep them out when the edits rebuild context.
 				if (entry === refusal || message.stopReason === "error" || message.stopReason === "aborted")
 					edits.push({ type: "context_edit", targetId, replacement: null });
-				continue;
-			}
-			if (message.role === "user") kind = "user message";
+				if (!again || message.stopReason !== "toolUse") continue;
+				content = withoutToolArguments(replacements.get(targetId) ?? message.content);
+				if (!content) continue;
+				kind = "tool arguments";
+			} else if (message.role === "user") kind = "user message";
 			else if (message.role === "bashExecution" && !message.excludeFromContext) kind = "shell output";
 			else if (message.role === "toolResult") {
 				if (entry.toolOutcome === "skipped" || entry.toolOutcome === "interrupted") continue;
