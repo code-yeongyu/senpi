@@ -580,6 +580,8 @@ function finishedRecap(prefix: SessionEntry[], recorded: ReadonlySet<string>, om
 		kept.unshift(text);
 	}
 	const left = exchanges.length - kept.length;
+	if (previous?.type !== "compaction" && !exchanges.length)
+		return "The removed turn was the first of this conversation.";
 	return [
 		"Earlier conversation before the removed turn.",
 		...(previous?.type === "compaction" ? [previous.summary] : []),

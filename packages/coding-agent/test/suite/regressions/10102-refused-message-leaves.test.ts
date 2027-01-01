@@ -201,7 +201,9 @@ it("removes a pinned prompt when the provider accepts the tool call but refuses 
 	const restored = await reopen(h);
 	await say(restored, "fresh");
 	expect(requests(restored)[0]).not.toContain("flagged task");
-	expect(requests(restored)[0]).toContain("work in progress");
+	// The summary was written inside the removed turn and nothing came before it.
+	expect(requests(restored)[0]).not.toContain("work in progress");
+	expect(requests(restored)[0]).toContain("The removed turn was the first of this conversation.");
 	expect(requests(restored)[0]).toContain("fresh");
 	expect(restored.session.blockedByHistory).toBeUndefined();
 });
