@@ -20,7 +20,7 @@ import {
 	type TodoPhase,
 	type TodoState,
 } from "./state.ts";
-import { TODO_STATE_ENTRY_TYPE } from "./todo-types.ts";
+import { TODO_STATE_ENTRY_TYPE, type TodoItem } from "./todo-types.ts";
 import { getTodoWidgetModel } from "./todo-widget.ts";
 import { TodoWidgetComponent } from "./todo-widget-component.ts";
 import { registerTodoTool } from "./tools/todo.ts";
@@ -111,13 +111,15 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 			clearPendingForce();
 			const open = currentState.phases.flatMap((phase) => phase.tasks.filter(isIncompleteTodo));
 			if (open.length === 0) return undefined;
-			setCurrentPhases(
-				currentState.phases.map((phase) => ({
-					...phase,
-					tasks: phase.tasks.map((task) => (isIncompleteTodo(task) ? { ...task, status: "abandoned" } : task)),
-				})),
-			);
-			pi.appendEntry(TODO_STATE_ENTRY_TYPE, { schema: "v2", ...currentState });
+			const phases = currentState.phases.map((phase) => ({
+				...phase,
+				tasks: phase.tasks.map((task): TodoItem =>
+					isIncompleteTodo(task) ? { ...task, status: "abandoned" } : task,
+				),
+			}));
+			// Saved first: if that fails the list stays open here too, and the next stop tries again.
+			pi.appendEntry(TODO_STATE_ENTRY_TYPE, { schema: "v2", ...currentState, phases });
+			setCurrentPhases(phases);
 			syncWidget(ctx);
 			return {
 				stopped: open.map(({ content }) => ({ kind: "todo", id: content, label: content })),

@@ -7,9 +7,13 @@ import { TERMINAL_MONITOR_ENDED_EVENT } from "../../../src/core/extensions/built
 import stopExtension from "../../../src/core/extensions/builtin/stop/index.ts";
 import registerTerminalExtension from "../../../src/core/extensions/builtin/terminal/index.ts";
 import { TerminalManager } from "../../../src/core/extensions/builtin/terminal/manager.ts";
+import { MonitorNotifier } from "../../../src/core/extensions/builtin/terminal/monitor-notify.ts";
+import { resolveTerminalSettings } from "../../../src/core/extensions/builtin/terminal/settings.ts";
+import { TODO_STATE_ENTRY_TYPE } from "../../../src/core/extensions/builtin/todotools/state.ts";
 import todotoolsExtension, {
 	getLatestPhasesFromBranchEntries,
 } from "../../../src/core/extensions/builtin/todotools/index.ts";
+import type { ExtensionContext } from "../../../src/core/extensions/types.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
 import { FULL_STOP_ENTRY } from "../../../src/core/stop-resume-directive.ts";
 import { createHarness, createTestUiContext, getMessageText, type Harness, type HarnessOptions } from "../harness.ts";
@@ -207,6 +211,66 @@ it("stops everything when the stop itself can't be saved", async () => {
 	await h.session.prompt("what is 7+8?");
 	await h.session.waitForIdle();
 	expect(requests(h).at(-1)).toContain("for good");
+});
+
+it("passes on, without waking, that programs of a stopped watch may still run", async () => {
+	const { h } = await open();
+	const create = TerminalManager.prototype.create;
+	vi.spyOn(TerminalManager.prototype, "create").mockImplementationOnce(async function (
+		this: TerminalManager,
+		...args
+	) {
+		const created = await create.apply(this, args);
+		vi.spyOn(created.runtime.session, "programsMayRemain", "get").mockReturnValue("the lookup failed");
+		return created;
+	});
+	await h.session.executeTool("monitor", { description: "a stubborn watch", command: "sleep 300" });
+	await h.session.executeTool("monitor", { description: "a tidy watch", command: "sleep 300" });
+	await fullStop(h);
+	h.setResponses([fauxAssistantMessage("15"), fauxAssistantMessage("it went on by itself")]);
+	await h.session.prompt("what is 7+8?");
+	await h.session.waitForIdle();
+	expect(requests(h)).toHaveLength(1);
+	expect(requests(h)[0]).toContain("a stubborn watch");
+	expect(requests(h)[0]).toContain("the lookup failed");
+	expect(requests(h)[0]).not.toContain("a tidy watch");
+});
+
+it("closes the tasks with the next stop when they could not be saved the first time", async () => {
+	const { h } = await stoppedInTheMiddle();
+	const append = h.sessionManager.appendCustomEntry;
+	const refusing = vi.spyOn(h.sessionManager, "appendCustomEntry");
+	refusing.mockImplementation(function (this: SessionManager, type, ...rest) {
+		if (type === TODO_STATE_ENTRY_TYPE) throw new Error("no space left on device");
+		return append.call(this, type, ...rest);
+	});
+	const first = await fullStop(h);
+	expect(first.owners.flatMap((owner) => owner.failed.map((item) => item.reason)).join()).toContain("no space left");
+	refusing.mockRestore();
+	const second = await fullStop(h);
+	expect(second.owners.flatMap((owner) => owner.stopped)).toHaveLength(2);
+	expect(await statuses(h)).toEqual(["completed", "abandoned", "abandoned"]);
+});
+
+it("ends the work even if what a watch said before can't be passed on", async () => {
+	const settings = resolveTerminalSettings(undefined).monitor;
+	const notifier = new MonitorNotifier({
+		getMode: () => "wake",
+		getContext: () => ({ mode: "tui", model: {} }) as ExtensionContext,
+		getSettings: () => settings,
+		sendMessage: () => {
+			throw new Error("no room");
+		},
+	});
+	notifier.notifyEvent({ type: "line", id: "bash_1", description: "a watch", line: "it broke" });
+	const failures: string[] = [];
+	expect(
+		await notifier.duringFullStop(
+			async () => "ended",
+			(error) => failures.push(String(error)),
+		),
+	).toBe("ended");
+	expect(failures).toEqual(["Error: no room"]);
 });
 
 it("keeps the tasks closed when the model updates the list and stops in one message", async () => {

@@ -135,10 +135,15 @@ export class MonitorNotifier {
 	 * Runs a full stop. What waited before it goes along with the next turn a person starts. What the stop itself ends is
 	 * in its report, so until it is done, however long that takes, no wake is queued (senpi#10251).
 	 */
-	async duringFullStop<T>(stop: () => Promise<T>): Promise<T> {
-		this.#holdPending();
+	async duringFullStop<T>(stop: () => Promise<T>, onHandoverFailed: (error: unknown) => void): Promise<T> {
 		this.#fullStops += 1;
 		try {
+			try {
+				this.#holdPending();
+			} catch (error) {
+				// Losing a notice must not keep the work running.
+				onHandoverFailed(error);
+			}
 			return await stop();
 		} finally {
 			this.#fullStops -= 1;
@@ -185,6 +190,7 @@ export class MonitorNotifier {
 		this.#scheduledAt = undefined;
 		this.#events = [];
 		this.#overflow.clear();
+		this.#lastInjectionAt.clear();
 		this.#lastInjectedBatch.clear();
 		this.#pacer.clear();
 	}

@@ -237,8 +237,8 @@ export class CommandMonitorSource {
 			// "killed at deadline" names the cause instead.
 			summary: `${exit?.timedOut ? `watcher killed at deadline (${describeExit(record.runtime)})` : `watcher ${describeExitInFull(record.runtime)}`}${warningText}`,
 		};
-		// The stop's report names the watch. Only programs that may still run are worth more words.
-		if (!endedByFullStop || warning !== undefined) this.#host.emit(record, summary);
+		// The stop's report names the watch. Only a failed start and programs that may still run are worth more words.
+		if (!endedByFullStop || warning !== undefined || exit?.error !== undefined) this.#host.emit(record, summary);
 		this.#host.ended(
 			record,
 			exit?.timedOut ? "timeout" : exit?.cancelled ? "killed" : "exit",
