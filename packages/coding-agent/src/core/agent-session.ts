@@ -431,10 +431,9 @@ import {
 	type SelectedModel,
 	selectedModelOf,
 } from "./provider-failure.ts";
-import { appendPolicyRefusalCheckpoint } from "./policy-refusal-checkpoint.ts";
+import { appendPolicyRefusalCheckpoint, isPolicyWorkInput } from "./policy-refusal-checkpoint.ts";
 import {
 	newestTurnInput,
-	POLICY_REFUSAL_WORK,
 	policyRefusalRemoval,
 	type RefusalToolBatch,
 } from "./policy-refusal-exchange.ts";
@@ -4694,8 +4693,11 @@ export class AgentSession {
 				this._requestSelectedModel = undefined;
 				noteRunStart(this.sessionManager);
 			}
-			if (event.type === "message_start" && (event.message.role === "user" || hasInputTurnMark(event.message)))
+			if (event.type === "message_start" && (event.message.role === "user" || hasInputTurnMark(event.message))) {
+				// A prompt can join after admission, including from a policy notice listener.
+				if (this._policyRecoveryTurn && inputPersonStarted(event.message)) this._endPolicyRecoveryTurn();
 				noteUserMessageStart(this.sessionManager, event.message);
+			}
 			// Bind now: the core can start another run before this event's asynchronous delivery.
 			const bound =
 				event.type === "agent_start" ? { ...event, runId: this._lifecycleBinding.controller.ledger.runId } : event;
@@ -5436,7 +5438,7 @@ export class AgentSession {
 			} else if (
 				msg.stopReason !== "error" &&
 				msg.stopReason !== "aborted" &&
-				(msg.stopReason !== "toolUse" || !this.settingsManager.getPolicyRefusalRecovery())
+				(msg.stopReason !== "toolUse" || this._refusalTools.terminated.size > 0 || !this.settingsManager.getPolicyRefusalRecovery())
 			) {
 				this._policyContinuations = 0;
 				this._clearBlockedByHistory();
@@ -10763,17 +10765,8 @@ export class AgentSession {
 	 * extension put behind the input (the first turn's reminder) does not answer it either.
 	 */
 	private _unansweredInput(resumeTools: boolean): AgentMessage | undefined {
-		const wakes = [
-			HELD_INPUT_ENTRY,
-			SESSION_CONTROL_DELIVERY_TYPE,
-			"rpc-automatic-input",
-			POLICY_REFUSAL_WORK,
-			"goal",
-			"monitor",
-			"codemode",
-		];
 		const last = this.agent.state.messages.findLast(
-			(message) => message.role !== "custom" || wakes.includes(engineWakeSource(message.customType)),
+			(message) => message.role !== "custom" || isPolicyWorkInput(message.customType),
 		);
 		return last?.role === "user" || (resumeTools && last?.role === "toolResult") || last?.role === "custom"
 			? last
@@ -10856,6 +10849,8 @@ export class AgentSession {
 		const manager = this.sessionManager;
 		const selected = this.model;
 		const cancelled = () =>
+			this.agent.peekQueuedMessages({ all: true }).some(inputPersonStarted) ||
+			(!this._unansweredInput(toolRequest) && !this.agent.hasQueuedMessages()) ||
 			this._disposed ||
 			this._userAbortGeneration !== abortGeneration ||
 			this._deadlineTracker.current !== undefined ||
@@ -10867,15 +10862,7 @@ export class AgentSession {
 		const live = this.agent.state.messages;
 		let rebuilt = false;
 		let notice = "";
-		if (
-			this._policyContinuations < 2 &&
-			live.some(
-				(item) =>
-					item.role === "compactionSummary" ||
-					item.role === "branchSummary" ||
-					(item.role === "assistant" && (item.stopReason === "stop" || item.stopReason === "length")),
-			)
-		) {
+		if (this._policyContinuations < 2 && live.some(item=>item.role==="compactionSummary")) {
 			this._policyContinuations = 2;
 			const leaf = manager.getLeafId();
 			const entries = await manager.getFullBranch(undefined, { withoutImages: true });
@@ -10887,15 +10874,14 @@ export class AgentSession {
 				manager,
 				entries,
 				live,
-				this._unansweredInput(toolRequest),
 				!this._refusalTools.closed && !this._refusalTools.terminated.size,
 			);
-			if (appended.length) {
-				for (const id of appended) this._emitEntryAppended(id);
+			if (appended) {
+				this._emitEntryAppended(appended);
 				await this._refreshFinalizedContext();
 				rebuilt = true;
 				notice =
-					" Older context was replaced by a short summary without a model." +
+					" Rebuilt the compaction summary without a model. Later turns were kept." +
 					" The full conversation stays in the session file. Use /tree to go back or /fork to branch.";
 				if (cancelled()) {
 					this._policyContinuations = 3;
@@ -10904,14 +10890,6 @@ export class AgentSession {
 			}
 		}
 
-		// A summary is not a task. In particular, a stopped batch cannot become work again.
-		if (
-			!this._unansweredInput(toolRequest) &&
-			(!this.agent.hasQueuedMessages() || this.agent.peekQueuedMessages({ all: true }).some(inputPersonStarted))
-		) {
-			this._policyContinuations = 3;
-			return notice;
-		}
 		if (rebuilt) {
 			const model = isVirtualModel(selected)
 				? this._modelRuntime.getPhysicalModel(refusal.provider, refusal.model)
@@ -13020,6 +12998,11 @@ export class AgentSession {
 			// hold would compact and re-switch again on the next message.
 			this._clearPendingModelSwitch();
 			// Automatic fallback switches can run during the same agent_end that installed the hold.
+			if (!opts.entryReason && this._policyRecoveryTurn) {
+				// The manual model_change already closes the fallback window. A revert would undo the choice.
+				this._policyRecoveryTurn = undefined;
+				if (this._policyContinuations === 3) this._retryFallback.probes.release();
+			}
 			if (!opts.entryReason || !this.settingsManager.getPolicyRefusalRecovery()) this._clearBlockedByHistory();
 			// Emit only after all admission hooks have accepted the candidate.
 			this._emit({

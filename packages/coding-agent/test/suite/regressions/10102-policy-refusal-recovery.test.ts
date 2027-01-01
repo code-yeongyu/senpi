@@ -724,7 +724,7 @@ async function withHistory(chain: string[] = [], recovery = true, summary = mark
 	});
 	registerFallbackModels(h, "other", ["faux-1", "faux-2", "faux-3"]);
 	const manager = h.sessionManager;
-	manager.appendMessage({ role: "user", content: "obsolete brief", timestamp: 1 });
+	manager.appendMessage({ role: "user", content: "never publish", timestamp: 1 });
 	const edit = fauxToolCall("edit", { path: "guide.md" });
 	manager.appendMessage(fauxAssistantMessage(edit, { stopReason: "toolUse" }));
 	manager.appendMessage({
@@ -758,7 +758,7 @@ it.each(["newest input", "summary"])("rebuilds once after two refusals with a ma
 	const suffix = inSummary ? "" : " " + marker;
 	const manager = h.sessionManager;
 	manager.appendMessage({ role: "user", content: "finish the review", timestamp: 3 });
-	manager.appendCustomMessageEntry("test.reminder", "obsolete reminder", false);
+	manager.appendCustomMessageEntry("test.reminder", "never push", false);
 	await h.session.refreshContext();
 	h.setResponses([
 		async (context) => {
@@ -775,7 +775,8 @@ it.each(["newest input", "summary"])("rebuilds once after two refusals with a ma
 	expect(requests[1].text).toContain(inSummary ? marker : "old summary");
 	expect(requests[1].text).not.toContain("first input");
 	expect(requests[1].text).toContain("second input");
-	for (const kept of ["finish the review", "check links", "guide.md"]) expect(requests[2].text).toContain(kept);
+	for (const kept of ["finish the review", "check links", "guide.md", "never push", "never publish"])
+		expect(requests[2].text).toContain(kept);
 	expect(requests[2].text).not.toMatch(/refusal-marker|obsolete|old answer|done item|first input|second input/);
 	expect(notices(h)).toMatch(/without a model.*session file.*\/tree.*\/fork/);
 	expect(h.session.blockedByHistory).toBeUndefined();
@@ -783,30 +784,53 @@ it.each(["newest input", "summary"])("rebuilds once after two refusals with a ma
 	expect((await manager.getFullBranch()).filter((e) => e.type === "compaction")).toHaveLength(2);
 });
 
-it("continues open tasks after a refused summary with an empty chain only when recovery is on", async () => {
-	for (const enabled of [false, true]) {
-		const h = await withHistory([], enabled);
-		h.setResponses([classify, classify, classify]);
-		await h.session.prompt("first");
-		await h.session.prompt("second");
-		await h.session.waitForIdle();
-		if (enabled) {
-			expect(calls(h)).toHaveLength(3);
-			expect(calls(h)[2].text).toContain("check links");
-			expect(calls(h)[2].text).not.toContain(marker);
-			expect(h.session.holds).toEqual([]);
-		} else {
-			expect(calls(h)).toHaveLength(2);
-			expect(h.session.blockedByHistory?.refusals).toBe(2);
-			expect(notices(h)).toBe("");
-			expect(JSON.stringify(h.session.messages)).toContain(marker);
-		}
-	}
+// senpi#10102. An open task records progress, even when its next step requires approval.
+it.each([true, false])("keeps idle tasks waiting for approval (recovery %s)", async (enabled) => {
+	const h = await withHistory([], enabled);
+	h.sessionManager.appendMessage(fauxAssistantMessage("check links waits for approval"));
+	await h.session.refreshContext();
+	h.setResponses([classify, classify, answered]);
+	await h.session.prompt("first");
+	await h.session.prompt("second");
+	await h.session.waitForIdle();
+	expect(calls(h)).toHaveLength(2);
+	expect(h.session.blockedByHistory?.refusals).toBe(2);
+	expect(JSON.stringify(h.session.messages)).toContain("waits for approval");
+	expect(JSON.stringify(h.session.messages)).toContain(marker);
+	if (!enabled) expect(notices(h)).toBe("");
 });
+
+// senpi#10102. No compaction exists and neither refused question leaves another request.
+it("keeps standing instructions and ordinary conversation after two refused prompts", async () => {
+	const h = await setup();
+	for (let i = 0; i < 50; i++) {
+		h.sessionManager.appendMessage({ role: "user", content: i ? "question " + i : "never push", timestamp: i + 1 });
+		h.sessionManager.appendMessage(fauxAssistantMessage("decision " + i));
+	}
+	await h.session.refreshContext();
+	h.setResponses([refused, refused, answered]);
+	await h.session.prompt("flagged question");
+	await h.session.prompt("rephrased question");
+	await h.session.waitForIdle();
+	expect(calls(h)).toHaveLength(2);
+	await h.session.prompt("what did we decide?");
+	const context = calls(h)[2].text;
+	expect(context).toContain("never push");
+	for (let i = 0; i < 50; i++) expect(context).toContain("decision " + i);
+	expect(context).not.toMatch(/flagged|rephrased/);
+	expect((await h.sessionManager.getFullBranch()).some((e) => e.type === "compaction")).toBe(false);
+});
+
+function queueWork(h: Harness): Step {
+	return async () => {
+		await h.session.followUp("live work", undefined, { source: "extension" });
+		return refused;
+	};
+}
 
 it.each(["Stop", "disposal"])("honors %s while reading the old branch for a rebuild", async (exit) => {
 	const h = await withHistory(["other/faux-2"]);
-	h.setResponses([classify, classify, answered]);
+	h.setResponses([classify, queueWork(h), answered]);
 	await h.session.prompt("first");
 	const read = h.sessionManager.getFullBranch.bind(h.sessionManager);
 	let stopping: Promise<void> | undefined;
@@ -833,7 +857,7 @@ it.each(["answer", "refusal", "outage"])(
 		const h = await withHistory(["other/faux-1", "other/faux-2", "other/faux-3"]);
 		h.setResponses([
 			classify,
-			classify,
+			queueWork(h),
 			async () => {
 				await h.session.followUp("independent work", undefined, { source: "extension" });
 				return refused;
@@ -861,7 +885,7 @@ it.each(["answer", "refusal", "outage"])(
 		expect(requests.map((c) => c.model)).toEqual(expectedModels);
 		expect(requests[2].text).toContain("check links");
 		expect(requests[3].text).toContain("independent work");
-		expect(requests[3].text).not.toMatch(/refusal-marker|check links|first|second/);
+		expect(requests[3].text).not.toMatch(/refusal-marker|first|second|live work/);
 		expect(notices(h)).toContain("other/faux-2");
 		expect(h.session.model?.id).toBe("faux-1");
 		if (outcome === "answer") expect(h.session.blockedByHistory).toBeUndefined();
@@ -875,7 +899,7 @@ it.each(["answer", "refusal", "outage"])(
 		try {
 			const context = await reopened.buildSessionContext();
 			expect(context.model).toEqual({ provider: "faux", modelId: "faux-1" });
-			expect(JSON.stringify(context.messages)).not.toMatch(/refusal-marker|obsolete brief|check links/);
+			expect(JSON.stringify(context.messages)).not.toMatch(/refusal-marker|live work/);
 			expect((await reopened.getFullBranch()).filter((e) => e.type === "compaction")).toHaveLength(2);
 		} finally {
 			reopened.dispose();
@@ -887,19 +911,20 @@ it.each(["answer", "refusal", "outage"])(
 	},
 );
 
-it.each(["alias", "retry", "outage fallback"])(
+it.each(["alias", "gateway", "retry", "outage fallback"])(
 	"keeps the receipt and skips the same upstream after %s without a compaction",
 	async (route) => {
 		let executions = 0;
+		const alias = route === "gateway" ? "vendor/faux-1" : "faux-2";
 		const h = await setup({
-			models: [{ id: "faux-1" }, { id: "faux-2" }, { id: "faux-3" }],
-			upstreamModelId: route === "outage fallback" ? undefined : "faux-2",
+			models: [{ id: "faux-1" }, { id: alias }, { id: "faux-3" }],
+			upstreamModelId: route === "outage fallback" || route === "gateway" ? undefined : "faux-2",
 			settings: {
 				retry: {
 					enabled: true,
 					baseDelayMs: 0,
 					maxRetries: route === "retry" ? 1 : 0,
-					fallbackChains: { "faux/faux-1": ["other/faux-2", "other/faux-3"] },
+					fallbackChains: { "faux/faux-1": ["other/" + alias, "other/faux-3"] },
 				},
 			},
 			tools: [
@@ -915,10 +940,10 @@ it.each(["alias", "retry", "outage fallback"])(
 				},
 			],
 		});
-		registerFallbackModels(h, "other", ["faux-2", "faux-3"]);
+		registerFallbackModels(h, "other", [alias, "faux-3"]);
 		h.setResponses([
 			fauxAssistantMessage(fauxToolCall("inspect", {}), { stopReason: "toolUse" }),
-			...(route === "alias"
+			...(route === "alias" || route === "gateway"
 				? []
 				: [fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" })]),
 			classify,
@@ -929,7 +954,7 @@ it.each(["alias", "retry", "outage fallback"])(
 		await h.session.prompt("check fixture");
 		await h.session.waitForIdle();
 		const requests = calls(h);
-		expect(requests).toHaveLength(route === "alias" ? 4 : 5);
+		expect(requests).toHaveLength(route === "alias" || route === "gateway" ? 4 : 5);
 		if (route === "outage fallback") expect(requests[2].model).toBe("faux-2");
 		expect(requests.at(-1)?.model).toBe("faux-3");
 		for (const request of requests.slice(-2)) {
@@ -943,10 +968,9 @@ it.each(["alias", "retry", "outage fallback"])(
 	},
 );
 
-// senpi#10102. The same marker poisons either kind of history on every model. The primary
-// also refuses the cleaned receipt, so a model switch without a clean projection cannot pass.
+// senpi#10102. Only a compaction can be replaced. Ordinary turns survive either route.
 it.each(["turn", "summary", "all refuse"])(
-	"isolates the earlier history and runs a tool only once (%s)",
+	"preserves ordinary history and runs a tool only once (%s)",
 	async (source) => {
 		let executions = 0;
 		const h = await setup({
@@ -968,16 +992,15 @@ it.each(["turn", "summary", "all refuse"])(
 		registerFallbackModels(h, "other", ["faux-2", "faux-3"]);
 		const manager = h.sessionManager;
 		manager.appendMessage({ role: "user", content: "earlier brief", timestamp: 1 });
-		manager.appendMessage(fauxAssistantMessage(source === "summary" ? "old answer" : marker));
-		if (source === "summary") manager.appendCompaction(marker, null, 300);
+		manager.appendMessage(fauxAssistantMessage(source === "turn" ? marker : "old answer"));
+		if (source !== "turn") manager.appendCompaction(marker, null, 300);
 		await h.session.refreshContext();
 		h.setResponses([
 			answered,
 			fauxAssistantMessage(fauxToolCall("inspect", {}), { stopReason: "toolUse" }),
 			classify,
 			classify,
-			refused,
-			source === "all refuse" ? refused : classify,
+			...(source === "turn" ? [answered] : [refused, source === "all refuse" ? refused : classify]),
 			answered,
 		]);
 		await h.session.prompt("ordinary turn");
@@ -985,19 +1008,22 @@ it.each(["turn", "summary", "all refuse"])(
 		expect(calls(h)[0].text).toContain(marker);
 		expect(calls(h)[0].text).toContain("earlier brief");
 		expect((await manager.getFullBranch()).filter((e) => e.type === "compaction")).toHaveLength(
-			source === "summary" ? 1 : 0,
+			source === "turn" ? 0 : 1,
 		);
 		await h.session.prompt("check fixture");
 		await h.session.waitForIdle();
 		const requests = calls(h);
 		expect(executions).toBe(1);
-		expect(requests.map((r) => r.model)).toEqual(["faux-1", "faux-1", "faux-1", "faux-1", "faux-1", "faux-2"]);
+		expect(requests.map((r) => r.model)).toEqual([...Array(source === "turn" ? 4 : 5).fill("faux-1"), "faux-2"]);
 		expect(requests[2].text).toContain("private output");
 		expect(requests[3].text).toContain(marker);
 		for (const request of requests.slice(4)) {
 			expect(request.text).toContain("check fixture");
 			expect(request.text).toContain(replacement);
-			expect(request.text).not.toMatch(/refusal-marker|earlier brief|private output|ordinary turn/);
+			expect(request.text).toContain("ordinary turn");
+			expect(request.text).not.toContain("private output");
+			expect(request.text.includes(marker)).toBe(source === "turn");
+			expect(request.text).toContain("earlier brief");
 		}
 		if (source === "all refuse") expect(h.session.blockedByHistory?.refusals).toBe(4);
 		else {
@@ -1006,22 +1032,23 @@ it.each(["turn", "summary", "all refuse"])(
 		}
 		const branch = await manager.getFullBranch();
 		expect(JSON.stringify(branch)).toContain(marker);
-		expect(JSON.stringify(prepareBranchEntries(branch).messages)).not.toContain(marker);
+		expect(JSON.stringify(prepareBranchEntries(branch).messages).includes(marker)).toBe(source === "turn");
 		const file = manager.getSessionFile();
 		if (!file) throw new Error("Missing session file");
 		const reopened = await setup({ sessionManager: SessionManager.open(file), restoreSessionContext: true });
-		reopened.setResponses([classify]);
+		reopened.setResponses([answered]);
 		await reopened.session.prompt("next question");
 		await reopened.session.waitForIdle();
 		expect(calls(reopened)).toHaveLength(1);
 		expect(calls(reopened)[0].model).toBe("faux-1");
 		expect(calls(reopened)[0].text).toContain(replacement);
-		expect(calls(reopened)[0].text).not.toMatch(/refusal-marker|private output/);
+		expect(calls(reopened)[0].text.includes(marker)).toBe(source === "turn");
+		expect(calls(reopened)[0].text).not.toContain("private output");
 	},
 );
 
 // senpi#10102. Releasing an earlier Stop with unrelated input must not revive old todos.
-it("omits stopped tasks from a rebuilt summary even across reopen", async () => {
+it("keeps the original summary and leaves stopped tasks idle across reopen", async () => {
 	const original = await withHistory();
 	await original.session.stop();
 	const file = original.sessionManager.getSessionFile();
@@ -1033,7 +1060,7 @@ it("omits stopped tasks from a rebuilt summary even across reopen", async () => 
 	await h.session.waitForIdle();
 	expect(calls(h)).toHaveLength(2);
 	expect(h.session.blockedByHistory?.refusals).toBe(2);
-	expect(JSON.stringify(h.session.messages)).not.toMatch(/check links|refusal-marker/);
+	expect(JSON.stringify(h.session.messages)).toContain(marker);
 });
 
 // senpi#10102. Stop can land after the checkpoint is durable, before admission.
@@ -1049,7 +1076,7 @@ it("does not admit a task stopped at the recovery notice, even after reopening a
 		)
 			stopped = h.session.stop();
 	});
-	h.setResponses([classify, classify, answered]);
+	h.setResponses([classify, queueWork(h), answered]);
 	await h.session.prompt("first");
 	await h.session.prompt("second");
 	await stopped;
@@ -1063,5 +1090,211 @@ it("does not admit a task stopped at the recovery notice, even after reopening a
 	await reopened.session.prompt("an unrelated request");
 	await reopened.session.waitForIdle();
 	expect(calls(reopened)).toHaveLength(1);
-	expect(calls(reopened)[0].text).not.toContain("check links");
+	expect(calls(reopened)[0].text).not.toContain("live work");
+});
+
+// senpi#10102. Multiple unanswered deliveries survive in their original order.
+it("retains all unanswered inputs when the summary changes", async () => {
+	const h = await withHistory();
+	h.sessionManager.appendCustomMessageEntry("session_control_delivery", "inspect report", false);
+	h.sessionManager.appendCustomMessageEntry("session_control_delivery", "also inspect appendix", false);
+	h.sessionManager.appendCustomMessageEntry("rpc-automatic-input", "include figures", false);
+	await h.session.refreshContext();
+	h.setResponses([
+		async () => {
+			await h.session.followUp("second");
+			return refused;
+		},
+		classify,
+		classify,
+	]);
+	await h.session.prompt("first");
+	await h.session.waitForIdle();
+	const requests = calls(h);
+	expect(requests).toHaveLength(3);
+	expect(requests[2].text).toMatch(/inspect report[\s\S]*also inspect appendix[\s\S]*include figures/);
+	expect(requests[2].text).not.toContain(marker);
+});
+
+// senpi#10102. The turn opened without a user's message. A compaction retained only the call.
+it.each(["session_control_delivery", "rpc-automatic-input", "goal-continuation"])(
+	"recovers the %s request behind a retained tool call",
+	async (customType) => {
+		const h = await recoveryTool(true);
+		h.setResponses([inspectReport(), classify, classify, classify]);
+		await h.session.sendCustomMessage(
+			{ customType, content: "inspect my report", display: false },
+			{ triggerTurn: true },
+		);
+		await h.session.waitForIdle();
+		const requests = calls(h);
+		expect(requests).toHaveLength(4);
+		expect(requests[3].text).toContain("inspect my report");
+		expect(requests[3].text).toContain(replacement);
+		expect(requests[3].text).not.toContain(marker);
+	},
+);
+
+async function recoveryTool(compact = false) {
+	const h = await setup({
+		models: [{ id: "faux-1" }, { id: "faux-2" }, { id: "faux-3" }],
+		settings: {
+			retry: { enabled: true, baseDelayMs: 0, maxRetries: 1, fallbackChains: { "faux/faux-1": ["other/faux-2"] } },
+		},
+		extensionFactories: [
+			(pi) => {
+				if (compact)
+					pi.on("turn_end", (event) => {
+						if (event.toolResults.length)
+							return {
+								entries: [{ type: "compaction", summary: marker, firstKeptEntryId: event.messageEntryId }],
+							};
+					});
+			},
+		],
+		tools: [
+			{
+				name: "inspect",
+				label: "Inspect",
+				description: "Inspect report",
+				parameters: Type.Object({}),
+				execute: async () => ({ content: [{ type: "text", text: "report" }], details: {} }),
+			},
+		],
+	});
+	registerFallbackModels(h, "other", ["faux-2"]);
+	return h;
+}
+
+const inspectReport = () => fauxAssistantMessage(fauxToolCall("inspect", {}), { stopReason: "toolUse" });
+
+// senpi#10102. A late response from another provider must not win over the manual selection.
+it("honors a model selected during recovery on the next tool step", async () => {
+	const h = await recoveryTool();
+	h.setResponses([
+		inspectReport(),
+		refused,
+		refused,
+		async () => {
+			const chosen = h.getModel("faux-3");
+			if (!chosen) throw new Error("missing choice");
+			await h.session.setModel(chosen);
+			return inspectReport();
+		},
+		answered,
+	]);
+	await h.session.prompt("inspect report");
+	await h.session.waitForIdle();
+	expect(calls(h).map((c) => c.model)).toEqual(["faux-1", "faux-1", "faux-1", "faux-2", "faux-3"]);
+});
+
+// senpi#10102. Replay the actual cross-provider wire id. The faux transport always stamps its own provider.
+it("restores a manual choice even if the other provider replied after the switch", async () => {
+	const h = await setup();
+	const manager = h.sessionManager;
+	manager.appendModelChange("other", "faux-2", "fallback", "faux", "faux-1");
+	manager.appendModelChange("faux", "faux-3", undefined, "faux", "faux-1", {
+		origin: { source: "rpc" },
+		duringTurn: true,
+	});
+	manager.appendMessage({ ...answered, provider: "other", model: "faux-2" });
+	const file = h.sessionManager.getSessionFile();
+	if (!file) throw new Error("Missing session file");
+	const reopened = SessionManager.open(file);
+	try {
+		expect((await reopened.buildSessionContext()).model).toEqual({ provider: "faux", modelId: "faux-3" });
+	} finally {
+		reopened.dispose();
+	}
+});
+
+// senpi#10102. A person waiting behind a receipt owns the next request and its normal retry budget.
+it("uses the selected model and retries an overload on a queued human prompt", async () => {
+	const h = await recoveryTool();
+	h.setResponses([
+		inspectReport(),
+		refused,
+		async () => {
+			await h.session.followUp("my question");
+			return refused;
+		},
+		fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" }),
+		answered,
+	]);
+	await h.session.prompt("inspect report");
+	await h.session.waitForIdle();
+	expect(calls(h).map((c) => c.model)).toEqual(Array(5).fill("faux-1"));
+	for (const request of calls(h).slice(-2)) expect(request.text).toContain("my question");
+	expect(getAssistantTexts(h).at(-1)).toBe("finished");
+});
+
+// senpi#10102. Unlike Stop these exits leave no session_hold on disk.
+it.each(["abort", "deadline"])("does not resurrect idle todos after %s and reopen", async (exit) => {
+	vi.useFakeTimers();
+	try {
+		const seeded = await withHistory();
+		const file = seeded.sessionManager.getSessionFile();
+		if (!file) throw new Error("Missing session file");
+		const started = Promise.withResolvers<void>();
+		const h = await setup({
+			sessionManager: SessionManager.open(file),
+			restoreSessionContext: true,
+			settings: { turn_inactivity_ms: 0, turn_max_runtime_ms: 60_000 },
+			tools: [
+				{
+					name: "inspect",
+					label: "Inspect",
+					description: "Inspect report",
+					parameters: Type.Object({}),
+					execute: (_id, _args, signal) =>
+						new Promise((_resolve, reject) => {
+							signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+							started.resolve();
+						}),
+				},
+			],
+		});
+		h.setResponses([inspectReport()]);
+		const first = h.session.prompt("begin");
+		await started.promise;
+		if (exit === "deadline") await vi.advanceTimersByTimeAsync(60_000);
+		else await h.session.abort();
+		await vi.runAllTimersAsync();
+		await first;
+		await h.session.waitForIdle();
+		if (exit === "deadline")
+			expect(h.eventsOfType("agent_end").some((e) => e.deadline?.kind === "max_runtime")).toBe(true);
+		const reopened = await setup({ sessionManager: SessionManager.open(file), restoreSessionContext: true });
+		reopened.setResponses([refused, refused, answered]);
+		await reopened.session.prompt("unrelated question");
+		await reopened.session.prompt("different question");
+		await reopened.session.waitForIdle();
+		expect(calls(reopened)).toHaveLength(2);
+		expect(JSON.stringify(reopened.session.messages)).toContain(marker);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+// senpi#10102. A terminating tool finishes the task as decisively as a text answer.
+it("clears the refusal streak when a tool finishes the turn", async () => {
+	const h = await setup({
+		tools: [
+			{
+				name: "inspect",
+				label: "Inspect",
+				description: "Finish",
+				parameters: Type.Object({}),
+				execute: async () => ({ content: [{ type: "text", text: "done" }], details: {}, terminate: true }),
+			},
+		],
+	});
+	h.setResponses([refused, inspectReport(), refused]);
+	await h.session.prompt("first");
+	await h.session.prompt("finish");
+	await h.session.waitForIdle();
+	await h.session.prompt("another question");
+	await h.session.waitForIdle();
+	expect(calls(h)).toHaveLength(3);
+	expect(h.session.blockedByHistory).toBeUndefined();
 });

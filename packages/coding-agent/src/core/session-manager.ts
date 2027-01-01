@@ -50,7 +50,7 @@ import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../
 import { normalizePath, resolvePath } from "../utils/paths.ts";
 import { isWarmSummaryAnchorValid, type WarmAnchorSnapshot } from "./compaction/warm-anchor.ts";
 import { EventLoopSlicer, mapInSlices, runSync } from "./event-loop-slicer.ts";
-import { POLICY_REFUSAL_WORK, refusedTurnIndexes, stopsPolicyWork } from "./policy-refusal-exchange.ts";
+import { refusedTurnIndexes } from "./policy-refusal-exchange.ts";
 import { projectRetainedMessages } from "./extensions/builtin/compaction/retained-message-projection.ts";
 import { resolveMovedPath } from "./extensions/builtin/moved-path-guard/resolve.ts";
 import type { InputAttribution, InputSource } from "./extensions/types.ts";
@@ -850,6 +850,8 @@ function getSessionContextSettings(
 	// from another provider still wins, since no `model_change` recorded that hop.
 	let isModelSelectionExplicit = false;
 	let isInFallbackWindow = false;
+	let fallbackProvider: string | undefined;
+	let supersededProvider: string | undefined;
 	// A fallback switch applies an ephemeral thinking level to the fallback model, so
 	// the level recorded inside the window must not outlive it: restoring the primary
 	// model with the fallback model's level would silently change the reasoning budget.
@@ -876,6 +878,7 @@ function getSessionContextSettings(
 						isModelSelectionExplicit = true;
 					}
 				}
+				fallbackProvider = normalizeProviderId(entry.provider);
 				isInFallbackWindow = true;
 			} else if (entry.reason === "fallback-revert") {
 				if (isInFallbackWindow) {
@@ -884,6 +887,8 @@ function getSessionContextSettings(
 				}
 				isInFallbackWindow = false;
 			} else {
+				// A response already in flight on the fallback can be persisted after the manual choice.
+				if (isInFallbackWindow && entry.duringTurn) supersededProvider = fallbackProvider;
 				// A manual model switch abandons the window: the level the user set inside
 				// it is a deliberate choice and carries over to the newly selected model.
 				isInFallbackWindow = false;
@@ -902,6 +907,9 @@ function getSessionContextSettings(
 			// A failed routing attempt names the virtual model; no model answered it.
 			!isVirtualModel(entry.message)
 		) {
+			const superseded = supersededProvider;
+			supersededProvider = undefined;
+			if (superseded === normalizeProviderId(entry.message.provider)) continue;
 			if (isModelSelectionExplicit && model?.provider === normalizeProviderId(entry.message.provider)) continue;
 			model = { provider: normalizeProviderId(entry.message.provider), modelId: entry.message.model };
 			isModelSelectionExplicit = false;
@@ -1073,10 +1081,8 @@ function projectSession(
 	const settings = getSessionContextSettings(path);
 	const contextEntries = contextEntriesOfPath(path);
 	const edits = new Map<string, ContextEditEntry>();
-	let lastStop = -1;
-	for (const [index, entry] of contextEntries.entries()) {
+	for (const entry of contextEntries) {
 		if (entry.type === "context_edit") edits.set(entry.targetId, entry);
-		else if (stopsPolicyWork(entry)) lastStop = index;
 	}
 	const projectedEntries = contextEntries.map(
 		(sourceEntry, index): ProjectedSessionEntry => ({
@@ -1084,12 +1090,7 @@ function projectSession(
 			// buildContextEntries() may retain an older compaction entry because its
 			// raw ID lies inside the newest retained range. Only the newest compaction
 			// at index zero contributes a checkpoint and summary.
-			messages:
-				// A Stop also retires a generated task request that was waiting for admission.
-				(sourceEntry.type === "compaction" && index > 0) ||
-				(index < lastStop && sourceEntry.type === "custom_message" && sourceEntry.customType === POLICY_REFUSAL_WORK)
-					? []
-					: projectContextEntry(sourceEntry, edits.get(sourceEntry.id)),
+			messages: sourceEntry.type === "compaction" && index > 0 ? [] : projectContextEntry(sourceEntry, edits.get(sourceEntry.id)),
 		}),
 	);
 	annotateCompactionUserLanguage(projectedEntries[0], path);
@@ -3117,7 +3118,6 @@ export class SessionManager {
 		usage?: Usage,
 		replyLanguage?: CompactionReplyLanguageFields,
 		source?: SessionEntry[],
-		options?: { omitFirstUserMessage?: boolean },
 	): string {
 		const timestamp = new Date().toISOString();
 		const current = source && this.compactionRevisions.get(source) === this.mutationCount ? source : undefined;
@@ -3128,10 +3128,7 @@ export class SessionManager {
 		const systemMessage = getCurrentSystemMessage(
 			from.messages.map((message) => (message.role === "system" ? this.residentStore.materialize(message) : message)),
 		);
-		// A policy recovery replaces the suspect prefix, including any previously pinned brief.
-		const firstUserMessage = options?.omitFirstUserMessage
-			? undefined
-			: this._briefBeforeKeptWindow(firstKeptEntryId, from, current);
+		const firstUserMessage = this._briefBeforeKeptWindow(firstKeptEntryId, from, current);
 		const id = generateId(this.idsInUse);
 		const entry: CompactionEntry<T> = {
 			type: "compaction",

@@ -107,8 +107,6 @@ function refusedExchangeEdits(
 
 export const POLICY_REFUSAL_CHECKPOINT = "senpi.compaction.policy-refusal.v1";
 
-export const POLICY_REFUSAL_WORK = "policy-refusal-work";
-
 export function stopsPolicyWork(entry: SessionEntry): boolean {
 	if (entry.type !== "custom" || entry.customType !== "session-hold") return false;
 	const hold = entry.data as { op?: string; kind?: string } | undefined;

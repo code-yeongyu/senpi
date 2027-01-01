@@ -650,12 +650,18 @@ export class RetryFallbackController {
 		const key = this.managedChainKey(current);
 		const entries = key ? this.canonicalChains()[key] : undefined;
 		if (!entries?.length) return undefined;
-		const ids = new Set([refusedId, current.model.id, this.deps.registry.getUpstreamModelId?.(current.model)]);
+		// Gateways can expose vendor/model as the catalog id without an upstreamModelId.
+		const upstreamName = (id: string) => id.slice(id.lastIndexOf("/") + 1);
+		const ids = new Set(
+			[refusedId, current.model.id, this.deps.registry.getUpstreamModelId?.(current.model) ?? current.model.id].map(
+				upstreamName,
+			),
+		);
 		const filters = this.candidateFilters(undefined, (selector) => {
 			const model = this.deps.registry.find(selector.provider, selector.id);
-			if (!model || ids.has(model.id)) return true;
+			if (!model || ids.has(upstreamName(model.id))) return true;
 			const upstream = this.deps.registry.getUpstreamModelId?.(model);
-			return (upstream !== undefined && ids.has(upstream)) || !canUse(model);
+			return (upstream !== undefined && ids.has(upstreamName(upstream))) || !canUse(model);
 		});
 		const candidate = firstUsableCandidate(entries, current, filters);
 		if (!candidate || candidate.circuitOpen || this.probes.admit(baseSelector(candidate.selector)) === "open")

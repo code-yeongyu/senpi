@@ -19,12 +19,7 @@ import {
 	createCustomMessage,
 	isContextExcludedCustomMessage,
 } from "../messages.ts";
-import {
-	POLICY_REFUSAL_CHECKPOINT,
-	POLICY_REFUSAL_WORK,
-	refusedTurnIndexes,
-	stopsPolicyWork,
-} from "../policy-refusal-exchange.ts";
+import { POLICY_REFUSAL_CHECKPOINT, refusedTurnIndexes } from "../policy-refusal-exchange.ts";
 import type { ReadonlySessionManager, SessionEntry } from "../session-manager.ts";
 import type { CompactionPreparation } from "./compaction.ts";
 import { completeSummarization, estimateTokens, getSummarizationFailure } from "./compaction.ts";
@@ -222,13 +217,11 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 	const turnMessages: { readonly entry: SessionEntry; readonly message: AgentMessage }[] = [];
 	let totalTokens = 0;
 
-	// Read the raw branch once. The checkpoint and Stop boundaries index the
+	// Read the raw branch once. The checkpoint boundary indexes the
 	// messages collected so far, not the raw entries interspersed with them.
 	let recovery: { firstKeptEntryId: string; index: number } | undefined;
-	let stoppedBefore = 0;
 	const omitted = new Set<string>();
 	for (const entry of entries) {
-		if (stopsPolicyWork(entry)) stoppedBefore = turnMessages.length;
 		if (
 			entry.type === "compaction" &&
 			(entry.details as { schema?: string } | undefined)?.schema === POLICY_REFUSAL_CHECKPOINT
@@ -261,12 +254,14 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 	// Remove recorded refusals before the legacy turn filter so it keeps successful continuations.
 	const firstKept = recovery ? turnMessages.findIndex(({ entry }) => entry.id === recovery.firstKeptEntryId) : 0;
 	const visible =
-		omitted.size || recovery || stoppedBefore
+		omitted.size || recovery
 			? turnMessages.filter(({ entry }, index) => {
 					// A mid-tool compaction can follow the retained call. Only the replacement summary survives.
-					if (recovery && index < recovery.index && (index < firstKept || entry.type === "compaction"))
-						return false;
-					if (index < stoppedBefore && entry.type === "custom_message" && entry.customType === POLICY_REFUSAL_WORK)
+					if (
+						recovery &&
+						index < recovery.index &&
+						(firstKept < 0 || index < firstKept || entry.type === "compaction")
+					)
 						return false;
 					return !omitted.has(entry.id);
 				})
