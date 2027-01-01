@@ -8657,8 +8657,9 @@ When the run ended with a provider error (the last assistant message has `stopRe
 With `retry.policyRefusalRecovery` enabled (off by default), watch for a displayed `policy-refusal` custom message on `message_start` and `message_end`. It names the selected model and each removed entry, including individual inputs and senders combined by Resume where recorded.
 
 - The first refusal removes inputs since the last accepted reply, including model-visible `bashExecution` entries. Tool calls count as accepted replies. A `context_edit` omits an input or replaces it with a tool receipt or delivery reference.
-- A second consecutive refusal reaches back to the last finished turn, including a turn ended by its tools. For an old result without an outcome, a later human prompt marks this boundary. Edits clear copied tool arguments to `{}` and remove earlier delivery references. Call IDs and tool receipts remain paired.
-- References identify an automatic input by its local entry or use recognized engine IDs, including each child’s `task_id` for `task_output`. They omit payloads and titles and stay out of summary requests.
+- References identify an automatic input by its local entry or a recognized engine ID. They omit payloads and titles. The display notice names the deliveries and child tasks in a batch.
+- A second consecutive refusal removes the unfinished turn through `context_edit` entries, including delivery references and both sides of every tool call. Compaction applies the same edits first if the last reply was a refusal. When tools ran, a single `custom_message` with `customType: "policy-refusal-tools"` and `display: false` records the count and registered tool names for the model.
+- A terminating tool batch finishes a turn. For old results with no recorded outcome, a subsequent input including a wake or Resume marks the boundary.
 
 The edits apply on this branch after reopening. Queued human prompts go first. One automatic continuation is available until an answer. Use `agent_settled` to observe settlement and `get_state.blockedByHistory` to detect a hold. Disabling recovery keeps whole-turn removal without the notice or `action`.
 

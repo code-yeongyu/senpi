@@ -1050,8 +1050,9 @@ function projectContextEntry(
 				? [{ type: "text" as const, text: replacement.content }]
 				: replacement.content;
 		const edited = { ...message, content } as AgentMessage;
-		// The details can carry the person's typed answer, which every request turns into a message of its own.
+		// A receipt must not restore typed answers or add a nested call's paths to a summary.
 		if ((edited.role === "toolResult" || edited.role === "custom") && refusedReceipt) delete edited.details;
+		if (edited.role === "toolResult" && refusedReceipt) delete edited.nestedCalls;
 		// The edited copy keeps the entry identity of the message it replaces.
 		return withContextEntryId(entry.id, edited);
 	});

@@ -4,7 +4,7 @@ import { deliveryIdsIn } from "./delivery-ids.ts";
 import { EngineTurnHoldNotices } from "./engine-turn-hold-notices.ts";
 import { ENVIRONMENT_CONTEXT_MESSAGE_TYPE } from "./environment-context.ts";
 import { isSessionControlDeliveryDetails } from "./extensions/session-control-types.ts";
-import type { ContextEditEntryDraft } from "./extensions/types.ts";
+import type { ContextEditEntryDraft, CustomMessageEntryDraft } from "./extensions/types.ts";
 import { HELD_INPUT_ENTRY, HeldInputs } from "./held-inputs.ts";
 import { isManualContinueSubmission } from "./manual-continue.ts";
 import { MODEL_SWITCH_MARKER_TYPE } from "./model-switch-marker.ts";
@@ -14,7 +14,7 @@ import {
 	REFUSED_TOOL_RESULT,
 	UNCERTAIN_TOOL_RESULT,
 } from "./refused-tool-result.ts";
-import type { ContextEditableContent, CustomMessageEntry, SessionEntry } from "./session-manager.ts";
+import type { CustomMessageEntry, SessionEntry } from "./session-manager.ts";
 import { STOP_RESUME_CUSTOM_TYPE } from "./stop-resume-directive.ts";
 
 function isExchangeMessage(message: AgentMessage): boolean {
@@ -124,7 +124,7 @@ function deliveryReceipt(
 		if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return String(value);
 		if (typeof value !== "string" || value.length > 80) return local;
 		// The forms the engine gives its own tasks, commands and monitors. Anything wider could carry a sender's words.
-		if (/^(?:[0-9]+|st_[0-9a-f]{8}|(?:bash|watch)_[0-9]+|mon_[0-9A-HJKMNP-TV-Z]{16})$/.test(value)) return value;
+		if (/^(?:[0-9]+|st_[0-9a-f]{8}|(?:bash|sh|watch)_[0-9]+|mon_[0-9A-HJKMNP-TV-Z]{16})$/.test(value)) return value;
 		return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value) ? value : local;
 	};
 	const { customType } = entry;
@@ -133,7 +133,7 @@ function deliveryReceipt(
 		entry.details && typeof entry.details === "object" && "producerDetails" in entry.details
 			? entry.details.producerDetails
 			: entry.details;
-	if (customType === "rpc-automatic-input")
+	if (["rpc-automatic-input", "senpi-codemode:notification", "senpi-terminal:notification"].includes(customType))
 		return receipt(`An automatic message ${local}`, "was removed. Ask the user about it.");
 	const ids = deliveryIdsIn(entry);
 	if (ids.length) {
@@ -175,7 +175,7 @@ function deliveryReceipt(
 			if (monitors.length)
 				return receipt(
 					`Monitor ${[...new Set(monitors)].join(", ")}`,
-					monitors.includes(local)
+					monitors.some((id) => !/^(?:bash|sh|mon)_/.test(id))
 						? "sent an update. Ask the user about it."
 						: "sent an update. Check bash_output for its status.",
 				);
@@ -227,70 +227,45 @@ function resumeItems(before: SessionEntry[], entry: CustomMessageEntry) {
 	return { labels, receipts };
 }
 
-/** Keep the call IDs paired. Reasoning and replay signatures belong to the original step. */
-function withoutToolArguments(content: ContextEditableContent): AssistantMessage["content"] | undefined {
-	if (
-		!Array.isArray(content) ||
-		!content.some((part) => part.type === "toolCall" && Object.keys(part.arguments ?? {}).length)
-	)
-		return undefined;
-	const edited: AssistantMessage["content"] = [];
-	for (const part of content) {
-		if (part.type === "toolCall") {
-			const call = { ...part, arguments: {} };
-			delete call.thoughtSignature;
-			delete call.openAICompletionsGoogleThoughtSignature;
-			edited.push(call);
-		} else if (part.type === "text" && part.text) {
-			const { textSignature: _signature, ...text } = part;
-			edited.push(text);
-		}
-	}
-	return edited;
-}
-
 /** Find the accepted step and the finished turn independently. Timeouts and outage retries count as neither. */
-export function refusedRequest(path: readonly SessionEntry[]) {
+export function refusedRequest(path: readonly SessionEntry[], registered: ReadonlyMap<string, unknown>, whole = false) {
 	const end = path.findLastIndex((e) => e.type === "message" && e.message.role === "assistant");
 	const refusal = path[end];
-	const edits: ContextEditEntryDraft[] = [];
+	const edits: (ContextEditEntryDraft | CustomMessageEntryDraft)[] = [];
 	if (refusal?.type !== "message" || refusal.message.role !== "assistant" || !isClassifierRefusal(refusal.message))
 		return { edits, input: "", removed: "", again: false, tools: false };
 
 	let start = 0;
 	let again = false;
 	let lastResult = 0;
-	let laterPrompt = false;
+	let laterInput = false;
 	let terminated = true;
 	const omitted = new Set<string>();
-	const references = new Set<string>();
-	const replacements = new Map<string, ContextEditableContent>();
-	for (let i = end - 1; i >= 0; i--) {
+	const priorReceipts = new Set<string>();
+	// Compaction also sees the edits recorded after the refusal.
+	for (let i = path.length - 1; i >= 0; i--) {
 		const entry = path[i];
 		if (entry.type === "context_edit") {
-			const content = entry.replacement?.content;
-			if (content !== undefined && !replacements.has(entry.targetId)) replacements.set(entry.targetId, content);
-			// A second decline can be caused by the reference itself. Tool receipts still pair with their calls.
 			if (!entry.replacement) omitted.add(entry.targetId);
-			else if (isRefusedReceipt(content)) {
-				if (typeof content === "string") references.add(entry.targetId);
-				else omitted.add(entry.targetId);
-			}
+			else if (isRefusedReceipt(entry.replacement.content)) priorReceipts.add(entry.targetId);
 		}
+		if (i >= end) continue;
+		if (entry.type === "custom_message") laterInput = true;
 		if (entry.type !== "message") continue;
 		const message = entry.message;
-		if (message.role === "user" && entry.inputAttribution !== "agent") laterPrompt = true;
+		if (message.role === "user") laterInput = true;
 		if (message.role === "toolResult") {
 			lastResult ||= i + 1;
-			// Older files and sessions written with recovery off lack outcomes. A later human
-			// prompt marks the previous batch as finished unless that result was itself refused.
+			// In older files any later input, including a wake, can start a new run.
 			terminated &&=
 				entry.toolOutcome === "terminated" ||
-				(laterPrompt && entry.toolOutcome === undefined && !omitted.has(entry.id));
+				(laterInput && entry.toolOutcome === undefined && !priorReceipts.has(entry.id) && !omitted.has(entry.id));
 		}
 		if (message.role !== "assistant") continue;
-		if (isClassifierRefusal(message)) again = true;
-		else if (message.stopReason === "stop" || message.stopReason === "length") {
+		if (isClassifierRefusal(message)) {
+			again = true;
+			if (!start) whole = true;
+		} else if (message.stopReason === "stop" || message.stopReason === "length") {
 			start ||= i + 1;
 			break;
 		} else if (message.stopReason === "toolUse") {
@@ -300,7 +275,7 @@ export function refusedRequest(path: readonly SessionEntry[]) {
 			}
 			// A refusal before this accepted step still limits automatic work. Only a refusal
 			// after the step moves the cut back to the last finished answer.
-			if (!again) start ||= i + 1;
+			if (!whole) start ||= i + 1;
 			lastResult = 0;
 			terminated = true;
 		}
@@ -310,57 +285,60 @@ export function refusedRequest(path: readonly SessionEntry[]) {
 	const summary = path.findLast((entry) => entry.type === "compaction");
 	const kept = summary ? path.findIndex((entry) => entry.id === summary.firstKeptEntryId) : 0;
 	const removed: string[] = [];
+	const names = new Set<string>();
+	let ran = 0;
 	let tools = false;
 	for (let i = start; i <= end; i++) {
 		const entry = path[i];
 		const targetId = entry.id;
 		if (omitted.has(targetId) || (i < kept && targetId !== summary?.firstUserMessage?.entryId)) continue;
-		let kind: string;
-		let content: ContextEditableContent | undefined;
-		if (entry.type === "custom_message" && references.has(targetId)) kind = "delivery reference";
+		let kind: string | undefined;
+		let content: string | undefined;
+		if (entry.type === "custom_message" && priorReceipts.has(targetId)) kind = "delivery reference";
 		else if (entry.type === "custom_message") {
 			const type = entry.customType;
-			if (type === ENVIRONMENT_CONTEXT_MESSAGE_TYPE || type === MODEL_SWITCH_MARKER_TYPE) continue;
+			if (!whole && (type === ENVIRONMENT_CONTEXT_MESSAGE_TYPE || type === MODEL_SWITCH_MARKER_TYPE)) continue;
 			const person = type === HELD_INPUT_ENTRY || (type === STOP_RESUME_CUSTOM_TYPE && entry.display);
-			kind = person
-				? "user message"
-				: type === STOP_RESUME_CUSTOM_TYPE
-					? "Resume directive"
-					: type.startsWith("senpi-monitor:")
-						? "monitor notice"
-						: "automatic message";
+			kind = person ? "user message" : type === STOP_RESUME_CUSTOM_TYPE ? "Resume directive" : "automatic message";
 			if (type === STOP_RESUME_CUSTOM_TYPE && Array.isArray(entry.content)) {
 				const { labels, receipts } = resumeItems(path.slice(0, i), entry);
 				if (labels.length) kind = labels.join(", ") + " in Resume";
 				if (receipts.length) content = REFUSED_DELIVERY + receipts.join(" ");
 			} else if (!person) {
 				const receipt = deliveryReceipt(entry, targetId);
-				if (receipt) content = REFUSED_DELIVERY + receipt.text;
+				if (receipt) {
+					kind = receipt.label;
+					content = REFUSED_DELIVERY + receipt.text;
+				}
 			}
 		} else if (entry.type === "message") {
 			const message = entry.message;
 			if (message.role === "assistant") {
-				// Retry hides failed attempts only in memory. Keep them out when the edits rebuild context.
-				if (entry === refusal || message.stopReason === "error" || message.stopReason === "aborted")
-					edits.push({ type: "context_edit", targetId, replacement: null });
-				if (!again || message.stopReason !== "toolUse") continue;
-				content = withoutToolArguments(replacements.get(targetId) ?? message.content);
-				if (!content) continue;
-				kind = "tool arguments";
+				if (message.stopReason === "toolUse" && entry !== refusal) kind = "tool step";
 			} else if (message.role === "user") kind = "user message";
 			else if (message.role === "bashExecution" && !message.excludeFromContext) kind = "shell output";
 			else if (message.role === "toolResult") {
-				if (entry.toolOutcome === "skipped" || entry.toolOutcome === "interrupted") continue;
-				content =
-					entry.toolOutcome === "executed" || entry.toolOutcome === "terminated"
-						? REFUSED_TOOL_RESULT
-						: UNCERTAIN_TOOL_RESULT;
+				const executed = entry.toolOutcome === "executed" || entry.toolOutcome === "terminated";
+				if (!whole) {
+					if (entry.toolOutcome === "skipped" || entry.toolOutcome === "interrupted") continue;
+					content = executed ? REFUSED_TOOL_RESULT : UNCERTAIN_TOOL_RESULT;
+					tools = true;
+				} else if (executed) {
+					ran++;
+					names.add(registered.has(message.toolName) ? message.toolName : "other tools");
+				}
 				kind = "tool result from " + message.toolName;
-				tools = true;
 			} else continue;
 		} else continue;
-		edits.push({ type: "context_edit", targetId, replacement: content ? { content } : null });
-		removed.push(`${kind} (entry ${targetId})`);
+		edits.push({ type: "context_edit", targetId, replacement: !whole && content ? { content } : null });
+		if (kind) removed.push(kind.includes(`(entry ${targetId})`) ? kind : `${kind} (entry ${targetId})`);
 	}
+	if (ran)
+		edits.push({
+			type: "custom_message",
+			customType: "policy-refusal-tools",
+			display: false,
+			content: `${ran} tool ${ran === 1 ? "call" : "calls"} of this turn ran: ${[...names].join(", ")}. Check before repeating them.`,
+		});
 	return { edits, input: refusal.id, removed: removed.join(", "), again, tools };
 }

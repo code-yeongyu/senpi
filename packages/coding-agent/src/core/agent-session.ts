@@ -10726,24 +10726,27 @@ export class AgentSession {
 	/** Remove the refused input before the session decides whether any other work can run (senpi#10102). */
 	private async _handlePolicyRefusal(
 		message: AssistantMessage,
+		beforeCompaction?: ReturnType<typeof refusedRequest>,
 	): Promise<"continue" | "tools" | "person-only" | "blocked" | "legacy"> {
 		const recover = this.settingsManager.getPolicyRefusalRecovery();
 		const model = `${message.provider}/${message.model}`;
 		let exchange: ReturnType<typeof refusedRequest>;
 		try {
 			// The previous refusal or a terminating tool may precede the retained compaction window.
-			exchange = recover
-				? refusedRequest(await this.sessionManager.getFullBranch(undefined, { withoutImages: true }))
-				: refusedTurn(this.agent.state.messages, (item) => this._entryIdsByMessage.get(item));
+			exchange = beforeCompaction ?? (recover
+				? refusedRequest(await this.sessionManager.getFullBranch(undefined, { withoutImages: true }), this._toolRegistry)
+				: refusedTurn(this.agent.state.messages, (item) => this._entryIdsByMessage.get(item)));
 		} catch (error) {
 			this._sessionLogger.warn("refused_turn_read_failed", { error: String(error) });
-			exchange = refusedRequest([]);
+			exchange = refusedRequest([], this._toolRegistry);
 		}
 		const { edits, input, removed, again, tools } = exchange;
-		if (recover && !again) this._policyRefusals.reset();
-		this._policyRefusals.refused({ model, input, at: new Date().toISOString() }, again);
+		if (!beforeCompaction) {
+			if (recover && !again) this._policyRefusals.reset();
+			this._policyRefusals.refused({ model, input, at: new Date().toISOString() }, again);
+		}
 		const blocked = this.blockedByHistory;
-		if (blocked)
+		if (blocked && !beforeCompaction)
 			this._engineTurnHold.addHold("blocked_by_history", { key: BLOCKED_BY_HISTORY_HOLD_KEY, data: blocked });
 
 		let edited = false;
@@ -10751,6 +10754,7 @@ export class AgentSession {
 			await this._commitBoundaryDrafts(edits);
 			edited = edits.length > 0;
 		} catch (error) {
+			if (beforeCompaction) throw error;
 			this._sessionLogger.warn("refused_turn_edit_failed", { error: String(error) });
 		}
 		if (!recover) return "legacy";
@@ -10774,7 +10778,7 @@ export class AgentSession {
 		};
 		try {
 			// Branch summaries read raw entries. Identify only removals committed by this recovery.
-			const removedEntryIds = edited ? edits.map((edit) => edit.targetId) : [];
+			const removedEntryIds = edited ? edits.flatMap((edit) => (edit.type === "context_edit" ? [edit.targetId] : [])) : [];
 			this._emitEntryAppended(
 				this.sessionManager.appendCustomEntry(notice.customType, {
 					content,
@@ -13857,6 +13861,26 @@ export class AgentSession {
 		if (!this._ownsCompactionController(controller, request.owner)) {
 			throw new CompactionExecutionError(new CompactionCancelledError(), false, true);
 		}
+		// Finish removing a refused turn before taking the revision and prefix for summarization.
+		let prefix = request.agentMessagesAtStart;
+		if (this.settingsManager.getPolicyRefusalRecovery()) {
+			const last = this.sessionManager.getBranchStructure()
+				.findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
+			if (last?.type === "message" && last.message.role === "assistant" &&
+				(last.message.stopReason === "error" || last.message.stopReason === "toolUse")) {
+				const revision = this._messageRevision;
+				const path = await this.sessionManager.getFullBranch(undefined, { withoutImages: true, signal: controller.signal });
+				if (!this._ownsCompactionController(controller, request.owner) || revision !== this._messageRevision)
+					throw new CompactionCancelledError();
+				const exchange = refusedRequest(path, this._toolRegistry, true);
+				if (exchange.edits.length) {
+					await this._handlePolicyRefusal(last.message, exchange);
+					if (request.precomputed || revision + 1 !== this._messageRevision ||
+						!this._ownsCompactionController(controller, request.owner)) throw new CompactionCancelledError();
+					prefix = undefined;
+				}
+			}
+		}
 		const requestId = request.requestId ?? randomUUID();
 		const operationId = this._compactionLifecycle.begin(
 			{
@@ -13870,7 +13894,7 @@ export class AgentSession {
 		);
 		if (request.willRetry) this._lifecycleBinding.controller.ledger.beginCompacting("retry");
 		const finishCompactionWork = this._beginSessionWork("compaction");
-		const agentMessagesAtStart = request.agentMessagesAtStart ?? this.agent.state.messages.slice();
+		const agentMessagesAtStart = prefix ?? this.agent.state.messages.slice();
 		const compactionOwnedDiagnosticMessages = new Set<AgentMessage>();
 		const signal = controller.signal;
 		try {
