@@ -28,7 +28,8 @@ async function startSession(options: {
 	const dir = options.dir ?? mkdtempSync(join(tmpdir(), "senpi-9929-notice-"));
 	if (options.dir === undefined) tempDirs.push(dir);
 	const python3 = join(dir, "python3");
-	writeFileSync(python3, "", "utf8");
+	// Reusing a dir keeps the same python3 file: rewriting it could move its mtime, which keys the probe cache.
+	if (options.dir === undefined) writeFileSync(python3, "", "utf8");
 	mkdirSync(join(dir, ".senpi"), { recursive: true });
 	writeFileSync(join(dir, ".senpi", "codemode.json"), JSON.stringify(options.codemode), "utf8");
 	const notices: string[] = [];
