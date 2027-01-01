@@ -63,9 +63,9 @@ async function startSession(options: {
 		{ detector },
 	);
 	managers.push(runtime.manager);
-	// The real session manager resolves Python on the first py kernel; the empty fake file then fails to start.
+	// The real session manager resolves Python on the first py kernel; the process itself starts lazily.
 	const resolveLazily = async (): Promise<void> => {
-		await expect(runtime.manager.getKernel("py", () => {})).rejects.toThrow();
+		await runtime.manager.getKernel("py", () => {});
 	};
 	return { notices, dir, resolveLazily };
 }
