@@ -1,12 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2027.1.1-3] - 2027-01-01
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- After a policy refusal the session waits for your next message. Set `retry.policyRefusalRecovery` to `true` to let it go on by itself with the work that is left ([#10102](https://github.com/code-yeongyu/senpi/issues/10102))
 
 ### Fixed
 
