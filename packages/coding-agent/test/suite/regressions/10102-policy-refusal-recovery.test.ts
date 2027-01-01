@@ -24,7 +24,13 @@ const classify: Step = (context) =>
 	context.messages.some((m) => getMessageText(m).includes(marker)) ? refused : answered;
 
 async function setup(options: HarnessOptions = {}) {
-	const h = await createHarness({ persistSession: true, ...options });
+	// Recovery is opt-in: every test here turns it on unless it says otherwise.
+	const { retry, ...settings } = options.settings ?? {};
+	const h = await createHarness({
+		persistSession: true,
+		...options,
+		settings: { ...settings, retry: { policyRefusalRecovery: true, ...retry } },
+	});
 	harnesses.push(h);
 	return h;
 }
@@ -141,9 +147,9 @@ it.each([
 	expect(JSON.stringify(branch.messages)).not.toContain(marker);
 });
 
-it("resumes an earlier unfinished request by default and leaves it waiting when recovery is off", async () => {
+it("resumes an earlier unfinished request when recovery is on and leaves it waiting by default", async () => {
 	for (const enabled of [false, true]) {
-		const h = await setup(enabled ? {} : { settings: { retry: { policyRefusalRecovery: false } } });
+		const h = await setup(enabled ? {} : { settings: { retry: { policyRefusalRecovery: undefined } } });
 		h.sessionManager.appendMessage({ role: "user", content: "unfinished task", timestamp: 1 });
 		await h.session.refreshContext();
 		h.setResponses([classify, classify]);
@@ -707,4 +713,33 @@ it("does not restart a tool that its deadline stopped when the steering behind i
 	} finally {
 		vi.useRealTimers();
 	}
+});
+
+it("sends nothing by itself after a refused tool result by default", async () => {
+	let executions = 0;
+	const h = await createHarness({
+		persistSession: true,
+		tools: [
+			{
+				name: "append",
+				label: "Append",
+				description: "Append an item",
+				parameters: Type.Object({}),
+				execute: async () => {
+					executions++;
+					return { content: [{ type: "text", text: marker }], details: {} };
+				},
+			},
+		],
+	});
+	harnesses.push(h);
+	h.setResponses([fauxAssistantMessage(fauxToolCall("append", {}), { stopReason: "toolUse" }), classify, answered]);
+	await h.session.prompt("append one item");
+	await h.session.waitForIdle();
+	expect(calls(h)).toHaveLength(2);
+	expect(executions).toBe(1);
+	expect(notices(h)).toBe("");
+	await h.session.prompt("what now");
+	expect(calls(h)[2].text).toBe("what now");
+	expect(executions).toBe(1);
 });

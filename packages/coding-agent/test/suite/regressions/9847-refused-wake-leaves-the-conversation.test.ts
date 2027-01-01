@@ -115,8 +115,6 @@ describe("a refused turn that a wake started (senpi#9847)", () => {
 			fauxAssistantMessage("fine again"),
 		);
 
-		// senpi#10102 retains completed calls by default. This test covers the original whole-turn removal.
-		harness.session.settingsManager.applyOverrides({ retry: { policyRefusalRecovery: false } });
 		await wake(harness, "flagged wake");
 		await wake(harness, "harmless wake");
 
