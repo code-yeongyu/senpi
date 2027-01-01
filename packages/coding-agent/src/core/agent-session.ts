@@ -596,7 +596,13 @@ import {
 	STALL_WARNING_MS,
 	watchForStall,
 } from "./stall-warning.ts";
-import { endedByFullStop, FULL_STOP_ENTRY, type ResumeCause, stopResumeDirective } from "./stop-resume-directive.ts";
+import {
+	endedByFullStop,
+	FULL_STOP_ENTRY,
+	FULL_STOP_OVER_ENTRY,
+	type ResumeCause,
+	stopResumeDirective,
+} from "./stop-resume-directive.ts";
 import { type AgentSessionStructuredRecord, StructuredSessionLane } from "./structured-session-lane.ts";
 import {
 	type ClampedThinkingSelection,
@@ -10590,7 +10596,7 @@ export class AgentSession {
 	}
 
 	private _recordFullStop(active: boolean): void {
-		this._emitEntryAppended(this.sessionManager.appendCustomEntry(FULL_STOP_ENTRY, { active }));
+		this._emitEntryAppended(this.sessionManager.appendCustomEntry(active ? FULL_STOP_ENTRY : FULL_STOP_OVER_ENTRY));
 		this._fullStopActive = active;
 	}
 

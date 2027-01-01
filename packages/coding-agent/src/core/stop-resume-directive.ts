@@ -15,16 +15,18 @@ const DIRECTIVE =
 	"that writes, sends, spends or changes anything outside your working directory, check what it already did. Then " +
 	"continue the work.</system-reminder>";
 
-/**
- * Recorded when a person ends everything the session runs (`session_stop`), and again, no longer `active`, when the
- * next run starts. Both are kept in the session, so the answer is the same after a reopen or a compaction.
- */
+/** Recorded when a person ends everything the session runs (`session_stop`). */
 export const FULL_STOP_ENTRY = "session-full-stop";
+/** Recorded when the next run starts. A type of its own: the structure of a reopened session keeps types, not data. */
+export const FULL_STOP_OVER_ENTRY = "session-full-stop-over";
 
 /** Whether no run has started on this path since a person's full stop. */
 export function endedByFullStop(path: readonly SessionEntry[]): boolean {
-	const last = path.findLast((entry) => entry.type === "custom" && entry.customType === FULL_STOP_ENTRY);
-	return last?.type === "custom" && (last.data as { active?: unknown } | undefined)?.active === true;
+	const last = path.findLast(
+		(entry) =>
+			entry.type === "custom" && (entry.customType === FULL_STOP_ENTRY || entry.customType === FULL_STOP_OVER_ENTRY),
+	);
+	return last?.type === "custom" && last.customType === FULL_STOP_ENTRY;
 }
 
 /**

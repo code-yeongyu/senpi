@@ -132,7 +132,6 @@ it.each([false, true])("starts none of it again after another question (reopened
 
 it("ends a watch and a command without waking the session about them", async () => {
 	const { h } = await open(undefined, { terminal: { monitorCoalesceWindowMs: 1 } });
-	h.setResponses([fauxAssistantMessage("15"), fauxAssistantMessage("it went on by itself")]);
 	await h.session.executeTool("monitor", { description: "a watch", command: "sleep 300" });
 	await h.session.executeTool("bash", { command: "sleep 300", run_in_background: true });
 	const report = await fullStop(h);
@@ -140,14 +139,21 @@ it("ends a watch and a command without waking the session about them", async () 
 		"background_shell",
 		"monitor",
 	]);
-	// Timers of equal length fire in the order they were set, so a notice still waiting goes out before this one.
-	await new Promise((resolve) => setTimeout(resolve, 1));
-	await h.session.waitForIdle();
-	expect(requests(h)).toEqual([]);
 
-	await h.session.prompt("what is 7+8?");
+	// A watch started after the stop wakes the session as before, and its notice is the first to do so.
+	const woken = Promise.withResolvers<void>();
+	h.setResponses([
+		() => {
+			woken.resolve();
+			return fauxAssistantMessage("seen");
+		},
+	]);
+	await h.session.executeTool("monitor", { description: "a later watch", command: "exit 3" });
+	await woken.promise;
 	await h.session.waitForIdle();
 	expect(requests(h)).toHaveLength(1);
+	expect(requests(h)[0]).toContain("a later watch");
+	expect(requests(h)[0]).not.toContain("killed");
 });
 
 it("holds as well when it comes before the running answer is cut", async () => {
