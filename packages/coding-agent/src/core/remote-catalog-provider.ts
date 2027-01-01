@@ -15,6 +15,9 @@ import { getPiUserAgent } from "../utils/pi-user-agent.ts";
 import { startupModelCatalogRefreshDisabled } from "./model-catalog-refresh-policy.ts";
 import { mergeRemoteCatalogModels, parseRemoteCatalog, type RemoteCatalogConflict } from "./remote-catalog-merge.ts";
 
+// A transport failure leaves the timestamp of the last HTTP answer and its validator intact.
+type RemoteCatalogEntry = ModelsStoreEntry & { transportFailedAt?: number };
+const TRANSPORT_RETRY_MS = 60_000;
 const DEFAULT_CATALOG_BASE_URL = "https://pi.dev";
 const REMOTE_CATALOG_ATTEMPT_TIMEOUT_MS = 4_000;
 export const REMOTE_CATALOG_REFRESH_INTERVAL_MS = 4 * 60 * 60 * 1000;
@@ -140,7 +143,7 @@ export function withRemoteCatalog(
 			...mergeModels(nonChatModels(provider.getAllModels?.() ?? []), nonChatModels(dynamicModels)),
 		],
 		refreshModels: async (context) => {
-			const stored = context.stored;
+			const stored: RemoteCatalogEntry | undefined = context.stored;
 			const restored = overlay(stored).filter((model) => model.provider === provider.id);
 			if (
 				!(await context.publish({
@@ -153,9 +156,15 @@ export function withRemoteCatalog(
 				return;
 			}
 			if (!context.allowNetwork || context.signal.aborted) return;
-			// Picker-driven hosts share the same four-hour budget for successes and failures.
+			// An HTTP answer starts the four-hour pause. No answer costs only a minute.
 			// Ordinary startup still requires a completed catalog (lastModified) to skip a check.
 			const picker = startupModelCatalogRefreshDisabled() && !context.force;
+			if (
+				picker &&
+				stored?.transportFailedAt !== undefined &&
+				Date.now() - stored.transportFailedAt < TRANSPORT_RETRY_MS
+			)
+				return;
 			if (
 				!context.force &&
 				stored?.checkedAt !== undefined &&
@@ -188,7 +197,8 @@ export function withRemoteCatalog(
 				);
 			} catch (error) {
 				if (picker && !context.signal.aborted) {
-					await context.publish({ persist: { ...(stored ?? { models: [] }), checkedAt: Date.now() } });
+					const failed: RemoteCatalogEntry = { ...(stored ?? { models: [] }), transportFailedAt: Date.now() };
+					await context.publish({ persist: failed });
 				}
 				throw error;
 			}

@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { brandEnvNames } from "../src/core/brand.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAgentSessionServices } from "../src/core/agent-session-services.ts";
 
 const NEW_ID = "catalog-background-refresh-new-model";
@@ -30,6 +31,10 @@ function catalogFetch(): ReturnType<typeof vi.fn> {
 	});
 }
 
+beforeEach(() => {
+	for (const name of brandEnvNames("SKIP_STARTUP_MODEL_CATALOG_REFRESH")) vi.stubEnv(name, undefined);
+});
+
 describe("createAgentSessionServices background catalog refresh", () => {
 	const dirs: string[] = [];
 	afterEach(() => {
@@ -54,6 +59,50 @@ describe("createAgentSessionServices background catalog refresh", () => {
 		await result.catalogRefresh;
 		expect(fetchMock).toHaveBeenCalled();
 		expect(result.modelRegistry.getAll().map((model) => model.id)).toContain(NEW_ID);
+	});
+
+	it("isolates a throwing change listener and still sends the visible update", async () => {
+		vi.stubEnv("PI_OFFLINE", undefined);
+		vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
+		vi.stubGlobal("fetch", catalogFetch());
+		const { modelRuntime } = await services();
+		const next = vi.fn();
+		modelRuntime.onModelCatalogChanged(() => {
+			throw new Error("listener probe");
+		});
+		modelRuntime.onModelCatalogChanged(next);
+		expect(await modelRuntime.requestModelCatalogRefresh()).toBe(true);
+		expect(next).toHaveBeenCalledOnce();
+	});
+
+	it("does not announce image-only catalog changes to the chat picker", async () => {
+		vi.stubEnv("PI_OFFLINE", undefined);
+		vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () =>
+				Response.json([
+					{
+						type: "image",
+						id: "image-only",
+						name: "Image",
+						provider: "anthropic",
+						api: "openrouter-images",
+						baseUrl: "https://example.test",
+						input: ["text"],
+						output: ["image"],
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+					},
+				]),
+			),
+		);
+		const { modelRuntime } = await services();
+		await modelRuntime.getAvailable();
+		const changed = vi.fn();
+		modelRuntime.onModelCatalogChanged(changed);
+		await modelRuntime.requestModelCatalogRefresh();
+		expect(modelRuntime.getAllModels().some((model) => model.id === "image-only")).toBe(true);
+		expect(changed).not.toHaveBeenCalled();
 	});
 
 	it("never fetches under PI_OFFLINE", async () => {

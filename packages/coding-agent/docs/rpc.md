@@ -3065,9 +3065,11 @@ is `launch_spec_invalid`; absent or `false` keeps discovery on, as before the fi
 
 `core.no_startup_model_catalog_refresh` (optional boolean, default `false`) starts the daemon with
 `--no-startup-model-catalog-refresh`: neither the host nor the sessions it starts make the automatic model catalog
-request at startup. The same policy can be set with `SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH=1` (or the `OMO_`/`PI_`
-prefix). Opening `/model` or sending `get_available_models { refresh: true }` respects the four-hour pause per provider.
-`senpi update --models` forces a refresh.
+request at startup. You can also set `SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH=1`,
+`PI_SKIP_STARTUP_MODEL_CATALOG_REFRESH=1` or, in OmO, `OMO_SKIP_STARTUP_MODEL_CATALOG_REFRESH=1`.
+The flag sets the variable for the entire process, including workers and engines launched from a shell inside the session.
+Attaching a terminal to an existing host rejects the flag because the host has already started.
+`/model` and `get_available_models { refresh: true }` respect the provider pauses below. `senpi update --models` forces a refresh.
 A value that is not a boolean is `launch_spec_invalid`; absent or `false` keeps today's startup refresh.
 
 Four refusals are proven before any process is started, each reported with exit 2:
@@ -6617,12 +6619,21 @@ List all configured models, refreshing credential availability on each request s
 ```
 
 Pass `"refresh": true` (capability `model_catalog_refresh_v1`) to ask for a background model catalog refresh. The reply
-carries the saved list at once and never waits for the network. One flight runs per agent dir across hosts when the
-models store is file-backed (a lock beside `models-store.json`), otherwise one per runtime. `OFFLINE` prevents the request. When the list changes, the host emits
-`available_models_changed`. Read `get_available_models` again to receive the updated list.
+carries the saved list at once. `PI_OFFLINE=1` prevents the request. When hosts share a file-backed store, one host fetches
+and the others wait in the background up to the model refresh timeout, then read the result from disk without fetching.
+Each host emits `available_models_changed` to its clients if its available chat models change. Read `get_available_models`
+again to receive the updated list. `RpcClient.getAvailableModels({ refresh: true })` requests the same refresh.
 
-With `--no-startup-model-catalog-refresh`, the picker makes at most one pi.dev request per eligible provider in four hours,
-including after a failed request. Failures preserve the saved models. The host also reloads a newer `models-store.json` written by another engine
+On the terminal control socket, keep the connection open after the saved list. The caller receives
+`model_catalog_refresh_finished` with the original `requestId` and a boolean `refreshed` when the attempt ends,
+even if the list stayed the same. A completed pass can still contain individual provider failures.
+
+With `--no-startup-model-catalog-refresh`, each eligible provider gets one pi.dev attempt. An HTTP answer, including
+an error, starts a four-hour pause. If the connection fails or times out before an answer, the pause is 60 seconds.
+Both pauses survive a restart. Failures preserve the saved models. The same limits apply to unforced remote catalog
+checks from SDK and registration refreshes in that process.
+
+The host also reloads a newer `models-store.json` written by another engine
 process (without network) before answering `get_available_models` or resolving `set_model`, so a model found by one host is
 selectable in another without a restart.
 

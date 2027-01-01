@@ -102,6 +102,14 @@ describe.skipIf(process.platform === "win32")("loadHostLaunchSpec", () => {
 		]);
 	});
 
+	it("omits the quiet catalog flag when explicitly false", async () => {
+		const path = await spec(await scratch(), {
+			spec_version: 1,
+			core: { ...CORE, no_startup_model_catalog_refresh: false },
+		});
+		expect((await loadHostLaunchSpec(path)).hostArgs).toEqual(["--session-runtime", "in-process"]);
+	});
+
 	it("turns no_startup_model_catalog_refresh into --no-startup-model-catalog-refresh", async () => {
 		const root = await scratch();
 		const path = await spec(root, {

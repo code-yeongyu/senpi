@@ -7,7 +7,8 @@ import {
 	type Provider,
 	type RefreshModelsContext,
 } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { brandEnvNames } from "../src/core/brand.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VERSION } from "../src/config.ts";
 import {
 	FORK_ONLY_BUILTIN_PROVIDERS,
@@ -77,6 +78,10 @@ async function refreshProvider(
 afterEach(() => {
 	vi.unstubAllEnvs();
 	vi.restoreAllMocks();
+});
+
+beforeEach(() => {
+	for (const name of brandEnvNames("SKIP_STARTUP_MODEL_CATALOG_REFRESH")) vi.stubEnv(name, undefined);
 });
 
 describe("remoteCatalogServesProvider", () => {
@@ -346,6 +351,42 @@ describe("remote catalog provider", () => {
 		expect(fetchSpy).toHaveBeenCalledTimes(6);
 	});
 
+	it.each(["refused", "ENOTFOUND", "TimeoutError"])(
+		"limits 20 offline opens after %s and recovers at 61 seconds",
+		async (reason) => {
+			vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
+			const now = Date.now();
+			const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+			const network = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError(reason));
+			const store = new InMemoryModelsStore();
+			await store.write("test-provider", {
+				models: [model("saved")],
+				lastModified: 123,
+				etag: '"old"',
+				checkedAt: now - 5 * 3600000,
+			});
+			await expect(refreshProvider(testProvider(), store)).rejects.toThrow(reason);
+			for (let i = 1; i < 20; i++) {
+				clock.mockReturnValue(now + i * 3000);
+				await refreshProvider(testProvider(), store);
+			}
+			expect(network).toHaveBeenCalledTimes(1);
+			expect(await store.read("test-provider")).toMatchObject({
+				models: [model("saved")],
+				etag: '"old"',
+				checkedAt: now - 5 * 3600000,
+			});
+			clock.mockReturnValue(now + 61000);
+			network.mockResolvedValueOnce(Response.json([model("online")]));
+			const online = testProvider();
+			await refreshProvider(online, store);
+			expect(network).toHaveBeenCalledTimes(2);
+			expect(online.getModels().map(({ id }) => id)).toContain("online");
+			await refreshProvider(testProvider(), store);
+			expect(network).toHaveBeenCalledTimes(2);
+		},
+	);
+
 	it("pauses later unforced requests after a transport failure without lastModified, while force retries at once", async () => {
 		vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
 		const failure = new TypeError("fetch failed");
@@ -362,7 +403,8 @@ describe("remote catalog provider", () => {
 
 		await expect(refreshProvider(provider, store)).rejects.toThrow("fetch failed");
 		const stored = await store.read(provider.id);
-		expect(stored).toMatchObject({ checkedAt: expect.any(Number) });
+		expect(stored).toMatchObject({ transportFailedAt: expect.any(Number) });
+		expect(stored).not.toHaveProperty("checkedAt");
 		expect(stored).not.toHaveProperty("lastModified");
 		expect(fetchSpy).toHaveBeenCalledTimes(1);
 

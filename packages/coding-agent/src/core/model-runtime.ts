@@ -1,5 +1,7 @@
 import { mkdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { debuglog } from "node:util";
 import {
 	type AnyModel,
 	type Api,
@@ -85,8 +87,8 @@ import { apiKeyReferenceRefusal, type KeyReferenceProblem, type ReadStoredForSta
 import { AuthStorage as DefaultAuthStorage } from "./auth-storage.ts";
 import { envValue } from "./brand.ts";
 import { signOutClaudeCliSlotsForLogout } from "./credential-accounts-logout.lazy.ts";
-import { lockWithLossHandling } from "./file-lock.ts";
-import { FILE_STORAGE_LOCK_OPTIONS, isLockError } from "./lockfile-policy.ts";
+import { releaseLock, takeLock } from "./lock-owner.ts";
+import { FILE_STORAGE_LOCK_RETRY_MIN_DELAY_MS, isLockError } from "./lockfile-policy.ts";
 import { startupModelCatalogRefreshDisabled } from "./model-catalog-refresh-policy.ts";
 import { discoverEnvSlots } from "./credential-pool/env-slots.ts";
 import { emitProviderAccountsChanged } from "./extensions/builtin/anthropic-subscription/account-events.ts";
@@ -1760,32 +1762,42 @@ export class ModelRuntime implements Models {
 		const controller = new AbortController();
 		const timeout = setTimeout(() => controller.abort(), this.modelRefreshTimeoutMs);
 		timeout.unref?.();
-		let release: (() => Promise<void>) | undefined;
 		try {
-			if (this.catalogStorePath !== undefined) {
-				const lockTarget = `${this.catalogStorePath}.refresh`;
-				await mkdir(dirname(lockTarget), { recursive: true, mode: 0o700 });
+			const before = JSON.stringify(this.getAvailableSnapshot());
+			const signal = controller.signal;
+			if (this.catalogStorePath === undefined) {
+				await this.refresh({ allowNetwork: true, signal });
+			} else {
+				await mkdir(dirname(this.catalogStorePath), { recursive: true, mode: 0o700 });
+				const lock = this.catalogStorePath + ".refresh.lock";
+				let record: string;
+				let follower = false;
+				for (;;) {
+					signal.throwIfAborted();
+					try {
+						// An owner record lets the waiter reclaim a killed host's lock safely.
+						record = await takeLock(lock);
+						break;
+					} catch (error) {
+						if (!isLockError(error)) throw error;
+						follower = true;
+						await delay(FILE_STORAGE_LOCK_RETRY_MIN_DELAY_MS, undefined, { signal });
+					}
+				}
 				try {
-					const held = await lockWithLossHandling(lockTarget, {
-						...FILE_STORAGE_LOCK_OPTIONS,
-						retries: 0,
-						onLost: () => controller.abort(),
-					});
-					release = held.release;
-				} catch (error) {
-					if (isLockError(error)) return false;
-					throw error;
+					// The winner already spent this request. A waiter only reads what reached disk.
+					await this.refresh({ allowNetwork: !follower, signal });
+				} finally {
+					await releaseLock(lock, record);
 				}
 			}
-			const before = JSON.stringify(this.getAllModels());
-			await this.refresh({ allowNetwork: true, signal: controller.signal });
-			if (controller.signal.aborted) return false;
-			if (JSON.stringify(this.getAllModels()) !== before) {
+			if (signal.aborted) return false;
+			if (JSON.stringify(this.getAvailableSnapshot()) !== before) {
 				for (const listener of [...this.catalogChangeListeners]) {
 					try {
 						listener();
-					} catch {
-						// A connection listener must not fail the refresh or hide it from other listeners.
+					} catch (error) {
+						debuglog("senpi")("Model catalog change listener failed: %s", error);
 					}
 				}
 			}
@@ -1799,7 +1811,6 @@ export class ModelRuntime implements Models {
 			return false;
 		} finally {
 			clearTimeout(timeout);
-			await release?.().catch(() => {});
 		}
 	}
 

@@ -43,6 +43,19 @@ async function fixture() {
 		preload,
 		// Node entry points can install Undici after preload. Keep the local redirect through that assignment.
 		`const target = new URL(process.env.SENPI_TEST_CATALOG_ORIGIN);
+// Only the crash fixture pauses the real writer, just before unlinking its lock.
+if (process.env.SENPI_TEST_HOLD_RELEASE) {
+	const fs = require("node:fs/promises");
+	const remove = fs.rm;
+	fs.rm = async (file, options) => {
+		if (file === process.env.SENPI_TEST_HOLD_RELEASE) {
+			process.stderr.write("catalog waiting to release\\n");
+			return new Promise(() => {});
+		}
+		return remove(file, options);
+	};
+	require("node:module").syncBuiltinESMExports();
+}
 let send = globalThis.fetch;
 async function localFetch(input, init) {
 	const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
@@ -97,7 +110,7 @@ Object.defineProperty(globalThis, "fetch", {
 	if (!address || typeof address === "string") throw new Error("Expected TCP server");
 	const origin = "http://127.0.0.1:" + address.port;
 
-	async function open(mode: "flag" | "env" | "offline" | "default" = "flag", poll = false) {
+	async function open(mode: "flag" | "env" | "offline" | "default" | "hold-release" = "flag", poll = false) {
 		const args = [
 			join(import.meta.dirname, "../../dist/cli-main.js"),
 			"--mode",
@@ -109,7 +122,8 @@ Object.defineProperty(globalThis, "fetch", {
 			"--no-skills",
 			"--no-context-files",
 		];
-		if (mode === "flag" || mode === "offline") args.push("--no-startup-model-catalog-refresh");
+		if (mode === "flag" || mode === "offline" || mode === "hold-release")
+			args.push("--no-startup-model-catalog-refresh");
 		const child = spawn(process.execPath, args, {
 			cwd: root,
 			env: {
@@ -126,6 +140,7 @@ Object.defineProperty(globalThis, "fetch", {
 				OPENAI_API_KEY: "test-key",
 				NODE_OPTIONS: '--require="' + preload + '"',
 				SENPI_TEST_CATALOG_ORIGIN: origin,
+				...(mode === "hold-release" && { SENPI_TEST_HOLD_RELEASE: store + ".refresh.lock" }),
 				HTTPS_PROXY: "http://127.0.0.1:1",
 				NO_PROXY: "127.0.0.1",
 				...(mode === "env" && { SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH: "1" }),
@@ -133,16 +148,18 @@ Object.defineProperty(globalThis, "fetch", {
 				...(poll && { CLAUDE_CODE_OAUTH_TOKEN: "env-" + "t".repeat(48) }),
 			},
 		});
+		const releasing = Promise.withResolvers<void>();
 		let stderr = "";
 		child.stderr.on("data", (data) => {
 			stderr += data;
+			if (stderr.includes("catalog waiting to release")) releasing.resolve();
 		});
 		const rpc = endpoint(child.stdout, child.stdin, () => stderr.slice(-800));
-		async function stop() {
+		async function stop(signal: NodeJS.Signals = "SIGTERM") {
 			if (child.exitCode !== null || child.signalCode !== null) return;
 			rpc.dispose();
 			const exited = once(child, "exit");
-			child.kill("SIGTERM");
+			child.kill(signal);
 			await exited;
 		}
 		cleanup.push(stop);
@@ -158,6 +175,8 @@ Object.defineProperty(globalThis, "fetch", {
 		}
 		return {
 			stop,
+			pid: child.pid,
+			releasing: releasing.promise,
 			list,
 			sessionId,
 			rpc,
@@ -185,6 +204,23 @@ Object.defineProperty(globalThis, "fetch", {
 		counts,
 		store,
 		open,
+		contending: (pid: number | undefined) =>
+			new Promise<void>((resolve) => {
+				// Two distinct attempts prove that the first one returned ELOCKED, even if the
+				// owner dies while the next attempt is still checking the owner record.
+				const attempts = new Set<string>();
+				const watcher = watch(agentDir, (_event, file) => {
+					if (
+						file?.startsWith("models-store.json.refresh.lock." + pid + ".") &&
+						file.endsWith(".tmp") &&
+						attempts.add(file).size >= 2
+					) {
+						watcher.close();
+						resolve();
+					}
+				});
+				cleanup.push(() => watcher.close());
+			}),
 		finished: () => diskChange("models-store.json.refresh.lock", () => !existsSync(store + ".refresh.lock")),
 		startupSaved: () =>
 			diskChange("models-store.json", () => {
@@ -250,17 +286,38 @@ test("a second host joins neither the network request nor its retries and reads 
 	const rig = await fixture();
 	const [first, second] = await Promise.all([rig.open(), rig.open()]);
 	const changed = first.changed();
+	const followerChanged = second.changed();
 	const finished = rig.finished();
 	await first.list(true);
 	await rig.incoming;
+	const contending = rig.contending(second.pid);
 	expect(await second.list(true)).not.toContain(remoteIds[0]);
+	await contending;
 	expect(rig.counts).toEqual(oneEach);
 	rig.reply();
-	await Promise.all([changed, finished]);
+	await Promise.all([changed, followerChanged, finished]);
 	const reread = rig.finished();
 	expect(await second.list(true)).toEqual(expect.arrayContaining(remoteIds));
 	await reread;
 	expect(rig.counts).toEqual(oneEach);
+});
+
+test("a follower reloads the published list even if the host dies before releasing the lock", async () => {
+	const rig = await fixture();
+	const [first, second] = await Promise.all([rig.open("hold-release"), rig.open()]);
+	await first.list(true);
+	await rig.incoming;
+	const contending = rig.contending(second.pid);
+	const changed = second.changed();
+	await second.list(true);
+	await contending;
+	rig.reply();
+	await first.releasing;
+	await first.stop("SIGKILL");
+	await changed;
+	expect(await second.list()).toEqual(expect.arrayContaining(remoteIds));
+	expect(rig.counts).toEqual(oneEach);
+	expect(existsSync(rig.store + ".refresh.lock")).toBe(false);
 });
 
 test("an already-running second host selects a new model directly, before listing it", async () => {
@@ -305,9 +362,10 @@ test.each(["HTTP 500", "disconnect"] as const)(
 		rig.reply(failure);
 		await finished;
 		expect(rig.counts).toEqual(oneEach);
+		const timestamp = failure === "disconnect" ? "transportFailedAt" : "checkedAt";
 		expect(JSON.parse(readFileSync(rig.store, "utf8"))).toMatchObject({
-			anthropic: { models: [saved], etag: '"cached"', checkedAt: expect.any(Number) },
-			openai: { models: [], checkedAt: expect.any(Number) },
+			anthropic: { models: [saved], etag: '"cached"', [timestamp]: expect.any(Number) },
+			openai: { models: [], [timestamp]: expect.any(Number) },
 		});
 		await first.stop();
 		const second = await rig.open();
