@@ -5218,31 +5218,21 @@ export class AgentSession {
 			this._modelPoolRetried.clear();
 			this._forcedToolChoiceRecovery.reset();
 			this._poolFailoverRetry = undefined;
-			const messageText = userMessageText(event.message.content);
-			// The message the queue handed to the agent names its input: image-only input has no text (#3592), and two
-			// waiting inputs can have the same text.
-			const handedOver = this._queuedInputOrder.find(
-				(input) => this._queuedMessages.get(input.queuedId) === event.message,
-			);
-			if (messageText || handedOver !== undefined) {
+			// The agent delivers the queued object even when its text has changed or it has only images.
+			let index = this._queuedInputOrder.findIndex((input) => this._queuedMessages.get(input.queuedId) === event.message);
+			if (index === -1) {
 				const { clientMessageId } = readClientMessageIdentity(event.message);
-				const queued =
-					handedOver ??
-					(clientMessageId === undefined
-						? undefined
-						: this._queuedInputOrder.find((input) => input.clientMessageId === clientMessageId));
-				if (queued !== undefined || clientMessageId === undefined) {
-					const mode = queued?.mode ?? (this._steeringMessages.includes(messageText) ? "steer" : "followUp");
-					const texts = mode === "steer" ? this._steeringMessages : this._followUpMessages;
-					const index = queued === undefined
-						? this._queuedInputOrder.findIndex((input) => input.mode === mode && input.text === messageText)
-						: this._queuedInputOrder.indexOf(queued);
-					const textIndex = queued === undefined ? texts.indexOf(messageText) : this._queuedTextIndex(queued, index, texts);
-					if (textIndex !== -1) {
-						texts.splice(textIndex, 1);
-						this._removeQueuedInput(index);
-						this._emitQueueUpdate();
-					}
+				if (clientMessageId !== undefined)
+					index = this._queuedInputOrder.findIndex((input) => input.clientMessageId === clientMessageId);
+			}
+			const queued = this._queuedInputOrder[index];
+			if (queued) {
+				const texts = queued.mode === "steer" ? this._steeringMessages : this._followUpMessages;
+				const textIndex = this._queuedTextIndex(queued, index, texts);
+				if (textIndex !== -1) {
+					texts.splice(textIndex, 1);
+					this._removeQueuedInput(index);
+					this._emitQueueUpdate();
 				}
 			}
 			await this._queuedInputDispositions.delivered(event.message);
