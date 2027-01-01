@@ -21,6 +21,8 @@ function linuxDetector(probe: ExecFileProbe) {
 	return createInterpreterDetector({ platform: "linux", resolveCommandPath: () => undefined, execFile: probe });
 }
 
+const numberedPythons = Array.from({ length: 11 }, (_, index) => `python3.${20 - index} --version`);
+
 describe("Given a cold machine where the python version probe can time out", () => {
 	it("When the first probe exceeds its budget and the re-probe answers, Then the interpreter is found", async () => {
 		const { probe, calls } = scriptedProbe(["timeout", "Python 3.12.4"]);
@@ -40,14 +42,21 @@ describe("Given a cold machine where the python version probe can time out", () 
 			ok: false,
 			reason: "python version probe timed out after 3000 ms",
 		});
-		expect(calls).toEqual(["python3 --version", "python3 --version", "python --version", "python --version"]);
+		// Numbered names come after python3 and python (senpi#9929); the fake has no more timeouts for them.
+		expect(calls).toEqual([
+			"python3 --version",
+			"python3 --version",
+			"python --version",
+			"python --version",
+			...numberedPythons,
+		]);
 	});
 
 	it("When a probe fails fast with ENOENT, Then it is not re-probed", async () => {
 		const { probe, calls } = scriptedProbe(["enoent", "enoent"]);
 
 		await expect(linuxDetector(probe).detect("py")).resolves.toEqual({ ok: false });
-		expect(calls).toEqual(["python3 --version", "python --version"]);
+		expect(calls).toEqual(["python3 --version", "python --version", ...numberedPythons]);
 	});
 
 	it("When the configured interpreter times out twice, Then its reason names the timeout", async () => {
