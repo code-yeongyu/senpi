@@ -18,6 +18,7 @@ it("starts a fresh SDK transcript with the tool receipt after a resident refusal
 	const sessionId = "issue-10102-resident";
 	const h = await createHarness({
 		persistSession: true,
+		settings: { retry: { policyRefusalRecovery: true } },
 		provider: "anthropic-subscription",
 		api: "claude-sdk-oauth",
 		models: [{ id: "claude-test", contextWindow: 200_000 }],

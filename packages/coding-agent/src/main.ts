@@ -1859,7 +1859,9 @@ export async function main(args: string[], options?: MainOptions) {
 				.filter(
 					(diagnostic) =>
 						diagnostic.type === "warning" &&
-						(diagnostic.category === "size-limit" || diagnostic.category === "skill-untrusted"),
+						(diagnostic.category === "size-limit" ||
+							diagnostic.category === "context-refused" ||
+							diagnostic.category === "skill-untrusted"),
 				)
 				.map((diagnostic) => ({
 					type: "warning" as const,

@@ -31,7 +31,7 @@ export interface RetrySettings {
 	maxSameModelWaitMs?: number;
 	provider?: ProviderRetrySettings;
 	providers?: Record<string, import("./profile-override.ts").RetryPolicyOverride>;
-	/** Continue remaining work after removing a refused input. Defaults to true. */
+	/** Continue remaining work after removing a refused input. Defaults to false. */
 	policyRefusalRecovery?: boolean;
 	modelFallback?: boolean;
 	fallbackChains?: Record<string, string[]>;

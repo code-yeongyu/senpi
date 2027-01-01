@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { AgentMessage, QueuedInputPort } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
-import type { PreparedInputOrigin } from "./client-message-identity.ts";
+import { type PreparedInputOrigin, preparedInputText } from "./client-message-identity.ts";
 import type { PromptMedia } from "./tools/media-file.ts";
 import { SessionPendingInputJournal } from "./pending-input-journal.ts";
 import { type PendingInputProjection, projectDelivery, type QueuedDelivery } from "./pending-input-projection.ts";
@@ -208,6 +208,7 @@ export class SessionPendingInputs {
 					requestedMode: input.mode,
 					source: input.source,
 					inputAttribution: input.inputAttribution,
+					...preparedInputText(input.inputProof, input),
 				});
 			} catch (error) {
 				if (isUncertainAppend(error))
@@ -529,15 +530,19 @@ async function failUnrestorableInputs(store: PendingInputStore): Promise<void> {
 }
 
 function requeuedInputs(store: PendingInputStore): RequeuedInput[] {
-	return sessionOwnedInputs(store).map(
-		({ clientMessageId, text, requestedMode: mode, handle, source, inputAttribution, hasEdits }) => ({
-			clientMessageId,
-			text,
-			mode,
-			queuedId: handle.queuedId,
-			...(hasEdits ? {} : { source, inputAttribution }),
-		}),
-	);
+	return sessionOwnedInputs(store).map((input) => ({
+		clientMessageId: input.clientMessageId,
+		text: input.text,
+		mode: input.requestedMode,
+		queuedId: input.handle.queuedId,
+		...(input.hasEdits
+			? {}
+			: {
+					source: input.source,
+					inputAttribution: input.inputAttribution,
+					...preparedInputText(input.inputProof, input),
+				}),
+	}));
 }
 
 function admissionFingerprint(input: IdentifiedInput): string {
