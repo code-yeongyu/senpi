@@ -74,7 +74,10 @@ async function refreshProvider(
 	});
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+	vi.unstubAllEnvs();
+	vi.restoreAllMocks();
+});
 
 describe("remoteCatalogServesProvider", () => {
 	it("excludes fork-only builtin providers under the default catalog base URL", () => {
@@ -321,12 +324,33 @@ describe("remote catalog provider", () => {
 		expect((await store.read(provider.id))?.models.map((entry) => entry.id)).toEqual(["newer"]);
 	});
 
+	// omo-desktop-app#9335: the default launch must keep the existing retry and store contract.
+	it("without the switch, retries transport errors and leaves the empty store untouched", async () => {
+		const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("refused"));
+		const provider = testProvider();
+		const store = new InMemoryModelsStore();
+		await expect(refreshProvider(provider, store)).rejects.toThrow("refused");
+		expect(fetchSpy).toHaveBeenCalledTimes(3);
+		expect(await store.read(provider.id)).toBeUndefined();
+	});
+
+	it("without the switch, a cold 503 still retries on the next launch and writes only checkedAt and models", async () => {
+		const fetchSpy = vi
+			.spyOn(globalThis, "fetch")
+			.mockImplementation(async () => new Response(null, { status: 503 }));
+		const provider = testProvider();
+		const store = new InMemoryModelsStore();
+		await expect(refreshProvider(provider, store)).rejects.toThrow(/503/);
+		expect(await store.read(provider.id)).toEqual({ models: [], checkedAt: expect.any(Number) });
+		await expect(refreshProvider(testProvider(), store)).rejects.toThrow(/503/);
+		expect(fetchSpy).toHaveBeenCalledTimes(6);
+	});
+
 	it("pauses later unforced requests after a transport failure without lastModified, while force retries at once", async () => {
+		vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
 		const failure = new TypeError("fetch failed");
 		const fetchSpy = vi
 			.spyOn(globalThis, "fetch")
-			.mockRejectedValueOnce(failure)
-			.mockRejectedValueOnce(failure)
 			.mockRejectedValueOnce(failure)
 			.mockResolvedValue(
 				new Response(JSON.stringify({ dynamic: model("dynamic") }), {
@@ -338,20 +362,21 @@ describe("remote catalog provider", () => {
 
 		await expect(refreshProvider(provider, store)).rejects.toThrow("fetch failed");
 		const stored = await store.read(provider.id);
-		expect(stored).toMatchObject({ checkedAt: expect.any(Number), failedAt: expect.any(Number) });
+		expect(stored).toMatchObject({ checkedAt: expect.any(Number) });
 		expect(stored).not.toHaveProperty("lastModified");
-		expect(fetchSpy).toHaveBeenCalledTimes(3);
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
 
 		await refreshProvider(provider, store);
-		expect(fetchSpy).toHaveBeenCalledTimes(3);
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
 
 		await refreshProvider(provider, store, { force: true });
-		expect(fetchSpy).toHaveBeenCalledTimes(4);
+		expect(fetchSpy).toHaveBeenCalledTimes(2);
 		expect(provider.getModels().map((entry) => entry.id)).toEqual(["static", "dynamic"]);
-		expect((await store.read(provider.id))?.failedAt).toBeUndefined();
+		expect((await store.read(provider.id))?.models.map((entry) => entry.id)).toEqual(["dynamic"]);
 	});
 
-	it("pauses fifteen minutes after a failed request without lastModified and resumes after it", async () => {
+	it("pauses four hours after a failed request without lastModified and resumes after it", async () => {
+		vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
 		const response = () => new Response("bad request", { status: 400 });
 		const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => response());
 		const provider = testProvider();
@@ -361,7 +386,6 @@ describe("remote catalog provider", () => {
 		expect(fetchSpy).toHaveBeenCalledTimes(1);
 		expect(await store.read(provider.id)).toMatchObject({
 			checkedAt: expect.any(Number),
-			failedAt: expect.any(Number),
 		});
 		expect(await store.read(provider.id)).not.toHaveProperty("lastModified");
 
@@ -373,14 +397,21 @@ describe("remote catalog provider", () => {
 		await store.write(provider.id, {
 			...failed,
 			models: failed?.models ?? [],
-			checkedAt: Date.now() - 16 * 60_000,
-			failedAt: Date.now() - 16 * 60_000,
+			checkedAt: Date.now() - 3 * 60 * 60_000,
+		});
+		await refreshProvider(provider, store);
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
+		await store.write(provider.id, {
+			...failed,
+			models: failed?.models ?? [],
+			checkedAt: Date.now() - 4 * 60 * 60_000,
 		});
 		await expect(refreshProvider(provider, store)).rejects.toThrow(/400/);
 		expect(fetchSpy).toHaveBeenCalledTimes(2);
 	});
 
-	it("uses the shorter failure pause after a failed request even when a cached lastModified exists", async () => {
+	it("keeps the four-hour pause after a failed request even when a cached lastModified exists", async () => {
+		vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
 		const fetchSpy = vi
 			.spyOn(globalThis, "fetch")
 			.mockResolvedValueOnce(
@@ -400,7 +431,7 @@ describe("remote catalog provider", () => {
 		await expect(refreshProvider(provider, store, { force: true })).rejects.toThrow(/400/);
 		expect(fetchSpy).toHaveBeenCalledTimes(2);
 		const failed = await store.read(provider.id);
-		expect(failed).toMatchObject({ etag: '"catalog-1"', failedAt: expect.any(Number) });
+		expect(failed).toMatchObject({ etag: '"catalog-1"' });
 
 		await refreshProvider(provider, store);
 		expect(fetchSpy).toHaveBeenCalledTimes(2);
@@ -409,8 +440,14 @@ describe("remote catalog provider", () => {
 		await store.write(provider.id, {
 			...failed,
 			models: failed?.models ?? [],
-			checkedAt: Date.now() - 16 * 60_000,
-			failedAt: Date.now() - 16 * 60_000,
+			checkedAt: Date.now() - 3 * 60 * 60_000,
+		});
+		await refreshProvider(provider, store);
+		expect(fetchSpy).toHaveBeenCalledTimes(2);
+		await store.write(provider.id, {
+			...failed,
+			models: failed?.models ?? [],
+			checkedAt: Date.now() - 4 * 60 * 60_000,
 		});
 		await expect(refreshProvider(provider, store)).rejects.toThrow(/400/);
 		expect(fetchSpy).toHaveBeenCalledTimes(3);
@@ -418,6 +455,7 @@ describe("remote catalog provider", () => {
 	});
 
 	it("pauses after an invalid catalog body and retries immediately only when forced", async () => {
+		vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
 		const fetchSpy = vi
 			.spyOn(globalThis, "fetch")
 			.mockResolvedValueOnce(
@@ -435,7 +473,6 @@ describe("remote catalog provider", () => {
 		await expect(refreshProvider(provider, store)).rejects.toThrow();
 		expect(await store.read(provider.id)).toMatchObject({
 			checkedAt: expect.any(Number),
-			failedAt: expect.any(Number),
 		});
 		await refreshProvider(provider, store);
 		expect(fetchSpy).toHaveBeenCalledTimes(1);
@@ -443,7 +480,7 @@ describe("remote catalog provider", () => {
 		await refreshProvider(provider, store, { force: true });
 		expect(fetchSpy).toHaveBeenCalledTimes(2);
 		expect(provider.getModels().map((entry) => entry.id)).toEqual(["static", "dynamic"]);
-		expect((await store.read(provider.id))?.failedAt).toBeUndefined();
+		expect((await store.read(provider.id))?.models.map((entry) => entry.id)).toEqual(["dynamic"]);
 	});
 
 	it("treats unimplemented pi.dev catalog routes as an unavailable overlay", async () => {

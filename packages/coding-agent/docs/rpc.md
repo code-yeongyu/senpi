@@ -3066,8 +3066,8 @@ is `launch_spec_invalid`; absent or `false` keeps discovery on, as before the fi
 `core.no_startup_model_catalog_refresh` (optional boolean, default `false`) starts the daemon with
 `--no-startup-model-catalog-refresh`: neither the host nor the sessions it starts make the automatic model catalog
 request at startup. The same policy can be set with `SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH=1` (or the `OMO_`/`PI_`
-prefix). Explicit refresh requests (`get_available_models { refresh: true }`, `/model`, `senpi update --models`) still run;
-`/model` and `senpi update --models` also bypass the provider pauses, while `get_available_models { refresh: true }` respects them.
+prefix). Opening `/model` or sending `get_available_models { refresh: true }` respects the four-hour pause per provider.
+`senpi update --models` forces a refresh.
 A value that is not a boolean is `launch_spec_invalid`; absent or `false` keeps today's startup refresh.
 
 Four refusals are proven before any process is started, each reported with exit 2:
@@ -6618,9 +6618,11 @@ List all configured models, refreshing credential availability on each request s
 
 Pass `"refresh": true` (capability `model_catalog_refresh_v1`) to ask for a background model catalog refresh. The reply
 carries the saved list at once and never waits for the network. One flight runs per agent dir across hosts when the
-models store is file-backed (a lock beside `models-store.json`), otherwise one flight per host; it respects `OFFLINE`
-and the provider freshness/failure pause. If visible models change, the host emits `available_models_changed`; re-read
-`get_available_models` then. A file-backed connection also reloads a newer `models-store.json` written by another engine
+models store is file-backed (a lock beside `models-store.json`), otherwise one per runtime. `OFFLINE` prevents the request. When the list changes, the host emits
+`available_models_changed`. Read `get_available_models` again to receive the updated list.
+
+With `--no-startup-model-catalog-refresh`, the picker makes at most one pi.dev request per eligible provider in four hours,
+including after a failed request. Failures preserve the saved models. The host also reloads a newer `models-store.json` written by another engine
 process (without network) before answering `get_available_models` or resolving `set_model`, so a model found by one host is
 selectable in another without a restart.
 

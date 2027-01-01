@@ -12,13 +12,12 @@ import {
 import { VERSION } from "../config.ts";
 import { fetchWithRetry } from "../utils/management-http.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
+import { startupModelCatalogRefreshDisabled } from "./model-catalog-refresh-policy.ts";
 import { mergeRemoteCatalogModels, parseRemoteCatalog, type RemoteCatalogConflict } from "./remote-catalog-merge.ts";
 
 const DEFAULT_CATALOG_BASE_URL = "https://pi.dev";
 const REMOTE_CATALOG_ATTEMPT_TIMEOUT_MS = 4_000;
 export const REMOTE_CATALOG_REFRESH_INTERVAL_MS = 4 * 60 * 60 * 1000;
-/** Shorter pause after a failed request that leaves no lastModified (senpi catalog refresh). */
-export const REMOTE_CATALOG_FAILURE_RETRY_MS = 15 * 60 * 1000;
 /**
  * Model types this client can consume. Sent as `?types=` so the catalog server
  * returns the full-type shard instead of the chat-only one served to clients
@@ -154,12 +153,16 @@ export function withRemoteCatalog(
 				return;
 			}
 			if (!context.allowNetwork || context.signal.aborted) return;
-			if (!context.force && stored?.checkedAt !== undefined) {
-				const pauseMs =
-					stored.failedAt !== undefined || stored.lastModified === undefined
-						? REMOTE_CATALOG_FAILURE_RETRY_MS
-						: REMOTE_CATALOG_REFRESH_INTERVAL_MS;
-				if (Date.now() - (stored.failedAt ?? stored.checkedAt) < pauseMs) return;
+			// Picker-driven hosts share the same four-hour budget for successes and failures.
+			// Ordinary startup still requires a completed catalog (lastModified) to skip a check.
+			const picker = startupModelCatalogRefreshDisabled() && !context.force;
+			if (
+				!context.force &&
+				stored?.checkedAt !== undefined &&
+				(picker || stored.lastModified !== undefined) &&
+				Date.now() - stored.checkedAt < REMOTE_CATALOG_REFRESH_INTERVAL_MS
+			) {
+				return;
 			}
 
 			// Only revalidate when a cached body backs the validator, so a 304 can never
@@ -181,13 +184,11 @@ export function withRemoteCatalog(
 						},
 						signal: context.signal,
 					},
-					{ attemptTimeoutMs: REMOTE_CATALOG_ATTEMPT_TIMEOUT_MS },
+					{ attemptTimeoutMs: REMOTE_CATALOG_ATTEMPT_TIMEOUT_MS, maxRetries: picker ? 0 : undefined },
 				);
 			} catch (error) {
-				if (!context.signal.aborted) {
-					// Persist the failed check so an automatic retry waits out the failure pause even without lastModified.
-					const failedAt = Date.now();
-					await context.publish({ persist: { ...(stored ?? { models: [] }), checkedAt: failedAt, failedAt } });
+				if (picker && !context.signal.aborted) {
+					await context.publish({ persist: { ...(stored ?? { models: [] }), checkedAt: Date.now() } });
 				}
 				throw error;
 			}
@@ -196,7 +197,7 @@ export function withRemoteCatalog(
 			// Unchanged: dynamicModels already holds the stored overlay, so only the
 			// freshness window moves.
 			if (response.status === 304 && stored) {
-				await context.publish({ persist: { ...stored, checkedAt, failedAt: undefined } });
+				await context.publish({ persist: { ...stored, checkedAt } });
 				return;
 			}
 			if (response.status === 404 || response.status === 501) {
@@ -204,7 +205,6 @@ export function withRemoteCatalog(
 					persist: {
 						...(stored ?? { models: [] }),
 						checkedAt,
-						failedAt: undefined,
 						lastModified: 0,
 						etag: undefined,
 					},
@@ -214,15 +214,15 @@ export function withRemoteCatalog(
 			if (!response.ok) {
 				// Transient failure: the cached body and its validator stay valid, so keep the
 				// etag and let the next refresh revalidate instead of downloading the catalog.
-				await context.publish({ persist: { ...(stored ?? { models: [] }), checkedAt, failedAt: checkedAt } });
+				await context.publish({ persist: { ...(stored ?? { models: [] }), checkedAt } });
 				throw new Error(`Model catalog request failed for ${provider.id}: ${response.status}`);
 			}
 			let refreshed: AnyModel[];
 			try {
 				refreshed = parseCatalog(provider.id, await response.json());
 			} catch (error) {
-				if (!context.signal.aborted) {
-					await context.publish({ persist: { ...(stored ?? { models: [] }), checkedAt, failedAt: checkedAt } });
+				if (picker && !context.signal.aborted) {
+					await context.publish({ persist: { ...(stored ?? { models: [] }), checkedAt } });
 				}
 				throw error;
 			}

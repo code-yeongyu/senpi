@@ -1,319 +1,21 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+// omo-desktop-app#9335. Use the actual host and a second process sharing only its agent directory.
+import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, expect, test } from "vitest";
+import { endpoint } from "./rpc-host-endpoint.ts";
 
-const cliEntry = join(import.meta.dirname, "..", "..", "src", "cli.ts");
-const REMOTE_MODELS: Record<string, string> = {
-	anthropic: "anthropic-remote-test-model",
-	openai: "openai-remote-test-model",
-};
-
-interface CatalogServer {
-	readonly origin: string;
-	readonly counts: Record<string, number>;
-	holdResponses(): void;
-	releaseResponses(): void;
-	failRequests(status: number): void;
-	succeedRequests(): void;
-	close(): Promise<void>;
-}
-
-async function startCatalogServer(): Promise<CatalogServer> {
-	const counts: Record<string, number> = {};
-	let gate: Promise<void> | undefined;
-	let openGate: (() => void) | undefined;
-	let failureStatus: number | undefined;
-	const server: Server = createServer((request, response) => {
-		const match = /^\/api\/models\/providers\/([^/?#]+)/u.exec(request.url ?? "");
-		const providerId = match?.[1] === undefined ? "unknown" : decodeURIComponent(match[1]);
-		counts[providerId] = (counts[providerId] ?? 0) + 1;
-		const held = gate;
-		void (async () => {
-			if (held) await held;
-			if (failureStatus !== undefined) {
-				response.writeHead(failureStatus, { "content-type": "text/plain" });
-				response.end("catalog failure");
-				return;
-			}
-			const modelId = REMOTE_MODELS[providerId] ?? `${providerId}-remote-test-model`;
-			const api = providerId === "openai" ? "openai-completions" : "anthropic-messages";
-			const baseUrl = providerId === "openai" ? "https://api.openai.com/v1" : "https://api.anthropic.com";
-			response.writeHead(200, {
-				"content-type": "application/json",
-				etag: `"test-${providerId}"`,
-				"last-modified": new Date(Date.now() + 86_400_000).toUTCString(),
-			});
-			response.end(
-				JSON.stringify([
-					{
-						id: modelId,
-						name: "Remote test model",
-						api,
-						provider: providerId,
-						baseUrl,
-						reasoning: false,
-						input: ["text"],
-						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-						contextWindow: 128000,
-						maxTokens: 4096,
-					},
-				]),
-			);
-		})();
-	});
-	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-	const address = server.address();
-	if (address === null || typeof address === "string") throw new Error("catalog server has no TCP address");
-	return {
-		origin: `http://127.0.0.1:${address.port}`,
-		counts,
-		holdResponses() {
-			if (gate === undefined) {
-				gate = new Promise<void>((resolve) => {
-					openGate = resolve;
-				});
-			}
-		},
-		releaseResponses() {
-			openGate?.();
-			openGate = undefined;
-			gate = undefined;
-		},
-		failRequests(status: number) {
-			failureStatus = status;
-		},
-		succeedRequests() {
-			failureStatus = undefined;
-		},
-		close: () =>
-			new Promise<void>((resolve) => {
-				server.closeAllConnections();
-				server.close(() => resolve());
-			}),
-	};
-}
-
-interface RpcLine {
-	readonly type?: string;
-	readonly id?: string;
-	readonly command?: string;
-	readonly success?: boolean;
-	readonly data?: unknown;
-	readonly [key: string]: unknown;
-}
-
-class HostProcess {
-	readonly child: ChildProcessWithoutNullStreams;
-	readonly lines: RpcLine[] = [];
-	stderr = "";
-
-	constructor(child: ChildProcessWithoutNullStreams) {
-		this.child = child;
-		child.stderr.setEncoding("utf8");
-		child.stderr.on("data", (chunk: string) => {
-			this.stderr += chunk;
-		});
-		const reader = createInterface({ input: child.stdout });
-		reader.on("line", (line) => {
-			if (line.trim() === "") return;
-			try {
-				this.lines.push(JSON.parse(line) as RpcLine);
-			} catch {
-				this.lines.push({ type: "unparsed", raw: line });
-			}
-		});
-	}
-
-	send(command: Record<string, unknown>): void {
-		this.child.stdin.write(`${JSON.stringify(command)}\n`);
-	}
-
-	async stop(): Promise<void> {
-		if (this.child.exitCode !== null || this.child.signalCode !== null) return;
-		const exited = once(this.child, "exit");
-		this.child.kill("SIGTERM");
-		await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 2_000))]);
-		if (this.child.exitCode === null && this.child.signalCode === null) {
-			this.child.kill("SIGKILL");
-			await once(this.child, "exit");
-		}
-	}
-}
-
-async function waitForLine(
-	host: HostProcess,
-	predicate: (line: RpcLine) => boolean,
-	timeoutMs = 20_000,
-): Promise<RpcLine> {
-	const deadline = Date.now() + timeoutMs;
-	while (Date.now() < deadline) {
-		const found = host.lines.find(predicate);
-		if (found !== undefined) return found;
-		await new Promise((resolve) => setTimeout(resolve, 10));
-	}
-	throw new Error(
-		`Timed out waiting for an RPC line. Lines: ${JSON.stringify(host.lines).slice(0, 1500)} Stderr: ${host.stderr.slice(-1000)}`,
-	);
-}
-
-async function waitWithoutCatalogRequests(
-	server: CatalogServer,
-	expected: Record<string, number>,
-	windowMs = 200,
-): Promise<void> {
-	const deadline = Date.now() + windowMs;
-	while (Date.now() < deadline) {
-		await new Promise((resolve) => setTimeout(resolve, 20));
-		expect(server.counts).toEqual(expected);
-	}
-}
-
-async function waitForCounts(server: CatalogServer, expected: number, timeoutMs = 10_000): Promise<void> {
-	const deadline = Date.now() + timeoutMs;
-	while (Date.now() < deadline) {
-		if (Object.keys(REMOTE_MODELS).every((providerId) => (server.counts[providerId] ?? 0) >= expected)) return;
-		await new Promise((resolve) => setTimeout(resolve, 10));
-	}
-	throw new Error(`Timed out waiting for catalog requests. Counts: ${JSON.stringify(server.counts)}`);
-}
-
-const roots: string[] = [];
-const servers: CatalogServer[] = [];
-const hosts: HostProcess[] = [];
+const providers = ["anthropic", "openai"];
+const remoteIds = providers.map((provider) => provider + "-remote-test-model");
+const oneEach = { anthropic: 1, openai: 1 };
+const cleanup: Array<() => void | Promise<void>> = [];
 
 afterEach(async () => {
-	for (const host of hosts.splice(0)) await host.stop();
-	for (const server of servers.splice(0)) await server.close();
-	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+	for (const close of cleanup.splice(0).reverse()) await close();
 });
-
-function makeRoot(agentDir?: string): { root: string; agentDir: string; preload: string } {
-	const root = mkdtempSync(join(tmpdir(), "senpi-model-catalog-"));
-	roots.push(root);
-	const resolvedAgentDir = agentDir ?? join(root, "agent");
-	mkdirSync(resolvedAgentDir, { recursive: true, mode: 0o700 });
-	const preload = join(root, "catalog-fetch-redirect.cjs");
-	writeFileSync(
-		preload,
-		[
-			"const origin = process.env.SENPI_TEST_CATALOG_ORIGIN;",
-			"if (origin) {",
-			"  const original = globalThis.fetch;",
-			"  globalThis.fetch = function (input, init) {",
-			"    try {",
-			"      const url = typeof input === 'string' ? new URL(input) : input instanceof URL ? new URL(input.href) : new URL(input.url);",
-			"      if (url.hostname === 'pi.dev') {",
-			"        const target = new URL(origin);",
-			"        url.protocol = target.protocol;",
-			"        url.host = target.host;",
-			"        return original.call(globalThis, url, init);",
-			"      }",
-			"    } catch {}",
-			"    return original.call(globalThis, input, init);",
-			"  };",
-			"}",
-		].join("\n"),
-		{ mode: 0o600 },
-	);
-	return { root, agentDir: resolvedAgentDir, preload };
-}
-
-function childEnvironment(
-	root: string,
-	agentDir: string,
-	server: CatalogServer,
-	preload: string,
-	extra: Record<string, string>,
-): NodeJS.ProcessEnv {
-	const env: NodeJS.ProcessEnv = {};
-	for (const [key, value] of Object.entries(process.env)) {
-		if (/^(SENPI|OMO|PI)_/u.test(key)) continue;
-		if (
-			/^(ANTHROPIC|OPENAI|GEMINI|GOOGLE|AZURE|DEEPSEEK|GROQ|CEREBRAS|XAI|MISTRAL|OPENROUTER|AI_GATEWAY|ZAI|MINIMAX|MOONSHOT|KIMI|OPENCODE|CLOUDFLARE|HF)_/u.test(
-				key,
-			)
-		)
-			continue;
-		if (key === "NODE_OPTIONS") continue;
-		env[key] = value;
-	}
-	return {
-		...env,
-		PATH: process.env.PATH ?? "",
-		HOME: root,
-		TMPDIR: tmpdir(),
-		SENPI_CODING_AGENT_DIR: agentDir,
-		SENPI_RUNTIME: "node",
-		PI_TELEMETRY: "0",
-		PI_SKIP_VERSION_CHECK: "1",
-		ANTHROPIC_API_KEY: "test-key",
-		OPENAI_API_KEY: "test-key",
-		NODE_OPTIONS: `--require=${preload}`,
-		SENPI_TEST_CATALOG_ORIGIN: server.origin,
-		...extra,
-	};
-}
-
-async function startHost(
-	server: CatalogServer,
-	options: {
-		root?: string;
-		agentDir?: string;
-		extraEnv?: Record<string, string>;
-		args?: readonly string[];
-		preload?: string;
-	} = {},
-): Promise<{ host: HostProcess; sessionId: string }> {
-	const temp =
-		options.root === undefined
-			? makeRoot(options.agentDir)
-			: {
-					root: options.root,
-					agentDir: options.agentDir ?? join(options.root, "agent"),
-					preload: options.preload ?? join(options.root, "catalog-fetch-redirect.cjs"),
-				};
-	const rootForHost = options.root === undefined ? temp.root : options.root;
-	const child = spawn(process.execPath, [cliEntry, "--mode", "rpc", "--multi-session", ...(options.args ?? [])], {
-		cwd: rootForHost,
-		env: childEnvironment(rootForHost, temp.agentDir, server, temp.preload, options.extraEnv ?? {}),
-		stdio: ["pipe", "pipe", "pipe"],
-	});
-	const host = new HostProcess(child);
-	hosts.push(host);
-	host.send({ id: "open", type: "open_session", cwd: rootForHost });
-	const opened = await waitForLine(host, (line) => line.type === "response" && line.id === "open");
-	expect(opened.success, JSON.stringify(opened) + " stderr=" + host.stderr).toBe(true);
-	const sessionId = (opened.data as { sessionId?: string } | undefined)?.sessionId;
-	if (sessionId === undefined) throw new Error(`open_session returned no sessionId: ${JSON.stringify(opened)}`);
-	return { host, sessionId };
-}
-
-async function waitForStoredCatalog(
-	agentDir: string,
-	predicate: (entries: Record<string, { models?: Array<{ id?: string }>; failedAt?: number }>) => boolean,
-	timeoutMs = 20_000,
-): Promise<void> {
-	const path = join(agentDir, "models-store.json");
-	const deadline = Date.now() + timeoutMs;
-	while (Date.now() < deadline) {
-		try {
-			const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<
-				string,
-				{ models?: Array<{ id?: string }>; failedAt?: number }
-			>;
-			if (predicate(parsed)) return;
-		} catch {
-			// The store may not exist yet or may be mid-rename.
-		}
-		await new Promise((resolve) => setTimeout(resolve, 20));
-	}
-	throw new Error(`Timed out waiting for saved catalog at ${path}`);
-}
 
 function savedCatalogModel(providerId: string, id: string): Record<string, unknown> {
 	return {
@@ -330,276 +32,288 @@ function savedCatalogModel(providerId: string, id: string): Record<string, unkno
 	};
 }
 
-function modelIds(response: RpcLine): string[] {
-	const models = (response.data as { models?: Array<{ id?: string }> } | undefined)?.models ?? [];
-	return models.map((model) => model.id ?? "");
+async function fixture() {
+	const root = mkdtempSync(join(tmpdir(), "senpi-model-catalog-"));
+	cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+	const agentDir = join(root, "agent");
+	mkdirSync(agentDir, { mode: 0o700 });
+	const store = join(agentDir, "models-store.json");
+	const preload = join(root, "redirect.cjs");
+	writeFileSync(
+		preload,
+		// Node entry points can install Undici after preload. Keep the local redirect through that assignment.
+		`const target = new URL(process.env.SENPI_TEST_CATALOG_ORIGIN);
+let send = globalThis.fetch;
+async function localFetch(input, init) {
+	const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+	if (url.hostname === "api.anthropic.com" && url.pathname === "/api/oauth/usage") return send(new URL("/usage", target));
+	if (url.hostname !== "pi.dev") throw new Error("unexpected outbound request");
+	url.protocol = target.protocol;
+	url.host = target.host;
+	return send(url, init);
+}
+Object.defineProperty(globalThis, "fetch", {
+	configurable: true,
+	get: () => localFetch,
+	set: (next) => { send = next; },
+});`,
+		{ mode: 0o600 },
+	);
+	const counts: Record<string, number> = {};
+	const incoming = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const usage = Promise.withResolvers<void>();
+	let failure: "HTTP 500" | "disconnect" | undefined;
+	const server = createServer(async (request, response) => {
+		if (request.url === "/usage") {
+			usage.resolve();
+			response.end(JSON.stringify({ limits: [] }));
+			return;
+		}
+		const provider = /^\/api\/models\/providers\/([^/?#]+)/u.exec(request.url ?? "")?.[1] ?? "unknown";
+		counts[provider] = (counts[provider] ?? 0) + 1;
+		if (providers.every((id) => counts[id])) incoming.resolve();
+		await release.promise;
+		if (failure === "disconnect") {
+			response.destroy();
+			return;
+		}
+		if (failure) {
+			response.writeHead(500);
+			response.end();
+			return;
+		}
+		response.writeHead(200, { "content-type": "application/json", etag: '"catalog-1"' });
+		response.end(JSON.stringify([savedCatalogModel(provider, provider + "-remote-test-model")]));
+	});
+	server.listen(0, "127.0.0.1");
+	await once(server, "listening");
+	cleanup.push(async () => {
+		release.resolve();
+		server.closeAllConnections();
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+	});
+	const address = server.address();
+	if (!address || typeof address === "string") throw new Error("Expected TCP server");
+	const origin = "http://127.0.0.1:" + address.port;
+
+	async function open(mode: "flag" | "env" | "offline" | "default" = "flag", poll = false) {
+		const args = [
+			join(import.meta.dirname, "../../dist/cli-main.js"),
+			"--mode",
+			"rpc",
+			"--multi-session",
+			"--session-runtime",
+			"in-process",
+			"--no-extensions",
+			"--no-skills",
+			"--no-context-files",
+		];
+		if (mode === "flag" || mode === "offline") args.push("--no-startup-model-catalog-refresh");
+		const child = spawn(process.execPath, args, {
+			cwd: root,
+			env: {
+				PATH: process.env.PATH,
+				SystemRoot: process.env.SystemRoot,
+				HOME: root,
+				USERPROFILE: root,
+				TMPDIR: root,
+				SENPI_CODING_AGENT_DIR: agentDir,
+				SENPI_RUNTIME: "node",
+				PI_TELEMETRY: "0",
+				PI_SKIP_VERSION_CHECK: "1",
+				ANTHROPIC_API_KEY: "test-key",
+				OPENAI_API_KEY: "test-key",
+				NODE_OPTIONS: '--require="' + preload + '"',
+				SENPI_TEST_CATALOG_ORIGIN: origin,
+				HTTPS_PROXY: "http://127.0.0.1:1",
+				NO_PROXY: "127.0.0.1",
+				...(mode === "env" && { SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH: "1" }),
+				...(mode === "offline" && { PI_OFFLINE: "1" }),
+				...(poll && { CLAUDE_CODE_OAUTH_TOKEN: "env-" + "t".repeat(48) }),
+			},
+		});
+		let stderr = "";
+		child.stderr.on("data", (data) => {
+			stderr += data;
+		});
+		const rpc = endpoint(child.stdout, child.stdin, () => stderr.slice(-800));
+		async function stop() {
+			if (child.exitCode !== null || child.signalCode !== null) return;
+			rpc.dispose();
+			const exited = once(child, "exit");
+			child.kill("SIGTERM");
+			await exited;
+		}
+		cleanup.push(stop);
+		const opened = await rpc.request({ type: "open_session", cwd: root });
+		expect(opened.success, opened.error).toBe(true);
+		const sessionId = opened.data?.sessionId;
+		expect(sessionId).toBeDefined();
+		async function list(refresh = false) {
+			const reply = await rpc.request({ type: "get_available_models", sessionId, ...(refresh && { refresh }) });
+			expect(reply.success, reply.error).toBe(true);
+			if (!Array.isArray(reply.data?.models)) throw new Error("Expected model list");
+			return (reply.data.models as { id: string }[]).map((model) => model.id);
+		}
+		return {
+			stop,
+			list,
+			sessionId,
+			rpc,
+			changed: () =>
+				rpc.wait((record) => record.type === "available_models_changed" && record.sessionId === sessionId),
+		};
+	}
+
+	// Failed and already-fresh responses emit no event. Watch the lock release, so the assertion
+	// covers the entire background request, even when it finishes after the RPC response.
+	function diskChange(name: string, ready: () => boolean) {
+		return new Promise<void>((resolve) => {
+			const watcher = watch(agentDir, (_event, file) => {
+				if (file === name && ready()) {
+					watcher.close();
+					resolve();
+				}
+			});
+			cleanup.push(() => {
+				watcher.close();
+			});
+		});
+	}
+	return {
+		counts,
+		store,
+		open,
+		finished: () => diskChange("models-store.json.refresh.lock", () => !existsSync(store + ".refresh.lock")),
+		startupSaved: () =>
+			diskChange("models-store.json", () => {
+				if (!existsSync(store)) return false;
+				const entries = JSON.parse(readFileSync(store, "utf8"));
+				return providers.every((provider) => entries[provider]?.checkedAt);
+			}),
+		usage: usage.promise,
+		incoming: incoming.promise,
+		reply: (fail?: typeof failure) => {
+			failure = fail;
+			release.resolve();
+		},
+	};
 }
 
-describe("model catalog startup switch and RPC refresh", () => {
-	test("host option keeps host start quiet and an explicit request fetches once per provider without waiting", async () => {
-		const server = await startCatalogServer();
-		servers.push(server);
-		server.holdResponses();
-		const temp = makeRoot();
-		const { host, sessionId } = await startHost(server, {
-			root: temp.root,
-			agentDir: temp.agentDir,
-			args: ["--no-startup-model-catalog-refresh"],
-		});
+test.each(["flag", "env"] as const)(
+	"quiet %s keeps usage polling and serves cached models before refresh",
+	async (mode) => {
+		const rig = await fixture();
+		const host = await rig.open(mode, true);
+		const protocol = await host.rpc.request({ type: "get_protocol_info" });
+		expect(protocol.data?.capabilities).toContain("model_catalog_refresh_v1");
+		await rig.usage;
+		expect(rig.counts).toEqual({});
+		const changed = host.changed();
+		const cached = await host.list(true);
+		for (const id of remoteIds) expect(cached).not.toContain(id);
+		await rig.incoming;
+		expect(rig.counts).toEqual(oneEach);
+		rig.reply();
+		await changed;
+		expect(await host.list()).toEqual(expect.arrayContaining(remoteIds));
+		expect(rig.counts).toEqual(oneEach);
+	},
+);
 
-		host.send({ id: "protocol", type: "get_protocol_info" });
-		const protocol = await waitForLine(host, (line) => line.type === "response" && line.id === "protocol");
-		expect((protocol.data as { capabilities?: string[] }).capabilities).toContain("model_catalog_refresh_v1");
+test("offline returns the saved list without an error or a request", async () => {
+	const rig = await fixture();
+	const host = await rig.open("offline");
+	expect((await host.list(true)).length).toBeGreaterThan(0);
+	await host.rpc.request({ type: "get_protocol_info" });
+	expect(rig.counts).toEqual({});
+	expect(host.rpc.records.some((event) => ["available_models_changed", "rpc_error"].includes(event.type))).toBe(false);
+});
 
-		await waitWithoutCatalogRequests(server, {});
+test("without the switch startup still asks once per credentialed provider", async () => {
+	const rig = await fixture();
+	const host = await rig.open("default");
+	await rig.incoming;
+	// The store now exists. Watch only the atomic replacements, never its initial creation.
+	const saved = rig.startupSaved();
+	rig.reply();
+	await saved;
+	expect(rig.counts).toEqual(oneEach);
+	const finished = rig.finished();
+	await host.list(true);
+	await finished;
+	expect(rig.counts).toEqual(oneEach);
+});
 
-		host.send({ id: "models-refresh", type: "get_available_models", sessionId, refresh: true });
-		const reply = await waitForLine(host, (line) => line.type === "response" && line.id === "models-refresh");
-		expect(reply.success, JSON.stringify(reply)).toBe(true);
-		expect(modelIds(reply)).not.toContain(REMOTE_MODELS.anthropic);
-		expect(modelIds(reply)).not.toContain(REMOTE_MODELS.openai);
+test("a second host joins neither the network request nor its retries and reads the new list", async () => {
+	const rig = await fixture();
+	const [first, second] = await Promise.all([rig.open(), rig.open()]);
+	const changed = first.changed();
+	const finished = rig.finished();
+	await first.list(true);
+	await rig.incoming;
+	expect(await second.list(true)).not.toContain(remoteIds[0]);
+	expect(rig.counts).toEqual(oneEach);
+	rig.reply();
+	await Promise.all([changed, finished]);
+	const reread = rig.finished();
+	expect(await second.list(true)).toEqual(expect.arrayContaining(remoteIds));
+	await reread;
+	expect(rig.counts).toEqual(oneEach);
+});
 
-		await waitForCounts(server, 1);
-		expect(server.counts).toEqual({ anthropic: 1, openai: 1 });
-
-		server.releaseResponses();
-		const changed = await waitForLine(host, (line) => line.type === "available_models_changed");
-		expect(changed.sessionId).toBe(sessionId);
-
-		host.send({ id: "models-after", type: "get_available_models", sessionId });
-		const after = await waitForLine(host, (line) => line.type === "response" && line.id === "models-after");
-		expect(after.success).toBe(true);
-		expect(modelIds(after)).toEqual(expect.arrayContaining([REMOTE_MODELS.anthropic, REMOTE_MODELS.openai]));
-		expect(server.counts).toEqual({ anthropic: 1, openai: 1 });
+test("an already-running second host selects a new model directly, before listing it", async () => {
+	const rig = await fixture();
+	const [first, second] = await Promise.all([rig.open(), rig.open()]);
+	expect(rig.counts).toEqual({});
+	const changed = first.changed();
+	await first.list(true);
+	await rig.incoming;
+	rig.reply();
+	await changed;
+	// Desktop lists in A and selects in B. Listing in B first would hide a stale set_model.
+	const reply = await second.rpc.request({
+		type: "set_model",
+		sessionId: second.sessionId,
+		provider: "anthropic",
+		modelId: remoteIds[0],
+		scope: "session",
 	});
+	expect(reply.success, reply.error).toBe(true);
+	expect(reply.data?.id).toBe(remoteIds[0]);
+	expect(await second.list()).toEqual(expect.arrayContaining(remoteIds));
+	expect(rig.counts).toEqual(oneEach);
+});
 
-	test("environment switch keeps host start quiet while an explicit request still refreshes", async () => {
-		const server = await startCatalogServer();
-		servers.push(server);
-		server.holdResponses();
-		const temp = makeRoot();
-		const { host, sessionId } = await startHost(server, {
-			root: temp.root,
-			agentDir: temp.agentDir,
-			extraEnv: { SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH: "1" },
-		});
-
-		host.send({ id: "protocol", type: "get_protocol_info" });
-		await waitForLine(host, (line) => line.type === "response" && line.id === "protocol");
-		await waitWithoutCatalogRequests(server, {});
-
-		host.send({ id: "models-env-switch", type: "get_available_models", sessionId, refresh: true });
-		const reply = await waitForLine(host, (line) => line.type === "response" && line.id === "models-env-switch");
-		expect(reply.success, JSON.stringify(reply)).toBe(true);
-		await waitForCounts(server, 1);
-		expect(server.counts).toEqual({ anthropic: 1, openai: 1 });
-		server.releaseResponses();
-		await waitForLine(host, (line) => line.type === "available_models_changed");
-	});
-
-	test("offline returns the saved list at once without error and makes no catalog request", async () => {
-		const server = await startCatalogServer();
-		servers.push(server);
-		const temp = makeRoot();
-		const { host, sessionId } = await startHost(server, {
-			root: temp.root,
-			agentDir: temp.agentDir,
-			args: ["--no-startup-model-catalog-refresh"],
-			extraEnv: { PI_OFFLINE: "1" },
-		});
-
-		host.send({ id: "protocol-offline", type: "get_protocol_info" });
-		await waitForLine(host, (line) => line.type === "response" && line.id === "protocol-offline");
-		expect(server.counts).toEqual({});
-
-		host.send({ id: "models-offline", type: "get_available_models", sessionId, refresh: true });
-		const reply = await waitForLine(host, (line) => line.type === "response" && line.id === "models-offline");
-		expect(reply.success, JSON.stringify(reply)).toBe(true);
-		expect(modelIds(reply).length).toBeGreaterThan(0);
-		host.send({ id: "protocol-after-offline", type: "get_protocol_info" });
-		await waitForLine(host, (line) => line.type === "response" && line.id === "protocol-after-offline");
-		expect(server.counts).toEqual({});
-		expect(host.lines.some((line) => line.type === "available_models_changed")).toBe(false);
-		expect(host.lines.some((line) => line.type === "rpc_error")).toBe(false);
-	});
-
-	test("a second host in the same agent dir makes no request during the first flight or the pause", async () => {
-		const server = await startCatalogServer();
-		servers.push(server);
-		server.holdResponses();
-		const temp = makeRoot();
-		const first = await startHost(server, {
-			root: temp.root,
-			agentDir: temp.agentDir,
-			args: ["--no-startup-model-catalog-refresh"],
-		});
-		const second = await startHost(server, {
-			root: temp.root,
-			agentDir: temp.agentDir,
-			args: ["--no-startup-model-catalog-refresh"],
-			preload: temp.preload,
-		});
-		first.host.send({ id: "first-refresh", type: "get_available_models", sessionId: first.sessionId, refresh: true });
-		await waitForLine(first.host, (line) => line.type === "response" && line.id === "first-refresh");
-		await waitForCounts(server, 1);
-		expect(server.counts).toEqual({ anthropic: 1, openai: 1 });
-
-		second.host.send({
-			id: "second-during-flight",
-			type: "get_available_models",
-			sessionId: second.sessionId,
-			refresh: true,
-		});
-		const duringFlight = await waitForLine(
-			second.host,
-			(line) => line.type === "response" && line.id === "second-during-flight",
-		);
-		expect(duringFlight.success).toBe(true);
-		await waitWithoutCatalogRequests(server, { anthropic: 1, openai: 1 });
-
-		server.releaseResponses();
-		await waitForLine(first.host, (line) => line.type === "available_models_changed");
-		second.host.send({
-			id: "second-after-pause",
-			type: "get_available_models",
-			sessionId: second.sessionId,
-			refresh: true,
-		});
-		const afterPause = await waitForLine(
-			second.host,
-			(line) => line.type === "response" && line.id === "second-after-pause",
-		);
-		expect(afterPause.success).toBe(true);
-		await waitWithoutCatalogRequests(server, { anthropic: 1, openai: 1 });
-	});
-
-	test("without the switch, host start still refreshes once per credentialed provider", async () => {
-		const server = await startCatalogServer();
-		servers.push(server);
-		const temp = makeRoot();
-		const { host, sessionId } = await startHost(server, { root: temp.root, agentDir: temp.agentDir });
-		await waitForCounts(server, 1);
-		expect(server.counts).toEqual({ anthropic: 1, openai: 1 });
-
-		host.send({ id: "models-without-switch", type: "get_available_models", sessionId, refresh: true });
-		const reply = await waitForLine(host, (line) => line.type === "response" && line.id === "models-without-switch");
-		expect(reply.success).toBe(true);
-		await waitWithoutCatalogRequests(server, { anthropic: 1, openai: 1 });
-	});
-
-	test("an already-running second host reloads the saved catalog from disk for get_available_models and set_model", async () => {
-		const server = await startCatalogServer();
-		servers.push(server);
-		server.holdResponses();
-		const temp = makeRoot();
-		const first = await startHost(server, {
-			root: temp.root,
-			agentDir: temp.agentDir,
-			args: ["--no-startup-model-catalog-refresh"],
-		});
-		const second = await startHost(server, {
-			root: temp.root,
-			agentDir: temp.agentDir,
-			args: ["--no-startup-model-catalog-refresh"],
-			preload: temp.preload,
-		});
-		await waitWithoutCatalogRequests(server, {});
-
-		first.host.send({ id: "first-refresh", type: "get_available_models", sessionId: first.sessionId, refresh: true });
-		await waitForLine(first.host, (line) => line.type === "response" && line.id === "first-refresh");
-		await waitForCounts(server, 1);
-		server.releaseResponses();
-		await waitForLine(first.host, (line) => line.type === "available_models_changed");
-
-		second.host.send({ id: "second-models", type: "get_available_models", sessionId: second.sessionId });
-		const secondModels = await waitForLine(
-			second.host,
-			(line) => line.type === "response" && line.id === "second-models",
-		);
-		expect(secondModels.success, JSON.stringify(secondModels)).toBe(true);
-		expect(modelIds(secondModels)).toEqual(expect.arrayContaining([REMOTE_MODELS.anthropic, REMOTE_MODELS.openai]));
-
-		second.host.send({
-			id: "second-set-model",
-			type: "set_model",
-			sessionId: second.sessionId,
-			provider: "anthropic",
-			modelId: REMOTE_MODELS.anthropic,
-			scope: "session",
-		});
-		const setModel = await waitForLine(
-			second.host,
-			(line) => line.type === "response" && line.id === "second-set-model",
-		);
-		expect(setModel.success, JSON.stringify(setModel)).toBe(true);
-		expect((setModel.data as { id?: string } | undefined)?.id).toBe(REMOTE_MODELS.anthropic);
-		expect(server.counts).toEqual({ anthropic: 1, openai: 1 });
-	});
-
-	test("a failure persists across host restarts and keeps the saved catalog", async () => {
-		const server = await startCatalogServer();
-		servers.push(server);
-		const temp = makeRoot();
-		const savedId = "anthropic-saved-model";
+test.each(["HTTP 500", "disconnect"] as const)(
+	"%s persists across host restarts and keeps the saved catalog and validator",
+	async (failure) => {
+		const rig = await fixture();
+		const saved = savedCatalogModel("anthropic", "saved-model");
 		writeFileSync(
-			join(temp.agentDir, "models-store.json"),
+			rig.store,
 			JSON.stringify({
-				anthropic: {
-					models: [savedCatalogModel("anthropic", savedId)],
-					checkedAt: Date.now() - 5 * 60 * 60_000,
-				},
+				anthropic: { models: [saved], checkedAt: Date.now() - 5 * 60 * 60_000, etag: '"cached"' },
 			}),
 		);
-		server.failRequests(500);
-
-		const first = await startHost(server, {
-			root: temp.root,
-			agentDir: temp.agentDir,
-			args: ["--no-startup-model-catalog-refresh"],
+		const first = await rig.open();
+		expect(rig.counts).toEqual({});
+		const finished = rig.finished();
+		expect(await first.list(true)).toContain(saved.id);
+		await rig.incoming;
+		rig.reply(failure);
+		await finished;
+		expect(rig.counts).toEqual(oneEach);
+		expect(JSON.parse(readFileSync(rig.store, "utf8"))).toMatchObject({
+			anthropic: { models: [saved], etag: '"cached"', checkedAt: expect.any(Number) },
+			openai: { models: [], checkedAt: expect.any(Number) },
 		});
-		await waitWithoutCatalogRequests(server, {});
-		first.host.send({
-			id: "failing-refresh",
-			type: "get_available_models",
-			sessionId: first.sessionId,
-			refresh: true,
-		});
-		const failingReply = await waitForLine(
-			first.host,
-			(line) => line.type === "response" && line.id === "failing-refresh",
-		);
-		expect(failingReply.success).toBe(true);
-		expect(modelIds(failingReply)).toContain(savedId);
-		await waitForStoredCatalog(temp.agentDir, (entries) =>
-			Object.values(entries).every((entry) => typeof entry.failedAt === "number"),
-		);
-		expect(server.counts).toEqual({ anthropic: 3, openai: 3 });
-		const stored = JSON.parse(readFileSync(join(temp.agentDir, "models-store.json"), "utf8")) as Record<
-			string,
-			{ models?: Array<{ id?: string }>; failedAt?: number }
-		>;
-		expect(stored.anthropic?.models?.map((entry) => entry.id)).toContain(savedId);
-		await first.host.stop();
-
-		const second = await startHost(server, {
-			root: temp.root,
-			agentDir: temp.agentDir,
-			args: ["--no-startup-model-catalog-refresh"],
-			preload: temp.preload,
-		});
-		await waitWithoutCatalogRequests(server, { anthropic: 3, openai: 3 });
-		second.host.send({
-			id: "paused-refresh",
-			type: "get_available_models",
-			sessionId: second.sessionId,
-			refresh: true,
-		});
-		const pausedReply = await waitForLine(
-			second.host,
-			(line) => line.type === "response" && line.id === "paused-refresh",
-		);
-		expect(pausedReply.success).toBe(true);
-		expect(modelIds(pausedReply)).toContain(savedId);
-		await waitWithoutCatalogRequests(server, { anthropic: 3, openai: 3 });
-	});
-});
+		await first.stop();
+		const second = await rig.open();
+		const reread = rig.finished();
+		expect(await second.list(true)).toContain(saved.id);
+		await reread;
+		expect(rig.counts).toEqual(oneEach);
+	},
+);
