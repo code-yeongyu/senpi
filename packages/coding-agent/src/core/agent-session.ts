@@ -1846,6 +1846,11 @@ export class AgentSession {
 	 * prompt aren't among them: when the prompt is refused they get one attempt of their own.
 	 */
 	private readonly _openingNotices = new WeakSet<object>();
+	/** Held deliveries that ride ahead of a prompt or a wake. */
+	private readonly _ridingInputs = new WeakSet<object>();
+	/** Entries of riding inputs no answer has covered yet: in a request now, and in one refused before. */
+	private _unansweredRiders = new Set<string>();
+	private _refusedRiders = new Set<string>();
 	private readonly _refusalTools: RefusalToolBatch = {
 		closed: false,
 		inputs: new Set(),
@@ -5345,6 +5350,10 @@ export class AgentSession {
 					!isClassifierRefusal(assistantMsg);
 				if (succeeded || assistantMsg.stopReason === "aborted") this._refusalTools.inputs.clear();
 				if (succeeded) {
+					this._unansweredRiders.clear();
+					this._refusedRiders.clear();
+				}
+				if (succeeded) {
 					// A queued turn can start before agent_end. Only an answer restores automatic recovery.
 					if (assistantMsg.stopReason !== "toolUse" && this.settingsManager.getPolicyRefusalRecovery()) {
 						this._policyContinuations = 0;
@@ -5866,6 +5875,7 @@ export class AgentSession {
 					(hasInputTurnMark(event.message) || this._openingNotices.has(event.message)))
 			)
 				this._refusalTools.inputs.add(entryId);
+			if (this._ridingInputs.has(event.message)) this._unansweredRiders.add(entryId);
 			// A projection after compaction keeps entry IDs but can replace the marked message objects.
 			if (event.message.role === "user" && inputJoinsTurn(event.message)) this._refusalTools.steering.add(entryId);
 		}
@@ -8412,6 +8422,7 @@ export class AgentSession {
 				);
 			}
 			messages.push(...turnInput);
+			for (const rider of messages) if (rider !== environmentContext) this._ridingInputs.add(rider);
 			const userContent: InputContent[] = userTextContent(expandedText, options?.textBlocks);
 			if (options?.content) userContent.push(...options.content);
 			if (currentImages) {
@@ -9718,6 +9729,7 @@ export class AgentSession {
 					// The wakes a peer's message released ride ahead of it, as they ride ahead of a person's message.
 					const releasedWakes = releasedByPeer ? this._engineTurnInput.messages() : [];
 					this._openingNotices.add(appMessage);
+					for (const rider of releasedWakes) this._ridingInputs.add(rider);
 					const messages: AgentMessage[] = [
 						...(environmentContext ? [environmentContext] : []),
 						...releasedWakes,
@@ -10779,12 +10791,30 @@ export class AgentSession {
 	): Promise<"continue" | "tools" | "person-only" | "blocked" | "legacy"> {
 		const recover = this.settingsManager.getPolicyRefusalRecovery();
 		const model = `${message.provider}/${message.model}`;
-		const { edits, input, removed } = policyRefusalRemoval(
+		const entryIdOf = (item: AgentMessage) =>
+			this._entryIdsByMessage.get(item) ?? (recover ? getSessionContextEntryId(item) : undefined);
+		const exchange = policyRefusalRemoval(
 			this.agent.state.messages,
-			(item) => this._entryIdsByMessage.get(item) ?? (recover ? getSessionContextEntryId(item) : undefined),
+			entryIdOf,
 			recover ? this._refusalTools : undefined,
 		);
+		const { edits, input } = exchange;
+		let removed = exchange.removed;
 		this._refusalTools.inputs.clear();
+		if (recover && edits.length > 0) {
+			// What rode along with a refused prompt gets one more request. Refused again, it leaves as well: kept, it
+			// would have every later prompt refused.
+			const omitted = new Set(edits.map((edit) => edit.targetId));
+			for (const item of this.agent.state.messages) {
+				const id = entryIdOf(item);
+				if (id === undefined || omitted.has(id) || !this._refusedRiders.has(id)) continue;
+				edits.unshift({ type: "context_edit", targetId: id, replacement: null });
+				omitted.add(id);
+				removed += `${removed && ", "}an earlier held message (entry ${id})`;
+			}
+			this._refusedRiders = new Set([...this._unansweredRiders].filter((id) => !omitted.has(id)));
+			this._unansweredRiders.clear();
+		}
 		this._policyRefusals.refused(
 			{ model, input, at: new Date().toISOString() },
 			recover && this._policyContinuations > 0,

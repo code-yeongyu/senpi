@@ -219,6 +219,91 @@ it("removes a refused notice that woke the session and the message that joined i
 	expect(requests(h).at(-1)).toContain("next");
 });
 
+const declines =
+	(pattern: RegExp): Parameters<Harness["setResponses"]>[0][number] =>
+	(ctx) =>
+		pattern.test(ctx.messages.map(getMessageText).join("\n")) ? refused : answer;
+
+it.each(["monitor", "engine", "peer"])(
+	"tries a held %s message once more after a refusal and then drops it",
+	async (source) => {
+		const h = await createBoundLifecycleHarness({ persistSession: true });
+		harnesses.push(h);
+		h.setResponses(Array.from({ length: 12 }, () => declines(/flagged|bad/)));
+		await h.session.prompt("bad one");
+		await h.session.prompt("bad two");
+		const held = nextSessionEvent(h, (e) => e.type === "session_notice" && e.disposition === "notice_persisted");
+		if (source === "engine") h.session.noteAutomaticInput("flagged");
+		else if (source === "monitor")
+			await h.session.sendCustomMessage(
+				{ customType: "senpi-monitor:test", content: "flagged", display: true },
+				{ triggerTurn: true },
+			);
+		else
+			h.session.externalAdmission.admit({
+				delivery_id: "delivery",
+				sender: { kind: "agent", session_id: "sender" },
+				deliverAs: "followUp",
+				text: "flagged",
+			});
+		await held;
+		for (const text of ["third", "fourth"]) await h.session.prompt(text);
+		expect(notices(h)).toContain("an earlier held message");
+		for (const text of ["fifth", "sixth"]) await h.session.prompt(text);
+		await h.session.waitForIdle();
+		const sent = requests(h);
+		expect(sent.filter((text) => text.includes("flagged"))).toHaveLength(2);
+		expect(sent.at(-1)).toContain("sixth");
+		expect(h.session.blockedByHistory).toBeUndefined();
+		const prep = prepareCompaction(
+			await h.sessionManager.getBranch(),
+			{ ...DEFAULT_COMPACTION_SETTINGS, keepRecentTokens: 1 },
+			true,
+		);
+		if (!prep) throw new Error("Missing compaction preparation");
+		const context = await h.sessionManager.buildSessionContext();
+		for (const messages of [prep.messagesToSummarize, prep.turnPrefixMessages, context.messages])
+			expect(JSON.stringify(convertToLlm(messages))).not.toContain("flagged");
+	},
+);
+
+it("tries a message that Stop had kept exactly once more when the next prompt is refused", async () => {
+	const h = await setup();
+	h.setResponses(Array.from({ length: 8 }, () => declines(/kept words|my prompt/)));
+	await h.session.stop();
+	h.session.holdInput({ inputId: "held", revision: 1, text: "kept words" });
+	await h.session.prompt("my prompt");
+	await h.session.waitForIdle();
+	const count = (text: string) => requests(h).filter((request) => request.includes(text)).length;
+	expect([count("kept words"), count("my prompt")]).toEqual([2, 1]);
+	await h.session.prompt("next");
+	await h.session.waitForIdle();
+	expect([count("kept words"), count("my prompt")]).toEqual([2, 1]);
+	expect(requests(h).at(-1)).toContain("next");
+	expect(h.session.blockedByHistory).toBeUndefined();
+});
+
+it("keeps a held notice that was answered when a later prompt is refused", async () => {
+	const h = await setup();
+	h.setResponses(
+		Array.from({ length: 8 }, () => (ctx: { messages: Parameters<typeof getMessageText>[0][] }) => {
+			const last = ctx.messages.at(-1);
+			return last && getMessageText(last).includes("bad") ? refused : answer;
+		}),
+	);
+	await h.session.prompt("bad one");
+	await h.session.prompt("bad two");
+	await h.session.sendCustomMessage(
+		{ customType: "monitor-test", content: "useful notice", display: true },
+		{ triggerTurn: true },
+	);
+	for (const text of ["bad three", "fine", "bad four", "last"]) await h.session.prompt(text);
+	await h.session.waitForIdle();
+	expect(requests(h).at(-1)).toContain("useful notice");
+	expect(requests(h).at(-1)).toContain("fine");
+	expect(requests(h).at(-1)).not.toContain("bad");
+});
+
 it("marks the input that was sent as delivered when another one waits with the same text", async () => {
 	const h = await setup();
 	h.setResponses([
