@@ -483,7 +483,8 @@ it.each(["Stop", "terminate"])("does not restart work ended by %s when the next 
 	}
 	await first;
 	await h.session.waitForIdle();
-	const tail = h.session.messages.at(-1);
+	// The hidden record of the stop (senpi#10247) follows the tool result.
+	const tail = h.session.messages.filter((message) => message.role !== "custom").at(-1);
 	expect(tail).toMatchObject({ role: "toolResult", isError: exit === "Stop" });
 	expect(getMessageText(tail)).toMatch(exit === "Stop" ? /Interrupted by the user's Stop|aborted/i : /recorded/);
 	await h.session.prompt(marker);

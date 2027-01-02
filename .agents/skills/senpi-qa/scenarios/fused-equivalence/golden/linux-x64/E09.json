@@ -2343,16 +2343,28 @@
      {
       "type": "entry_appended",
       "entry": {
+       "type": "custom_message",
+       "customType": "user-stopped-turn",
+       "content": "<system-reminder>The user stopped the previous turn before it finished. Go on with what was stopped only if the user asks for it.</system-reminder>",
+       "display": false,
+       "id": "<id:12>",
+       "parentId": "<id:11>",
+       "timestamp": "<ts:entry.timestamp:7>"
+      }
+     },
+     {
+      "type": "entry_appended",
+      "entry": {
        "type": "custom",
        "customType": "senpi.hooks.stop-state",
        "data": {
         "count": 0,
         "sessionId": "<uuid:16>",
-        "turnKey": "1:<id:11>"
+        "turnKey": "1:<id:12>"
        },
-       "id": "<id:12>",
-       "parentId": "<id:11>",
-       "timestamp": "<ts:entry.timestamp:7>"
+       "id": "<id:13>",
+       "parentId": "<id:12>",
+       "timestamp": "<ts:entry.timestamp:8>"
       }
      },
      {
@@ -2405,9 +2417,9 @@
          "deadlineStop": false
         }
        },
-       "id": "<id:13>",
-       "parentId": "<id:12>",
-       "timestamp": "<ts:entry.timestamp:8>"
+       "id": "<id:14>",
+       "parentId": "<id:13>",
+       "timestamp": "<ts:entry.timestamp:9>"
       }
      },
      {
@@ -2597,9 +2609,9 @@
          "deadlineStop": false
         }
        },
-       "id": "<id:14>",
-       "parentId": "<id:13>",
-       "timestamp": "<ts:entry.timestamp:9>"
+       "id": "<id:15>",
+       "parentId": "<id:14>",
+       "timestamp": "<ts:entry.timestamp:10>"
       }
      },
      {
@@ -2778,9 +2790,9 @@
         "reason": "startup"
        },
        "startupBookkeeping": true,
-       "id": "<id:15>",
-       "parentId": "<id:14>",
-       "timestamp": "<ts:entry.timestamp:10>"
+       "id": "<id:16>",
+       "parentId": "<id:15>",
+       "timestamp": "<ts:entry.timestamp:11>"
       }
      },
      {
@@ -2850,9 +2862,9 @@
          "deadlineStop": false
         }
        },
-       "id": "<id:16>",
-       "parentId": "<id:15>",
-       "timestamp": "<ts:entry.timestamp:11>"
+       "id": "<id:17>",
+       "parentId": "<id:16>",
+       "timestamp": "<ts:entry.timestamp:12>"
       }
      },
      {
@@ -2921,7 +2933,7 @@
   ],
   "O7": {
    "nonEmpty": true,
-   "count": 16,
+   "count": 17,
    "durableIdStable": true,
    "entries": [
     {
@@ -3141,16 +3153,25 @@
      "runtimeItemKey": "blk:<uuid:3>:0"
     },
     {
+     "type": "custom_message",
+     "customType": "user-stopped-turn",
+     "content": "<system-reminder>The user stopped the previous turn before it finished. Go on with what was stopped only if the user asks for it.</system-reminder>",
+     "display": false,
+     "id": "<id:13>",
+     "parentId": "<id:12>",
+     "timestamp": "<ts:entries.timestamp:12>"
+    },
+    {
      "type": "custom",
      "customType": "senpi.hooks.stop-state",
      "data": {
       "count": 0,
       "sessionId": "<uuid:1>",
-      "turnKey": "1:<id:12>"
+      "turnKey": "1:<id:13>"
      },
-     "id": "<id:13>",
-     "parentId": "<id:12>",
-     "timestamp": "<ts:entries.timestamp:12>"
+     "id": "<id:14>",
+     "parentId": "<id:13>",
+     "timestamp": "<ts:entries.timestamp:13>"
     },
     {
      "type": "custom",
@@ -3194,9 +3215,9 @@
        "deadlineStop": false
       }
      },
-     "id": "<id:14>",
-     "parentId": "<id:13>",
-     "timestamp": "<ts:entries.timestamp:13>"
+     "id": "<id:15>",
+     "parentId": "<id:14>",
+     "timestamp": "<ts:entries.timestamp:14>"
     },
     {
      "type": "custom",
@@ -3245,9 +3266,9 @@
        "deadlineStop": false
       }
      },
-     "id": "<id:15>",
-     "parentId": "<id:14>",
-     "timestamp": "<ts:entries.timestamp:14>"
+     "id": "<id:16>",
+     "parentId": "<id:15>",
+     "timestamp": "<ts:entries.timestamp:15>"
     },
     {
      "type": "custom",
@@ -3257,9 +3278,9 @@
       "reason": "startup"
      },
      "startupBookkeeping": true,
-     "id": "<id:16>",
-     "parentId": "<id:15>",
-     "timestamp": "<ts:entries.timestamp:15>"
+     "id": "<id:17>",
+     "parentId": "<id:16>",
+     "timestamp": "<ts:entries.timestamp:16>"
     },
     {
      "type": "custom",
@@ -3308,9 +3329,9 @@
        "deadlineStop": false
       }
      },
-     "id": "<id:17>",
-     "parentId": "<id:16>",
-     "timestamp": "<ts:entries.timestamp:16>"
+     "id": "<id:18>",
+     "parentId": "<id:17>",
+     "timestamp": "<ts:entries.timestamp:17>"
     }
    ]
   },
@@ -3421,7 +3442,7 @@
      "followUp": [],
      "ordered": [],
      "autoCompactionEnabled": true,
-     "messageCount": 5,
+     "messageCount": 6,
      "pendingMessageCount": 0,
      "usageTotals": {
       "input": 1,
@@ -3432,9 +3453,9 @@
       "latestCacheHitRate": 0
      },
      "contextUsage": {
-      "tokens": 8,
+      "tokens": 45,
       "contextWindow": 128000,
-      "percent": 0.00625
+      "percent": 0.03515625
      },
      "favoriteModels": [],
      "scopedModels": [],
