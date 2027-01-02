@@ -81,7 +81,7 @@ describe("RPC Stop { keepQueued } runs the person's queued input next", () => {
 	/** The input the request answers, without the note that names the stopped turn in front of it (senpi#10247). */
 	const lastText = (request: readonly unknown[] | undefined) =>
 		getMessageText(request?.at(-1) as Parameters<typeof getMessageText>[0]).replace(
-			/^<system-reminder>The user stopped.*<\/system-reminder>\n/,
+			/^<system-reminder>The user stopped[^<]*<\/system-reminder>\n/,
 			"",
 		);
 
