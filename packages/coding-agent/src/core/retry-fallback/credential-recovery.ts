@@ -27,7 +27,7 @@ export async function releaseOnCredentialChange(
 	state.recoveryRevision = revision;
 	state.pinnedByBilling = false;
 	state.pinnedUntil = undefined;
-	state.restoredResetAt = undefined;
+	state.providerResetAt = undefined;
 	state.pinned = false;
 	const selector = formatSelector(original);
 	deps.cooldowns.clearModel(selector);

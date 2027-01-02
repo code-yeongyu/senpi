@@ -69,15 +69,20 @@ describe("retry fallback revert-to-primary", () => {
 		},
 	);
 
-	it.each(["cooldown-expiry", "turn", "manual"] as const)(
-		"honors a provider's weekly reset past the ordinary cooldown (%s, #10249)",
-		async (policy) => {
+	it.each([
+		["cooldown-expiry", "message"],
+		["turn", "message"],
+		["manual", "message"],
+		["turn", "diagnostic"],
+	] as const)(
+		"honors a provider's weekly reset past the ordinary cooldown (%s, %s, #10249)",
+		async (policy, source) => {
 			let now = Date.UTC(2026, 11, 27);
 			const resetAt = now + 6 * 24 * 60 * 60_000;
 			const harness = await createHarness({
 				models: [{ id: "claude-fable-5-1" }, { id: "claude-opus-5-5" }],
 				fallbackNow: () => now,
-				settings: { retry: { enabled: true, maxRetries: 0 } },
+				settings: { retry: { enabled: true, maxRetries: 0, hintedWaitCapMs: 1_000 } },
 			});
 			harnesses.push(harness);
 			const head = { provider: "faux", id: "claude-fable-5-1" };
@@ -89,11 +94,24 @@ describe("retry fallback revert-to-primary", () => {
 					revertPolicy: policy === "manual" ? undefined : policy,
 				}),
 			).toBe(true);
+			const weeklyLimit = "You've hit your Fable weekly limit";
+			const rejection = fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage:
+					source === "message"
+						? `${weeklyLimit}. Your limit will reset at ${new Date(resetAt).toISOString()}`
+						: "HTTP 429: rate_limit_error (retry-after-ms: 60000)",
+			});
+			if (source === "diagnostic") {
+				rejection.providerDiagnostic = {
+					category: "rate_limit",
+					evidence: "structured_status",
+					httpStatus: 429,
+					resetsAt: resetAt,
+				};
+			}
 			harness.setResponses([
-				fauxAssistantMessage("", {
-					stopReason: "error",
-					errorMessage: `You've hit your Fable weekly limit. Your limit will reset at ${new Date(resetAt).toISOString()}`,
-				}),
+				rejection,
 				fauxAssistantMessage("fallback answers"),
 				fauxAssistantMessage("fallback after circuit cooldown"),
 				fauxAssistantMessage("fallback until reset"),
@@ -101,6 +119,7 @@ describe("retry fallback revert-to-primary", () => {
 			]);
 
 			await harness.session.prompt("first");
+			expect(harness.eventsOfType("retry_probe_scheduled")).toHaveLength(0);
 			expect(harness.session.modelRouting).toMatchObject({
 				configured: head,
 				activeFallback: true,

@@ -5462,6 +5462,7 @@ export class AgentSession {
 					this._retryFallback.noteHealthFailure(failedModel, abandoned ? undefined : this.thinkingLevel, {
 						errorMessage: msg.errorMessage,
 						errorCause: msg.errorCause,
+						providerDiagnostic: msg.providerDiagnostic,
 						retryAfterMs: msg.errorMessage ? this._getProviderRetryDelayMs(msg.errorMessage) : undefined,
 					});
 				}
@@ -5592,6 +5593,7 @@ export class AgentSession {
 				this._retryFallback.noteHealthFailure(this.model, this.thinkingLevel, {
 					errorMessage: msg.errorMessage,
 					errorCause: msg.errorCause,
+					providerDiagnostic: msg.providerDiagnostic,
 				});
 			}
 			this._retryFallback.probes.release();
@@ -5943,6 +5945,14 @@ export class AgentSession {
 	 */
 	private _armProbeBackForDemotedSelector(selector: string, hintMs: number): void {
 		if (!selector) return;
+		const resetPending = () => {
+			const episode = this._retryFallback.activeState;
+			return (
+				episode?.originalSelector === selector &&
+				(episode.providerResetAt ?? 0) > this._selectorCooldowns.wallClock()
+			);
+		};
+		if (resetPending()) return;
 
 		// Guard: skip when the demoted selector is the ACTIVE model.
 		const currentModel = this.model;
@@ -5966,6 +5976,7 @@ export class AgentSession {
 			deadlineMs: schedule.deadlineMs,
 			authAvailable: () => this._modelRuntime.hasConfiguredAuth(provider),
 			runProbe: async (signal: AbortSignal): Promise<boolean> => {
+				if (resetPending()) return false;
 				// The shared circuit gates probe-back like any other request: no probe
 				// before the provider's Retry-After or the cooldown elapses, and none
 				// while another session holds the circuit's single probe.
@@ -17050,6 +17061,7 @@ export class AgentSession {
 				const switched = await this._retryFallback.tryFallback(reason, {
 					...failure,
 					errorCause: message.errorCause,
+					providerDiagnostic: message.providerDiagnostic,
 				});
 				if (switched) this._resetSameModelAttemptTime();
 				return switched;

@@ -22,6 +22,7 @@ import type {
 	RetryFallbackControllerDeps,
 } from "./controller-types.ts";
 import { releaseOnCredentialChange, releaseOnLimitReset } from "./credential-recovery.ts";
+import { explicitLimitResetAt } from "./limit-reset.ts";
 import type { AccountLimits } from "../subscription-limits/limit-store.ts";
 import { pinAfterSwitch } from "./pin.ts";
 import type { FallbackRevertPolicy } from "./settings.ts";
@@ -86,7 +87,7 @@ export class RetryFallbackController {
 	/** Seed recovery when a profile starts on an eligible rung below its configured head. */
 	startOnFallback(
 		head: { provider: string; id: string; thinkingLevel?: ThinkingLevel },
-		restoredResetAt?: number,
+		providerResetAt?: number,
 	): void {
 		const current = this.deps.getCurrentSelector();
 		if (!current || formatSelector(current.model) === baseSelector(head)) return;
@@ -97,7 +98,7 @@ export class RetryFallbackController {
 			originalThinkingLevel: head.thinkingLevel,
 			lastAppliedThinkingLevel: current.thinkingLevel,
 			reason: "unavailable",
-			restoredResetAt,
+			providerResetAt,
 			rungsNameTiers: false,
 			pinned: false,
 			pinnedByBilling: false,
@@ -108,11 +109,11 @@ export class RetryFallbackController {
 		const state = this.state;
 		if (!state) return undefined;
 		const selector = parseFallbackSelector(state.originalSelector, this.deps.registry);
-		const restored = state.restoredResetAt;
+		const providerReset = state.providerResetAt;
 		return (
 			Math.max(
 				state.pinnedUntil ?? 0,
-				restored !== undefined && restored > this.deps.cooldowns.wallClock() ? restored : 0,
+				providerReset !== undefined && providerReset > this.deps.cooldowns.wallClock() ? providerReset : 0,
 				selector ? (this.statedResetAt(selector, state.originalThinkingLevel) ?? 0) : 0,
 			) || undefined
 		);
@@ -283,8 +284,8 @@ export class RetryFallbackController {
 
 	/**
 	 * Revert to the chain's original model at a boundary. Under the default `turn` policy a
-	 * fallback ends with its turn: every turn boundary returns to the original whatever its
-	 * cooldown or hold, and a continuation inside the turn keeps the fallback (senpi#7989).
+	 * fallback ends at the next turn boundary unless the provider stated a reset still in the
+	 * future. A continuation inside the turn keeps the fallback (senpi#7989, senpi#10249).
 	 * The staying policies: `cooldown-expiry` reverts unpinned state once the original selector
 	 * is no longer suppressed and is still usable; pinned state and `never` hold the fallback
 	 * model. One exception outranks both the cooldown and the policy: a
@@ -393,7 +394,7 @@ export class RetryFallbackController {
 	noteProviderAccountsChanged(provider: string): void {
 		this.unusable.clearProvider(provider, this.deps.registry.getAll());
 		const state = this.state;
-		if (state?.originalSelector.startsWith(`${provider}/`)) state.restoredResetAt = undefined;
+		if (state?.originalSelector.startsWith(`${provider}/`)) state.providerResetAt = undefined;
 	}
 
 	/**
@@ -546,10 +547,11 @@ export class RetryFallbackController {
 			this.deps.logger.info("cooldown_noted", { selector: parked, errorMessage: failure.errorMessage });
 		}
 		if (modelWidePark) candidate = this.nextCandidate(false, true);
+		const limitReset = failureObserved ? explicitLimitResetAt(failure, this.deps.cooldowns.wallClock()) : undefined;
 		// A rung the switch itself refuses does not end the walk: the next rung may fit (senpi#2894).
 		while (candidate) {
 			try {
-				await this.applyCandidate(current, candidate, reason, limit);
+				await this.applyCandidate(current, candidate, reason, limit, limitReset);
 				this.heldForNetworkBlip ||= networkBlip;
 				return true;
 			} catch (error) {
@@ -571,6 +573,7 @@ export class RetryFallbackController {
 		candidate: { chainKey: string } & UsableCandidate,
 		reason: FallbackReason,
 		limit?: UsageLimitScope,
+		limitReset?: number,
 	): Promise<void> {
 		const prior = this.state;
 		const holdPrimary = prior?.pinned === true || this.deps.getSettings().revertPolicy === "never";
@@ -594,8 +597,8 @@ export class RetryFallbackController {
 		}
 		const thinking = this.selectThinking(candidate.selector, candidate.model, current.thinkingLevel);
 		this.probes.admit(baseSelector(candidate.selector));
-		const resetAt = prior ? this.primaryResetAt : this.statedResetAt(current.model, current.thinkingLevel);
-		await this.switchOrRelease(candidate.model, thinking, "fallback", resetAt);
+		const providerResetAt = prior ? prior.providerResetAt : limitReset;
+		await this.switchOrRelease(candidate.model, thinking, "fallback", providerResetAt);
 		this.triedSelectors.add(rungSelector(candidate.selector));
 		const from = formatSelector(current.model);
 		const to = formatSelector(candidate.model);
@@ -613,7 +616,7 @@ export class RetryFallbackController {
 			reason,
 			...(recoveryRevision === undefined ? {} : { recoveryRevision }),
 			chainKey: candidate.chainKey,
-			restoredResetAt: prior?.restoredResetAt,
+			providerResetAt,
 			originalThinkingLevel: prior?.originalThinkingLevel ?? current.thinkingLevel,
 			lastAppliedThinkingLevel: thinking,
 			...pin,

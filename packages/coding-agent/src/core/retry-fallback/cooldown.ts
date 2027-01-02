@@ -1,8 +1,9 @@
 import { MAX_SLOT_BLOCK_MS } from "@earendil-works/pi-ai/auth/pool/failover";
 import { stripProviderRequestIds } from "@earendil-works/pi-ai/utils/retry";
 import { isValidThinkingLevel } from "../../cli/args.ts";
-import { usageLimitResetMs } from "../credential-pool/reset-time.ts";
 import { fallbackClassificationText } from "./classification-text.ts";
+import type { CircuitFailure } from "./controller-types.ts";
+import { explicitLimitResetAt } from "./limit-reset.ts";
 import { isTransportFailureText } from "./transient-network.ts";
 
 /**
@@ -30,11 +31,20 @@ export class SelectorCooldowns {
 		this.wallNow = wallNow;
 	}
 
-	note(baseSelector: string, failure: { retryAfterMs?: number; errorMessage?: string }): void {
-		const { ms, stated } = this.durationFor(failure);
+	note(baseSelector: string, failure: CircuitFailure): void {
+		const wallNow = this.wallNow();
+		const statedReset = Math.max(
+			this.statedResetAt(baseSelector) ?? 0,
+			explicitLimitResetAt(failure, wallNow) ?? 0,
+			wallNow + this.retryAfterDurationMs(failure.retryAfterMs),
+		);
+		const stated = statedReset > wallNow;
+		const ms = stated
+			? statedReset - wallNow
+			: this.defaultDurationMs(fallbackClassificationText(failure.errorMessage));
 		this.expiresAtBySelector.set(baseSelector, this.now() + ms);
-		this.wallExpiresAtBySelector.set(baseSelector, this.wallNow() + ms);
-		if (stated) this.statedResetAtBySelector.set(baseSelector, this.wallNow() + ms);
+		this.wallExpiresAtBySelector.set(baseSelector, wallNow + ms);
+		if (stated) this.statedResetAtBySelector.set(baseSelector, statedReset);
 		else this.statedResetAtBySelector.delete(baseSelector);
 	}
 
@@ -78,28 +88,11 @@ export class SelectorCooldowns {
 		this.statedResetAtBySelector.clear();
 	}
 
-	private durationFor(failure: { retryAfterMs?: number; errorMessage?: string }): { ms: number; stated: boolean } {
-		const errorMessage = fallbackClassificationText(failure.errorMessage);
-		const stated = this.statedDurationMs({ ...failure, errorMessage });
-		return stated === undefined
-			? { ms: this.defaultDurationMs(errorMessage), stated: false }
-			: { ms: stated, stated: true };
-	}
-
-	private statedDurationMs({
-		retryAfterMs,
-		errorMessage,
-	}: {
-		retryAfterMs?: number;
-		errorMessage?: string;
-	}): number | undefined {
-		// Reset hints are wall-clock times; the stored deadline remains monotonic.
-		const resetMs = errorMessage === undefined ? undefined : usageLimitResetMs(errorMessage, this.wallNow());
-		const retryMs =
-			retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs > 0 ? retryAfterMs : undefined;
+	private retryAfterDurationMs(retryAfterMs: number | undefined): number {
 		// A quota reset can be several days away. The backoff cap applies to Retry-After.
-		const hintedMs = Math.max(resetMs ?? 0, Math.min(MAX_SLOT_BLOCK_MS, retryMs ?? 0));
-		return hintedMs > 0 ? hintedMs : undefined;
+		return retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs > 0
+			? Math.min(MAX_SLOT_BLOCK_MS, retryAfterMs)
+			: 0;
 	}
 
 	private defaultDurationMs(errorMessage: string | undefined): number {
