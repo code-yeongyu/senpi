@@ -9,7 +9,7 @@ import type { ExternalAdmissionResult, ExternalDeliverAs } from "../../core/exte
 import { movedAwayError } from "../../core/session-move/ownership.ts";
 import { movedAwayRefusal, refusal } from "../rpc/session-status-commands.ts";
 import type { TerminalInputReceipt } from "./session-control-attach.ts";
-import type { RpcCommandContext } from "./session-control-rpc-commands.ts";
+import type { AgentSession } from "../../core/agent-session.ts";
 import type { ControlCommand } from "./session-control-server.ts";
 
 function terminalPosition(result: Pick<ExternalAdmissionResult, "queue_position" | "hold">) {
@@ -27,7 +27,12 @@ export function answered(id: string | undefined, command: string, data: object):
 	return { ...(id === undefined ? {} : { id }), type: "response", command, success: true, data };
 }
 
-export function admitPrompt(context: RpcCommandContext, command: ControlCommand): object {
+interface AdmissionContext {
+	readonly session: AgentSession;
+	readonly attachments: { readonly receipts: Map<string, TerminalInputReceipt> };
+}
+
+export function admitPrompt(context: AdmissionContext, command: ControlCommand): object {
 	const behavior = command.streamingBehavior;
 	if (behavior === undefined && context.session.isStreaming)
 		return refusal(idOf(command), "prompt", "session_busy", {
@@ -54,7 +59,7 @@ const UNSERVED_INPUT_FIELDS = [
 ] as const;
 
 export function admitInput(
-	context: RpcCommandContext,
+	context: AdmissionContext,
 	command: ControlCommand,
 	deliverAs: ExternalDeliverAs,
 	whenIdle: unknown,

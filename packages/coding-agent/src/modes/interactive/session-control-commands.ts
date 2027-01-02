@@ -217,7 +217,13 @@ function sessionRow(session: AgentSession) {
  * settles by the host's rule (`settledQuestionStatus`), so the same frame reaches the model as the same
  * message on either surface.
  */
-function answerQuestion(context: ControlCommandContext, command: ControlCommand): object {
+export function answerQuestion(
+	context: {
+		readonly session: AgentSession;
+		readonly surface: Pick<TuiControlSurface, "pendingQuestion" | "answerQuestion">;
+	},
+	command: ControlCommand,
+): object {
 	if (command.secret === true) return failure(command.id, "extension_ui_response", "invalid_secret_response");
 	const { surface, session } = context;
 	const ledger = sessionUiAnswerLedger(session);

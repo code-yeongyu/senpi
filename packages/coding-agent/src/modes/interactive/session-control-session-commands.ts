@@ -35,7 +35,7 @@ export async function runSessionControlCommand(
 	session: AgentSession,
 	controls: TuiSessionControls,
 	command: ControlCommand,
-	connection: ControlConnection,
+	connection: Pick<ControlConnection, "send">,
 ): Promise<object | null | undefined> {
 	const { id, type } = command;
 	switch (type) {
