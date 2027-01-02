@@ -248,7 +248,6 @@ import { isSignInAgainError } from "./extensions/builtin/anthropic-subscription/
 import { readUserWordBlocks } from "./extensions/builtin/ask-user/user-words.ts";
 import { askUserAnswerDisplayText } from "./extensions/builtin/ask-user/format.ts";
 import { hasBlockingQuestion, restoredAnswer } from "./extensions/builtin/ask-user/registry.ts";
-import { getPromptCachePrewarmUsage } from "./extensions/builtin/cache-keepalive/prewarm-entry.ts";
 import {
 	type ModelUsabilityAdmission,
 	ModelUsabilityBudgetError,
@@ -639,7 +638,7 @@ import {
 	type TurnDeadlineWarning,
 } from "./turn-deadline.ts";
 import { commandShapedName, findUnknownCommand } from "./unknown-command.ts";
-import { addUsageToTotals, combineUsage, createUsageTotals } from "./usage-totals.ts";
+import { addUsageToTotals, combineUsage, createUsageTotals, entryUsage } from "./usage-totals.ts";
 import { joinUserTextBlocks, keepsTextBlocksVerbatim, userMessageText, userTextContent } from "./user-text-blocks.ts";
 import type { PromptMedia } from "./tools/media-file.ts";
 import {
@@ -18201,13 +18200,8 @@ export class AgentSession {
 
 		const entries = await this.sessionManager.getEntries();
 		for (const entry of entries) {
-			if (entry.type === "usage") {
-				addUsageToTotals(usageTotals, entry.usage);
-			} else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
-				addUsageToTotals(usageTotals, entry.usage);
-			}
-			const prewarmUsage = getPromptCachePrewarmUsage(entry);
-			if (prewarmUsage) addUsageToTotals(usageTotals, prewarmUsage);
+			const usage = entryUsage(entry);
+			if (usage) addUsageToTotals(usageTotals, usage);
 			if (entry.type !== "message") continue;
 			totalMessages++;
 			const message = entry.message;
@@ -18215,16 +18209,12 @@ export class AgentSession {
 				userMessages++;
 			} else if (message.role === "toolResult") {
 				toolResults++;
-				if (message.usage) {
-					addUsageToTotals(usageTotals, message.usage);
-				}
 			} else if (message.role === "assistant") {
 				assistantMessages++;
 				const assistantMsg = message as AssistantMessage;
 				if (Array.isArray(assistantMsg.content)) {
 					toolCalls += assistantMsg.content.filter((c) => c.type === "toolCall").length;
 				}
-				addUsageToTotals(usageTotals, assistantMsg.usage);
 			}
 		}
 

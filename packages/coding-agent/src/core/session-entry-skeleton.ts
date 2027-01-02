@@ -16,6 +16,7 @@ import { ENGINE_PAUSED_ENTRY_TYPE } from "./engine-paused.ts";
 import { ENGINE_TURN_START_ENTRY_TYPE } from "./engine-turn-limit.ts";
 import { SESSION_CONTROL_DELIVERY_TYPE } from "./extensions/session-control-types.ts";
 import { hasUnsafeRetainedContent } from "./extensions/builtin/compaction/retained-message-safety.ts";
+import { PROMPT_CACHE_PREWARM_ENTRY_TYPE } from "./extensions/builtin/cache-keepalive/prewarm-entry.ts";
 import { TTSR_INJECTION_CUSTOM_TYPE } from "./extensions/builtin/ttsr/types.ts";
 import { SESSION_ARCHIVED_CUSTOM_TYPE } from "./session-archived.ts";
 import type { FileEntry } from "./session-manager.ts";
@@ -29,7 +30,8 @@ const SKELETON_LINE_KEY = "\u0000line";
 
 /**
  * `custom` entries whose `data` the session core folds synchronously: engine turn starts and pauses, the goal guard,
- * session ownership moves, and the archived and settled flags. Their data is small bookkeeping and stays resident.
+ * session ownership moves, the archived and settled flags, and what a cache prewarm was billed. Their data is small
+ * bookkeeping and stays resident.
  */
 const STRUCTURAL_CUSTOM_DATA: ReadonlySet<string> = new Set([
 	ENGINE_TURN_START_ENTRY_TYPE,
@@ -41,6 +43,7 @@ const STRUCTURAL_CUSTOM_DATA: ReadonlySet<string> = new Set([
 	SESSION_RECLAIMED,
 	SESSION_ARCHIVED_CUSTOM_TYPE,
 	SESSION_SETTLED_CUSTOM_TYPE,
+	PROMPT_CACHE_PREWARM_ENTRY_TYPE,
 ]);
 
 /** `custom_message` entries whose `details` the session core reads synchronously (restart and turn-limit folds). */
@@ -149,8 +152,12 @@ function nestedStructure(entry: Json, key: string, value: Json, token: string): 
 	switch (entry.type) {
 		case "message":
 			return key === "message" ? messageSkeleton(value, token) : undefined;
+		// The running totals count what a call was billed when the session is opened again (senpi#10293).
+		case "usage":
+		case "branch_summary":
+			return key === "usage" ? value : undefined;
 		case "compaction":
-			if (key === "systemMessage") return value;
+			if (key === "systemMessage" || key === "usage") return value;
 			if (key === "refusalPlan")
 				return { removedEntryIds: value.removedEntryIds, ...(value.warning ? { warning: token } : {}) };
 			if (key === "firstUserMessage" && isObject(value.message))

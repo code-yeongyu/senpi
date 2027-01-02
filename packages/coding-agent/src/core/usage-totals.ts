@@ -27,8 +27,28 @@ export function addUsageToTotals(totals: UsageTotals, usage: Usage): void {
 	totals.output += usage.output;
 	totals.cacheRead += usage.cacheRead;
 	totals.cacheWrite += usage.cacheWrite;
-	totals.cost += usage.cost.total;
+	// Older session files hold usages without a cost.
+	totals.cost += usage.cost?.total ?? 0;
 	if (usage.costUnknown) totals.costUnknown = true;
+}
+
+/**
+ * What one session entry was billed. The running totals behind the footer and `/session` both read it here, so the two
+ * name the same cost (senpi#10293).
+ */
+export function entryUsage(entry: SessionEntry): Usage | undefined {
+	switch (entry.type) {
+		case "message":
+			return entry.message.role === "assistant" || entry.message.role === "toolResult"
+				? entry.message.usage
+				: undefined;
+		case "usage":
+		case "compaction":
+		case "branch_summary":
+			return entry.usage;
+		default:
+			return getPromptCachePrewarmUsage(entry);
+	}
 }
 
 /** Sum of two usages, keeping the optional token splits when either side reports them. */
@@ -69,25 +89,14 @@ export function getUsageCostBreakdown(entries: SessionEntry[]): UsageCostBreakdo
 	const totalsByKey = new Map<string, UsageTotals>();
 
 	for (const entry of entries) {
-		let key: string | undefined;
-		let usage: Usage | undefined;
+		const usage = entryUsage(entry);
+		if (!usage) continue;
+		let key = "Tools/summaries";
 		if (entry.type === "message" && entry.message.role === "assistant") {
 			key = `${entry.message.provider}/${entry.message.responseModel ?? entry.message.model}`;
-			usage = entry.message.usage;
 		} else if (entry.type === "usage") {
 			key = `${entry.provider}/${entry.model}`;
-			usage = entry.usage;
-		} else if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.usage) {
-			key = "Tools/summaries";
-			usage = entry.message.usage;
-		} else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
-			key = "Tools/summaries";
-			usage = entry.usage;
-		} else {
-			usage = getPromptCachePrewarmUsage(entry);
-			if (usage) key = "Tools/summaries";
 		}
-		if (!key || !usage) continue;
 
 		let totals = totalsByKey.get(key);
 		if (!totals) {

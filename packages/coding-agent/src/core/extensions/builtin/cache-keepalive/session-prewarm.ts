@@ -1,18 +1,20 @@
 import {
+	type Api,
+	calculateCost,
 	type Context,
-	costCardAt,
 	isOpenAIResponsesPromptCacheModel,
 	type Model,
 	type Usage,
 	type WarmPromptCacheOptions,
 	type WarmPromptCacheResult,
-	type WarmPromptCacheUsage,
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "../../types.ts";
 import type { UserActivityKind } from "../../user-activity.ts";
 import { PROMPT_CACHE_PREWARM_ENTRY_TYPE, type PromptCachePrewarmEntryData } from "./prewarm-entry.ts";
 
 const PROMPT_CACHE_PREWARM_TIMEOUT_MS = 30_000;
+
+type WarmedPromptCache = Extract<WarmPromptCacheResult, { supported: true }>;
 
 export type WarmPromptCacheFn = (
 	model: Model<any>,
@@ -73,7 +75,7 @@ export function createSessionPrewarm(pi: ExtensionAPI, dependencies: SessionPrew
 				timeoutMs: PROMPT_CACHE_PREWARM_TIMEOUT_MS,
 			});
 			if (signal.aborted || !result.supported) return;
-			append({ phase: "warmed", provider: model.provider, model: model.id, usage: toUsage(model, result.usage) });
+			append({ phase: "warmed", provider: model.provider, model: model.id, usage: warmUsage(model, result) });
 		} catch (error) {
 			if (signal.aborted) return;
 			const message = error instanceof Error ? error.message : String(error);
@@ -143,24 +145,27 @@ export function createSessionPrewarm(pi: ExtensionAPI, dependencies: SessionPrew
 	};
 }
 
-function toUsage(model: Model<any>, usage: WarmPromptCacheUsage): Usage {
-	const rates = costCardAt(model.cost, Date.now());
-	const cost = usage.cost ?? {
-		input: (usage.input * rates.input) / 1_000_000,
-		output: (usage.output * rates.output) / 1_000_000,
-		cacheRead: (usage.cacheRead * rates.cacheRead) / 1_000_000,
-		cacheWrite: (usage.cacheWrite * rates.cacheWrite) / 1_000_000,
-		total: 0,
-	};
-	return {
+/** What a warm request was billed: as its provider priced it, otherwise by the model's price card. */
+export function warmUsage(model: Model<Api>, { usage, usageRaw }: WarmedPromptCache): Usage {
+	const billed: Usage = {
 		input: usage.input,
 		output: usage.output,
 		cacheRead: usage.cacheRead,
 		cacheWrite: usage.cacheWrite,
+		cacheWrite1h: cacheWrite1h(usageRaw),
 		totalTokens: usage.input + usage.output + usage.cacheRead + usage.cacheWrite,
-		cost: { ...cost, total: cost.input + cost.output + cost.cacheRead + cost.cacheWrite },
-		...(usage.cost === undefined && model.cost.unknown ? { costUnknown: true as const } : {}),
+		cost: usage.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 	};
+	if (usage.cost === undefined) calculateCost(model, billed);
+	return billed;
+}
+
+/** Tokens written to the one-hour cache, which costs more than the short one. */
+export function cacheWrite1h(raw: unknown): number {
+	return (
+		(raw as { cache_creation?: { ephemeral_1h_input_tokens?: number } } | undefined)?.cache_creation
+			?.ephemeral_1h_input_tokens ?? 0
+	);
 }
 
 function startupPrewarmEnabled(ctx: ExtensionContext): boolean {
