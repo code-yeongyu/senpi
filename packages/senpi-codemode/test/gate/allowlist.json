@@ -8925,6 +8925,13 @@
 			"reason": "senpi#9538: a host call from a Python cell no longer has a 60 second socket timeout of its own. Two live-kernel contracts cover tool, agent and completion calls against a host that is slower than the default socket timeout, and an interrupt during such a call. No prompt, schema, helper or baseline change.",
 			"changes": []
 		},
+		"senpi#9940": {
+			"additions": [
+				"legacyContracts/test/py-kernel-child-reap.test.ts/the Python kernel reaps children whose Popen handle the cell discarded (senpi#7246) collects an asyncio child that exits between cells, without running the loop: its own watcher",
+				"legacyContracts/test/py-kernel-child-reap.test.ts/the Python kernel reaps children whose Popen handle the cell discarded (senpi#7246) collects an asyncio child that exits between cells, without running the loop: a thread that waits"
+			],
+			"reason": "senpi#9940: asyncio children that exit between Python cells are reaped; two contracts cover asyncio's own watcher and its waiting thread."
+		},
 		"senpi#9581": {
 			"additions": [
 				"legacyContracts/test/extension-reload-recovery.test.ts/codemode reload veto while a cell runs holds a reload off for a detached cell and lets it through once the cell ends",

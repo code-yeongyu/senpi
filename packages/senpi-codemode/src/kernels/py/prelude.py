@@ -30,6 +30,7 @@ import locale
 import math
 import os
 import re
+import select
 import signal
 import subprocess
 import time
@@ -64,6 +65,7 @@ initialize_permissions = _permission_module.initialize
 # The kernel's own signals (parent watch, retirement) keep these originals: the kill guard wraps the cell-visible ones.
 _SIGNAL_PROCESS = os.kill
 _SIGNAL_GROUP = getattr(os, "killpg", None)
+_POLL = getattr(select, "poll", None)
 
 sys.__stdout__.write('{"type":"status","event":{"op":"kernel-startup","stage":"runtime-init"}}\n')
 sys.__stdout__.flush()
@@ -2662,6 +2664,91 @@ _BASELINE_THREAD_IDENTS: frozenset[int] = frozenset()
 
 def _reap_discarded_children() -> None:
     subprocess._cleanup()
+    _reap_asyncio_children()
+
+
+def _never_signal_reaped_children() -> None:
+    # A child that was read between cells has given its pid back, but its transport learns that only once the loop runs,
+    # which is after the first lines of the next cell. Since Python 3.13 asyncio signals the bare pid, so a kill() there
+    # could hit another process. The kernel knows whether the pid is still a child of ours; WNOWAIT leaves it unread.
+    waitid = getattr(os, "waitid", None)
+    if waitid is None:
+        return
+    look = os.WEXITED | os.WNOHANG | os.WNOWAIT
+    transport = asyncio.base_subprocess.BaseSubprocessTransport
+    send = transport.send_signal
+
+    def send_signal(self: Any, signal: int) -> None:
+        if self._proc is not None:
+            try:
+                waitid(os.P_PID, self._proc.pid, look)
+            except ChildProcessError:
+                return
+        send(self, signal)
+
+    transport.send_signal = send_signal
+
+
+if os.name == "posix":
+    _never_signal_reaped_children()
+
+
+def _reap_asyncio_children() -> None:
+    # Asyncio reads the exit status of a child on the event loop, which runs only while a cell does: a child that ends
+    # between cells stays a zombie. Only that one step of asyncio's own runs here. It queues the status on the loop, so
+    # the next cell sees the real code and no user task runs now. The pid is free from then on, which
+    # _never_signal_reaped_children allows for. A loop of another make, without these private fields, is left alone.
+    if os.name != "posix" or _POLL is None or LOOP.is_closed():
+        return
+    steps = [*_exited_pidfd_waits(), *_queued_thread_waits()]
+    if not steps:
+        return
+    asyncio._set_running_loop(LOOP)
+    try:
+        for step in steps:
+            step._run()
+    finally:
+        asyncio._set_running_loop(None)
+
+
+def _waits_for_child(handle: Any, watcher: str) -> bool:
+    owner = getattr(getattr(handle, "_callback", None), "__self__", None)
+    if type(owner).__name__.lstrip("_") != watcher:
+        return False
+    # A handler that a cell added to the watcher itself is user code, and waits for the next cell.
+    return any(argument == LOOP._child_watcher_callback for argument in handle._args)
+
+
+def _exited_pidfd_waits() -> list[Any]:
+    # Linux: the loop watches a pidfd, which is readable once its child has exited.
+    selector = getattr(LOOP, "_selector", None)
+    if selector is None:
+        return []
+    waits = {}
+    for key in list(selector.get_map().values()):
+        if _waits_for_child(key.data[0], "PidfdChildWatcher"):
+            waits[key.fd] = key.data[0]
+    if not waits:
+        return []
+    exited = _POLL()
+    for fd in waits:
+        exited.register(fd, select.POLLIN)
+    return [waits[fd] for fd, events in exited.poll(0) if events & select.POLLIN]
+
+
+def _queued_thread_waits() -> list[Any]:
+    # macOS, and Linux without pidfd: a thread waits. Since Python 3.14 it leaves the child to a step queued on the loop.
+    ready = getattr(LOOP, "_ready", None)
+    if not ready:
+        return []
+    queued = [
+        handle
+        for handle in ready.copy()
+        if _waits_for_child(handle, "ThreadedChildWatcher") and handle._callback.__name__ == "_reap_and_notify"
+    ]
+    for handle in queued:
+        ready.remove(handle)
+    return queued
 
 
 def _has_live_children() -> bool:
