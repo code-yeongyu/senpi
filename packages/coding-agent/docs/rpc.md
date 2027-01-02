@@ -1485,12 +1485,16 @@ should use a second connection without the role.
 
 A client that carries several senders over one connection (for example a link client relaying its owner's chat rows
 beside mail, other members and observations) declares `person_inputs` in `set_client_info` instead. The connection's
-input stays automatic, but a single `prompt`, `steer` or `follow_up` it marks `origin: "person"` is a person's input,
-exactly as if an `interactive_user` connection had sent it: it is not held as a notice while a Stop or a run hold is
-live, it releases the Stop, and it is attributed to the user. Only that input changes; the next one without `origin`
-is automatic again. The role grants nothing else: a Stop (`intent: "stop"`) still needs `interactive_user`. It is
-declared and fixed exactly like `interactive_user` (`connection_role_fixed`), and a connection may declare both, where
-`origin` is redundant. A host that honors it names `person_inputs` in `get_protocol_info` capabilities.
+input stays automatic, but a single `prompt`, `steer` or `follow_up` it marks `origin: "person"` is a person's input:
+it is not held as a notice while a Stop or a run hold is live, it releases the Stop, and it is attributed to the user.
+Only that input changes; the next one without `origin` is automatic again. The mark is the client's word about a
+sender, so it is no proof of the text the person typed: the entry carries neither `inputText` nor `inputUnchanged`
+(see [session-format.md](session-format.md)). A client that takes the person's own typing and needs that proof opens a
+second connection that declares `interactive_user` and sends nothing else over it.
+
+The role grants nothing else: a Stop (`intent: "stop"`) still needs `interactive_user`. It is declared and fixed
+exactly like `interactive_user` (`connection_role_fixed`), and a connection may declare both, where `origin` is
+redundant. A host that honors it names `person_inputs` in `get_protocol_info` capabilities.
 
 ```json
 {"type": "set_client_info", "width": 80, "capabilities": ["person_inputs"]}
@@ -5972,8 +5976,9 @@ before, unless `expandPromptTemplates` is `false`.
 
 **A person's input on a shared connection**: `prompt`, `steer` and `follow_up` accept `origin: "person"` from a
 connection that declared [`person_inputs`](#person_inputs) (or `interactive_user`, where it changes nothing): that one
-input is a person's. From any other connection the command is refused with `errorCode: "origin_not_permitted"` before
-anything of it is recorded; it is never quietly taken as automatic input.
+input is a person's. On a `person_inputs` connection it carries no proof of the typed text. From any other connection
+the command is refused with `errorCode: "origin_not_permitted"` before anything of it is recorded; it is never quietly
+taken as automatic input.
 
 ```json
 {"type": "steer", "message": "Use the other file", "expectedTurnId": "3"}
