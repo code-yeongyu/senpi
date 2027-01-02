@@ -28,6 +28,7 @@ import { lockOwnerRecord, removeOwnerToken } from "./lock-owner.ts";
 import { sessionLockFs } from "./session-lock-fs.ts";
 
 export type FileLockOptions = Omit<lockfile.LockOptions, "onCompromised"> & {
+	ownerRecord?: (lockDir: string) => Promise<string>;
 	/** Called once, while the lock is still held, when the lock is reported compromised. Must not throw. */
 	onLost?: (error: Error) => void;
 };
@@ -148,7 +149,7 @@ function ownerCheckedFs(
 }
 
 export async function lockWithLossHandling(path: string, options: FileLockOptions = {}): Promise<HeldFileLock> {
-	const { onLost, ...lockOptions } = options;
+	const { onLost, ownerRecord, ...lockOptions } = options;
 	let released = false;
 	let lostError: Error | undefined;
 	let ownerToken: string | undefined;
@@ -200,7 +201,7 @@ export async function lockWithLossHandling(path: string, options: FileLockOption
 		const canonical = { realpath: true, ...lockOptions }.realpath;
 		const lockDir =
 			lockOptions.lockfilePath ?? `${canonical ? await nodeFs.promises.realpath(path) : resolve(path)}.lock`;
-		const token = lockOwnerRecord();
+		const token = ownerRecord ? await ownerRecord(lockDir) : lockOwnerRecord();
 		await nodeFs.promises.writeFile(`${lockDir}.owner`, token, { mode: 0o600 });
 		ownerToken = token;
 	} catch {
