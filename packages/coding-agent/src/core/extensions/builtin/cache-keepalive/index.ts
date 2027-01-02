@@ -2,22 +2,16 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
 	type AnthropicPromptCacheRequest,
 	type Api,
-	costCardAt,
 	type Model,
 	resolvePromptCacheTtlSeconds,
-	type WarmPromptCacheUsage,
 	warmPromptCache,
 } from "@earendil-works/pi-ai";
-import { foldAtLoad, type LoadReducer } from "../../../session-history-reduce.ts";
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "../../types.ts";
 import { subscribeProviderAccountEvents } from "../anthropic-subscription/account-events.ts";
 import {
-	backgroundRequestCost,
 	IDLE_CACHE_STATE_EVENT,
 	IDLE_COMPACTION_MIN_TOKENS,
 	IDLE_PRECOMPACT_EVENT,
-	IDLE_SUMMARY_MAX_TOKENS,
-	IDLE_WARMUP_LIMIT,
 	idleCacheTtl,
 	type IdleCacheState,
 	type IdlePrecompactRequest,
@@ -30,39 +24,16 @@ export const CACHE_WARM_PING_EVENT = "cache_warm_ping";
 
 const GOAL_TIMER_EVENT = "goal_continuation_timer_state";
 const REQUEST_TIMEOUT_MS = 25_000;
-// Room for the preceding answer, new summary instruction and normal prefix variation.
-const SUMMARY_INPUT_HEADROOM = 8_192;
 
-interface SpendEntry {
-	readonly sessionId: string;
-	readonly sessionAttempts: number;
-	readonly cumulativeEstimatedUsd: number;
-}
-
-const latestSpend: LoadReducer<Partial<SpendEntry> | undefined> = {
-	initial: () => undefined,
-	add: (previous, entry) => {
-		if (entry.type !== "custom" || entry.customType !== CACHE_KEEPALIVE_ENTRY_TYPE) return previous;
-		const spend = entry.data as Partial<SpendEntry> | undefined;
-		return spend?.sessionId === undefined ? previous : spend;
-	},
-	withoutImages: true,
-	mayMatchLine: (line) => line.includes(CACHE_KEEPALIVE_ENTRY_TYPE),
-};
-foldAtLoad(latestSpend);
-
-export type CacheKeepAliveEntryData =
-	| ({ readonly phase: "started" } & SpendEntry)
-	| ({ readonly phase: "reserved"; readonly kind: "ping" | "summary" } & SpendEntry)
-	| ({
+type CacheKeepAliveEntryData =
+	| { readonly phase: "started" }
+	| {
 			readonly phase: "ping";
 			readonly iteration: number;
 			readonly cacheRead: number;
 			readonly cacheWrite: number;
-			readonly estimatedCostUsd: number;
-	  } & SpendEntry)
-	| ({ readonly phase: "summary"; readonly estimatedCostUsd: number } & SpendEntry)
-	| ({ readonly phase: "stopped"; readonly iterations: number; readonly stopReason: string } & SpendEntry);
+	  }
+	| { readonly phase: "stopped"; readonly iterations: number; readonly stopReason: string };
 
 export function createCacheKeepAliveExtension(
 	dependencies: {
@@ -80,13 +51,10 @@ export function createCacheKeepAliveExtension(
 		let unsubscribeAccounts: (() => void) | undefined;
 		let unsubscribeRevision: (() => void) | undefined;
 		let stretchOpen = false;
-		let personInput = false;
 		let parked = false;
 		let goalArmed = false;
 		let attempts = 0;
-		let sessionAttempts = 0;
-		let idleSpend = 0;
-		let sessionSpend = 0;
+		let maxConsecutive = 0;
 		let lastCacheTouchMs = 0;
 		let promptTokens = 0;
 		let longCacheConfirmed = false;
@@ -96,10 +64,6 @@ export function createCacheKeepAliveExtension(
 
 		function append(data: CacheKeepAliveEntryData): void {
 			pi.appendEntry(CACHE_KEEPALIVE_ENTRY_TYPE, data);
-		}
-
-		function spendFields(): SpendEntry {
-			return { sessionId: sessionId ?? "", sessionAttempts, cumulativeEstimatedUsd: sessionSpend };
 		}
 
 		function stop(reason: string, fallback = false): void {
@@ -113,22 +77,12 @@ export function createCacheKeepAliveExtension(
 			controller?.abort();
 			controller = undefined;
 			if (!wasOpen) return;
-			append({ phase: "stopped", iterations: attempts, stopReason: reason, ...spendFields() });
+			append({ phase: "stopped", iterations: attempts, stopReason: reason });
 			if (fallback) publishState("fallback");
 		}
 
 		function publishState(state: IdleCacheState["state"]): void {
 			pi.events?.emit(IDLE_CACHE_STATE_EVENT, { state, revision } satisfies IdleCacheState);
-		}
-
-		function canSpend(current: ExtensionContext, estimate: number): boolean {
-			const policy = current.getPromptCacheKeepAliveSettings?.();
-			return (
-				policy !== undefined &&
-				Number.isFinite(estimate) &&
-				sessionSpend + estimate <= policy.maxCostUsdPerSession &&
-				idleSpend + estimate <= (policy.maxCostUsdPerIdle ?? 4)
-			);
 		}
 
 		function currentStretch(current: ExtensionContext): boolean {
@@ -142,13 +96,6 @@ export function createCacheKeepAliveExtension(
 				current.isIdle() &&
 				!current.hasPendingMessages()
 			);
-		}
-
-		function reserve(kind: "ping" | "summary", estimate: number): void {
-			sessionSpend += estimate;
-			idleSpend += estimate;
-			// Keep the reservation if the transport never reports usage, including on cancellation.
-			append({ phase: "reserved", kind, ...spendFields() });
 		}
 
 		function arm(current: ExtensionContext, model: Model<Api>): void {
@@ -166,8 +113,6 @@ export function createCacheKeepAliveExtension(
 				!Number.isFinite(settings.marginSeconds)
 			)
 				return stop("no-cache-window", true);
-			if (sessionAttempts >= settings.maxRequestsPerSession) return stop("max-requests", true);
-			if (!canSpend(current, backgroundRequestCost(model, promptTokens))) return stop("cost-cap", true);
 			const interval = (safeWait - (modelTtl - ttl) - Math.max(0, settings.marginSeconds)) * 1000;
 			const elapsed = Date.now() - lastCacheTouchMs;
 			if (interval <= 0 || elapsed >= ttl * 1000) return stop("cache-expired", true);
@@ -188,34 +133,25 @@ export function createCacheKeepAliveExtension(
 			const request = new AbortController();
 			controller = request;
 			const signal = request.signal;
+			let summaryOffered = false;
 			try {
 				const ttl = idleCacheTtl(model, longCacheConfirmed);
 				if (ttl === undefined || Date.now() - lastCacheTouchMs >= ttl * 1000) return stop("cache-expired", true);
-				const estimate = backgroundRequestCost(model, promptTokens);
-				if (!canSpend(current, estimate)) return stop("cost-cap", true);
 				attempts++;
-				sessionAttempts++;
-				reserve("ping", estimate);
 				const requestStartedAt = Date.now();
 				const result = await prefix.warm(signal, REQUEST_TIMEOUT_MS);
 				if (signal.aborted) return;
-				const estimatedCostUsd = actualPingCost(model, result.usage, result.usageRaw);
-				sessionSpend += estimatedCostUsd - estimate;
-				idleSpend += estimatedCostUsd - estimate;
 				append({
 					phase: "ping",
 					iteration: attempts,
 					cacheRead: result.usage.cacheRead,
 					cacheWrite: result.usage.cacheWrite,
-					estimatedCostUsd,
-					...spendFields(),
 				});
 				const cachedTokens = result.usage.cacheRead + result.usage.cacheWrite;
 				pi.events?.emit(CACHE_WARM_PING_EVENT, {
 					iteration: attempts,
 					cachedTokens,
 					ttlSeconds: ttl,
-					estimatedCostUsd,
 				});
 				if (signal.aborted) return;
 				if (!currentStretch(current)) return stop("idle-ended");
@@ -229,53 +165,32 @@ export function createCacheKeepAliveExtension(
 				}
 				promptTokens = Math.max(promptTokens, total);
 				lastCacheTouchMs = requestStartedAt;
-				if (attempts < IDLE_WARMUP_LIMIT) {
+				if (attempts < maxConsecutive) {
 					controller = undefined;
 					return arm(current, model);
 				}
 
 				const usage = current.getContextUsage();
 				const tokens = usage?.tokens ?? 0;
-				const summaryCost = backgroundRequestCost(
-					model,
-					Math.max(tokens, promptTokens) + SUMMARY_INPUT_HEADROOM,
-					IDLE_SUMMARY_MAX_TOKENS,
-				);
 				if (
 					tokens < IDLE_COMPACTION_MIN_TOKENS ||
 					!current.getCompactionSettings().enabled ||
 					current.getCompactionSettings().idleCompactionEnabled === false
 				)
-					return stop("max-requests", true);
-				if (!canSpend(current, summaryCost)) return stop("cost-cap", true);
-				reserve("summary", summaryCost);
-				const summarySession = sessionId;
-				let settled = false;
+					return stop("max-requests");
+				summaryOffered = true;
 				pi.events?.emit(IDLE_PRECOMPACT_EVENT, {
 					revision,
 					signal,
 					prefix,
-					onUsage: (usage) => {
-						const actual = usage.cost.total;
-						if (
-							settled ||
-							summarySession !== sessionId ||
-							usage.totalTokens <= 0 ||
-							!Number.isFinite(actual) ||
-							actual < 0
-						)
-							return;
-						settled = true;
-						sessionSpend += actual - summaryCost;
-						if (controller === request) idleSpend += actual - summaryCost;
-						append({ phase: "summary", estimatedCostUsd: actual, ...spendFields() });
-					},
-					onDone: (applied) => {
-						if (controller === request) stop(applied ? "compacted" : "summary-unavailable", !applied);
+					warmupCount: attempts,
+					onDone: (outcome) => {
+						if (controller === request)
+							stop(outcome === "applied" ? "compacted" : "summary-unavailable", outcome === "skipped");
 					},
 				} satisfies IdlePrecompactRequest);
 			} catch {
-				if (!signal.aborted) stop("provider-error", true);
+				if (!signal.aborted) stop("provider-error", !summaryOffered);
 			}
 		}
 
@@ -283,23 +198,14 @@ export function createCacheKeepAliveExtension(
 			goalArmed = (event as { armed?: boolean })?.armed === true;
 			if (goalArmed) stop("goal-timer-armed");
 		});
-		pi.on("session_start", async (event, nextCtx) => {
+		pi.on("session_start", (event, nextCtx) => {
 			if (event.sizesOnly) return;
 			const nextSessionId = nextCtx.sessionManager.getSessionId();
 			const sameSession = sessionId === nextSessionId;
 			stop("session-restart");
 			if (!sameSession) {
-				sessionAttempts = 0;
-				sessionSpend = 0;
 				longCacheConfirmed = false;
 				pingModel = undefined;
-				if (nextCtx.mode === "tui") {
-					const spent = await nextCtx.sessionManager.reduceHistory(latestSpend);
-					if (spent?.sessionId === nextSessionId) {
-						sessionAttempts = boundedLedgerNumber(spent.sessionAttempts);
-						sessionSpend = boundedLedgerNumber(spent.cumulativeEstimatedUsd);
-					}
-				}
 			}
 			sessionId = nextSessionId;
 			prewarm.start(nextCtx);
@@ -311,17 +217,15 @@ export function createCacheKeepAliveExtension(
 			});
 			unsubscribeActivity?.();
 			unsubscribeActivity = nextCtx.onUserActivity?.((kind) => {
-				if (kind === "prompt") personInput = true;
 				stop(kind === "draft" ? "draft-input" : "user-input");
 			});
 		});
 
 		pi.on("agent_end", (event, nextCtx) => {
-			const prefix = nextCtx.takeIdlePromptCacheRequest?.();
 			if (event.willRetry) return;
-			const userTurn = personInput;
-			personInput = false;
-			if (!userTurn || event.aborted || !usesIdleCacheWarming(nextCtx)) return;
+			const prefix = nextCtx.takeIdlePromptCacheRequest?.();
+			const settings = nextCtx.getPromptCacheKeepAliveSettings?.();
+			if (event.aborted || !settings || !usesIdleCacheWarming(nextCtx)) return;
 			const assistant = lastAssistant(event.messages);
 			const usage = assistant?.usage;
 			const model = nextCtx.model;
@@ -333,7 +237,7 @@ export function createCacheKeepAliveExtension(
 			lastCacheTouchMs = Math.min(assistant?.timestamp ?? Date.now(), Date.now());
 			revision = nextCtx.getMessageRevision();
 			attempts = 0;
-			idleSpend = 0;
+			maxConsecutive = settings.maxConsecutive;
 			stretchOpen = !parked && !goalArmed;
 			if (!stretchOpen) return;
 			turnPrefix = prefix;
@@ -344,7 +248,7 @@ export function createCacheKeepAliveExtension(
 				revisionSignal.addEventListener("abort", invalidate, { once: true });
 				unsubscribeRevision = () => revisionSignal.removeEventListener("abort", invalidate);
 			}
-			append({ phase: "started", ...spendFields() });
+			append({ phase: "started" });
 			if (nextCtx.isIdle()) arm(nextCtx, model);
 		});
 		pi.on("agent_settled", (_event, nextCtx) => {
@@ -361,20 +265,14 @@ export function createCacheKeepAliveExtension(
 			parked = false;
 		});
 		pi.on("agent_start", () => stop("agent-busy"));
-		pi.on("input", (event) => {
-			if (event.attribution === "user") personInput = true;
-			stop("user-input");
-		});
+		pi.on("input", () => stop("user-input"));
 		pi.on("message_end", (event) => {
 			if (stretchOpen && event.message.role !== "assistant") stop("context-changed");
 		});
 		pi.on("session_before_compact", () => stop("compaction"));
 		pi.on("session_compact", () => stop("compacted"));
 		pi.on("session_abort", () => stop("session-abort"));
-		pi.on("session_stop", () => {
-			personInput = false;
-			stop("session-stop");
-		});
+		pi.on("session_stop", () => stop("session-stop"));
 		pi.on("session_shutdown", () => {
 			stop("session-dispose");
 			unsubscribeActivity?.();
@@ -395,28 +293,6 @@ function cacheWrite1h(raw: unknown): number {
 		(raw as { cache_creation?: { ephemeral_1h_input_tokens?: number } } | undefined)?.cache_creation
 			?.ephemeral_1h_input_tokens ?? 0
 	);
-}
-
-function actualPingCost(model: Model<Api>, usage: WarmPromptCacheUsage, raw: unknown): number {
-	if (usage.cost) return usage.cost.total;
-	const rates = costCardAt(model.cost, Date.now());
-	const hasWriteSplit = (raw as { cache_creation?: unknown } | undefined)?.cache_creation != null;
-	const longWrites = hasWriteSplit
-		? Math.min(usage.cacheWrite, cacheWrite1h(raw))
-		: resolvePromptCacheTtlSeconds(model) === 3600
-			? usage.cacheWrite
-			: 0;
-	return (
-		(usage.input * rates.input +
-			usage.output * rates.output +
-			usage.cacheRead * rates.cacheRead +
-			(usage.cacheWrite + 0.6 * longWrites) * rates.cacheWrite) /
-		1_000_000
-	);
-}
-
-function boundedLedgerNumber(value: number | undefined): number {
-	return value !== undefined && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
 export default createCacheKeepAliveExtension();

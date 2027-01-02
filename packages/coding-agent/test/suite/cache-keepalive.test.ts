@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCacheKeepAliveExtension } from "../../src/core/extensions/builtin/cache-keepalive/index.ts";
 import {
 	IDLE_PRECOMPACT_EVENT,
+	IDLE_CACHE_STATE_EVENT,
 	type IdlePrecompactRequest,
 } from "../../src/core/extensions/builtin/cache-keepalive/policy.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../src/core/extensions/types.ts";
@@ -26,13 +27,12 @@ type Handler = (event: any, ctx: ExtensionContext) => unknown;
 function harness(
 	options: {
 		warm?: (options?: WarmPromptCacheOptions) => Promise<WarmPromptCacheResult>;
-		maxRequests?: number;
-		maxCost?: number;
-		maxIdleCost?: number;
+		maxConsecutive?: number;
 		mode?: "tui" | "rpc";
 		tokens?: number;
 		settingsEnabled?: boolean;
 		cacheWrite1h?: number;
+		turnCacheReported?: boolean;
 		goalArmed?: boolean;
 		warmModel?: Model<"anthropic-messages">;
 		sessionContext?: () => { messages: unknown[] };
@@ -45,6 +45,7 @@ function harness(
 	const notifications: string[] = [];
 	let idle = true;
 	let pending = false;
+	let acceptedPersonRequest = false;
 	const warm = vi.fn(
 		options.warm ??
 			(async (): Promise<WarmPromptCacheResult> => ({
@@ -75,9 +76,7 @@ function harness(
 		promptCache: {
 			keepAlive: {
 				enabled: options.settingsEnabled,
-				maxRequestsPerSession: options.maxRequests,
-				maxCostUsdPerSession: options.maxCost,
-				maxCostUsdPerIdle: options.maxIdleCost,
+				maxConsecutive: options.maxConsecutive,
 			},
 		},
 	});
@@ -92,10 +91,14 @@ function harness(
 		getPromptCacheSafeWaitSeconds: () => (options.warmModel?.cacheRetention === "long" ? 3600 : 300),
 		getPromptCacheKeepAliveSettings: () => settings.getPromptCacheKeepAliveSettings(),
 		getSystemPrompt: () => "system",
-		takeIdlePromptCacheRequest: () => ({
-			warm: (signal: AbortSignal, timeoutMs: number) => warm({ signal, timeoutMs }),
-			canExtend: () => true,
-		}),
+		takeIdlePromptCacheRequest: () => {
+			if (!acceptedPersonRequest) return undefined;
+			acceptedPersonRequest = false;
+			return {
+				warm: (signal: AbortSignal, timeoutMs: number) => warm({ signal, timeoutMs }),
+				canExtend: () => true,
+			};
+		},
 		prepareProviderRequest: async (messages: any[]) => ({
 			messages,
 			transformPayload: async (payload: unknown) => payload,
@@ -107,7 +110,6 @@ function harness(
 		sessionManager: {
 			getSessionId: () => "session-1",
 			buildSessionContext: options.sessionContext ?? (() => ({ messages: [] })),
-			reduceHistory: async () => entries.findLast((entry) => entry.data?.sessionId)?.data,
 		},
 		ui: { notify: (message: string) => notifications.push(message) },
 		isProjectTrusted: () => true,
@@ -118,11 +120,12 @@ function harness(
 	if (options.goalArmed) pi.events?.emit("goal_continuation_timer_state", { armed: true, kind: "monitor" });
 	async function endTurn(person = true) {
 		if (person) await fire("input", { type: "input", source: "interactive", attribution: "user" });
+		acceptedPersonRequest = person;
 		const event = structuredClone(agentEnd);
 		const assistant = event.messages[1];
 		if (assistant?.role !== "assistant" || !assistant.usage) throw new Error("Missing assistant");
 		assistant.timestamp = Date.now();
-		assistant.usage.cacheRead = options.tokens ?? 45_000;
+		assistant.usage.cacheRead = options.turnCacheReported === false ? 0 : (options.tokens ?? 45_000);
 		if (options.cacheWrite1h !== undefined) {
 			assistant.usage.cacheWrite = assistant.usage.cacheRead;
 			Object.assign(assistant.usage, { cacheWrite1h: options.cacheWrite1h });
@@ -229,13 +232,15 @@ describe("cache keep-alive", () => {
 		},
 	);
 
-	it("admits no billable ping when the route does not advertise a price", async () => {
-		const h = harness({ warmModel: { ...model, cost: { ...model.cost, unknown: true } } });
-		await h.endTurn();
-		await advance(480_000);
-		expect(h.warm).not.toHaveBeenCalled();
-		expect(h.entries.at(-1)?.data.stopReason).toBe("cost-cap");
-	});
+	it.each([true, false])(
+		"uses the last turn's cache report even on an unpriced route (%j)",
+		async (turnCacheReported) => {
+			const h = harness({ turnCacheReported, warmModel: { ...model, cost: { ...model.cost, unknown: true } } });
+			await h.endTurn();
+			await advance(240_000);
+			expect(h.warm).toHaveBeenCalledTimes(turnCacheReported ? 1 : 0);
+		},
+	);
 
 	it("does not reopen a warming stretch for an agent-driven completion", async () => {
 		const h = harness();
@@ -276,25 +281,31 @@ describe("cache keep-alive", () => {
 		expect(h.warm).toHaveBeenCalledTimes(3);
 		await advance(240_000);
 		expect(h.warm).toHaveBeenCalledTimes(3);
-		expect(h.entries.map((entry) => entry.data.phase)).toEqual([
-			"started",
-			"reserved",
-			"ping",
-			"reserved",
-			"ping",
-			"reserved",
-			"ping",
-			"stopped",
-		]);
+		expect(h.entries.map((entry) => entry.data.phase)).toEqual(["started", "ping", "ping", "ping", "stopped"]);
 		expect(h.entries.at(-1)?.data.stopReason).toBe("max-requests");
 	});
 
-	it("rejects the first arm when projected cost exceeds the cap", async () => {
-		const h = harness({ maxCost: 0.0001 });
-		await h.endTurn();
-		await advance(300_000);
-		expect(h.warm).not.toHaveBeenCalled();
-		expect(h.entries.at(-1)?.data).toMatchObject({ phase: "stopped", stopReason: "cost-cap" });
+	it("starts the count over on each human turn, including after 24 pings in the same session", async () => {
+		const h = harness();
+		for (let turn = 1; turn <= 9; turn++) {
+			await h.endTurn();
+			await advance(4 * 240_000);
+			expect(h.warm).toHaveBeenCalledTimes(turn * 3);
+			await h.endTurn(false);
+			await advance(4 * 240_000);
+			expect(h.warm).toHaveBeenCalledTimes(turn * 3);
+		}
+	});
+
+	it("ignores legacy dollar settings", () => {
+		const oldCaps = { maxCostUsdPerIdle: 0, maxCostUsdPerSession: 0 };
+		const settings = SettingsManager.inMemory({ promptCache: { keepAlive: { enabled: true, ...oldCaps } } });
+		expect(settings.getPromptCacheKeepAliveSettings()).toEqual({
+			enabled: true,
+			startupPrewarmEnabled: true,
+			maxConsecutive: 3,
+			marginSeconds: 60,
+		});
 	});
 
 	it("aborts a pending timer on user input", async () => {
@@ -342,10 +353,9 @@ describe("cache keep-alive", () => {
 		expect(h.entries.at(-1)?.data.stopReason).toBe("cache-miss");
 	});
 
-	it("passes an abort signal to the billable request and retains its unknown cost", async () => {
+	it("passes an abort signal and resumes warming only after a new human turn", async () => {
 		let signal: AbortSignal | undefined;
 		const h = harness({
-			maxCost: 0.3,
 			warm: async (options) => {
 				signal = options?.signal;
 				return await new Promise<WarmPromptCacheResult>((_resolve, reject) => {
@@ -358,40 +368,49 @@ describe("cache keep-alive", () => {
 		expect(signal?.aborted).toBe(false);
 		await h.fire("session_stop");
 		expect(signal?.aborted).toBe(true);
-		await h.endTurn();
+		await h.endTurn(false);
 		await advance(240_000);
 		expect(h.warm).toHaveBeenCalledOnce();
-		expect(h.entries.at(-1)?.data.stopReason).toBe("cost-cap");
-	});
-
-	it("keeps the idle and session dollar caps independent", async () => {
-		const h = harness({ tokens: 400_000, maxIdleCost: 1, maxCost: 8 });
 		await h.endTurn();
 		await advance(240_000);
-		expect(h.warm).not.toHaveBeenCalled();
-		expect(h.entries.at(-1)?.data.stopReason).toBe("cost-cap");
+		expect(h.warm).toHaveBeenCalledTimes(2);
 	});
 
-	it("settles a summary reservation once using provider cost", async () => {
-		const h = harness({ tokens: 200_000, maxCost: 2, maxIdleCost: 2 });
+	it.each([2, 4])("observes the configured limit of %d hits and offers just one summary", async (maxConsecutive) => {
+		const h = harness({ tokens: 200_000, maxConsecutive });
+		await h.endTurn();
+		await advance(maxConsecutive * 240_000);
+		const handoffs = h.emitted.filter(({ channel }) => channel === IDLE_PRECOMPACT_EVENT);
+		expect(handoffs).toHaveLength(1);
+		const request = handoffs[0]?.data as IdlePrecompactRequest;
+		expect(request.warmupCount).toBe(maxConsecutive);
+		request.onDone("attempted");
+		request.onDone("skipped");
+		await h.endTurn(false);
+		await advance(1_000_000);
+		expect(h.warm).toHaveBeenCalledTimes(maxConsecutive);
+		expect(h.emitted.filter(({ channel }) => channel === IDLE_PRECOMPACT_EVENT)).toHaveLength(1);
+		expect(h.emitted.filter(({ channel }) => channel === IDLE_CACHE_STATE_EVENT)).toEqual([
+			{ channel: IDLE_CACHE_STATE_EVENT, data: { revision: 7, state: "warming" } },
+		]);
+	});
+
+	it("offers the legacy fallback once when the speculative summary was skipped before dispatch", async () => {
+		const h = harness({ tokens: 200_000 });
 		await h.endTurn();
 		await advance(720_000);
 		const request = h.emitted.find(({ channel }) => channel === IDLE_PRECOMPACT_EVENT)?.data as IdlePrecompactRequest;
-		const reserved = h.entries.at(-1)?.data.cumulativeEstimatedUsd;
-		expect(reserved).toBeGreaterThan(1.2);
-		const usage = {
-			input: 0,
-			output: 20,
-			cacheRead: 200_000,
-			cacheWrite: 0,
-			totalTokens: 200_020,
-			cost: { input: 0, output: 0.0004, cacheRead: 0.04, cacheWrite: 0, total: 0.0404 },
-		};
-		request.onUsage(usage);
-		request.onUsage(usage);
-		request.onDone(true);
-		expect(h.entries.filter(({ data }) => data.phase === "summary")).toHaveLength(1);
-		expect(h.entries.at(-1)?.data.cumulativeEstimatedUsd).toBeCloseTo(0.1604);
+		request.onDone("skipped");
+		request.onDone("skipped");
+		await h.fire("agent_settled");
+		await advance(1_000_000);
+		expect(h.warm).toHaveBeenCalledTimes(3);
+		expect(
+			h.emitted.filter(
+				({ channel, data }) =>
+					channel === IDLE_CACHE_STATE_EVENT && (data as { state: string }).state === "fallback",
+			),
+		).toHaveLength(1);
 	});
 
 	it.each([99_999, 100_000])("offers pre-compaction after exactly three hits at %d tokens", async (tokens) => {

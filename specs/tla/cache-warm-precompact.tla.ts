@@ -1,16 +1,10 @@
 // One attached session, two human-separated idle stretches, and late callbacks.
-// Cost is modeled in abstract reservation units. In production the reservation
-// prices a cold request and remains charged when the response is unknown.
-const K = 3
-const WARM_RESERVE = 2
-const SUMMARY_RESERVE = 4
-const IDLE_CAP = 8
-const SESSION_CAP = 12
+// Explore limits on either side of the production default of three.
 type Admission = "large" | "small" | "ineligible"
 type WarmMatch = "hit" | "miss" | "error"
 type Job = 1 | 2
 type Round = 1 | 2
-type Slot = 1 | 2 | 3
+type Slot = 1 | 2 | 3 | 4
 
 let phase = "opening"
 let round = 1
@@ -26,8 +20,8 @@ let turnSummaryThrough = 0
 let turnExpectedRawThrough = 0
 let turnExpectedSummaryThrough = 0
 let warmIssued = 0
-let idleSpend = 0
-let sessionSpend = 0
+let maxConsecutive = 3
+let summaryIssued = 0
 let job = 0
 let jobSerial = 0
 let snapshotRevision = -1
@@ -44,9 +38,10 @@ function cancelJob() {
 	snapshotRevision = -1
 }
 
-export function openIdle(admission: Admission) {
+export function openIdle(admission: Admission, limit: Slot) {
 	if (phase !== "opening") return
 	large = admission === "large"
+	maxConsecutive = limit
 	phase = admission === "ineligible" ? "exhausted" : "waitWarm"
 }
 
@@ -55,18 +50,15 @@ function finishWarm(outcome: WarmMatch) {
 		phase = "exhausted"
 		return
 	}
-	idleSpend--
-	sessionSpend--
-	if (warmIssued < K) {
+	if (warmIssued < maxConsecutive) {
 		phase = "waitWarm"
 		return
 	}
-	if (!large || idleSpend + SUMMARY_RESERVE > IDLE_CAP || sessionSpend + SUMMARY_RESERVE > SESSION_CAP) {
+	if (!large) {
 		phase = "exhausted"
 		return
 	}
-	idleSpend += SUMMARY_RESERVE
-	sessionSpend += SUMMARY_RESERVE
+	summaryIssued++
 	jobSerial++
 	job = jobSerial
 	snapshotRevision = revision
@@ -79,13 +71,7 @@ function finishWarm(outcome: WarmMatch) {
 /** @fair */
 export function deadline() {
 	if (phase === "waitWarm") {
-		if (idleSpend + WARM_RESERVE > IDLE_CAP || sessionSpend + WARM_RESERVE > SESSION_CAP) {
-			phase = "exhausted"
-			return
-		}
 		warmIssued++
-		idleSpend += WARM_RESERVE
-		sessionSpend += WARM_RESERVE
 		phase = "warming"
 		return
 	}
@@ -176,7 +162,7 @@ export function nextIdleStretch() {
 	revision++
 	large = false
 	warmIssued = 0
-	idleSpend = 0
+	summaryIssued = 0
 	swapsThisRound = 0
 	phase = "opening"
 }
@@ -188,16 +174,19 @@ export const NoLostUserMessages = () =>
 export const NextTurnUsesCommittedContext = () =>
 	turnRawThrough === 0 || pendingUser || turnSummaryThrough === turnExpectedSummaryThrough
 
-export const WarmupBound = () => warmIssued <= K
+export const WarmupBound = () => warmIssued <= maxConsecutive
+export const SummaryBound = () => summaryIssued <= 1
+export const FreshStretchResetsCount = () => phase !== "opening" || (warmIssued === 0 && summaryIssued === 0)
+export const NoPingsAfterSummary = () => summaryIssued === 0 || (phase !== "waitWarm" && phase !== "warming")
 export const NoStaleSwap = () => lastCommitRevision === lastCommittedSnapshot
 export const SingleNotifyPerSwap = () => notices === commitCount && swapsThisRound <= 1
-export const ReservedSpendBound = () => idleSpend <= IDLE_CAP && sessionSpend <= SESSION_CAP
-export const SummaryOnlyAfterThreeHits = () => job === 0 || (large && warmIssued === K)
+export const SummaryOnlyAfterRequiredHits = () => job === 0 || (large && warmIssued === maxConsecutive)
 export const CancelledJobCannotCommit = () => job === 0 || phase === "generating" || phase === "ready"
 
 /** @always */
-export function QuiescentDoesNotSpend(previous: {phase: string; round: number; sessionSpend: number}) {
-	if (previous.round === round && idleSettledPhase(previous.phase)) return previous.sessionSpend === sessionSpend
+export function QuiescentDoesNotIssue(previous: {phase: string; round: number; warmIssued: number; summaryIssued: number}) {
+	if (previous.round === round && idleSettledPhase(previous.phase))
+		return previous.warmIssued === warmIssued && previous.summaryIssued === summaryIssued
 	return true
 }
 
@@ -210,7 +199,7 @@ function idleSettled() {
 }
 
 /** @leadsTo idleSettled */
-export function BoundedIdleCost() {
+export function BoundedIdleWork() {
 	return phase === "waitWarm" || phase === "warming" || phase === "generating" || phase === "ready"
 }
 

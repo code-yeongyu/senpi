@@ -31,12 +31,12 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-async function setup(fallback?: "cache-miss" | "cost-cap") {
+async function setup(cacheMiss = false) {
 	const offer = deferred();
 	const notify = vi.fn((text: string) => {
 		if (text === OFFER) offer.resolve();
 	});
-	const tokens = fallback ? 75_000 : 120_000;
+	const tokens = cacheMiss ? 75_000 : 120_000;
 	const usage = {
 		...fauxAssistantMessage("").usage,
 		cacheRead: tokens,
@@ -44,7 +44,7 @@ async function setup(fallback?: "cache-miss" | "cost-cap") {
 	};
 	const warm = vi.fn(async () => ({
 		supported: true as const,
-		usage: fallback === "cache-miss" ? { ...usage, cacheRead: 0, cacheWrite: tokens } : usage,
+		usage: cacheMiss ? { ...usage, cacheRead: 0, cacheWrite: tokens } : usage,
 		usageRaw: { cache_read_input_tokens: tokens },
 	}));
 	const manager = SessionManager.inMemory();
@@ -65,13 +65,12 @@ async function setup(fallback?: "cache-miss" | "cost-cap") {
 		models: [
 			{
 				id: "idle-fixture",
-				contextWindow: fallback ? 80_000 : 1_000_000,
+				contextWindow: cacheMiss ? 80_000 : 1_000_000,
 				cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
 			},
 		],
 		settings: {
 			compaction: { keepRecentTokens: 1_000 },
-			...(fallback === "cost-cap" ? { promptCache: { keepAlive: { maxCostUsdPerSession: 0.01 } } } : {}),
 		},
 		sessionManager: manager,
 		restoreSessionContext: true,
@@ -133,7 +132,7 @@ describe("TUI idle cache swap (#10263)", () => {
 		expect(h.eventsOfType("compaction_end")).toEqual([
 			expect.objectContaining({
 				accepted: true,
-				result: expect.objectContaining({ details: expect.objectContaining({ idleCacheSwap: true }) }),
+				result: expect.objectContaining({ details: expect.objectContaining({ idleCacheWarmups: 3 }) }),
 			}),
 		]);
 		const original = (await manager.getEntries()).find(
@@ -156,9 +155,9 @@ describe("TUI idle cache swap (#10263)", () => {
 		expect(nextTurnMessages).toContain("Next turn after swap");
 	});
 
-	it.each(["cache-miss", "cost-cap"] as const)("restores legacy idle compaction after %s", async (reason) => {
+	it("restores legacy idle compaction after a cache miss below the warm-summary threshold", async () => {
 		vi.useFakeTimers();
-		const { h, warm } = await setup(reason);
+		const { h, warm } = await setup(true);
 		const runner = h.getExtensionRunner();
 		h.session.recordUserActivity("prompt");
 		await runner.emit({ type: "agent_end", messages: h.agent.state.messages });
@@ -174,7 +173,7 @@ describe("TUI idle cache swap (#10263)", () => {
 				]),
 			{ timeout: 1_000 },
 		);
-		expect(warm).toHaveBeenCalledTimes(reason === "cache-miss" ? 1 : 0);
+		expect(warm).toHaveBeenCalledOnce();
 	});
 
 	it("discards the prepared summary on the first draft edit", async () => {

@@ -854,9 +854,7 @@ export interface ExtensionContext {
 	/** Resolved prompt-cache keep-alive policy. */
 	getPromptCacheKeepAliveSettings?(): {
 		enabled: boolean;
-		maxRequestsPerSession: number;
-		maxCostUsdPerSession: number;
-		maxCostUsdPerIdle: number;
+		maxConsecutive: number;
 		/** Draft-time startup prewarm remains explicitly enabled. */
 		startupPrewarmEnabled?: boolean;
 		marginSeconds: number;
@@ -4450,9 +4448,7 @@ export interface ExtensionContextActions {
 	onUserActivity?: (listener: (kind: UserActivityKind) => void) => () => void;
 	getPromptCacheKeepAliveSettings?: () => {
 		enabled: boolean;
-		maxRequestsPerSession: number;
-		maxCostUsdPerSession: number;
-		maxCostUsdPerIdle: number;
+		maxConsecutive: number;
 		/** Draft-time startup prewarm remains explicitly enabled. */
 		startupPrewarmEnabled?: boolean;
 		marginSeconds: number;

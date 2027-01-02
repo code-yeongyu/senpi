@@ -1339,7 +1339,7 @@ export default function compactionExtension(
 	let idleLegacyPending: { outcome: IdleTurnOutcome; revision: number; settled: boolean } | undefined;
 	let idleCacheState: IdleCacheState | undefined;
 
-	async function precompactAfterWarmups(request: IdlePrecompactRequest): Promise<boolean | undefined> {
+	async function precompactAfterWarmups(request: IdlePrecompactRequest): Promise<"applied" | "attempted" | undefined> {
 		const ctx = idleContext;
 		if (!ctx || request.signal.aborted || isContextRetired(ctx)) return;
 		const eligible = () =>
@@ -1373,6 +1373,7 @@ export default function compactionExtension(
 		});
 		if (
 			!snapshot ||
+			snapshot.preparation.requiresSeparateRequest ||
 			snapshot.expectedRevision !== request.revision ||
 			speculativeJob ||
 			generation !== speculativeGeneration ||
@@ -1399,7 +1400,7 @@ export default function compactionExtension(
 				speculativeJob !== job ||
 				!eligible()
 			)
-				return;
+				return "attempted";
 
 			ctx.ui.notify("Compacting this conversation in 10 seconds. Type anything to keep it as it is.", "info");
 			await new Promise<void>((resolve) => {
@@ -1413,11 +1414,11 @@ export default function compactionExtension(
 				if (controller.signal.aborted) done();
 				else controller.signal.addEventListener("abort", done, { once: true });
 			});
-			if (controller.signal.aborted || speculativeJob !== job || !eligible()) return;
+			if (controller.signal.aborted || speculativeJob !== job || !eligible()) return "attempted";
 			const result = await ctx.applyCompaction(
 				{
 					...compaction,
-					details: { ...(compaction.details as object), idleCacheSwap: true },
+					details: { ...(compaction.details as object), idleCacheWarmups: request.warmupCount },
 				},
 				{
 					reason: "extension",
@@ -1426,7 +1427,7 @@ export default function compactionExtension(
 					signal: controller.signal,
 				},
 			);
-			return result.applied;
+			return result.applied ? "applied" : "attempted";
 		} finally {
 			unlink();
 			controller.signal.removeEventListener("abort", release);
@@ -1437,8 +1438,8 @@ export default function compactionExtension(
 	pi.events?.on?.(IDLE_PRECOMPACT_EVENT, (event) => {
 		const request = event as IdlePrecompactRequest;
 		void precompactAfterWarmups(request).then(
-			(applied) => request.onDone(applied === true),
-			() => request.onDone(false),
+			(outcome) => request.onDone(outcome ?? "skipped"),
+			() => request.onDone("attempted"),
 		);
 	});
 

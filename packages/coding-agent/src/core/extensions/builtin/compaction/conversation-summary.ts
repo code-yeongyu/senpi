@@ -250,9 +250,6 @@ export async function summarizeOnConversation(options: {
 			void started.result().then(
 				(message) => {
 					recordSummaryUsage(context, model, message.usage);
-					if (message.stopReason !== "aborted" && message.stopReason !== "error") {
-						snapshot.cacheIdle?.onUsage(message.usage);
-					}
 				},
 				() => {},
 			);

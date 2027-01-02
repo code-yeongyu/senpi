@@ -38,6 +38,7 @@ import type { ReadonlySessionManager, SessionManager } from "../session-manager.
 import {
 	DEFAULT_EXTENSION_EVENT_HANDLER_TIMEOUT_MS,
 	DEFAULT_EXTENSION_EVENT_HANDLER_WARN_MS,
+	DEFAULT_PROMPT_CACHE_KEEP_ALIVE_MAX_CONSECUTIVE,
 	DEFAULT_SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS,
 	DEFAULT_SESSION_SHUTDOWN_HANDLER_WARN_MS,
 	DEFAULT_SESSION_SHUTDOWN_QUIT_BUDGET_MS,
@@ -771,9 +772,7 @@ export class ExtensionRunner {
 	private getPromptCacheKeepAliveSettingsFn: NonNullable<ExtensionContextActions["getPromptCacheKeepAliveSettings"]> =
 		() => ({
 			enabled: false,
-			maxRequestsPerSession: 24,
-			maxCostUsdPerSession: 8,
-			maxCostUsdPerIdle: 4,
+			maxConsecutive: DEFAULT_PROMPT_CACHE_KEEP_ALIVE_MAX_CONSECUTIVE,
 			marginSeconds: 60,
 		});
 	private getLookAtSettingsFn: ExtensionContextActions["getLookAtSettings"] = () => ({

@@ -126,6 +126,7 @@ import {
 // this re-export keeps every existing importer's path working.
 export type * from "./settings-public-types.ts";
 
+export const DEFAULT_PROMPT_CACHE_KEEP_ALIVE_MAX_CONSECUTIVE = 3;
 export const DEFAULT_STREAM_START_TIMEOUT_MS = 300_000;
 export const DEFAULT_PROVIDER_STREAM_RETRY_TIMEOUT_MS = 30_000;
 /**
@@ -1434,12 +1435,14 @@ export class SettingsManager {
 
 	getPromptCacheKeepAliveSettings(): Required<PromptCacheKeepAliveSettings> & { startupPrewarmEnabled: boolean } {
 		const configured = this.settings.promptCache?.keepAlive;
+		const maxConsecutive = configured?.maxConsecutive ?? DEFAULT_PROMPT_CACHE_KEEP_ALIVE_MAX_CONSECUTIVE;
 		return {
 			enabled: configured?.enabled ?? true,
 			startupPrewarmEnabled: configured?.enabled === true,
-			maxRequestsPerSession: configured?.maxRequestsPerSession ?? 24,
-			maxCostUsdPerSession: configured?.maxCostUsdPerSession ?? 8,
-			maxCostUsdPerIdle: configured?.maxCostUsdPerIdle ?? 4,
+			maxConsecutive:
+				Number.isSafeInteger(maxConsecutive) && maxConsecutive > 0
+					? maxConsecutive
+					: DEFAULT_PROMPT_CACHE_KEEP_ALIVE_MAX_CONSECUTIVE,
 			marginSeconds: configured?.marginSeconds ?? 60,
 		};
 	}

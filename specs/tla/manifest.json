@@ -9,7 +9,7 @@
         "packages/coding-agent/src/core/extensions/builtin/compaction/index.ts",
         "packages/coding-agent/src/core/agent-session.ts"
       ],
-      "description": "Three bounded idle cache hits, typing veto and exact-revision compaction publication with one notice"
+      "description": "Configurable consecutive idle cache pings and one speculative summary per human turn, with typing veto and exact-revision publication"
     },
     {
       "id": "desktop-startup",

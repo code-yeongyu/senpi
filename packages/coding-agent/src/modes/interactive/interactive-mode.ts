@@ -6245,6 +6245,8 @@ export class InteractiveMode {
 				InteractiveMode.restoreCompactionEscapeOverride(this);
 				this.clearStatusIndicator("compaction");
 				this.autoCompactionProgressText = "";
+				const idleCacheWarmups = (event.result?.details as { idleCacheWarmups?: number } | undefined)
+					?.idleCacheWarmups;
 				let flushScheduled = false;
 				// Checked before `aborted`: production external-owner rejections are
 				// emitted via `_rejectCompaction(..., true, reason)` and carry
@@ -6280,9 +6282,11 @@ export class InteractiveMode {
 					} else {
 						this.showStatus("Auto-compaction cancelled");
 					}
-				} else if ((event.result?.details as { idleCacheSwap?: boolean } | undefined)?.idleCacheSwap) {
+				} else if (typeof idleCacheWarmups === "number") {
 					this.providerErrors?.clear();
-					this.showStatus("Compacted after 3 warm-ups. The full history is still in /tree.");
+					this.showStatus(
+						`Compacted after ${idleCacheWarmups} warm-up${idleCacheWarmups === 1 ? "" : "s"}. The full history is still in /tree.`,
+					);
 					this.footer.invalidate();
 				} else if (event.result) {
 					// A successful compaction ends the retry episode: no finish is owed, so a later

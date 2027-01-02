@@ -356,6 +356,7 @@ import { customTurnOrigin, type InputOrigin, inputAttributionOf, inputOriginOf }
 import {
 	type ConnectionOrigin,
 	copyInputTurnMark,
+	currentPersonTurn,
 	endTurnContinuation,
 	hasInputTurnMark,
 	inputPersonStarted,
@@ -2250,7 +2251,8 @@ export class AgentSession {
 	// Settles once session_start handlers, default-tool enforcement, and resource discovery
 	// (which rebuilds the base prompt with discovered skills) have run.
 	private _sessionStartSettled: Promise<void> = Promise.resolve();
-	private _idleCacheRequest: AnthropicPromptCacheRequest | undefined;
+	private _idleCacheRequest: { turn: object; request: AnthropicPromptCacheRequest } | undefined;
+	private _idleCacheConsumedTurn: object | undefined;
 	private readonly _promptCachePrefixBuilds = new PromptCachePrefixBuilds();
 	private readonly _userActivity = createUserActivitySource();
 	private _extensionUIContext?: ExtensionUIContext;
@@ -7311,13 +7313,21 @@ export class AgentSession {
 		return this.sessionManager.getSessionId();
 	}
 
-	/** Retain only the most recent foreground request, until idle cache warming takes ownership. */
+	/** Retain the most recent accepted request of a person's turn for one idle stretch. */
 	beginIdlePromptCacheCapture() {
 		this._idleCacheRequest = undefined;
-		if (this._extensionMode !== "tui" || !this.settingsManager.getPromptCacheKeepAliveSettings().enabled)
+		const turn = currentPersonTurn(this.sessionManager);
+		if (
+			!turn ||
+			turn === this._idleCacheConsumedTurn ||
+			this._extensionMode !== "tui" ||
+			!this.settingsManager.getPromptCacheKeepAliveSettings().enabled
+		)
 			return undefined;
 		return (request: AnthropicPromptCacheRequest) => {
-			this._idleCacheRequest = request;
+			if (currentPersonTurn(this.sessionManager) === turn && this._idleCacheConsumedTurn !== turn) {
+				this._idleCacheRequest = { turn, request };
+			}
 		};
 	}
 
@@ -16178,9 +16188,11 @@ export class AgentSession {
 						options,
 					),
 				takeIdlePromptCacheRequest: () => {
-					const request = this._idleCacheRequest;
+					const captured = this._idleCacheRequest;
 					this._idleCacheRequest = undefined;
-					return request;
+					if (!captured || captured.turn !== currentPersonTurn(this.sessionManager)) return undefined;
+					this._idleCacheConsumedTurn = captured.turn;
+					return captured.request;
 				},
 				getPromptCachePrefixRequest: (options) =>
 					this._promptCachePrefixBuilds.build(

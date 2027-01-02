@@ -12,6 +12,9 @@ const faults = {
 		["if (revision !== snapshotRevision) {", "if (false) {", "NoLostUserMessages", "deadline"],
 		["rawThrough = snapshotRawThrough", "rawThrough = snapshotRawThrough - 1", "NoLostUserMessages", "deadline"],
 		["notices++", "notices += 2", "SingleNotifyPerSwap", "deadline"],
+		["\twarmIssued = 0", "\twarmIssued = warmIssued", "FreshStretchResetsCount", "nextIdleStretch"],
+		["summaryIssued++", "summaryIssued += 2", "SummaryBound", "resolveWarm"],
+		['phase = "compacted"', 'phase = "waitWarm"', "NoPingsAfterSummary", "deadline"],
 	],
 	"desktop-startup": [
 		["!pending || held || stopped", "!pending || stopped", "controlsFirst", "reopen"],
