@@ -140,8 +140,9 @@ export async function firstTodoOwedSuppression(
 	if (openTodoTaskContents(todo.phases).length === 0) return "no-open-tasks";
 	if (collectOnDutySources(input).length > 0) return "waiting";
 	// A stopped goal already shows its own stop notice and resume action; a todo nudge or a
-	// "waiting" footer on top of it would contradict that notice.
-	if (input.goal?.status === "active" && input.goal.continuationStoppedAt !== undefined) return "goal-stopped";
+	// "waiting" footer on top of it would contradict that notice, and the model could only repeat why it stopped.
+	const goalStatus = input.goal ? goalDisplayStatus(input.goal) : undefined;
+	if (goalStatus === "paused" || goalStatus === "blocked") return "goal-stopped";
 	if (calledAskUser(event.messages)) return "ask-user-call";
 	if (endsWithQuestion(assistantText(lastAssistantMessage(event.messages)))) return "question";
 	if (!readTurnEndBackstopSetting(ctx)) return "disabled";
@@ -199,6 +200,8 @@ export class TodoOwedBackstop {
 		const { todo } = await readGoalBranchFacts(ctx.sessionManager);
 		const openTaskContents = openTodoTaskContents(todo.phases);
 		const openTasks = openTaskContents.length;
+		// A full stop may have closed the list since the first read.
+		if (openTasks === 0) return "no-open-tasks";
 		const stillOpen = new Set(openTaskContents);
 		const previous = this.#openTasksAtLastNudge;
 		if (previous !== undefined && [...previous].some((task) => !stillOpen.has(task))) this.resetChain();

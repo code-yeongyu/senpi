@@ -101,13 +101,15 @@ it("uses the indexed bytes only when they encode the complete counted line", asy
 					: loadEntriesFromFile(path, true, pages);
 			await loadedFileIdentities.get(entries);
 			expect(loadedContentFingerprints.get(entries)).toBe(expected);
+			// Only the malformed line is fingerprinted as its decoded text. A line that spans reads is read into place,
+			// so its bytes are the complete line too, like those of the final line without a newline.
 			expect(input.mock.calls.map(([line]) => typeof line === "string")).toEqual([
 				false,
 				false,
 				true,
-				true,
 				false,
-				true,
+				false,
+				false,
 			]);
 			input.mockClear();
 		}

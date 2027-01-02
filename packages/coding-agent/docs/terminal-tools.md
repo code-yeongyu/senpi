@@ -49,7 +49,8 @@ due while the machine slept is sent once, not once per missed interval.
 While the agent is idle and an unpaused monitor is live or the goal timer is armed, the
 report does not wake the agent by itself: it is recorded and becomes part of the next turn.
 The agent is still woken if the last such monitor ends or is paused, or the goal timer is
-cancelled, and that starts no turn, and at the latest by the session's next report.
+cancelled or not armed again after a reload, and that starts no turn, and at the latest by
+the session's next report.
 
 Nothing is stopped automatically by default. To stop long sessions at a set age, opt in
 with the `terminal.backgroundAutoReapMinutes` setting, or per call with the `bash`

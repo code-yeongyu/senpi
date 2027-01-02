@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { clientMessageIdentitySchema } from "../../core/client-message-identity.ts";
+import { CLIENT_ADMISSION_ENTRY, clientMessageIdentitySchema } from "../../core/client-message-identity.ts";
 import { effectOutcomeSchema } from "./effect-record.ts";
 import type { RpcCommand } from "./rpc-types.ts";
 
-export const CLIENT_ADMISSION_ENTRY = "rpc_client_message_admission";
+export { CLIENT_ADMISSION_ENTRY };
 /** Prefix of a `clientMessageId` the host minted for an id-less queued input; never shown to a client as its own. */
 export const HOST_MINTED_ID_PREFIX = "host:";
 
@@ -19,7 +19,12 @@ export function clientFacingIdentity<T extends { readonly clientMessageId?: stri
 	return rest as T;
 }
 export const DURABLE_CLIENT_MESSAGE_ID_CAPABILITY = "durable_client_message_id";
-export type RpcClientInput = Extract<RpcCommand, { type: "prompt" | "steer" | "follow_up" }>;
+export type RpcClientInput =
+	| (Extract<RpcCommand, { type: "prompt" }> & {
+			/** Attached startup can disclaim editor authorship. This can only remove proof. */
+			readonly commandLine?: true;
+	  })
+	| Extract<RpcCommand, { type: "steer" | "follow_up" }>;
 
 const admissionIdentitySchema = clientMessageIdentitySchema.extend({
 	clientMessageId: z.string().min(1).max(256),
@@ -49,6 +54,10 @@ const preparedInputSchema = clientMessageIdentitySchema.extend({
 	enqueueOrder: z.number(),
 	// Additive: a record written before this field restores with no source (unknown origin).
 	source: z.enum(["interactive", "rpc", "extension", "session_control"]).optional(),
+	inputAttribution: z.enum(["user", "agent"]).optional(),
+	inputProof: z.enum(["terminal", "interactive_user"]).optional(),
+	inputText: z.string().optional(),
+	inputUnchanged: z.literal(true).optional(),
 });
 
 export const clientAdmissionRecordSchema = z.discriminatedUnion("state", [
@@ -92,13 +101,18 @@ export function clientInputFingerprint(command: RpcClientInput): string {
 					...(command.content?.length
 						? { content: command.content.map(({ type, data, mimeType }) => ({ type, data, mimeType })) }
 						: {}),
+					...(command.commandLine === true ? { commandLine: true } : {}),
 					streamingBehavior: command.streamingBehavior,
 					thinkingLevel: command.thinkingLevel,
 					sessionTitlePrompt: command.sessionTitlePrompt,
 					expandPromptTemplates: command.expandPromptTemplates ?? true,
 					unknownCommandAsText: command.unknownCommandAsText ?? false,
 				}
-			: {}),
+			: {
+					// Only when they change something, so the records of older hosts keep their fingerprints.
+					...(command.expandPromptTemplates === false ? { expandPromptTemplates: false } : {}),
+					...(command.unknownCommandAsText === true ? { unknownCommandAsText: true } : {}),
+				}),
 	};
 	return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }

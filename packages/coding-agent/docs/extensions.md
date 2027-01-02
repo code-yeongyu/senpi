@@ -369,6 +369,7 @@ user sends another prompt ◄─────────────────
 
 /new (new session) or /resume (switch session)
   ├─► session_before_switch (can cancel)
+  ├─► session_switch_failed (cancelled or failed: this session stays, nothing below follows)
   ├─► session_shutdown
   ├─► session_start { reason: "new" | "resume", previousSessionFile? }
   └─► resources_discover { reason: "startup" }
@@ -619,6 +620,21 @@ pi.on("session_before_switch", async (event, ctx) => {
 
 After a successful switch or new-session action, senpi emits `session_shutdown` for the old extension instance, reloads and rebinds extensions for the new session, then emits `session_start` with `reason: "new" | "resume"` and `previousSessionFile`.
 Do cleanup work in `session_shutdown`, then reestablish any in-memory state in `session_start`.
+
+#### session_switch_failed
+
+Closes a `session_before_switch` whose switch did not happen, on the session that stays open: a handler or the host refused it, or the target could not be opened (its folder is gone, another process holds it). Undo there what `session_before_switch` prepared. It is not sent when the session is going away anyway; `session_shutdown` ends it then.
+
+```typescript
+pi.on("session_switch_failed", async (event, ctx) => {
+  // event.reason - "new" or "resume", as announced
+  // event.targetSessionFile - as announced (only for "resume")
+  // event.cancelled - true when it was refused, false when it failed
+  // event.errorMessage - present when it failed
+});
+```
+
+Every announced switch that does not happen is closed once. When another replacement is running at that moment, the event follows after it, and only if the session is still open then.
 
 #### session_before_fork
 
@@ -971,7 +987,9 @@ These additive events use `pi.events.on(...)`, not `pi.on(...)`:
 
 Track blocked IDs as a set, not a boolean: requests can overlap. Each question registration emits one active/inactive pair, including cancellation, timeout, abort and orphaned restart recovery. A dangling disk call recovered after restart gets one new runtime registration; its persisted recovery marker prevents registering it again. Reconnect replay and UI hydration reuse an existing registration and do not repeat arrival events or the terminal bell. The builtin owns question events, so UI integrations must not emit a second pair when resolving the question.
 
-Question registration also retains an `ask-user:question` custom session entry containing `{ requestId, headers }`. This is display-only metadata, excluded from model context, for labeling compact answer chips during replay; it is not another bus event. The model-facing `[Answer to question ...]` message keeps the frame and the answer's structure in its first text block; each of the user's own words (a comment, a typed answer) follows after its own label block (`[The user's comment for question <id>]`). A blocking answer keeps its words in the tool result's `details.userWords` (`{ label, text }[]`), and the session's message conversion sends them as a user message after that batch's tool results instead of inside the result. A tool of your own can do the same by setting `details.userWords`.
+Question registration also retains an `ask-user:question` custom session entry containing `{ requestId, headers, asked }`, excluded from model context; it is not another bus event. `headers` label compact answer chips during replay. `asked` is the question as it was put to the user (`{ askedAtMs, timeoutMs, waitForAnswer, required, questions }`); a restart restores the question from it.
+
+A question that must be answered stays so after a restart. It is shown again as it was asked, with the time it has left, and a run that waited for it does not go on before it is settled. It ends as refused when nobody answers in time, when it is dismissed, when its record cannot be read back, and in a start without a question UI; its `ask-user:settlement` entry then carries `rejected: true`. An open question whose session file has no `asked` record counts as one that must be answered. The model-facing `[Answer to question ...]` message keeps the frame and the answer's structure in its first text block; each of the user's own words (a comment, a typed answer) follows after its own label block (`[The user's comment for question <id>]`). A blocking answer keeps its words in the tool result's `details.userWords` (`{ label, text }[]`), and the session's message conversion sends them as a user message after that batch's tool results instead of inside the result. A tool of your own can do the same by setting `details.userWords`.
 
 `resolvedBy` is `local_ui` for a terminal answer, `rpc_connection` for an RPC client answer,
 `control_endpoint` for an answer through the terminal control endpoint, and `typed_message` when a
@@ -1065,6 +1083,8 @@ Fired before each LLM call. Modify messages non-destructively. See [Session Form
 
 `ctx.prepareProviderRequest(messages, excludeExtensionPath?, options?)` returns the projected context and its payload transform. In this release the transform excludes server-search tools by default, while retaining client function tools such as `web_search`. Call `ctx.prepareProviderRequest(messages, undefined, { allowServerSearch: true })` when a request must mirror the main turn's native tools and include fields, as keepalive does. Cache-friendly compaction retains the original main-turn payload hook separately; standalone summaries and session titles exclude server search.
 
+`ctx.streamConversationFork(question, { signal })` asks a question on top of the conversation, sent exactly as the next turn would send it, so the request reads the turn's prompt cache. `question` is a text, or a function that writes the text from the messages as they are sent; when it throws, nothing is sent. It resolves to the answer's event stream. Neither the question nor the answer joins the conversation, and senpi runs no tool the answer calls: treat such an answer as unusable. A tool the provider runs itself, such as native web search, stays available to it. The promise rejects or the stream ends with an error, before anything is sent, when the provider keeps the conversation in a session of its own that it cannot fork; Cursor models always do. The method is optional; check that it exists.
+
 ```typescript
 pi.on("context", async (event, ctx) => {
   // event.messages - deep copy, safe to modify
@@ -1085,6 +1105,8 @@ pi.on("context", (event, ctx) => {
 ```
 
 `mutatesMessages: false` is an opt-in performance declaration: the handler may return a new list and new message objects, but must never assign to a property of a message it received, or of anything nested in one. When every `context` and `context_with_system` handler about to run declares it, senpi shares the live transcript instead of cloning the whole context each turn; while any handler has not declared it, the deep copy stays for everyone.
+
+Outside `context`, `context_with_system` and `message_end` handlers, treat a message of the session as read-only and return or append a new object instead: senpi reads a message once and keeps what it learned, such as its token estimate and the language a user writes in, for as long as the object lives.
 
 #### context_with_system
 
@@ -1498,7 +1520,7 @@ The builtin `herdr` reporter reads this list at session start. Inside a herdr TU
 
 In every TUI session, herdr pane or not, the same reporter also publishes that state through `ctx.ui.setProgramStatus` (OSC 7501), so terminals that read the Program Status Protocol, such as herdr-core panes, see it too. A built-in question is reported with `kind: "question"` and a permission prompt with `kind: "permission"`; other dialogs carry no kind. The status is cleared on quit. Deferring to a user reporter affects only the herdr socket, not this status.
 
-To avoid competing lifecycle reporters, it defers to a loaded user-authored `herdr-*.ts`, `.js`, or `.mjs` file. A managed file whose first 400 bytes contain `HERDR_INTEGRATION_ID=` does not trigger deferral: herdr's managed `herdr-agent-state.ts` can remain installed. Remove your own reporter from the loaded extensions if you want the builtin to take over; no user files are changed automatically.
+To avoid competing lifecycle reporters, it defers to a loaded `herdr-*.ts`, `.js`, or `.mjs` file that reports the pane itself: its text contains `pane.report_agent`, or `HERDR_REPORTER=` when the calls are in another file. A notice at startup names that file. Any other extension with such a name changes nothing; one that can't be read counts as a reporter. A managed file whose first 400 bytes contain `HERDR_INTEGRATION_ID=` does not trigger deferral: herdr's managed `herdr-agent-state.ts` can remain installed. Remove your own reporter from the loaded extensions if you want the builtin to take over; no user files are changed automatically.
 
 ### ctx.isProjectTrusted()
 
@@ -1529,9 +1551,10 @@ An opened session keeps entry bodies (message text, tool results, summaries) in 
 | `entries({ branch?, signal? })` | `AsyncIterableIterator<SessionEntry>` | Streams one entry's bodies at a time: the whole history, or root to `branch` |
 | `getEntryCount()` | `number` | Synchronous; reads no body |
 | `getUsageTotals()` | `UsageTotals` | Synchronous; reads no body |
+| `isOnBranch(id)` | `boolean` | Whether the entry is on the path from the leaf to the root. Synchronous; reads no body |
 | `getLeafId()`, `getLabel(id)`, `getSessionName()`, `getHeader()`, `getCwd()`, `getSessionDir()`, `getSessionId()`, `getSessionFile()` | as before | Synchronous |
 
-`options` is `{ readonly signal?: AbortSignal }`. Each read covers the history as of the call; entries appended while it is pending are not included, and the arrays it returns are yours. Aborting the signal rejects the read with `signal.reason` (an `AbortError` when none is given). The free functions `buildSessionContext(entries, leafId)` and `buildSessionProjection(entries, leafId)` stay synchronous folds over entries you already read.
+`options` is `{ readonly signal?: AbortSignal; readonly withoutImages?: boolean }`. With `withoutImages: true`, image payloads of 32 KiB and more stay in the session file: their parts come back in place with an empty `data`. Pass it whenever the handler only looks for a marker, a count or text, since a session full of screenshots otherwise loads all of them for each read; never build a model request or a session file from such a read. Each read covers the history as of the call; entries appended while it is pending are not included, and the arrays it returns are yours. Aborting the signal rejects the read with `signal.reason` (an `AbortError` when none is given). The free functions `buildSessionContext(entries, leafId)` and `buildSessionProjection(entries, leafId)` stay synchronous folds over entries you already read.
 
 Three errors are exported from `@code-yeongyu/senpi`:
 
@@ -1539,7 +1562,7 @@ Three errors are exported from `@code-yeongyu/senpi`:
 - `SessionTranscriptUnreadableError` (`name === "SessionTranscriptUnreadableError"`, plus `entryId`): the session file no longer holds a body its index recorded (deleted, truncated or rewritten), even after one re-index. A read never returns a placeholder.
 - `SessionReadNotAwaitedError` (`name === "SessionReadNotAwaitedError"`, `code === "session_read_not_awaited"`, plus `method`): code used a read's result without awaiting it, for example `for (const entry of ctx.sessionManager.getBranch())`, `getBranch().filter(...)`, `getBranch()[0]` or `buildSessionContext().messages`. Extensions written for the legacy synchronous SessionManager API fail this way. Other index reads (`getBranch()[1]`) and fields the error does not know return `undefined` instead, so always await the read as shown in the migration below. The extension's error report names the extension.
 
-A handler that runs every turn and needs only the latest or the since-last of something should use `reduceHistory` instead of scanning `getEntries()`. A reducer is a stable, module-level `{ initial(), add(state, entry) }`; the session reads the history once and folds only the entries appended since, without reading the file again. Treat the returned state as read-only, and do not rely on `parentId`: an entry kept across a compaction can carry a rewritten link, as in `getEntries()`. A reducer that throws starts over on the next call.
+A handler that runs every turn and needs only the latest or the since-last of something should use `reduceHistory` instead of scanning `getEntries()`. A reducer is a stable, module-level `{ initial(), add(state, entry), withoutImages?: true }` (the flag as above, for a fold that keeps no picture); the session reads the history once and folds only the entries appended since, without reading the file again. Treat the returned state as read-only, and do not rely on `parentId`: an entry kept across a compaction can carry a rewritten link, as in `getEntries()`. A reducer that throws starts over on the next call.
 
 ```typescript
 const latestNote = { initial: () => undefined, add: (latest, entry) => (entry.type === "custom" && entry.customType === "note" ? entry : latest) };
@@ -1589,6 +1612,23 @@ pi.on("session_start", async (_event, ctx) => {
 Optional read-only getter for the absolute path to the current session's authoritative goal-store file. The host resolves it from the session manager and `ctx.cwd`; reading it performs no file creation. Persisted sessions honor session-directory overrides, while in-memory sessions use a cwd-hashed `extensions/goal/no-session/<hash>` bucket under the agent state directory. Do not derive it from `getSessionFile()`.
 
 Shell tools and eval kernels expose this value as `PI_GOAL_STORE_FILE` and `ctx.cwd` as `PI_SESSION_CWD`. Hand-built contexts and older hosts may omit the getter, in which case `PI_GOAL_STORE_FILE` is unset.
+
+### ctx.goal
+
+Reads this session's goal, and pauses or resumes it:
+
+```typescript
+const goal = await ctx.goal?.read(); // null when no goal is set
+if (goal?.status === "active") await ctx.goal?.setStatus("paused", { reason: "usage limit" });
+```
+
+- `read()` answers `id`, `objective`, `status`, `tokensUsed`, `timeUsedSeconds` and, when set, `tokenBudget`.
+- `setStatus("paused")` and `setStatus("active")` do what `/goal pause` and `/goal resume` do, through the engine's own lock: the goal stops or goes on, and footer and timers follow. The person sees the `reason` in the notice; it is not stored.
+- Setting the status the goal already has changes nothing.
+- It rejects without a goal, on a `blocked` or `complete` goal, and on a resume while the person has stopped the session.
+- It resumes only a goal that an extension paused. A pause by the person (`/goal pause`, closing the session) is lifted only by the person.
+
+Do not write `ctx.goalStoreFile` yourself. Hand-built contexts and older hosts may omit `ctx.goal`.
 
 ### ctx.telemetryPermitted
 
@@ -1646,6 +1686,12 @@ pi.on("tool_result", async (event, ctx) => {
 ### ctx.isIdle() / ctx.abort() / ctx.hasPendingMessages()
 
 Control flow helpers. `ctx.isIdle()` is false while senpi is processing an agent run, automatic retry, auto-compaction retry, or queued continuation.
+
+### ctx.endResponse()
+
+Call it from a `message_update` handler to end the response that update belongs to as a completed reply (`stopReason: "stop"`). The run goes on: queued input runs next and `agent_end` is not marked aborted. Use `ctx.abort()` to stop the run instead.
+
+Returns `false` and changes nothing when that response is already over, was aborted, or holds a tool call. Return a replacement from `message_end` to change the text that is kept.
 
 ### ctx.shutdown()
 
@@ -2080,12 +2126,14 @@ runtime's steering or follow-up queue like the user's queued input. The protocol
 |---|---|---|
 | `registerControlEndpoint({ inboxDir, drain, isSessionReferenced? })` | `Promise<SessionControlRegistration>` | POSIX interactive session: binds the `tui` control endpoint and answers `{ status: "registered", socket, dispose }`. On a multi-session host with a public socket it binds nothing and `socket` is the host's. Otherwise `{ status: "unsupported", reason: "unsupported_platform" \| "unsupported_mode" }`, or `{ status: "failed", reason }` when a registration step failed. `drain(event)` runs on every [`session_control_wake`](#session_control_wake) edge and answers `{ admitted: [{ delivery_id, kind }] }`. `inboxDir` is created 0700 and its entry creations and deletions wake the drain. At clean exit a header-only session file is removed unless `isSessionReferenced()` answers `true`. An endpoint lives for one extension generation: a reload disposes the endpoints the retiring generation registered (also one whose registration finishes after the reload began, which answers `failed`), so register again from `session_start` with reason `reload`. Repeated failures of `drain` show one notice until a pass succeeds. |
 | `admissionGate()` | `{ can_admit, hold_reason?, editor_revision, turn_epoch }` | Read-only pre-check; `hold_reason` is `draft` while input the user submitted is still on its way into the runtime. A draft still in the composer never holds a delivery (senpi#7043). |
-| `admitExternalMessage({ delivery_id, text, deliverAs, expected_turn_id?, sender?, display_text?, whenIdle? })` | `{ kind, turn_epoch, holds?, engine_turn_cap? }` | Decides and acts in one synchronous call. `whenIdle` (`start`, the default, or `queue`) is what an idle session does with it: start a turn, or hold it (`queued`) in the `deliverAs` queue for the next turn. `kind` is `started`, `queued`, `steered`, `turn_conflict` (stale epoch, or a steer without one), `held_draft` (nothing enqueued; retry on the next wake), `held` (with `holds`: the session is idle under a person's Stop, an interrupted run or a parent's run hold, which a peer cannot release; the delivery is kept as a held notice and starts once that hold is released; an `unattended` hold alone is released by the delivery, senpi#6490; or with `engine_turn_cap` `{ reason, count }`: the engine-turn cap stops its turn, the delivery is recorded and the turn a person's message or Resume starts answers it, senpi#7138) or `already_admitted` (also for a delivery whose entry the file refused, until the run that refused it has settled and the file's last write succeeded). The delivery becomes a `custom` entry `session_control_delivery` whose `details.delivery_id` proves it was applied; a resume that releases several held deliveries of one sender as one turn writes one entry for them, whose `details.folded_delivery_ids` names the others and whose `details.chain_count` is the highest hop among them. Throws once a host started handing the session over (`release_session`), and throws an error whose `code` is `held_deliveries_full` while the session already holds 64 peer deliveries (one a log records twice counts once): either way nothing is written and the delivery stays with the caller, so send it again once the session is resumed. A `delivery_id` the session already holds still answers `already_admitted`. `sender` (`{ kind: "agent", session_id, name? }`, `{ kind: "command_line", user? }` or `{ kind: "external", platform, author? }`) and `display_text` (the message as written) go to the entry's `details`: the terminal labels the message by its sender over `display_text`, while the model reads `text`. |
+| `admitExternalMessage({ delivery_id, text, deliverAs, expected_turn_id?, sender?, authenticatedSender?, display_text?, whenIdle? })` | `{ kind, turn_epoch, holds?, engine_turn_cap? }` | Decides and acts in one synchronous call. `whenIdle` (`start`, the default, or `queue`) is what an idle session does with it: start a turn, or hold it (`queued`) in the `deliverAs` queue for the next turn. `kind` is `started`, `queued`, `steered`, `turn_conflict` (stale epoch, or a steer without one), `held_draft` (nothing enqueued; retry on the next wake), `held` (with `holds`: the session is idle under a person's Stop, an interrupted run or a parent's run hold, which a peer cannot release; the delivery is kept as a held notice and starts once that hold is released; an `unattended` hold alone is released by the delivery, senpi#6490; or with `engine_turn_cap` `{ reason, count }`: the engine-turn cap stops its turn, the delivery is recorded and the turn a person's message or Resume starts answers it, senpi#7138) or `already_admitted` (also for a delivery whose entry the file refused, until the run that refused it has settled and the file's last write succeeded). The delivery becomes a `custom` entry `session_control_delivery` whose `details.delivery_id` proves it was applied; a resume that releases several held deliveries of one sender as one turn writes one entry for them, whose `details.folded_delivery_ids` names the others and whose `details.chain_count` is the highest hop among them. Throws once a host started handing the session over (`release_session`), and throws an error whose `code` is `held_deliveries_full` while the session already holds 64 peer deliveries (one a log records twice counts once): either way nothing is written and the delivery stays with the caller, so send it again once the session is resumed. A `delivery_id` the session already holds still answers `already_admitted`. `sender` (`{ kind: "agent", session_id, name? }`, `{ kind: "command_line", user? }` or `{ kind: "external", platform, author? }`) and `display_text` (the message as written) go to the entry's `details`: the terminal labels the message by its sender over `display_text`, while the model reads `text`. |
 | `listAdmittedDeliveries()` | `{ pending, emitted, failed? }` | The process-lifetime ledger: `pending` is held by the runtime, `emitted` has its transcript entry written, `failed` (present only when non-empty, `[{ delivery_id, error }]`) had its entry refused by the session file: no longer held, still with its sender, admissible again once the run that refused it has settled and the file's last write succeeded. |
 | `persistHeaderNow()` | `Promise<void>` | Writes the session header now, so the session id is durable before anything exposes it. |
 | `relocationOffered()` | `boolean` | Whether the session's host offers continuing it on another computer right now. The builtin relocation tools are active only while it is `true`. |
 | `relocationTargets(signal?)` | `Promise<RelocationTargetsResult>` | The user's other computers the session's host offers to continue on (`listed`), or `unavailable` when no host offers relocation. |
 | `requestRelocation({ target, reason }, signal?)` | `Promise<RelocationRequestResult>` | Asks the host to continue this session on `target` when the current turn ends (`scheduled`); never interrupts the turn. `unavailable` or `refused` leaves the session working here. See `docs/rpc.md` "Continuing a session on another computer". |
+
+For `sender: { kind: "external", platform }`, a gateway that verified an outside author can pass `authenticatedSender: { id, label? }`. Take this value from the authenticated delivery. Never copy it from RPC request data or derive it from message text. The session stores the sender with `inputAttribution: "agent"` even if the gateway used an interactive connection.
 
 ```typescript
 export default function ({ pi }) {
@@ -2133,6 +2181,8 @@ extension-local event-bus communication and must not carry secrets, prompts, tra
 data the client did not explicitly opt into receiving.
 
 ### pi.rpc.handle(name, handler, options?)
+
+The optional second handler argument exposes `context.interactiveUser`, a read-only boolean the host derives from the connection's `interactive_user` role. A relay can carry other people's mail over that connection, so authenticate the author separately.
 
 Register one structured request handler that an RPC client can invoke without turning the request
 into a model prompt:
@@ -2857,7 +2907,7 @@ export default function (pi: ExtensionAPI) {
 
 ### pi.getSubscriptionLimits()
 
-Every subscription account's latest limit windows, the same records RPC `get_subscription_limits` serves: `{ provider, account, windows, reportedAt, plan?, error? }`. The engine polls each signed-in Claude and ChatGPT subscription account's usage endpoint (interactive and RPC modes) and turns update the same records, so an account's windows are known before its first turn. An account nothing has reported for is absent. `error` says why the last poll failed (for example `auth stale - run /login`); the windows beside it are the last ones reported.
+Every subscription account's latest limit windows, the same records RPC `get_subscription_limits` serves: `{ provider, account, windows, reportedAt, windowReportedAt?, plan?, error? }`. The engine polls each signed-in Claude and ChatGPT subscription account's usage endpoint (interactive and RPC modes) and turns update the same records, so an account's windows are known before its first turn. An account nothing has reported for is absent. `error` says why the last poll failed (for example `auth stale - run /login`); the windows beside it are the last ones reported.
 
 ### pi.onSubscriptionLimits(listener)
 
@@ -2978,7 +3028,11 @@ pi.events.emit("my:event", { ... });
 
 Senpi's default-on `config-reload` builtin watches configured global surfaces and trusted project-local `.senpi` surfaces. A real content change requests the normal full session reload when the agent is idle; busy or compacting sessions defer it until a safe idle edge. When an extension vetoes the reload through `session_before_reload` (for example while subagents it owns are still running), the change also defers quietly: one `Hot-reload deferred: <reason>` notice per distinct veto reason, silent retries on later idle edges plus a periodic veto recheck, and the usual `Hot-reloading:`/`Hot-reloaded:` notifications only once the veto clears and the reload actually runs. Parseable built-in files (`settings.json`, `models.json`, and `keybindings.json`) are validated before reload, so a rejected edit keeps the running configuration active.
 
+In a skills folder, only what decides the skills counts: each `SKILL.md`, a Markdown skill directly in the folder, and `.gitignore`, `.ignore` or `.fdignore`. Other files in a skill's folder, such as logs, references and scripts, reload nothing, and nothing below a folder that holds a `SKILL.md` is watched.
+
 On macOS, a watch target that names its entries (the JSON files, a missing `.senpi` directory, or a `config-watch:register` target with literal filters) is checked by a `stat` of those paths once per second instead of a directory watch, so a change to them is noticed up to a second later. macOS serves a directory watch every change in the whole tree below it, which made each session pay for every write in the project.
+
+On Linux, a folder is compared by `stat` once per second in two cases: when the system has no file watch left for it, and while a watched folder is missing. The first case shows one notice per session. It lasts until the next reload, so raise `fs.inotify.max_user_watches` and `fs.inotify.max_user_instances` and run `/reload`.
 
 > **Cost on a multi-session host:** the watcher runs per session. Each session's `config-reload` instance lazily spawns one
 > `node:worker_threads` Worker for recursive filesystem watching, so a host serving N sessions carries about N extra
@@ -3618,7 +3672,9 @@ renderCall(args, theme, context) {
 
 #### renderResult
 
-Renders the tool result or output:
+Renders the tool result or output. The card shows the images of a result itself, in rows of its own, so a renderer does not draw them.
+
+A tool with its own `renderResult` is handed the result's image parts whole, and its card keeps them whole for as long as it lives: megabytes for each screenshot. If the renderer reads no image data, set `renderResultWithoutImageData: true` on the tool definition. The card then keeps display-size previews instead, and `renderResult` gets each image part with an empty `data`; its `type`, `mimeType` and place in `content` stay.
 
 ```typescript
 renderResult(result, { expanded, isPartial }, theme, context) {

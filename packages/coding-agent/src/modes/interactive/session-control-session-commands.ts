@@ -12,7 +12,7 @@ import {
 	interruptRunningTurn,
 	unsupportedThinkingLevel,
 } from "../rpc/session-control-actions-data.ts";
-import { type ControlCommand, failure, success } from "./session-control-server.ts";
+import { type ControlConnection, type ControlCommand, failure, success } from "./session-control-server.ts";
 
 export interface TuiSessionControls {
 	/** The `/model` path: switches, updates the footer and records the default; throws a refusal. */
@@ -35,11 +35,19 @@ export async function runSessionControlCommand(
 	session: AgentSession,
 	controls: TuiSessionControls,
 	command: ControlCommand,
-): Promise<object | undefined> {
+	connection: ControlConnection,
+): Promise<object | null | undefined> {
 	const { id, type } = command;
 	switch (type) {
-		case "get_available_models":
-			return success(id, type, await availableModelsData(session));
+		case "get_available_models": {
+			const data = await availableModelsData(session);
+			if (command.refresh !== true) return success(id, type, data);
+			// Queue the saved list first, even when offline or joining a completed refresh.
+			connection.send(success(id, type, data));
+			const refreshed = await session.modelRuntime.requestModelCatalogRefresh();
+			connection.send({ type: "model_catalog_refresh_finished", requestId: id, refreshed });
+			return null;
+		}
 		case "get_available_thinking_levels":
 			return success(id, type, { levels: session.getAvailableThinkingLevels() });
 		case "set_model":

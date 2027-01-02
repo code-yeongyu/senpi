@@ -1,14 +1,37 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { RESIDENT_STRING_PREFIX, ResidentStringStore } from "../src/core/session-resident-store.ts";
+import { measureResidentStringMetrics, weightedChars } from "../src/core/string-token-weight.ts";
 
 const KB = 1024;
 
 function tempDir(prefix: string): string {
 	return mkdtempSync(join(tmpdir(), prefix));
 }
+
+describe("resident string metrics", () => {
+	const texts = [
+		"",
+		"a",
+		"A9+/=_-".repeat(72),
+		"x".repeat(510),
+		"x".repeat(511),
+		"x".repeat(600),
+		'q"'.repeat(400),
+		"한글".repeat(400),
+	];
+	it.each(texts)("measure the JSON form of a string without building it (%#)", (text) => {
+		const json = JSON.stringify(text);
+		expect(measureResidentStringMetrics(text)).toEqual({
+			length: text.length,
+			weighted: weightedChars(text),
+			jsonLength: json.length,
+			jsonWeighted: weightedChars(json),
+		});
+	});
+});
 
 describe("ResidentStringStore", () => {
 	it("releases and hydrates deep tool history three times without mutating the caller (#8747)", async () => {
@@ -43,7 +66,7 @@ describe("ResidentStringStore", () => {
 				expect(inspect(history.details)).toEqual(leaf);
 				await store.spillResidentAsync(ids);
 				expect(store.size().entries).toBe(0);
-				store.materializeInPlace(copy);
+				store.materializeInPlace([copy]);
 				expect(inspect(copy.details)).toEqual(leaf);
 				expect(inspect(original.details)).toBe(leaf);
 				history = copy;
@@ -62,7 +85,7 @@ describe("ResidentStringStore", () => {
 		for (let i = 0; i < 65_536; i++) root = { child: root };
 		const cycle: unknown[] = [];
 		cycle.push(cycle, root);
-		store.materializeInPlace(cycle);
+		store.materializeInPlace([cycle]);
 		expect(cycle[0] === cycle).toBe(true);
 		expect(leaf.text).toBe(text);
 	});
@@ -226,6 +249,33 @@ describe("ResidentStringStore", () => {
 		}
 	});
 
+	it("writes every blob as the JSON envelope, byte for byte, and reads each text back", async () => {
+		const dir = tempDir("resident-store-envelope-");
+		const blobs = join(dir, "blobs");
+		try {
+			const texts = [
+				"iVBORw0KGgo+/=_-".repeat(3 * KB),
+				'{"v":1,"text":"quoted \\ \n 한글"}'.repeat(2 * KB),
+				`${"A".repeat(40 * KB)}"}`,
+			];
+			for (const spill of ["sync", "async"] as const) {
+				const store = new ResidentStringStore({ maxBytes: 512 * KB, blobsDir: () => join(blobs, spill) });
+				const tokens = texts.map((text) => store.externalize(text));
+				const ids = tokens.map((token) => token.slice(RESIDENT_STRING_PREFIX.length));
+				if (spill === "sync") store.spillResident();
+				else await store.spillResidentAsync(new Set(ids));
+
+				for (const [index, id] of ids.entries()) {
+					const written = readFileSync(join(blobs, spill, `${id}.blob`), "utf8");
+					expect(written === JSON.stringify({ v: 1, text: texts[index] }), `${spill} blob ${index}`).toBe(true);
+					expect(store.materialize(tokens[index]) === texts[index], `${spill} text ${index}`).toBe(true);
+				}
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("spills resident strings to the backing and keeps the backing for hydration", () => {
 		const dir = tempDir("resident-store-spill-");
 		const blobs = join(dir, "blobs");
@@ -328,7 +378,7 @@ describe("ResidentStringStore", () => {
 			expect(JSON.stringify(tokenized)).toContain(RESIDENT_STRING_PREFIX.slice(1, 20));
 			expect(state.messages[0].content[0].text).toBe(large);
 
-			store.materializeInPlace(tokenized);
+			store.materializeInPlace([tokenized]);
 			expect(tokenized.messages[0]?.content[0]?.text).toBe(large);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
@@ -352,7 +402,7 @@ describe("ResidentStringStore", () => {
 			// The released string went to its blob; the string it never tokenized stays resident.
 			expect(store.size().entries).toBe(1);
 			expect(readdirSync(blobs).filter((file) => file.endsWith(".blob"))).toHaveLength(1);
-			store.materializeInPlace(tokenized);
+			store.materializeInPlace([tokenized]);
 			expect(tokenized.text).toBe(released);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });

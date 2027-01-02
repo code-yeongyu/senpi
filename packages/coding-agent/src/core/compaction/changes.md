@@ -1,3 +1,93 @@
+## 2027-01-01 - Summarize only the visible path (senpi#10102)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/compaction.ts` and `packages/coding-agent/src/core/compaction/branch-summarization.ts` use the preview for the ordinary cut, summary inputs and file lists. `packages/coding-agent/src/core/compaction/warm-anchor.ts` checks for later edits affecting a summary. `packages/coding-agent/src/core/compaction/lifecycle.ts` closes cancellation once the checkpoint owns the removals.
+
+### Why
+
+A refused path could return through a split turn, a file list or a summary created before the refusal.
+
+### Why an extension could not handle it
+
+The core selects the retained suffix before an extension can summarize the earlier messages.
+
+### Expected merge conflict zones
+
+Cut selection, branch message conversion and warm summary validation.
+
+## 2026-12-31 - Preserve work after a refusal in branch summaries (senpi#10102)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/branch-summarization.ts` applies only the removals named in refusal notices before looking for older refused turns.
+
+### Why
+
+A recorded refusal could hide the successful continuation and its file operations.
+
+### Why an extension could not handle it
+
+The built-in branch reader selects messages and files from raw entries.
+
+### Expected merge conflict zones
+
+The single pass over branch entries in `packages/coding-agent/src/core/compaction/branch-summarization.ts` collects refusal notices alongside messages and file history.
+
+## 2026-12-25 - Token estimates are read once per message (senpi#9886)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/compaction.ts`: `estimateTokens()` is a fact of its message; the snapshot, the text hash and the cache key that checked an estimate are gone.
+
+### Why
+
+- The check cost as much as the estimate.
+
+### Why an extension could not handle it
+
+- Compaction decides with these numbers in core.
+
+### Expected merge conflict zones
+
+- MEDIUM: `estimateTokens()` and its former cache.
+
+## 2026-12-27 - Branch summaries see wakes as the start of a turn (senpi#9847)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/branch-summarization.ts`: the refusal rule gets custom messages and summaries too, not only plain messages.
+
+### Why
+
+- Without them, a refused wake took the task out of the summary and stayed in itself.
+
+### Why an extension could not handle it
+
+- The summary's input is prepared here.
+
+### Expected merge conflict zones
+
+- LOW: the first pass of `prepareBranchEntries`.
+
+## 2026-12-25 - One rule decides whether a usage is trusted (senpi#9702)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/compaction.ts`: `trustedUsageIndex()` finds the last usage that no later compaction or context edit has made stale. `estimateProjectedContextTokens()` uses it instead of its own copy of the rule.
+
+### Why
+
+- The rule existed here and in the session, and the session needs its answer before it unpacks any text.
+
+### Why an extension could not handle it
+
+- Token estimates belong to core compaction.
+
+### Expected merge conflict zones
+
+- MEDIUM: the start of `estimateProjectedContextTokens()`.
+
 ## 2026-12-26 - A context's size in the unit of the keep budget (senpi#9737)
 
 ### What changed

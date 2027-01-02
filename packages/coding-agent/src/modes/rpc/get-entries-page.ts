@@ -165,7 +165,8 @@ export class TailEntryPageWindow<S extends { readonly id: string }, T> {
 		this.bounds = bounds;
 	}
 
-	add(entry: S): void {
+	/** Offers the next newer entry. The page needs the end of the range, so it never ends the walk. */
+	add(entry: S): true {
 		const projected = this.project(entry);
 		const size = Buffer.byteLength(JSON.stringify(projected)) + 1;
 		this.held.push({ id: entry.id, projected, size });
@@ -184,6 +185,7 @@ export class TailEntryPageWindow<S extends { readonly id: string }, T> {
 			this.held = this.held.slice(this.start);
 			this.start = 0;
 		}
+		return true;
 	}
 
 	result(): TailEntryPage<T> {
@@ -194,6 +196,51 @@ export class TailEntryPageWindow<S extends { readonly id: string }, T> {
 			hasMore: this.dropped,
 			...(this.dropped && oldest !== undefined ? { nextBefore: oldest.id } : {}),
 			firstEntryBytes: window.at(-1)?.size ?? 0,
+		};
+	}
+}
+
+/**
+ * The page `TailEntryPageWindow` answers, for entries offered newest first: it takes entries until the count or the byte
+ * size would pass the bounds, and then ends the walk. The newest entry is always taken.
+ */
+export class NewestFirstEntryPage<S extends { readonly id: string }, T> {
+	private readonly project: (entry: S) => T;
+	private readonly bounds: { readonly tail?: number; readonly maxBytes: number };
+	private readonly taken: T[] = [];
+	private oldestId: string | undefined;
+	private firstEntryBytes = 0;
+	private bytes = 0;
+	private more = false;
+
+	constructor(project: (entry: S) => T, bounds: { readonly tail?: number; readonly maxBytes: number }) {
+		this.project = project;
+		this.bounds = bounds;
+	}
+
+	/** Offers the next older entry; false once an entry of the range stays outside the page. */
+	add(entry: S): boolean {
+		if (this.bounds.tail !== undefined && this.taken.length >= this.bounds.tail) this.more = true;
+		else {
+			const projected = this.project(entry);
+			const size = Buffer.byteLength(JSON.stringify(projected)) + 1;
+			if (this.taken.length > 0 && this.bytes + size > this.bounds.maxBytes) this.more = true;
+			else {
+				if (this.taken.length === 0) this.firstEntryBytes = size;
+				this.taken.push(projected);
+				this.bytes += size;
+				this.oldestId = entry.id;
+			}
+		}
+		return !this.more;
+	}
+
+	result(): TailEntryPage<T> {
+		return {
+			entries: this.taken.toReversed(),
+			hasMore: this.more,
+			...(this.more && this.oldestId !== undefined ? { nextBefore: this.oldestId } : {}),
+			firstEntryBytes: this.firstEntryBytes,
 		};
 	}
 }

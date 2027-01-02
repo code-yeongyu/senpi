@@ -1,3 +1,6 @@
+/** The longest time frames are held in one go. */
+export const HOLD_LIMIT_MS = 3000;
+
 export interface FrameTarget {
 	paint(): void;
 	isBackpressured(): boolean;
@@ -21,6 +24,8 @@ export class FrameScheduler {
 	#requested = false;
 	#immediate = false;
 	#stopped = false;
+	readonly #holds = new Set<symbol>();
+	#holdLimit: ReturnType<typeof setTimeout> | undefined;
 	#timer: ReturnType<typeof setTimeout> | undefined;
 	#cancelDrain: (() => void) | undefined;
 
@@ -71,6 +76,36 @@ export class FrameScheduler {
 		});
 	}
 
+	/**
+	 * Requested frames wait until every hold is released or given up, then share one frame. Returns the release.
+	 *
+	 * The limit counts from the first hold and no release restarts it: many producers, or one that is stuck while others
+	 * finish, must not keep the screen and the user's typing waiting.
+	 */
+	hold(): () => void {
+		const hold = Symbol();
+		this.#holds.add(hold);
+		if (this.#holdLimit === undefined) {
+			this.#holdLimit = setTimeout(() => {
+				this.#endHolds();
+				// At once: a hold taken before the next slot would keep this frame back for another limit.
+				this.#paintRequested();
+			}, HOLD_LIMIT_MS);
+			this.#holdLimit.unref();
+		}
+		return () => {
+			if (!this.#holds.delete(hold) || this.#holds.size > 0) return;
+			this.#endHolds();
+			this.#schedule();
+		};
+	}
+
+	#endHolds(): void {
+		clearTimeout(this.#holdLimit);
+		this.#holdLimit = undefined;
+		this.#holds.clear();
+	}
+
 	paintNow(): void {
 		this.#clear();
 		const now = performance.now();
@@ -92,7 +127,8 @@ export class FrameScheduler {
 	}
 
 	#schedule(): void {
-		if (this.#stopped || this.#timer !== undefined || !this.#requested || this.#awaitDrain()) return;
+		if (this.#stopped || this.#timer !== undefined || !this.#requested || this.#holds.size > 0 || this.#awaitDrain())
+			return;
 		// Runtimes keep whole milliseconds and drop the fraction, so round to the nearest one here.
 		const delay = Math.max(0, Math.round(this.#nextSlotAt - performance.now()));
 		this.#timer = setTimeout(() => {
@@ -102,7 +138,7 @@ export class FrameScheduler {
 	}
 
 	#paintRequested(): void {
-		if (this.#stopped || !this.#requested || this.#awaitDrain()) return;
+		if (this.#stopped || !this.#requested || this.#holds.size > 0 || this.#awaitDrain()) return;
 		this.paintNow();
 	}
 

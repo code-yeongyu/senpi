@@ -7,7 +7,15 @@ import {
 	type ProbeRunOutcome,
 } from "./probe-cache.ts";
 import { resolveCommandPath as defaultResolveCommandPath, type ResolveCommandPath } from "./resolve-command.ts";
-import { defaultExecFileProbe, type ExecFileProbe, runVersionProbe } from "./version-probe.ts";
+import {
+	defaultExecFileProbe,
+	type ExecFileProbe,
+	minimumPython,
+	configuredPythonAdvice,
+	detectedPythonAdvice,
+	pythonEndOfLifeNotice,
+	runVersionProbe,
+} from "./version-probe.ts";
 
 export { type CachedInterpreterProbe, createInterpreterProbeCache, type InterpreterProbeCache } from "./probe-cache.ts";
 export type { ExecFileProbe, ExecFileProbeOptions } from "./version-probe.ts";
@@ -19,6 +27,8 @@ export interface InterpreterDetected {
 	readonly path: string;
 	readonly version: string;
 	readonly resolvedPath?: string;
+	/** One line for the user, e.g. that this Python no longer gets upstream updates (senpi#9929). */
+	readonly notice?: string;
 }
 
 export interface InterpreterUnavailable {
@@ -163,8 +173,10 @@ function peekLanguage(
 		const { command, args } = candidateInvocation(candidate);
 		const resolvedPath = resolveCommand(command);
 		if (resolvedPath === undefined) continue;
-		const cached = sharedCache.peek(resolvedPath, args);
-		return { ok: true, path: candidate, version: cached?.version ?? "", resolvedPath };
+		const version = sharedCache.peek(resolvedPath, args)?.version ?? "";
+		// A warm cache settles the session without a later detect(), so the notice must come with the peek.
+		const notice = language === "py" ? pythonEndOfLifeNotice(candidate, version, detectedPythonAdvice) : undefined;
+		return { ok: true, path: candidate, version, resolvedPath, ...(notice === undefined ? {} : { notice }) };
 	}
 	return unavailable;
 }
@@ -192,9 +204,9 @@ async function probeExplicit(
 	const resolvedPath = resolveCommand(path);
 	const run = (): Promise<ProbeRunOutcome> => runVersionProbe("python", path, [], probe);
 	const outcome = resolvedPath === undefined ? await run() : await sharedCache.getOrProbe(resolvedPath, [], run);
-	return outcome.ok
-		? { ok: true, path, version: outcome.version, resolvedPath: path }
-		: explicitUnavailable(path, outcome.detail);
+	if (!outcome.ok) return explicitUnavailable(path, outcome.detail);
+	const notice = pythonEndOfLifeNotice(`languages.pyInterpreter "${path}"`, outcome.version, configuredPythonAdvice);
+	return { ok: true, path, version: outcome.version, resolvedPath: path, ...(notice === undefined ? {} : { notice }) };
 }
 
 async function detectUncached(
@@ -216,12 +228,16 @@ async function detectUncached(
 		const run = (): Promise<ProbeRunOutcome> => runVersionProbe(probeLabels[language], command, args, probe);
 		const outcome = resolvedPath === undefined ? await run() : await sharedCache.getOrProbe(resolvedPath, args, run);
 		if (outcome.ok) {
-			return {
+			const detected: InterpreterDetected = {
 				ok: true,
 				path: candidate,
 				version: outcome.version,
 				...(resolvedPath === undefined ? {} : { resolvedPath }),
 			};
+			const notice =
+				language === "py" ? pythonEndOfLifeNotice(candidate, outcome.version, detectedPythonAdvice) : undefined;
+			// A 3.10 is kept, not swapped for a numbered name: it may be an activated virtual environment.
+			return notice === undefined ? detected : { ...detected, notice };
 		}
 		if (outcome.timedOut === true) timeout ??= outcome.detail;
 		if (outcome.belowMinimum === true) {
@@ -233,10 +249,21 @@ async function detectUncached(
 	return reason === undefined ? unavailable : { ok: false, reason };
 }
 
+// A missing name costs only a PATH lookup; numbered names are reached only when python3 and python are missing or
+// too old, so a Python installed only as python3.12 and so on is found (senpi#9929).
+// Raise this cap as new Python releases appear; a Python only installed as python3.21+ is not found until then.
+const newestNumberedPythonMinor = 20;
+
 const probeLabels = { py: "python", rb: "ruby", jl: "julia" } as const;
 
 function candidatesFor(language: CodemodeLanguage, hostPlatform: NodeJS.Platform): readonly string[] {
-	if (language === "py") return hostPlatform === "win32" ? ["python", "py -3", "python3"] : ["python3", "python"];
+	if (language === "py") {
+		if (hostPlatform === "win32") return ["python", "py -3", "python3"];
+		const numbered: string[] = [];
+		for (let minor = newestNumberedPythonMinor; minor >= minimumPython[1]; minor -= 1)
+			numbered.push(`python3.${minor}`);
+		return ["python3", "python", ...numbered];
+	}
 	if (language === "rb") return ["ruby"];
 	return language === "jl" ? ["julia"] : [];
 }

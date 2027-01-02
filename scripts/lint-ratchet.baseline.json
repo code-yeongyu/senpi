@@ -1224,9 +1224,6 @@
   "packages/coding-agent/src/core/extensions/builtin/btw/side-query.ts": {
     "typescript/no-explicit-any": 2
   },
-  "packages/coding-agent/src/core/extensions/builtin/cache-keepalive/index.ts": {
-    "typescript/no-explicit-any": 5
-  },
   "packages/coding-agent/src/core/extensions/builtin/cache-keepalive/session-prewarm.ts": {
     "typescript/no-explicit-any": 4
   },
@@ -1655,9 +1652,6 @@
   },
   "packages/coding-agent/test/compaction/emergency-prune-trim.test.ts": {
     "senpi-testing/no-module-mock": 1
-  },
-  "packages/coding-agent/test/compaction/fixtures/estimate-cache-key-bun.ts": {
-    "typescript/no-non-null-assertion": 1
   },
   "packages/coding-agent/test/compaction/openai-remote-compaction.test.ts": {
     "typescript/no-non-null-assertion": 1
@@ -4339,7 +4333,6 @@
     "senpi-testing/no-flake-masking": 5
   },
   "packages/coding-agent/test/tool-execution-component.test.ts": {
-    "senpi-testing/no-module-mock": 1,
     "typescript/no-explicit-any": 1,
     "typescript/no-non-null-assertion": 5
   },

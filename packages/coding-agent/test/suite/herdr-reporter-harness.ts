@@ -82,7 +82,7 @@ export async function herdrReporterFixture(overrides: Partial<HerdrDependencies>
 	const connect = vi.fn((target: string) => createConnection(target));
 	const deps: HerdrDependencies = {
 		getLoadedExtensionPaths: () => [],
-		readHeader: () => "",
+		readSource: () => "",
 		now: () => 1000,
 		connect,
 		debug,
@@ -112,7 +112,8 @@ export async function herdrReporterFixture(overrides: Partial<HerdrDependencies>
 	let idle = true;
 	let title: string | undefined = "Reporter QA";
 	const setProgramStatus = vi.fn<ExtensionContext["ui"]["setProgramStatus"]>();
-	const ui: ExtensionContext["ui"] = { ...noOpUIContext, setProgramStatus };
+	const notify = vi.fn<ExtensionContext["ui"]["notify"]>();
+	const ui: ExtensionContext["ui"] = { ...noOpUIContext, setProgramStatus, notify };
 	const ctx = {
 		mode: "tui",
 		cwd: dir,
@@ -144,6 +145,7 @@ export async function herdrReporterFixture(overrides: Partial<HerdrDependencies>
 		connect,
 		debug,
 		setProgramStatus,
+		notify,
 		ctx,
 		emit,
 		bus,

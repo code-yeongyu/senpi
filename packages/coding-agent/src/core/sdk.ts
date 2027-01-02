@@ -572,6 +572,10 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 				...options,
 				...sessionAffinityStreamOptions(model, options, settingsManager.getPromptCacheSessionAffinity(), agentDir),
 				cwd,
+				onAnthropicPromptCacheRequest:
+					options?.streamKind === "main" && model.api === "anthropic-messages"
+						? sessionRef.current?.beginIdlePromptCacheCapture()
+						: undefined,
 				// The session's own policy reaches subprocess-backed providers (the Claude lane, senpi#7944).
 				...(sessionGrants === undefined ? {} : { sessionGrants }),
 				// A session that keeps no transcript asks subprocess-backed providers to keep none either (senpi#8850).

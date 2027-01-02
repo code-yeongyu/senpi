@@ -15,6 +15,8 @@ export const STARTUP_EVENT_PROTOCOL_VERSION = 1;
 export const MAX_STARTUP_EVENT_BYTES = 4096;
 /** In the candidate's own generation directory: its attempt nonce and identity, for a later holder's recovery. */
 export const STARTUP_ATTEMPT_FILE = "startup-attempt.json";
+/** In the endpoint's daemon directory: the start a launcher has under way, until the host is registered. */
+export const STARTUP_INTENT_FILE = "startup-intent.json";
 /**
  * In a successor's own generation directory: the launcher's grant to take the public name, for one attempt. The
  * supervisor re-reads it inside the endpoint fence right before the adoption rename; the launcher's cleanup removes
@@ -60,6 +62,8 @@ export interface StartupHandOff {
 	 * host of a handover), so a producer reports progress only when this is set.
 	 */
 	readonly progress?: true;
+	/** The launcher writes `startupRegistrationLine` once the host is registered; it ended before if the pipe closes first. */
+	readonly registrationReport?: true;
 }
 
 export function encodeStartupHandOff(handOff: StartupHandOff): string {
@@ -71,7 +75,7 @@ export function parseStartupHandOff(value: string | undefined): StartupHandOff |
 	try {
 		const parsed: unknown = JSON.parse(value);
 		if (typeof parsed !== "object" || parsed === null) return undefined;
-		const { binding, role, budgetMs, fillers, progress } = parsed as Record<string, unknown>;
+		const { binding, role, budgetMs, fillers, progress, registrationReport } = parsed as Record<string, unknown>;
 		if (role !== "supervisor" && role !== "host") return undefined;
 		if (typeof budgetMs !== "number" || !Number.isFinite(budgetMs) || budgetMs <= 0) return undefined;
 		if (typeof binding !== "object" || binding === null) return undefined;
@@ -86,6 +90,7 @@ export function parseStartupHandOff(value: string | undefined): StartupHandOff |
 			budgetMs,
 			fillers: slots,
 			...(progress === true && { progress }),
+			...(registrationReport === true && { registrationReport }),
 		};
 	} catch {
 		return undefined;
@@ -104,6 +109,11 @@ export function startupEventLine(
 /** The launcher's wake-up to a successor supervisor on the same pipe, in the other direction: P7 resolved. */
 export function startupGrantLine(attempt: string): string {
 	return `${JSON.stringify({ grant: "public_published", attempt })}\n`;
+}
+
+/** The launcher's word that the host is registered, so `host stop` can find it. */
+export function startupRegistrationLine(attempt: string): string {
+	return `${JSON.stringify({ registered: "host", attempt })}\n`;
 }
 
 /** The supervisor's frame around one host-child record line (without its LF). */

@@ -8,7 +8,7 @@ senpi's compaction policy: when to compact, what survives, and how failures degr
 |---|---|
 | Event wiring and blocking, speculative and idle orchestration | `index.ts` |
 | Thresholds, reserve, keep-recent sizing | `policy.ts`, `orchestration.ts`, `speculation-lead.ts` |
-| Speculative and blocking summarization | `speculative.ts`, `speculative-summary.ts`, `speculative-job.ts`, `warm-candidate.ts` |
+| Speculative and blocking summarization | `speculative.ts`, `conversation-summary.ts` (first attempt, on the turn's cached request), `speculative-summary.ts`, `speculative-job.ts`, `warm-candidate.ts` |
 | Idle trigger and its bounded retry | `idle.ts`, `idle-retry.ts` |
 | Per-request context reduction, no model call | `context-pipeline.ts`, `context-reduction*.ts` |
 | Tool-result caps and the emergency prune | `tool-admission.ts`, `tool-truncation.ts`, `emergency-prune.ts` |
@@ -39,6 +39,7 @@ On OpenAI Responses models with remote compaction, summarization routes through 
 - An aborted compaction stands down silently: no circuit-breaker failure, no raw abort error, no rejected-compact event.
 - Idle and warm-up continuations must be fenced against retired extension generations. A stale context read becomes an uncaught crash.
 - A preview (`event.preview`) never compacts or restores.
+- Reuse the snapshot’s branch for remote and speculative summaries. If `requiresSeparateRequest` is set, the live conversation can still contain inputs the summary must omit. Such a job has no reusable warm anchor. Require the exact message revision even if the prefix IDs still match (senpi#10102).
 - `session_compact` is the canonical event. Degradation and restoration hang off it.
 
 ## CONVENTIONS

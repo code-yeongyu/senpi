@@ -909,7 +909,7 @@ describe("senpi#2986: a session's skill servers follow its own trust, env and ag
 		});
 	});
 
-	it("never offers a session a shared connection that carries a peer's credentials", async () => {
+	it("gives sessions with their own credentials a connection each, never a peer's", async () => {
 		// Given: an http server whose bearer token comes from each session's own env, and a session holding the
 		// connection made with its token.
 		const fixture = await sharingHttpFixture();
@@ -948,15 +948,14 @@ describe("senpi#2986: a session's skill servers follow its own trust, env and ag
 			undefined,
 		]);
 
-		// Then: the first session is refused instead of riding on the peer's token; the peer's own call goes through.
-		expect(alphaResult).toMatchObject({ details: { error: { kind: "unavailable", server: "fx", tool: "echo" } } });
+		// Then: each call goes out with the caller's own token (senpi#9615).
+		expect(alphaResult).toMatchObject({ content: [{ type: "text", text: JSON.stringify({ value: "a" }) }] });
 		expect(bravoResult).toMatchObject({ content: [{ type: "text", text: JSON.stringify({ value: "b" }) }] });
-		expect(fixture.callAuthorizations).toEqual(["Bearer bravo-token"]);
+		expect(fixture.callAuthorizations).toEqual(["Bearer alpha-token", "Bearer bravo-token"]);
 	});
 
-	// senpi#3001 item 1: the per-owner check in #captureWireStatusServer must keep a peer's catalog out of a
-	// session's MCP status, even though both sessions share the one connection the peer's token created.
-	it("never shows a session a peer's catalog in its MCP status when the shared connection carries the peer's credentials", async () => {
+	// senpi#3001 item 1: a peer's connection never shows in a session's MCP status.
+	it("shows each session its own connection in its MCP status, and a peer's never", async () => {
 		// Given: an http server whose bearer token comes from each session's own env, and two sessions with ids.
 		const fixture = await sharingHttpFixture();
 		cleanupTasks.push(() => fixture.close());
@@ -967,7 +966,6 @@ describe("senpi#2986: a session's skill servers follow its own trust, env and ag
 		const bravoPi = capturingPi();
 		await attachInProjectWithEnv(alphaPi, root, "alpha", { SENPI_3001_TOKEN: "alpha-token" });
 		await untilFakeRegistered(alphaPi, "mcp_fx_echo");
-		// The peer's attach re-keys the shared connection to its own token.
 		await attachInProjectWithEnv(bravoPi, root, "bravo", { SENPI_3001_TOKEN: "bravo-token" });
 		await getMcpService().whenAttachSettled(REGISTRATION_TIMEOUT_MS);
 		await untilFakeRegistered(bravoPi, "mcp_fx_echo");
@@ -976,11 +974,15 @@ describe("senpi#2986: a session's skill servers follow its own trust, env and ag
 		const alpha = await getMcpService().refreshWireStatusSnapshot("alpha");
 		const bravo = await getMcpService().refreshWireStatusSnapshot("bravo");
 
-		// Then: the first session sees its server with no tools from the peer's connection; the peer sees its own.
-		expect(alpha.servers.map((server) => server.name)).toEqual(["fx"]);
-		expect(alpha.servers[0]?.tools).toEqual([]);
-		expect(bravo.servers.map((server) => server.name)).toEqual(["fx"]);
-		expect(bravo.servers[0]?.tools.map((tool) => tool.name)).toEqual(["echo"]);
+		// Then: both see their own server connected.
+		for (const status of [alpha, bravo]) {
+			expect(status.servers.map((server) => server.name)).toEqual(["fx"]);
+			expect(status.servers[0]?.tools.map((tool) => tool.name)).toEqual(["echo"]);
+		}
+		// And the first session's end closes its own connection only.
+		await getMcpService().releaseSession(alphaPi, "quit");
+		expect(getMcpService().getConnection("fx", bravoPi)?.state).toBe("connected");
+		expect((await getMcpService().refreshWireStatusSnapshot("bravo")).servers[0]?.tools).toHaveLength(1);
 	});
 });
 
@@ -1541,7 +1543,7 @@ describe("senpi#2597: a session's MCP status and the service's teardown follow t
 		await attachInProjectWithEnv(bravoPi, root, "bravo", bravoEnv);
 		await service.whenAttachSettled(REGISTRATION_TIMEOUT_MS);
 		await untilFakeRegistered(bravoPi, "mcp_fx_echo");
-		const fx = service.getConnection("fx");
+		const fx = service.getConnection("fx", bravoPi);
 		expect(fx).toBeDefined();
 		const fxStopping = new Promise<void>((resolve) => {
 			const unsubscribe = fx?.onStateChange((event) => {
@@ -1554,7 +1556,7 @@ describe("senpi#2597: a session's MCP status and the service's teardown follow t
 		// When: the peer's token rotates, and the service is disposed while the re-sync is stopping the old
 		// connection, before it can create the re-keyed one.
 		bravoEnv.SENPI_3001_TOKEN = "bravo-rotated";
-		const resync = service.reconnectServer("fx");
+		const resync = service.reconnectServer("fx", bravoPi);
 		await fxStopping;
 		await service.dispose("quit");
 		await resync;

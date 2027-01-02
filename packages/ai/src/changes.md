@@ -1,3 +1,125 @@
+## 2026-12-24 - AnthropicMessagesCompat.supportsResumption (senpi#9606)
+
+### What changed
+
+- `packages/ai/src/types.ts`: `AnthropicMessagesCompat` gains optional `supportsResumption`.
+
+### Why
+
+- Lets a model or provider opt in or out of resuming paused responses.
+
+### Why an extension could not handle it
+
+- The compat type is part of the public model contract in `pi-ai`.
+
+### Expected merge conflict zones
+
+- LOW: the end of `AnthropicMessagesCompat` in `packages/ai/src/types.ts`.
+
+## 2026-12-29 - Count usable logins after a limit (#9994)
+
+### What changed
+- `packages/ai/src/types.ts` adds `credentialPoolRemainingSlots` to failed assistant messages.
+
+### Why
+- A usage limit on one login need not end the turn.
+
+### Why an extension could not handle it
+- The retry decision reads the core message type synchronously.
+
+### Expected merge conflict zones
+- LOW: `AssistantMessage` error fields.
+
+## 2026-12-25 - Google credentials are looked up each time (senpi#9732)
+
+### What changed
+
+- `packages/ai/src/env-api-keys.ts`: `hasVertexAdcCredentials()` no longer keeps its first answer for the life of the process.
+
+### Why
+
+- Credentials created or removed after startup were not noticed until a restart.
+
+### Why an extension could not handle it
+
+- The lookup runs below the extension API, in `getEnvApiKey()`.
+
+### Expected merge conflict zones
+
+- LOW: `hasVertexAdcCredentials()`.
+
+## 2026-12-25 - The binary's sign-in flows load on first use (senpi#9887)
+
+### What changed
+
+- `packages/ai/src/bun-oauth.ts`: `registerBunOAuthFlows()` registers literal dynamic imports, which the bundler embeds, instead of loaded flows.
+
+### Why
+
+- Every start evaluated all eleven flows.
+
+### Why an extension could not handle it
+
+- The binary registers the flows before extensions load.
+
+### Expected merge conflict zones
+
+- MEDIUM: the import list and the loader table.
+
+## 2026-12-27 - The persistent level runs as max (senpi#9837)
+
+### What changed
+
+- `packages/ai/src/models.ts`: `inferOpenAIThinkingLevelMap` maps `persistent` to what `max` maps to, and `getSupportedThinkingLevels` offers the level for any effort it maps to.
+
+### Why
+
+- OpenAI's persistent mode is not an effort. It takes a deadline and the clock tool, so `disabled` alone gave roughly an ordinary turn.
+
+### Why an extension could not handle it
+
+- The level is turned into the request inside the provider.
+
+### Expected merge conflict zones
+
+- LOW: the first branch of `inferOpenAIThinkingLevelMap`.
+
+## 2026-12-25 - `forkSession` stream option (senpi#9600)
+
+### What changed
+
+- `packages/ai/src/types.ts`: `StreamOptions.forkSession` marks an auxiliary request that is the session's conversation plus a last message and must not become part of it.
+
+### Why
+
+- A provider that keeps the conversation in a session of its own has to answer such a request from a fork of that session. The messages alone do not tell it so.
+
+### Why an extension could not handle it
+
+- The option type belongs to the package.
+
+### Expected merge conflict zones
+
+- LOW: `StreamOptions` next to `streamKind`.
+
+## 2026-11-30 - Store the Chat Completions Google signature separately
+
+### What changed
+
+- `packages/ai/src/types.ts`: give `ToolCall` a separate optional field for the Chat Completions Google signature.
+
+### Why
+
+- `packages/ai/src/types.ts`: arbitrary legacy signature strings cannot also identify the source wire field.
+
+### Why an extension could not handle it
+
+- `packages/ai/src/types.ts`: adapter streams, persisted frames, and replay share the core tool-call type.
+
+### Expected merge conflict zones
+
+- `packages/ai/src/types.ts`: optional signature fields on `ToolCall`.
+
 ## 2026-12-25 - Models carry an optional releaseDate (senpi#9674)
 
 ### What changed

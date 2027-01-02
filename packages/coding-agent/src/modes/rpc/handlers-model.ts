@@ -59,13 +59,18 @@ export async function handleModelCommand(ctx: EffectCommandContext, command: Rpc
 			ctx.session.setScopedModels(command.models);
 			return success(id, "set_scoped_models");
 		case "cycle_model": {
+			await ctx.session.modelRuntime.refreshIfCredentialsChanged();
 			const result = await ctx.session.cycleModel(command.direction, {
 				origin: { source: "rpc", actor: "cycle_model" },
 			});
 			return success(id, "cycle_model", result ?? null);
 		}
+		case "get_available_models": {
+			const data = await availableModelsData(ctx.session);
+			if (command.refresh === true) void ctx.session.modelRuntime.requestModelCatalogRefresh();
+			return success(id, "get_available_models", data);
+		}
 	}
-	return success(id, "get_available_models", await availableModelsData(ctx.session));
 }
 
 function switchModel(
@@ -114,6 +119,8 @@ export async function runSetModel(ctx: EffectCommandContext, command: Command<"s
 			const registry = ctx.session.modelRegistry;
 			let models: ReturnType<typeof registry.getAvailable>;
 			try {
+				await registry.modelRuntime.refreshIfCatalogStoreChanged();
+				await registry.modelRuntime.refreshIfCredentialsChanged();
 				if (delivery && !registry.modelRuntime.hasAvailabilitySnapshot()) {
 					await registry.modelRuntime.getAvailable();
 					if (!delivery.current() || !registry.modelRuntime.hasAvailabilitySnapshot()) return delivery.finish();

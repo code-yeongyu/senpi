@@ -3,6 +3,7 @@ import type {
 	AgentToolUpdateCallback,
 	ExtensionKernelTools,
 	KernelPreludeContribution,
+	RepeatableText,
 } from "@code-yeongyu/senpi";
 import { type TSchema, type TUnsafe, Type } from "typebox";
 import type { KernelMemoryReport } from "../bridge/memory-protocol.ts";
@@ -237,6 +238,11 @@ export interface PendingCell {
 	readonly settle: (result: EvalKernelResult) => void;
 }
 
+/** `allowGlobals`: a Python kernel's user globals alone don't keep it. A JavaScript kernel never keeps itself for them. */
+export interface RetireOptions {
+	readonly allowGlobals?: boolean;
+}
+
 export interface EvalKernel {
 	run(input: EvalKernelRunInput): Promise<EvalKernelResult>;
 	cancelQueued(cellId: string, reason: string): boolean;
@@ -254,9 +260,9 @@ export interface EvalKernel {
 	/**
 	 * Ends the kernel only when nothing is alive in it. True: it ended itself and is closed exactly as after `close()`.
 	 * False: something a cell left is alive, or a cell is running or queued; the kernel stays, state intact. Only a
-	 * kernel whose runtime can tell (JavaScript) has it.
+	 * kernel whose runtime can tell (JavaScript, Python) has it.
 	 */
-	retireIfIdle?(): Promise<boolean>;
+	retireIfIdle?(options?: RetireOptions): Promise<boolean>;
 	/** Describes this kernel's registered kernel tools; only an in-process JS kernel has them. */
 	describeKernelTools?(names: readonly string[]): Promise<KernelToolsDescribeResult>;
 	/** Invokes one of this kernel's kernel tools; present exactly when `describeKernelTools` is. */
@@ -337,6 +343,8 @@ export type EvalCellResult = {
 };
 
 export interface EvalListedCell {
+	/** The preflight check found a possible file write. */
+	readonly mayWrite?: boolean;
 	readonly cellId: string;
 	readonly language: EvalLanguage;
 	readonly state: "queued" | "running" | "detached" | "completed" | "failed" | "cancelled";
@@ -398,6 +406,8 @@ export interface EvalToolDetails {
 	/** What a kernel death did to this cell's state, when one did. */
 	readonly kernelState?: EvalKernelState;
 	readonly writtenFiles?: EvalWrittenFilesDetails;
+	/** Where a peek or stop result carries the cell's output, which its completion notice repeats. */
+	readonly repeatableText?: readonly RepeatableText[];
 }
 
 export type EvalKernelState = NonNullable<EvalKernelResult["kernelState"]>;

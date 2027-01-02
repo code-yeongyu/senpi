@@ -4,10 +4,14 @@ import { monitorDetails } from "./monitor-notify-details.ts";
 import { buildWakeMessage, eventBody, pacedWakeNotice, renderedLength } from "./monitor-notify-format.ts";
 import { type MonitorSpill, OverflowBook } from "./monitor-overflow.ts";
 import type { MonitorEvent } from "./monitor-registry.ts";
-import { fitWake } from "./monitor-wake-fit.ts";
+import { fitWake, type WakeShare } from "./monitor-wake-fit.ts";
 import { WakePacer } from "./monitor-wake-pacing.ts";
 import { WakeStreak } from "./monitor-wake-streak.ts";
-import { getTerminalNotificationDelivery, type TerminalNotifierDeps } from "./notify.ts";
+import {
+	getTerminalNotificationDelivery,
+	type TerminalNotificationDelivery,
+	type TerminalNotifierDeps,
+} from "./notify.ts";
 import type { MonitorDeliverySettings } from "./settings.ts";
 import { RUNAWAY_PAUSE_SUMMARY_PREFIX } from "./shared.ts";
 
@@ -66,6 +70,7 @@ export class MonitorNotifier {
 	#events: MonitorEvent[] = [];
 	#lastInjectionAt = new Map<string, number>();
 	#lastInjectedBatch = new Map<string, string>();
+	#fullStops = 0;
 	#timer: unknown;
 	#scheduledAt: number | undefined;
 
@@ -77,6 +82,7 @@ export class MonitorNotifier {
 	}
 
 	notifyEvent(event: MonitorEvent): void {
+		if (this.#fullStops > 0 && !(event.type === "summary" && event.endedByFullStop === true)) return;
 		if (event.type === "summary") {
 			this.#lastInjectionAt.delete(event.id);
 			this.#lastInjectedBatch.delete(event.id);
@@ -87,6 +93,12 @@ export class MonitorNotifier {
 		);
 		if (!delivery) return;
 		const settings = resolveSettings(this.#deps.getSettings());
+		if (event.type === "summary" && event.endedByFullStop === true) {
+			this.#send(delivery, new Map([[event.id, { events: [event], whole: false }]]), "", settings, {
+				nextTurn: true,
+			});
+			return;
+		}
 		const queueLimit = Math.max(1, settings.maxCharsPerInjection - QUEUE_OVERHEAD_CHARS);
 		const own = this.#events.filter((queued) => queued.id === event.id);
 		const ownChars = own.reduce((total, queued) => total + renderedLength(queued), 0);
@@ -119,6 +131,46 @@ export class MonitorNotifier {
 		this.#scheduleNext(pendingIds, this.#scheduler.now(), resolveSettings(this.#deps.getSettings()));
 	}
 
+	/**
+	 * Runs a full stop. What waited before it goes along with the next turn a person starts. What the stop itself ends is
+	 * in its report, so until it is done, however long that takes, no wake is queued (senpi#10251).
+	 */
+	async duringFullStop<T>(stop: () => Promise<T>, onHandoverFailed: (error: unknown) => void): Promise<T> {
+		this.#fullStops += 1;
+		try {
+			try {
+				this.#holdPending();
+			} catch (error) {
+				// Losing a notice must not keep the work running.
+				onHandoverFailed(error);
+			}
+			return await stop();
+		} finally {
+			this.#fullStops -= 1;
+			this.dispose();
+		}
+	}
+
+	#holdPending(): void {
+		const delivery = getTerminalNotificationDelivery(this.#deps, MONITOR_NOTIFICATION_CUSTOM_TYPE);
+		if (!delivery) return;
+		const settings = resolveSettings(this.#deps.getSettings());
+		for (;;) {
+			const wake = fitWake(
+				this.#events,
+				this.#overflow,
+				[...this.#pendingIds()],
+				new Set(this.#events.filter((event) => event.type === "summary").map((event) => event.id)),
+				settings.maxCharsPerInjection,
+			);
+			if (wake.size === 0) return;
+			this.#send(delivery, wake, "", settings, { nextTurn: true });
+			const sent = new Set([...wake.values()].flatMap((share) => share.events));
+			this.#events = this.#events.filter((event) => !sent.has(event));
+			for (const [id, share] of wake) if (share.whole) this.#overflow.delete(id);
+		}
+	}
+
 	/** Clear delivery bookkeeping for monitors explicitly resumed by the registry. */
 	resume(ids: readonly string[]): void {
 		for (const id of ids) {
@@ -138,6 +190,7 @@ export class MonitorNotifier {
 		this.#scheduledAt = undefined;
 		this.#events = [];
 		this.#overflow.clear();
+		this.#lastInjectionAt.clear();
 		this.#lastInjectedBatch.clear();
 		this.#pacer.clear();
 	}
@@ -206,7 +259,6 @@ export class MonitorNotifier {
 			this.#scheduleNext(this.#pendingIds(), now, settings);
 			return;
 		}
-		const injectedIds = new Set(wake.keys());
 		const selected = [...wake.values()].flatMap((share) => share.events);
 		const delivered = new Set(selected);
 		const deliversCompletion = selected.some(
@@ -214,18 +266,7 @@ export class MonitorNotifier {
 			(event) => event.type === "summary" && !event.summary.startsWith(RUNAWAY_PAUSE_SUMMARY_PREFIX),
 		);
 		const pacedGap = deliversCompletion ? undefined : this.#streak.pacedGapAfterNextWake(settings);
-		const notices = [...wake].map(([id, share]) => (share.whole ? this.#overflow.notice(id) : ""));
-		const { content, fullWakeText } = buildWakeMessage(
-			selected,
-			notices,
-			pacedGap === undefined ? "" : pacedWakeNotice(pacedGap),
-			settings.maxCharsPerInjection,
-		);
-		const details = {
-			monitors: monitorDetails(selected, injectedIds, this.#overflow),
-			...(fullWakeText === undefined ? {} : { fullWakeText }),
-		};
-		delivery.send(content, { details });
+		this.#send(delivery, wake, pacedGap === undefined ? "" : pacedWakeNotice(pacedGap), settings);
 		this.#streak.record(now, deliversCompletion);
 		for (const [id, share] of wake) {
 			if (share.events.some((event) => event.type === "summary")) this.#pacer.forget(id);
@@ -240,6 +281,23 @@ export class MonitorNotifier {
 		this.#events = this.#events.filter((event) => !delivered.has(event));
 		const remainingIds = this.#pendingIds();
 		if (remainingIds.size > 0) this.#scheduleNext(remainingIds, now, settings);
+	}
+
+	#send(
+		delivery: TerminalNotificationDelivery,
+		wake: ReadonlyMap<string, WakeShare>,
+		pacedNotice: string,
+		settings: MonitorDeliverySettings,
+		options: { readonly nextTurn?: boolean } = {},
+	): void {
+		const selected = [...wake.values()].flatMap((share) => share.events);
+		const notices = [...wake].map(([id, share]) => (share.whole ? this.#overflow.notice(id) : ""));
+		const { content, fullWakeText } = buildWakeMessage(selected, notices, pacedNotice, settings.maxCharsPerInjection);
+		const details = {
+			monitors: monitorDetails(selected, new Set(wake.keys()), this.#overflow),
+			...(fullWakeText === undefined ? {} : { fullWakeText }),
+		};
+		delivery.send(content, { ...options, details });
 	}
 
 	#scheduleNext(ids: ReadonlySet<string>, now: number, settings: MonitorDeliverySettings): void {

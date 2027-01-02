@@ -13,6 +13,7 @@ const CHALLENGE_TITLE =
 	/<title[^>]*>\s*(?:just a moment|attention required|access denied|verify you are human|are you a robot|security check)/i;
 const MAX_CHALLENGE_TEXT_CHARS = 2000;
 const MAX_EXCERPT_CHARS = 400;
+const NOT_SOURCE_CONTENT = "The response is not source content: do not cite or summarize it as fetched";
 
 export interface FetchedSource {
 	readonly url: string;
@@ -21,18 +22,30 @@ export interface FetchedSource {
 	readonly raw: string;
 	readonly isHtml: boolean;
 	readonly text: string;
-	readonly emptyExplained: boolean;
+	/** `skipped` already explains an empty app shell; after `read`, a browser is no longer a next step. */
+	readonly browserRead: "read" | "skipped" | "not-tried";
+}
+
+interface Denial {
+	readonly reason: string;
+	/** Whether a real browser may get the page that this request was refused. */
+	readonly browserMayRead: boolean;
 }
 
 export function assertSourceRetrieved(source: FetchedSource): void {
-	const reason = denialReason(source);
-	if (reason === undefined) return;
+	const denial = findDenial(source);
+	if (denial === undefined) return;
 	const where = source.finalUrl === source.url ? source.url : `${source.url} (final URL ${source.finalUrl})`;
 	const excerpt = visibleText(source).replace(/\s+/g, " ").trim().slice(0, MAX_EXCERPT_CHARS);
 	throw new WebfetchSourceDeniedError(
 		[
-			`Failed source: ${where} was not retrieved: ${reason}.`,
-			"The response is not source content: do not cite or summarize it as fetched, and tell the user this source could not be read.",
+			`Failed source: ${where} was not retrieved: ${denial.reason}.`,
+			...(denial.browserMayRead && source.browserRead !== "read"
+				? [
+						`${NOT_SOURCE_CONTENT}.`,
+						"Next step: read this URL in a real browser with the browser tool or skill you have. Use a browser that is signed in as the user only for a page the user asked for, or if the user agrees. Tell the user this source could not be read only if that fails too or you have no browser, and say what you tried.",
+					]
+				: [`${NOT_SOURCE_CONTENT}, and tell the user this source could not be read.`]),
 			...(excerpt === ""
 				? []
 				: [`Diagnostic excerpt of the response (not source content): ${JSON.stringify(excerpt)}`]),
@@ -40,7 +53,7 @@ export function assertSourceRetrieved(source: FetchedSource): void {
 	);
 }
 
-function denialReason(source: FetchedSource): string | undefined {
+function findDenial(source: FetchedSource): Denial | undefined {
 	const visible = visibleText(source);
 	const challenge =
 		source.isHtml &&
@@ -48,11 +61,15 @@ function denialReason(source: FetchedSource): string | undefined {
 		(CHALLENGE_MARKUP.test(source.raw) ||
 			CHALLENGE_TITLE.test(source.raw) ||
 			(source.status >= 400 && REFUSED_CHALLENGE_MARKUP.test(source.raw)));
-	if (challenge) return `HTTP ${source.status}, bot challenge`;
-	if (source.status === 429) return "HTTP 429, rate limited";
-	if (source.status === 401 || source.status === 403) return `HTTP ${source.status}, access denied`;
-	if (source.status >= 400) return `HTTP ${source.status}, request failed`;
-	if (visible.trim() === "" && !source.emptyExplained) return `HTTP ${source.status}, no readable content`;
+	const denied = (why: string, browserMayRead: boolean): Denial => ({
+		reason: `HTTP ${source.status}, ${why}`,
+		browserMayRead,
+	});
+	if (challenge) return denied("bot challenge", true);
+	if (source.status === 429) return denied("rate limited", false);
+	if (source.status === 401 || source.status === 403) return denied("access denied", true);
+	if (source.status >= 400) return denied("request failed", source.status < 500);
+	if (visible.trim() === "" && source.browserRead !== "skipped") return denied("no readable content", false);
 	return undefined;
 }
 

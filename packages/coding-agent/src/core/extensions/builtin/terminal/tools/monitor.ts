@@ -44,6 +44,7 @@ async function createMonitor(
 	ctx: TerminalToolContext,
 	registry: MonitorRegistry,
 	input: MonitorCreateInput,
+	signal: AbortSignal | undefined,
 	execCtx: { cwd?: string } | undefined,
 ): Promise<TerminalToolResult> {
 	let filter: RegExp | undefined;
@@ -73,6 +74,7 @@ async function createMonitor(
 		rows: resolveDimension(undefined, ctx.defaultRows || DEFAULT_ROWS),
 		cwd,
 		envOverrides,
+		signal,
 		...(timeoutMs === undefined ? {} : { timeoutMs }),
 	});
 	ctx.onMonitorRearmed?.(id);
@@ -138,7 +140,7 @@ export function createMonitorTool(ctx: TerminalToolContext) {
 		async execute(
 			_toolCallId: string,
 			input: MonitorInput,
-			_signal?: AbortSignal,
+			signal?: AbortSignal,
 			_onUpdate?: undefined,
 			execCtx?: { cwd?: string },
 		): Promise<TerminalToolResult> {
@@ -249,7 +251,7 @@ export function createMonitorTool(ctx: TerminalToolContext) {
 				}
 			}
 			if (!commandInput) return errorResult("monitor requires description and command or path to start a watcher.");
-			return createMonitor(ctx, registry, input, execCtx);
+			return createMonitor(ctx, registry, input, signal, execCtx);
 		},
 	};
 }

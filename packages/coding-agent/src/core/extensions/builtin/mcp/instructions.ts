@@ -24,11 +24,7 @@ export function injectMcpInstructions(
 function buildMcpInstructionsBlock(service: McpService, sessionId: string | undefined): string {
 	const blocks: string[] = [];
 	for (const snapshot of service.getServerSnapshots(sessionId)) {
-		const connection = service.getConnection(snapshot.name);
-		const instructions =
-			connection?.state === "connected"
-				? connection.client.getInstructions()
-				: service.getCachedInstructions(snapshot.name);
+		const instructions = service.getServerInstructions(snapshot.name, sessionId);
 		if (instructions === undefined || instructions.length === 0) continue;
 		blocks.push(formatInstructionsBlock(snapshot.name, instructions));
 	}

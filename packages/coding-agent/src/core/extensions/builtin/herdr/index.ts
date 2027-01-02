@@ -1,4 +1,4 @@
-import { closeSync, openSync, readSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { win32 } from "node:path";
 import { debuglog } from "node:util";
@@ -14,9 +14,21 @@ import { HerdrClient, type HerdrMethod } from "./herdr-client.ts";
  */
 const APP_TOKEN = "app";
 
+/**
+ * Herdr drops a reported resume command whenever its process probe names another agent in the pane. That happens
+ * when herdr cannot read this process's `HERDR_AGENT` hint (it skips processes in uninterruptible sleep) and finds
+ * a provider's `claude` child by name. An unchanged re-report is a no-op for herdr and restores a dropped command.
+ */
+const RESUME_REASSERT_MS = 30_000;
+
+const REPORTER_READ_LIMIT = 1024 * 1024;
+/** What a `herdr-*` extension that reports the pane itself contains; one that reports from another file says the second. */
+const REPORTER_SIGN = /pane\.report_agent|HERDR_REPORTER=/;
+
 export interface HerdrDependencies {
 	getLoadedExtensionPaths: (ctx: ExtensionContext) => readonly string[];
-	readHeader: (path: string) => string;
+	/** The file's text up to `REPORTER_READ_LIMIT` bytes. */
+	readSource: (path: string) => string;
 	now: () => number;
 	connect: (path: string) => Socket;
 	debug?: (message: string) => void;
@@ -25,12 +37,11 @@ export interface HerdrDependencies {
 export default function herdrExtension(pi: ExtensionAPI): void {
 	createHerdrExtension({
 		getLoadedExtensionPaths: (ctx) => ctx.loadedExtensionPaths ?? [],
-		readHeader: (path) => {
+		readSource: (path) => {
 			const file = openSync(path, "r");
 			try {
-				const header = Buffer.alloc(400);
-				const length = readSync(file, header, 0, header.length, 0);
-				return header.toString("utf8", 0, length);
+				const source = Buffer.alloc(Math.min(fstatSync(file).size, REPORTER_READ_LIMIT));
+				return source.toString("utf8", 0, readSync(file, source, 0, source.length, 0));
 			} finally {
 				closeSync(file);
 			}
@@ -53,6 +64,7 @@ export function createHerdrExtension(deps: HerdrDependencies) {
 		let deferred = false;
 		let lastReport: string | undefined;
 		let title: string | undefined;
+		let resumeTimer: ReturnType<typeof setInterval> | undefined;
 		const subscriptions: Array<() => void> = [];
 		const pending = new Set<Promise<boolean>>();
 		const owns = (ctx: ExtensionContext) => !stopped && bound === ctx.sessionManager;
@@ -98,6 +110,15 @@ export function createHerdrExtension(deps: HerdrDependencies) {
 				lastReport = undefined;
 			}
 		}
+		function reportResume(sessionStartSource?: string): Promise<boolean> {
+			if (!bound || stopped) return Promise.resolve(false);
+			return send("pane.report_agent_session", {
+				agent: "pi",
+				...sessionRef(),
+				resume_argv: [APP_COMMAND, "--session", bound.getSessionFile() ?? bound.getSessionId()],
+				session_start_source: sessionStartSource,
+			});
+		}
 		async function reportTitle(ctx: ExtensionContext): Promise<void> {
 			const next = ctx.sessionManager.getSessionName() ?? "";
 			if (title === next) return;
@@ -116,9 +137,11 @@ export function createHerdrExtension(deps: HerdrDependencies) {
 			const socketPath = process.env.HERDR_SOCKET_PATH;
 			const paneId = process.env.HERDR_PANE_ID;
 			if (!deferred && process.env.HERDR_ENV === "1" && socketPath && paneId) {
-				if (hasUserReporter(deps, ctx, debug)) {
+				const reporter = userReporter(deps, ctx, debug);
+				if (reporter !== undefined) {
 					deferred = true;
-					debug("Herdr builtin deferred to a loaded user reporter");
+					debug(`Herdr builtin deferred to a loaded user reporter: ${reporter}`);
+					ctx.ui.notify(`This pane's herdr status comes from ${reporter}, not from ${APP_COMMAND}.`, "info");
 				} else client = new HerdrClient(socketPath, paneId, deps);
 			}
 			// The session's one liveness fold (turn, blocks, monitors, wake sources, child records) is shared with the
@@ -137,12 +160,10 @@ export function createHerdrExtension(deps: HerdrDependencies) {
 			if (!client) return publish();
 			// Herdr accepts a resume command only after this reporter holds the pane.
 			await Promise.all([reportTitle(ctx), publish()]);
-			await send("pane.report_agent_session", {
-				agent: "pi",
-				...sessionRef(),
-				resume_argv: [APP_COMMAND, "--session", bound.getSessionFile() ?? bound.getSessionId()],
-				session_start_source: _event.reason,
-			});
+			await reportResume(_event.reason);
+			if (stopped) return;
+			resumeTimer = setInterval(() => void reportResume(), RESUME_REASSERT_MS);
+			resumeTimer.unref();
 		});
 		pi.on("session_info_changed", (_event, ctx) => {
 			if (owns(ctx)) return reportTitle(ctx);
@@ -150,6 +171,7 @@ export function createHerdrExtension(deps: HerdrDependencies) {
 		pi.on("session_shutdown", async (event, ctx) => {
 			if (!owns(ctx)) return;
 			stopped = true;
+			clearInterval(resumeTimer);
 			for (const unsubscribe of subscriptions) unsubscribe();
 			if (event.reason === "quit") ctx.ui.setProgramStatus?.(undefined);
 			// Drain before the host builds the successor runtime, or releases the pane.
@@ -162,14 +184,21 @@ export function createHerdrExtension(deps: HerdrDependencies) {
 	};
 }
 
-function hasUserReporter(deps: HerdrDependencies, ctx: ExtensionContext, debug: (message: string) => void): boolean {
-	return deps.getLoadedExtensionPaths(ctx).some((path) => {
+/** The loaded extension that reports this pane itself. The name alone says nothing: any herdr tool may carry it (omo#18274). */
+function userReporter(
+	deps: HerdrDependencies,
+	ctx: ExtensionContext,
+	debug: (message: string) => void,
+): string | undefined {
+	return deps.getLoadedExtensionPaths(ctx).find((path) => {
 		if (!/^herdr-.*\.(ts|js|mjs)$/.test(win32.basename(path))) return false;
 		try {
-			return !Buffer.from(deps.readHeader(path)).subarray(0, 400).includes("HERDR_INTEGRATION_ID=");
+			const source = deps.readSource(path);
+			if (Buffer.from(source).subarray(0, 400).includes("HERDR_INTEGRATION_ID=")) return false;
+			return REPORTER_SIGN.test(source);
 		} catch {
-			// An unreadable loaded reporter cannot safely be classified as managed.
-			debug("Herdr reporter header unavailable; treating it as user-authored");
+			// Two reporters on one pane would overwrite each other, so a file nobody can read counts as one.
+			debug(`Herdr reporter unreadable; treating it as one: ${path}`);
 			return true;
 		}
 	});

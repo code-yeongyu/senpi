@@ -1,9 +1,9 @@
 {
 	"methodClassesVersion": 1,
-	"methodClassesDigest": "8095cf62e4d748721bf668f83b7fa3198ab95beb756eb17586bb840eee71f888",
+	"methodClassesDigest": "aae431b0ba0859c207be5c5d5f2473b01b5bb274074eba37a8ac50204a950f35",
 	"sampleId": "00000000-0000-7000-8000-000000000000",
 	"samplePathRoot": "/nonexistent/senpi-rpc-inbound-sample",
-	"methodCount": 147,
+	"methodCount": 148,
 	"methods": [
 		{
 			"method": "abort",
@@ -289,6 +289,18 @@
 			"sample": {
 				"type": "dequeue_message",
 				"queuedId": "00000000-0000-7000-8000-000000000000"
+			}
+		},
+		{
+			"method": "desktop_startup",
+			"class": "connection_local",
+			"sampleClass": "connection_local",
+			"connectionLocal": true,
+			"sample": {
+				"type": "desktop_startup",
+				"instanceId": "00000000-0000-7000-8000-000000000000",
+				"epoch": 1,
+				"action": "hold"
 			}
 		},
 		{

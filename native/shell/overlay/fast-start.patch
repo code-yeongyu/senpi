@@ -1,0 +1,58 @@
+diff --git a/crates/vfs/src/msys.rs b/crates/vfs/src/msys.rs
+index f8f599b..2ce2b93 100644
+--- a/crates/vfs/src/msys.rs
++++ b/crates/vfs/src/msys.rs
+@@ -249,16 +249,18 @@ fn registry_install_path() -> Option<String> {
+ 
+ #[cfg(windows)]
+ fn where_install_path() -> Option<String> {
+-	let output = std::process::Command::new("where")
+-		.arg("git")
+-		.output()
+-		.ok()?;
+-	if !output.status.success() {
+-		return None;
+-	}
+-	let stdout = String::from_utf8_lossy(&output.stdout);
+-	let git = Path::new(stdout.lines().next()?.trim());
+-	Some(git_install_root(git)?.to_string_lossy().into_owned())
++	let git = git_on_path(&std::env::var_os("PATH")?)?;
++	Some(git_install_root(&git)?.to_string_lossy().into_owned())
++}
++
++/// The first `git.exe` in the full directories of `path`. Asking `where git` started a program, which cost a shell that
++/// runs one command more time than all the rest of its start.
++#[cfg(any(windows, test))]
++fn git_on_path(path: &std::ffi::OsStr) -> Option<PathBuf> {
++	std::env::split_paths(path)
++		.filter(|dir| dir.is_absolute())
++		.map(|dir| dir.join("git.exe"))
++		.find(|file| file.is_file())
+ }
+ 
+ /// The installation root of a `git` executable: the parent of its `cmd` or
+@@ -291,6 +293,24 @@ mod tests {
+ 		])
+ 	}
+ 
++	#[test]
++	fn git_is_the_first_one_on_path() {
++		let root = std::env::temp_dir().join(format!("omp-git-on-path-{}", std::process::id()));
++		let dirs = ["none", "cmd", "bin"].map(|name| root.join(name));
++		for dir in &dirs {
++			std::fs::create_dir_all(dir).expect("fixture");
++		}
++		for dir in &dirs[1..] {
++			std::fs::write(dir.join("git.exe"), []).expect("fixture");
++		}
++		let path = |dirs: &[&PathBuf]| std::env::join_paths(dirs).expect("fixture");
++		let found = git_on_path(&path(&[&dirs[0], &dirs[1], &dirs[2]]));
++		let missing = git_on_path(&path(&[&dirs[0]]));
++		std::fs::remove_dir_all(&root).expect("fixture");
++		assert_eq!(found, Some(dirs[1].join("git.exe")));
++		assert_eq!(missing, None);
++	}
++
+ 	#[test]
+ 	fn drive_aliases_become_drive_paths() {
+ 		assert_eq!(translate("/c/Users/x"), Some(Path::new("C:\\").join("Users").join("x")));

@@ -11,11 +11,13 @@ import {
 	type MonitorFireWindow,
 	type MonitorRecordBase,
 	type MonitorSourceHost,
+	type MonitorSummaryEvent,
 } from "./monitor-types.ts";
 import type { TerminalRuntimeSession } from "./runtime-session.ts";
 import { FIRE_BUDGET_WINDOW_MS, runawayPauseSummary } from "./shared.ts";
 import type { MonitorDurabilityClass } from "./terminal-manifest.ts";
-import { describeExit } from "./tools/spawn.ts";
+import { type StoppedSession, stopWarning, whenStopKnown } from "./stop-result.ts";
+import { describeExit, describeExitInFull } from "./tools/spawn.ts";
 
 export interface RegisterMonitorOptions {
 	readonly id: string;
@@ -207,28 +209,41 @@ export class CommandMonitorSource {
 		return current.count > guard.linesPerMinute && current.floodMinutes + 1 >= guard.minutes;
 	}
 
+	/** The watch stays listed until its stop is known, so nothing takes it for finished before its summary arrives. */
 	#settle(record: MonitorRecord): void {
 		if (record.settled) return;
-		record.settled = true;
 		record.unsubscribeOutput?.();
 		record.unsubscribeExit?.();
+		whenStopKnown(record.runtime, (outcome) => this.#finish(record, outcome));
+	}
+
+	#finish(record: MonitorRecord, outcome: StoppedSession): void {
+		if (record.settled) return;
+		record.settled = true;
 		this.#records.delete(record.id);
 		this.#host.changed();
 		const exit = record.runtime.exitResult;
-		const status = describeExit(record.runtime) ?? "exited";
-		const code = exit?.exitCode;
-		const codeText = code === null || code === undefined ? "" : ` (exit code ${code})`;
-		this.#host.emit(record, {
+		const warning = stopWarning(outcome);
+		const warningText = warning === undefined ? "" : `. ${warning}`;
+		const { endedByFullStop } = record.runtime;
+		const summary: MonitorSummaryEvent = {
 			type: "summary",
 			id: record.id,
 			description: record.description,
+			...(endedByFullStop ? { endedByFullStop: true } : {}),
 			// A timed-out watch was KILLED by its own timeout_ms deadline; say so instead of a
 			// passive "timed_out" that reads like a mere observation. The exit code is
 			// deliberately omitted in this branch: a killed child's code is noise, and
 			// "killed at deadline" names the cause instead.
-			summary: exit?.timedOut ? `watcher killed at deadline (${status})` : `watcher ${status}${codeText}`,
-		});
-		this.#host.ended(record, exit?.timedOut ? "timeout" : exit?.cancelled ? "killed" : "exit", code ?? null);
+			summary: `${exit?.timedOut ? `watcher killed at deadline (${describeExit(record.runtime)})` : `watcher ${describeExitInFull(record.runtime)}`}${warningText}`,
+		};
+		// The stop's report names the watch. Only a failed start and programs that may still run are worth more words.
+		if (!endedByFullStop || warning !== undefined || exit?.error !== undefined) this.#host.emit(record, summary);
+		this.#host.ended(
+			record,
+			exit?.timedOut ? "timeout" : exit?.cancelled ? "killed" : "exit",
+			exit?.exitCode ?? null,
+		);
 	}
 
 	#disposeRecord(record: MonitorRecord): void {

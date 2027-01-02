@@ -112,6 +112,9 @@ export function attachmentGate(host: RouterContext, command: RpcCommand): RpcRes
 		command.type === "release_attachment"
 	)
 		return undefined;
+	// `move_session` names the session it works on by its file. Its one `sessionId` is the id a `copy` is to be made
+	// under: no session has it yet, so nobody can be attached to it (omo-desktop-app#5945).
+	if (command.type === "move_session") return undefined;
 	if (host.sessionsByConnection.get(owner)?.has(command.sessionId)) return undefined;
 	// A session sealed by output overflow has dropped every attachment and refuses reattach, answering each command with
 	// `session_output_overflow` and the action `unload_and_reopen` (senpi#3913). Its unload is the only way back, so it is

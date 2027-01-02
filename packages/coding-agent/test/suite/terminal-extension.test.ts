@@ -405,7 +405,7 @@ describe("terminal extension auto-detach wiring", () => {
 			vi.spyOn(manager, "get").mockReturnValue(runtime as unknown as TerminalRuntimeSession);
 			vi.spyOn(manager, "stop").mockImplementation(async () => {
 				exit();
-				return true;
+				return { kind: "ended" };
 			});
 			return { id: "bash_1", runtime };
 		};

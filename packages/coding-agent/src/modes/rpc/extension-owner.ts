@@ -60,6 +60,7 @@ export class ExtensionOwner {
 		this.state = new Int32Array(wire.retirement);
 		this.context = Object.freeze({
 			ownerId: wire.ownerId,
+			interactiveUser: false,
 			disconnectSignal: this.cancellation.signal,
 			admit: <T>(dispatch: () => T): T => {
 				// The atomic observation is the admission point, not abort-message delivery.

@@ -113,10 +113,11 @@ describe("google-shared convertMessages — signed empty blocks", () => {
 			),
 		);
 		const modelTurn = contents.find((c) => c.role === "model");
-		// The empty blocks drop; the unsigned tool call replays as text on Gemini 3+.
-		expect(modelTurn?.parts).toHaveLength(1);
-		expect(modelTurn?.parts?.[0]?.functionCall).toBeUndefined();
-		expect(modelTurn?.parts?.[0]?.text).toBe('Previously used bash (id: call_1) with input {"command":"ls"}.');
+		// The empty blocks drop; on Gemini 3+ the unsigned tool call moves into its result's user turn.
+		expect(modelTurn).toBeUndefined();
+		expect(
+			contents.flatMap((c) => c.parts ?? []).some((part) => part.text?.includes('Input: {"command":"ls"}')),
+		).toBe(true);
 	});
 
 	it("still drops signed empty blocks from a different provider/model (signature unusable)", () => {
@@ -132,9 +133,10 @@ describe("google-shared convertMessages — signed empty blocks", () => {
 			),
 		);
 		const modelTurn = contents.find((c) => c.role === "model");
-		expect(modelTurn?.parts).toHaveLength(1);
-		expect(modelTurn?.parts?.[0]?.functionCall).toBeUndefined();
-		expect(modelTurn?.parts?.[0]?.text).toBe('Previously used bash (id: call_1) with input {"command":"ls"}.');
-		expect(JSON.stringify(modelTurn)).not.toContain(VALID_SIG);
+		expect(modelTurn).toBeUndefined();
+		expect(
+			contents.flatMap((c) => c.parts ?? []).some((part) => part.text?.includes('Input: {"command":"ls"}')),
+		).toBe(true);
+		expect(JSON.stringify(contents)).not.toContain(VALID_SIG);
 	});
 });

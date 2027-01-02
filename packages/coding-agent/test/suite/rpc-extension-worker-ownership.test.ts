@@ -4,6 +4,9 @@ import { expect, it, onTestFinished } from "vitest";
 import { endpoint, type WorkerHostRecord } from "./rpc-host-endpoint.ts";
 import { startWorkerHost } from "./rpc-worker-host-support.ts";
 
+// No generated id can contain this marker; "123456" once matched a random UUID in an unrelated record (senpi#9092).
+const HELD_REPLY = "held-reply-marker";
+
 // #4728: real session isolates, real socket transports, contexts observed only through a loaded extension.
 const extension = `export default function (pi) {
 	// Session replacement reloads this extension, so the probe state lives on one worker-wide key: the
@@ -21,7 +24,7 @@ const extension = `export default function (pi) {
 		} catch {
 			probe.refused += 1;
 		}
-		return { code: "123456" };
+		return { code: "${HELD_REPLY}" };
 	});
 	pi.rpc.handle("probe.release", () => {
 		probe.gate?.resolve();
@@ -74,7 +77,7 @@ const data = (record: WorkerHostRecord): Record<string, unknown> => {
 	return { ...record.data };
 };
 const leaked = (records: readonly WorkerHostRecord[]) =>
-	records.filter((record) => record.id === "a-held" || JSON.stringify(record).includes("123456"));
+	records.filter((record) => record.id === "a-held" || JSON.stringify(record).includes(HELD_REPLY));
 
 it("issues stable, distinct transport owners to extension handlers inside a session isolate", async () => {
 	// Given: two real socket transports attached to one worker session.

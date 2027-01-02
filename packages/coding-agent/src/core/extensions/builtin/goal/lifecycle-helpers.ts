@@ -2,6 +2,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { isTurnStuckOnContextOverflow } from "../../../compaction/stuck-overflow.ts";
 import { ENGINE_PAUSED_ENTRY_TYPE, enginePauseSinceLastTurn } from "../../../engine-paused.ts";
 import { GOAL_CONTINUATION_MESSAGE_TYPE } from "../../../messages.ts";
+import type { RepeatableText } from "../../../repeated-text.ts";
 import { createSessionLogger } from "../../../session-log.ts";
 import type { SessionEntry } from "../../../session-manager.ts";
 import { isRecord } from "../../../work-custody-record.ts";
@@ -41,6 +42,8 @@ export const GOAL_STALE_STOP_NOTICE =
 type GoalContinuationDeliveryOptions = {
 	readonly input: Omit<GoalContinuationInput, "goal">;
 	readonly content: (verdict: ContinuingGoalContinuationVerdict) => string;
+	/** The parts of `content` that other continuations repeat; see `repeatableContinuationText`. */
+	readonly repeatableText?: (content: string) => readonly RepeatableText[];
 	readonly markContinuationPending: () => void;
 };
 
@@ -92,13 +95,14 @@ export async function admitAndQueueGoalContinuation(
 		goalStoreRef(ctx.sessionManager, ctx.cwd),
 		options.input.currentSignature,
 		goal.id,
-		options.input.limitWait === true
+		options.input.limitWait === true || options.input.waitLook === true
 			? { countUnattended: false, countStreak: false }
 			: { countUnattended: options.input.path !== "monitorDelayed" },
 	);
 	if (recordedGoal === null) return null;
 	options.markContinuationPending();
-	queueHiddenGoalPrompt(pi, options.content(verdict));
+	const content = options.content(verdict);
+	queueHiddenGoalPrompt(pi, content, options.repeatableText?.(content));
 	return recordedGoal;
 }
 
@@ -191,7 +195,10 @@ async function handleDeniedContinuation(
 	}
 	try {
 		const pauseReason = enginePauseReason(reason);
-		if (pauseReason && !enginePauseSinceLastTurn(await ctx.sessionManager.getBranch())) {
+		if (
+			pauseReason &&
+			!enginePauseSinceLastTurn(await ctx.sessionManager.getBranch(undefined, { withoutImages: true }))
+		) {
 			pi.appendEntry(ENGINE_PAUSED_ENTRY_TYPE, {
 				reason: pauseReason,
 				customType: GOAL_CONTINUATION_MESSAGE_TYPE,
@@ -223,7 +230,7 @@ export async function recoverMissingGoalContinuationStop(
 	const at = goal.continuationStoppedAt;
 	const detail = goal.continuationStoppedDetail;
 	if (at === undefined || detail === undefined) return;
-	const branch = await ctx.sessionManager.getBranch();
+	const branch = await ctx.sessionManager.getBranch(undefined, { withoutImages: true });
 	const logger = createSessionLogger(ctx.agentDir);
 	if (!hasStopEntrySince(branch, goal.id, at)) {
 		try {
@@ -313,9 +320,14 @@ function blockedReasonForContinuationGuard(
 	}
 }
 
-export function queueHiddenGoalPrompt(pi: ExtensionAPI, content: string): void {
+export function queueHiddenGoalPrompt(
+	pi: ExtensionAPI,
+	content: string,
+	repeatableText: readonly RepeatableText[] = [],
+): void {
+	const details = repeatableText.length === 0 ? {} : { details: { repeatableText } };
 	pi.sendMessage(
-		{ customType: GOAL_CONTINUATION_MESSAGE_TYPE, content, display: false },
+		{ customType: GOAL_CONTINUATION_MESSAGE_TYPE, content, display: false, ...details },
 		{ triggerTurn: true, deliverAs: "followUp" },
 	);
 }

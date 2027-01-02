@@ -5,7 +5,8 @@
  * source releases and only reads, and the import asks again inside its commit, because the folder can change between.
  */
 import type { Stats } from "node:fs";
-import { lstat } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
+import { join } from "node:path";
 import { loadEntriesFromFileAsync } from "../session-manager.ts";
 import { headerSessionId, sessionOwnership } from "./ownership.ts";
 
@@ -44,4 +45,38 @@ export async function landingFile(target: string, sessionId: string): Promise<La
 	if (!stands.isFile()) return "occupied";
 	const entries = await loadEntriesFromFileAsync(target);
 	return headerSessionId(entries) !== sessionId || sessionOwnership(entries).writable ? "occupied" : "predecessor";
+}
+
+/**
+ * Refuses a session whose id a writable session file of this device already carries under another name or for another
+ * folder: a fork's file name begins with the time of its export, so its landing file alone doesn't show that. senpi ends
+ * every file name it makes with the id, so only such files are read. `sessionsRoot` holds the folders of all projects.
+ */
+export async function refuseSecondSession(
+	target: string,
+	sessionId: string,
+	sessionDir: string,
+	sessionsRoot: string | undefined,
+): Promise<void> {
+	const folders = new Set([sessionDir]);
+	if (sessionsRoot !== undefined)
+		for (const folder of await namesIn(sessionsRoot)) folders.add(join(sessionsRoot, folder));
+	for (const folder of folders)
+		for (const name of await namesIn(folder)) {
+			const file = join(folder, name);
+			if (!name.endsWith(`_${sessionId}.jsonl`) || file === target) continue;
+			const entries = await loadEntriesFromFileAsync(file);
+			if (headerSessionId(entries) === sessionId && sessionOwnership(entries).writable)
+				throw new MoveTargetOccupiedError(file);
+		}
+}
+
+async function namesIn(folder: string): Promise<string[]> {
+	try {
+		return await readdir(folder);
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ENOENT" || code === "ENOTDIR") return [];
+		throw error;
+	}
 }

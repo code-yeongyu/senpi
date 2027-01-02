@@ -30,6 +30,7 @@ import { otherAttachments, releaseConnection } from "./session-router-attachment
 import { liveIncarnation } from "./session-router-relocation.ts";
 import { close, tearDownUnloaded } from "./session-router-close.ts";
 import type { RouterContext } from "./session-router-context.ts";
+import { sessionBinding } from "./session-router-starting-binding.ts";
 import { claimDormantEnd, clearRetiredParks, type DormantEnd } from "./session-router-dormant.ts";
 import { code, detail, error } from "./session-router-errors.ts";
 import { answerListSessions, answerProtocolInfo, answerSubscriptionLimits } from "./session-router-host-reads.ts";
@@ -63,8 +64,24 @@ function admitted(host: RouterContext, command: RpcCommand, end?: DormantEnd): P
 	if (host.conditionalDrain) return Promise.resolve(error(command.id, command.type, "host_draining"));
 	const routed = host.routes.command(command, () => admitted(host, command));
 	if (routed) return routed;
-	if ("sessionId" in command && command.sessionId !== undefined && host.registry.peek(command.sessionId)?.speculative)
+	const speculative =
+		"sessionId" in command && command.sessionId !== undefined ? host.registry.peek(command.sessionId) : undefined;
+	if (
+		command.type === "extension_request" &&
+		"sessionId" in command &&
+		command.sessionId !== undefined &&
+		speculative === undefined &&
+		host.retiredParkSessions.has(command.sessionId)
+	)
 		return Promise.resolve(error(command.id, command.type, "unknown_session"));
+	const parkedHidden = speculative?.speculative === true || speculative?.parkClaiming === true;
+	const parkedOwnerRequest =
+		parkedHidden &&
+		speculative?.parkOwned === true &&
+		speculative?.parkClosed !== true &&
+		command.type === "extension_request" &&
+		host.writer.currentConnection() === speculative?.parkOwner;
+	if (parkedHidden && !parkedOwnerRequest) return Promise.resolve(error(command.id, command.type, "unknown_session"));
 	if (command.type === "park_session") {
 		const refused = identityGate(host, command, undefined);
 		return refused ? Promise.resolve(refused) : parkSession(host, command);
@@ -72,7 +89,7 @@ function admitted(host: RouterContext, command: RpcCommand, end?: DormantEnd): P
 	// Only a park has no attachment to release. An open that took the handle meanwhile gets the normal gates.
 	if (end && "sessionId" in command && command.sessionId && host.registry.peek(command.sessionId)) end = undefined;
 	const refusal =
-		(end ? undefined : attachmentGate(host, command)) ??
+		(end ? undefined : parkedOwnerRequest ? undefined : attachmentGate(host, command)) ??
 		identityGate(host, command, end?.park) ??
 		answererGate(host, command) ??
 		compactAdmissionGate(host, command);
@@ -263,7 +280,7 @@ async function dispatch(
 		await dispatchSessionBinding(
 			command,
 			entry,
-			host.bindings.get(sessionId),
+			sessionBinding(host, sessionId),
 			() => acknowledgePrompt(host, command.id, sessionId),
 			(observedStarts) => host.registry.holderPids?.(observedStarts) ?? Promise.resolve([]),
 		);

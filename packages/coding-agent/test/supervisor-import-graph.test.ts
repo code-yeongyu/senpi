@@ -31,9 +31,15 @@ const SUPERVISOR_FORBIDDEN = [
  * proc-perf-fix item 3 (todo 12): the supervisor's graph is a budget, not only a denylist. These `dist/core/`
  * modules are its leaves on purpose - the brand behind every daemon path (`brand.js`), the durable crash
  * record it writes when the host child dies (`process-crash-record.js`), and the build identity it
- * answers `get_protocol_info` with (`engine-build-identity.js`); nothing else under `core/` belongs.
+ * answers `get_protocol_info` with (`engine-build-identity.js`). The crash record loads `exit-signals.cjs` first, which
+ * keeps signal-exit off fatal traps (senpi#10266). Nothing else under `core/` belongs.
  */
-const SUPERVISOR_CORE_ALLOWLIST = new Set(["brand.js", "process-crash-record.js", "engine-build-identity.js"]);
+const SUPERVISOR_CORE_ALLOWLIST = new Set([
+	"brand.js",
+	"process-crash-record.js",
+	"exit-signals.cjs",
+	"engine-build-identity.js",
+]);
 /**
  * The measured module count of the supervisor graph when this budget was set; it may only shrink. 35 was
  * measured before main's #2460 added `modes/rpc/host-exec-argv.ts` (the launch's forwarded-argv filter) to
@@ -92,7 +98,10 @@ const INTERNAL_HOP_LEAVES = new Set(
 		// One clock domain per platform for the recorded supervisor start (senpi#3816 delta review): /proc start ticks
 		// on Linux, ps lstart elsewhere. Measured: 61 modules with it (5 hop leaves before it), 2,512 source /
 		// 2,184 built bytes, 40 code lines; its only repo import, process-identity, was already in the graph.
-		.concat("packages/coding-agent/dist/utils/process-start-identity.js"),
+		.concat("packages/coding-agent/dist/utils/process-start-identity.js")
+		// How our own programs are started on Bun: `valid-cwd` reads the hand-over, the supervisor writes it for its host.
+		// 4,786 source bytes, 91 code lines; its only repo import, bun-global-launcher, was already in the graph.
+		.concat("packages/coding-agent/dist/start-folder.js"),
 );
 
 // senpi#3815: the public endpoint's challenge-response (wire contract v1.1) adds exactly these three leaves, each
@@ -193,6 +202,10 @@ function loadedModules(entries: readonly { phase: string; url: string }[]): stri
 	].map((url) => url.slice(repo.length));
 }
 
+// senpi#10266: the crash record registers signal-exit, and this leaf takes SIGTRAP and SIGSYS off its list before that.
+// It loads only signal-exit's own signal list, which the crash record brought in already.
+const EXIT_SIGNALS_LEAF = "packages/coding-agent/dist/core/exit-signals.cjs";
+
 describe("RPC host supervisor import graph", () => {
 	it("stays inside its module budget: no core module beyond the allowlist, no interactive or retired app-server module", () => {
 		const modules = loadedModules(lifecycleGraph.entries);
@@ -205,8 +218,9 @@ describe("RPC host supervisor import graph", () => {
 		const childHealthLeaves = modules.filter((url) => CHILD_HEALTH_LEAVES.has(url)).length;
 		const shutdownReasonLeaves = modules.filter((url) => SHUTDOWN_REASON_LEAVES.has(url)).length;
 		const methodEffectLeaves = modules.filter((url) => METHOD_EFFECT_LEAVES.has(url)).length;
+		const exitSignalLeaves = modules.filter((url) => url === EXIT_SIGNALS_LEAF).length;
 		console.info(
-			`supervisor graph: ${modules.length} modules (base ceiling ${SUPERVISOR_MODULE_CEILING}, internal hop ${internalHopLeaves}, public auth ${publicAuthLeaves}, private fd ${privateFdLeaves}, startup events ${startupEventLeaves}, endpoint bind ${endpointBindLeaves}, child identity ${childIdentityLeaves}, child health ${childHealthLeaves}, shutdown reason ${shutdownReasonLeaves}, method effects ${methodEffectLeaves})`,
+			`supervisor graph: ${modules.length} modules (base ceiling ${SUPERVISOR_MODULE_CEILING}, internal hop ${internalHopLeaves}, public auth ${publicAuthLeaves}, private fd ${privateFdLeaves}, startup events ${startupEventLeaves}, endpoint bind ${endpointBindLeaves}, child identity ${childIdentityLeaves}, child health ${childHealthLeaves}, shutdown reason ${shutdownReasonLeaves}, method effects ${methodEffectLeaves}, exit signals ${exitSignalLeaves})`,
 		);
 
 		const core = modules.filter((url) => url.startsWith("packages/coding-agent/dist/core/"));
@@ -225,7 +239,8 @@ describe("RPC host supervisor import graph", () => {
 				childIdentityLeaves -
 				childHealthLeaves -
 				shutdownReasonLeaves -
-				methodEffectLeaves,
+				methodEffectLeaves -
+				exitSignalLeaves,
 		).toBeLessThanOrEqual(SUPERVISOR_MODULE_CEILING);
 	});
 

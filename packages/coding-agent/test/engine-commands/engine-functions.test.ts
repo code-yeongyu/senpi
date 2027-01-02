@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getAgentDir } from "../../src/config.ts";
+import { brandEnvNames } from "../../src/core/brand.ts";
 import { ModelRuntime } from "../../src/core/model-runtime.ts";
 import { engine } from "../../src/engine/index.ts";
 import { listModelsOf } from "../../src/engine/models.ts";
@@ -30,6 +31,7 @@ beforeEach(() => {
 afterEach(() => {
 	process.chdir(originalCwd);
 	vi.unstubAllEnvs();
+	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 	rmSync(join(getAgentDir(), "settings.json"), { force: true });
 	rmSync(root, { recursive: true, force: true });
@@ -97,6 +99,45 @@ describe("engine.models runs each leaf", () => {
 		const sorted = [...models].sort((a, b) => a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
 		expect(models).toEqual(sorted);
 	});
+});
+
+function onlineCatalog() {
+	for (const setting of ["OFFLINE", "SKIP_STARTUP_MODEL_CATALOG_REFRESH"]) {
+		for (const name of brandEnvNames(setting)) vi.stubEnv(name, undefined);
+	}
+	vi.stubEnv("SENPI_CODING_AGENT_DIR", join(root, "agent"));
+	vi.stubEnv("ANTHROPIC_API_KEY", "test-key");
+	const fetchCatalog = vi.fn(async () => new Response(null, { status: 404 }));
+	vi.stubGlobal("fetch", fetchCatalog);
+	return fetchCatalog;
+}
+
+it("reads a forced engine.models.update from disk on the next picker request", async () => {
+	const fetchCatalog = onlineCatalog();
+	vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
+	const picker = await ModelRuntime.create();
+	expect((await engine.models.update()).kind).toBe("ok");
+	expect(fetchCatalog).toHaveBeenCalledOnce();
+	expect(await picker.requestModelCatalogRefresh()).toBe(true);
+	expect(fetchCatalog).toHaveBeenCalledOnce();
+});
+
+// omo-desktop-app#9335: direct calls share the CLI setup but do not run main() or own process.env.
+it.each(["models.list", "promptSizes"] as const)("scopes quiet catalog startup to one %s call", async (command) => {
+	const fetchCatalog = onlineCatalog();
+	const startup = vi.spyOn(ModelRuntime.prototype, "startBackgroundCatalogRefresh");
+	const call = command === "models.list" ? engine.models.list : engine.promptSizes;
+	const setup = { extensions: { none: true } } as const;
+	const quiet = await call({ setup: { ...setup, no_startup_model_catalog_refresh: true } });
+	await Promise.all(startup.mock.results.map(({ value }) => value));
+	expect(quiet.kind).toBe("ok");
+	expect(fetchCatalog).not.toHaveBeenCalled();
+	for (const name of brandEnvNames("SKIP_STARTUP_MODEL_CATALOG_REFRESH")) expect(process.env[name]).toBeUndefined();
+
+	const ordinary = await call({ setup });
+	await Promise.all(startup.mock.results.map(({ value }) => value));
+	expect(ordinary.kind).toBe("ok");
+	expect(fetchCatalog).toHaveBeenCalledOnce();
 });
 
 describe("a model listing keeps its models.json load error (review L2)", () => {

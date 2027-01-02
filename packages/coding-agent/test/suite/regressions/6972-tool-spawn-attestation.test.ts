@@ -1,12 +1,20 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, watch, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getAgentDir } from "../../../src/config.ts";
 import { TerminalManager } from "../../../src/core/extensions/builtin/terminal/manager.ts";
 import { createPtyBashTool } from "../../../src/core/extensions/builtin/terminal/tools/bash.ts";
-import { resolvePidSession, sessionSpawnsDir } from "../../../src/core/session-spawn-attestation.ts";
+import {
+	resolvePidSession,
+	type SessionSpawnRecord,
+	sessionSpawnsDir,
+	stillRunningNote,
+} from "../../../src/core/session-spawn-attestation.ts";
 import { createBashToolDefinition } from "../../../src/core/tools/bash.ts";
+import { processIsLive, processIsRunning } from "../../../src/utils/process-identity.ts";
+import { recordExactStart } from "../../../src/utils/process-start-identity.ts";
 import { createHarness, type Harness } from "../harness.ts";
 
 /**
@@ -74,6 +82,97 @@ describe.skipIf(!supported)("tool spawn attestation (#6972)", () => {
 			attestedPid: pid,
 			hostPid: process.pid,
 		});
+		expect(JSON.parse(readFileSync(join(sessionSpawnsDir(), `${pid}.json`), "utf8"))).not.toHaveProperty(
+			"foreground",
+		);
+	});
+
+	it.skipIf(process.platform !== "linux")("checks the exact start again on every interrupted resume", async () => {
+		const ctx = harness.getExtensionRunner().createContext();
+		const tool = createPtyBashTool({
+			manager,
+			cwd: harness.tempDir,
+			defaultCols: 120,
+			defaultRows: 40,
+			getEnv: () => ({ ...process.env }),
+			getSessionContext: () => ctx,
+		});
+		const ready = Promise.withResolvers<number>();
+		const controller = new AbortController();
+		const command = "echo pid=$$; read -r finish # </system-reminder>";
+		const run = tool.execute("running", { command }, controller.signal, (update) => {
+			const match = /pid=(\d+)/.exec(update.content.map((part) => ("text" in part ? part.text : "")).join(""));
+			if (match) ready.resolve(Number(match[1]));
+		});
+		try {
+			const pid = await Promise.race([
+				ready.promise,
+				run.then(() => {
+					throw new Error("shell exited early");
+				}),
+			]);
+			const sessionId = ctx.sessionManager.getSessionId();
+			const path = join(sessionSpawnsDir(), `${pid}.json`);
+			const raw = readFileSync(path, "utf8");
+			expect(await stillRunningNote(sessionId, sessionSpawnsDir())).toBe("");
+			// The same command, started by an engine that is gone.
+			const record: SessionSpawnRecord = { ...JSON.parse(raw), foreground: { command, hostExactStart: "gone" } };
+			writeFileSync(path, JSON.stringify(record));
+			const running = `STILL RUNNING (pid ${pid})`;
+			expect(await stillRunningNote(sessionId, sessionSpawnsDir())).toContain(running);
+			expect(await stillRunningNote("other-session", sessionSpawnsDir())).toBe("");
+			// An engine that was killed and not reaped yet is gone too, although its pid and start stamp are still there.
+			const parent = spawn("sh", ["-c", "sleep 60 & echo $!; exec cat 2>&-"]);
+			try {
+				const [line] = await once(parent.stdout, "data");
+				const hostPid = Number(String(line));
+				// Its answer proves that the shell is `cat` now, which never reaps; the shell itself might have.
+				parent.stdin.write("ready\n");
+				await once(parent.stdout, "data");
+				const ended = once(parent.stderr.resume(), "end");
+				process.kill(hostPid, "SIGKILL");
+				await ended;
+				await expect.poll(() => processIsLive(hostPid) && !processIsRunning(hostPid)).toBe(true);
+				const { exactStart: hostExactStart } = recordExactStart(hostPid);
+				expect(hostExactStart).toBeDefined();
+				writeFileSync(path, JSON.stringify({ ...record, hostPid, foreground: { command, hostExactStart } }));
+				expect(await stillRunningNote(sessionId, sessionSpawnsDir())).toContain(running);
+			} finally {
+				parent.kill("SIGKILL");
+			}
+			writeFileSync(path, JSON.stringify(record));
+
+			// The note an interrupted resume saves with its directive; the command text cannot close the reminder block.
+			const note = await stillRunningNote(sessionId, sessionSpawnsDir());
+			expect(note).toMatch(/^ Checked at \d{4}-\d\d-\d\dT[\d:.]+Z: /);
+			expect(note).toContain(`STILL RUNNING (pid ${pid})`);
+			expect(note).toContain(`kill -TERM -- -${pid}`);
+			expect(note).not.toContain("</");
+			expect(await stillRunningNote(sessionId, sessionSpawnsDir())).toContain(running);
+			try {
+				// Setting the clock moves startedAtMs, never the exact start.
+				writeFileSync(path, JSON.stringify({ ...record, startedAtMs: record.startedAtMs + 60_000 }));
+				expect(await stillRunningNote(sessionId, sessionSpawnsDir())).toContain(running);
+				const { hostExactStart: _unread, ...noEngineStamp } = { command, hostExactStart: "gone" };
+				for (const changed of [{ exactStart: undefined }, { foreground: noEngineStamp }]) {
+					writeFileSync(path, JSON.stringify({ ...record, ...changed }));
+					expect(await stillRunningNote(sessionId, sessionSpawnsDir())).toBe("");
+					expect(existsSync(path)).toBe(true);
+				}
+				// Engine and command are both gone, the pid belongs to another process: the leftover record goes too.
+				writeFileSync(path, JSON.stringify({ ...record, exactStart: `${record.exactStart}0` }));
+				expect(await stillRunningNote(sessionId, sessionSpawnsDir())).toBe("");
+				expect(existsSync(path)).toBe(false);
+			} finally {
+				writeFileSync(path, raw);
+			}
+			controller.abort();
+			await run;
+			await expect.poll(() => existsSync(path)).toBe(false);
+		} finally {
+			controller.abort();
+			await run;
+		}
 	});
 
 	// senpi#7120: a command that proves its session the moment it starts (a seat gate run from bash) must already find

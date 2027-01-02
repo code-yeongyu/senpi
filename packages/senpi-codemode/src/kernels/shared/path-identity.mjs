@@ -27,6 +27,8 @@ function stripWin32Components(value, sep) {
 export function createPathIdentity({ realpathNative, lstat, readlink, pathApi, platform }) {
 	const { join, dirname, basename, isAbsolute, sep, win32Resolve } = pathApi;
 	const normalizeForm = (value) => (platform === "darwin" ? value.normalize("NFC") : value);
+	/** A rule may write either separator on Windows, where no name can hold a slash; a canonical path has only `sep`. */
+	const patternForm = (value) => (platform === "win32" ? value.replaceAll("/", sep) : normalizeForm(value));
 	const foldDefault = platform === "darwin" || platform === "win32";
 	// Per-volume answer to "does this volume treat case variants as one name", keyed by device.
 	const foldByDevice = new Map();
@@ -140,9 +142,9 @@ export function createPathIdentity({ realpathNative, lstat, readlink, pathApi, p
 			return { prefix: path, foldCase, suffix: "", wildcardOnly: false };
 		}
 		const boundary = Math.max(pattern.lastIndexOf("/", wildcard), pattern.lastIndexOf(sep, wildcard));
-		if (boundary < 0) return { prefix: undefined, foldCase: foldDefault, suffix: normalizeForm(pattern), wildcardOnly: true };
+		if (boundary < 0) return { prefix: undefined, foldCase: foldDefault, suffix: patternForm(pattern), wildcardOnly: true };
 		const { path, foldCase } = canonical(pattern.slice(0, boundary) || sep, cwd);
-		return { prefix: path, foldCase, suffix: normalizeForm(pattern.slice(boundary)), wildcardOnly: false };
+		return { prefix: path, foldCase, suffix: patternForm(pattern.slice(boundary)), wildcardOnly: false };
 	};
 
 	return { canonical, canonicalRule, volumeFoldCase };

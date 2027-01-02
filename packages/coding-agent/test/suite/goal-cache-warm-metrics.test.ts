@@ -52,7 +52,8 @@ function gpt6Model(): Model<Api> {
 describe("goal backstop for the active prompt-cache lifetime (#831)", () => {
 	it.each([
 		[undefined, GOAL_MONITOR_BEST_EFFORT_BACKSTOP_SECONDS],
-		[GOAL_MONITOR_BACKSTOP_DEFAULT_DELAY_MS / 1000, GOAL_MONITOR_BEST_EFFORT_BACKSTOP_SECONDS],
+		// Set by the user, so it is kept although it equals the default (senpi#3877).
+		[GOAL_MONITOR_BACKSTOP_DEFAULT_DELAY_MS / 1000, 270],
 		[900, 900],
 		[60, 60],
 	] as const)("maps a best-effort backstop of %s to %s seconds", (configured, expected) => {
@@ -68,7 +69,7 @@ describe("goal backstop for the active prompt-cache lifetime (#831)", () => {
 
 	it("never arms the 270s cache-preservation wake for a best-effort lane by default", () => {
 		const delayMs = resolveGoalMonitorContinuationDelayMs(
-			resolveGoalBackstopMaxSecondsForCache(270, { kind: "best-effort" }),
+			resolveGoalBackstopMaxSecondsForCache(undefined, { kind: "best-effort" }),
 		);
 		expect(delayMs).toBe(3_570_000);
 		expect(delayMs).not.toBe(270_000);
@@ -161,7 +162,7 @@ describe("goal cache-warm metrics", () => {
 				cache: { cachedTokens: 120_000, cacheLifetime: "best-effort" },
 			},
 		} as SessionEntry;
-		expect(findParkedGoalWait([entry], "goal-1")?.cache).toEqual({
+		expect(findParkedGoalWait([entry], "goal-1")?.timer?.cache).toEqual({
 			cachedTokens: 120_000,
 			cacheLifetime: "best-effort",
 		});

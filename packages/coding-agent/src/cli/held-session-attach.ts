@@ -31,6 +31,7 @@ const UNAPPLIED_FLAGS: ReadonlyArray<readonly [flag: string, given: (parsed: Arg
 	["--no-themes", (parsed) => parsed.noThemes === true],
 	["--no-context-files", (parsed) => parsed.noContextFiles === true],
 	["--name", (parsed) => parsed.name !== undefined],
+	["--no-startup-model-catalog-refresh", (parsed) => parsed.noStartupModelCatalogRefresh === true],
 	["--offline", (parsed) => parsed.offline === true],
 	["--approve/--no-approve", (parsed) => parsed.projectTrustOverride !== undefined],
 	["--verbose", (parsed) => parsed.verbose === true],

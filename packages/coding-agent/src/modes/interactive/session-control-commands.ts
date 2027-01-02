@@ -182,7 +182,8 @@ export async function runControlCommand(
 		default: {
 			const rpc = await runTuiRpcCommand(context, connection, command);
 			if (rpc !== undefined) return rpc;
-			return (await runSessionControlCommand(session, context.surface, command)) ?? failure(id, type, "unsupported");
+			const result = await runSessionControlCommand(session, context.surface, command, connection);
+			return result === undefined ? failure(id, type, "unsupported") : result;
 		}
 	}
 }
