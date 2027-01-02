@@ -26,7 +26,8 @@ export interface MonitorNotificationScheduler {
 }
 
 const systemScheduler: MonitorNotificationScheduler = {
-	now: () => Date.now(),
+	// Only elapsed time counts here. The wall clock may step back, and a negative hour empties every wake budget.
+	now: () => performance.now(),
 	setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
 	clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
 };
