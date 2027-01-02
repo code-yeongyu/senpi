@@ -10,8 +10,6 @@
 
 ### Fixed
 
-- Leave fatal traps to the operating system so a failed assertion on macOS arm64 can terminate the process instead of spinning on one CPU core (#10266).
-
 ### Removed
 
 ## [2027.1.2] - 2027-01-02
