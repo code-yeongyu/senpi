@@ -173,6 +173,8 @@ const MODEL_SCOPED_REFUSAL_TEXT = [
 	// The real z.ai refusal names no model at all: "Your current subscription plan does not yet
 	// include access to GLM-5.3" ("yet" in the middle, no word "model").
 	/(?:plan|subscription)[^.]{0,30}?\bdoes not\b[^.]{0,20}?\binclude access to\b/i,
+	// OpenCode refuses its free models outside OpenCode with a 429 that reads like a spent account (senpi#10275).
+	/\bFree models work in OpenCode\b/i,
 ];
 const RATE_LIMIT_TEXT = /rate[ _-]?limit|too many requests|resource_exhausted/i;
 const BILLING_TEXT =
