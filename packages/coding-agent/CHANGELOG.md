@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2027.1.2-2] - 2027-01-02
 
 ### Breaking Changes
 
@@ -9,6 +9,12 @@
 ### Changed
 
 ### Fixed
+
+- An RPC host with an MCP server configured releases a session that `new_session`, a resume or a fork replaced, and ends the server process that belonged to it. ([#9955](https://github.com/code-yeongyu/senpi/pull/9955))
+- On Windows without Bun, stopping a command no longer holds every session for up to 5 s while senpi lists the processes ([#9483](https://github.com/code-yeongyu/senpi/issues/9483))
+- On Linux and macOS a long session no longer collects open pipes without a limit, two for each program left running with `&` ([#10202](https://github.com/code-yeongyu/senpi/issues/10202))
+- A replaced session that had used a project skill's MCP server no longer leaves a file watch and its MCP registry behind ([#10271](https://github.com/code-yeongyu/senpi/pull/10271))
+- After a provider limit ended a turn, `quiescence` counts the session as quiet again, so a client that waits for it can switch the model ([#10274](https://github.com/code-yeongyu/senpi/pull/10274))
 
 ### Removed
 

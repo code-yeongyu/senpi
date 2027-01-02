@@ -1,3 +1,21 @@
+## 2027-01-02 - A recorded retry time doesn't keep a session busy (senpi#10273)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-quiescence.ts`: `lifecycle.failure.retryAtMs` no longer adds the blocker `retry`. A scheduled or running retry still does, and only its time is reported.
+
+### Why
+
+- The lifecycle writes `failure` only when nothing is armed. The record stayed after its time and after a reopen, so the session never counted as quiet again.
+
+### Why an extension could not handle it
+
+- The verdict is computed in the session core for `get_state`.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/session-quiescence.ts`, the retry lines of `sessionQuiescence()`.
+
 ## 2027-01-02 - A full stop ends the planned work too (senpi#10251)
 
 ### What changed
