@@ -2763,8 +2763,11 @@ export class AgentSession {
 		}
 
 		try {
-			const storedResult = await this._modelRuntime.getAuth(model, { signal });
 			const activeApiKey = await this.agent.getApiKey?.(model.provider);
+			// The runtime picks the account per request, as for the main turn. A key resolved here would pin the
+			// request to the stored default account and switch failover off (senpi#1814).
+			if (activeApiKey === undefined && this._modelRuntime.rotatesCredentials(model)) return { model, thinkingLevel };
+			const storedResult = await this._modelRuntime.getAuth(model, { signal });
 			const result =
 				activeApiKey !== undefined && storedResult?.source !== "OAuth"
 					? await this._modelRuntime.getAuth(model, { apiKey: activeApiKey, signal })
