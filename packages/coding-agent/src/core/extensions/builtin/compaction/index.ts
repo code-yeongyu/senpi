@@ -284,16 +284,6 @@ export default function compactionExtension(
 		void job.promise.then((compaction) => tryIdleApply(ctx, job, compaction)).catch(() => {});
 	}
 
-	/**
-	 * A warm summary that finished before `agent_end` (kept across turns, senpi#5481) resolves while
-	 * the run is still active, so its idle apply runs once the session settles instead.
-	 */
-	pi.on("agent_settled", (_event, ctx) => {
-		const job = speculativeJob;
-		if (!job?.completed || !job.result || !sessionIdleSinceAgentEnd) return;
-		void tryIdleApply(ctx, job, job.result).catch(() => {});
-	});
-
 	async function tryIdleApply(
 		ctx: ExtensionContext,
 		job: SpeculativeJob,
@@ -1477,7 +1467,12 @@ export default function compactionExtension(
 		if (idleCacheState.state === "fallback") offerLegacyIdle();
 	});
 
-	pi.on("agent_settled", () => {
+	pi.on("agent_settled", (_event, ctx) => {
+		// A summary kept across turns can finish while the run is active (senpi#5481).
+		const job = speculativeJob;
+		if (job?.completed && job.result && sessionIdleSinceAgentEnd) {
+			void tryIdleApply(ctx, job, job.result).catch(() => {});
+		}
 		if (!idleLegacyPending) return;
 		idleLegacyPending.settled = true;
 		offerLegacyIdle();
