@@ -108,6 +108,7 @@ export class HostMcpRegistry {
 			}
 			for (const identity of identities) {
 				void this.invalidateIdentity(identity).catch(() => {
+					if (this.#grantObservers.get(policy.storePath) !== stop) return;
 					for (const connection of this.#projectConnections()) {
 						if (connection.declarationIdentity === identity) {
 							connection.markDegraded(new Error("MCP grant invalidation failed; retry required"));

@@ -109,6 +109,34 @@ it("lets a watch that ended while it started say nothing about the server that c
 	await registry.dispose();
 });
 
+it("blames no later server for an older one that could not be renewed", async () => {
+	const { connect, storePath } = fixture();
+	const registry = new HostMcpRegistry();
+	const [leaves, follows] = [{}, {}];
+	const old = registry.attach("fixture", leaves, connect);
+	const renewing = Promise.withResolvers<void>();
+	const renewal = Promise.withResolvers<void>();
+	Object.defineProperty(old, "startedGrantNames", { value: ["TOKEN"] });
+	vi.spyOn(old, "bumpGeneration").mockImplementation(() => {
+		renewing.resolve();
+		return renewal.promise;
+	});
+	await renewing.promise;
+	await registry.detach("fixture", leaves);
+	const next = registry.attach("fixture", follows, connect);
+	const degraded = vi.spyOn(next, "markDegraded");
+	renewal.reject(new Error("the old server did not answer"));
+	// Everything that follows the rejection has run once the next timer fires.
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	expect(degraded).not.toHaveBeenCalled();
+
+	const renewed = Promise.withResolvers<void>();
+	vi.spyOn(next, "bumpGeneration").mockImplementation(async () => renewed.resolve());
+	await addGrant(storePath, identity, { project: "p", skill: "s", server: "fixture" }, ["TOKEN"]);
+	await renewed.promise;
+	await registry.dispose();
+});
+
 it("goes on watching for the servers that are left", async () => {
 	const { connect, storePath } = fixture();
 	const registry = new HostMcpRegistry();
