@@ -1,5 +1,24 @@
 # changes.md — dynamic-prompt
 
+## 2027-01-02 - Delegated execution and human-gate contract (senpi#10311)
+
+### What changed
+
+- `packages/coding-agent/src/core/dynamic-prompt/delegated-execution.ts` (new): defines `DELEGATED_EXECUTION_RULE`, `DIET_DELEGATED_EXECUTION_RULE`, and `HUMAN_GATE_RULE`.
+- `packages/coding-agent/src/core/dynamic-prompt/style.ts`, `intent-gate.ts`: replaces the older permission-begging and broad pause/ambiguity triggers with the delegated-execution and human-gate contract.
+
+### Why
+
+- Models stopped at third-party policy warnings or asked for routine options before preparing up to human-only gates.
+
+### Why an extension could not handle it
+
+- The shared Style and Intent Gate builders own these rules in core.
+
+### Expected merge conflict zones
+
+- LOW: the touched lines in `style.ts` and `intent-gate.ts`.
+
 ## 2026-12-29 - Section options for the Neon preset (senpi#8279)
 
 ### What changed
