@@ -411,12 +411,17 @@ export default function compactionExtension(
 		speculativeJob = undefined;
 	}
 
-	async function startSpeculativeCompaction(ctx: ExtensionContext, customInstructions: string): Promise<void> {
-		if (speculativeJob) return;
+	async function startSpeculativeCompaction(
+		ctx: ExtensionContext,
+		customInstructions: string,
+		canContinue?: () => boolean,
+	): Promise<void> {
+		if (speculativeJob || (canContinue && !canContinue())) return;
+		const generation = ++speculativeGeneration;
 		if (isAutomaticCompactionBlocked(await ctx.sessionManager.getBranch(), ctx.model, ctx.getCompactionSettings())) {
 			return;
 		}
-		const generation = ++speculativeGeneration;
+		if (speculativeJob || generation !== speculativeGeneration || (canContinue && !canContinue())) return;
 		const snapshot = await createSpeculativeCompactionSnapshot(ctx, {
 			generation,
 			customInstructions,
@@ -424,7 +429,8 @@ export default function compactionExtension(
 			tools: getSummarizationTools(),
 		});
 		// Another start or an invalidation may have landed while the branch was read.
-		if (!snapshot || speculativeJob || generation !== speculativeGeneration) return;
+		if (!snapshot || speculativeJob || generation !== speculativeGeneration || (canContinue && !canContinue()))
+			return;
 		getLogger(ctx).debug("speculative_started", { generation, origin: "speculative" });
 		launchSpeculativeJob(ctx, snapshot);
 	}
@@ -1460,7 +1466,7 @@ export default function compactionExtension(
 			ctx.hasPendingMessages()
 		)
 			return;
-		void runLegacyIdle(pending.outcome, ctx).catch(() => {});
+		void runLegacyIdle(pending.outcome, ctx, pending.revision).catch(() => {});
 	}
 
 	pi.events?.on?.(IDLE_CACHE_STATE_EVENT, (event) => {
@@ -1493,8 +1499,19 @@ export default function compactionExtension(
 		await runLegacyIdle(event, ctx);
 	});
 
-	async function runLegacyIdle(event: IdleTurnOutcome, ctx: ExtensionContext): Promise<void> {
+	async function runLegacyIdle(
+		event: IdleTurnOutcome,
+		ctx: ExtensionContext,
+		expectedRevision?: number,
+	): Promise<void> {
 		if (lanePolicy.disablesSenpiCompaction(ctx)) return;
+		const targetRevision = expectedRevision ?? ctx.getMessageRevision();
+		const requireIdle = expectedRevision !== undefined;
+		const stillCurrent = () =>
+			!isContextRetired(ctx) &&
+			ctx.getMessageRevision() === targetRevision &&
+			(!requireIdle || (ctx.isIdle() && !ctx.hasPendingMessages()));
+		if (!stillCurrent()) return;
 		const usage = ctx.getContextUsage();
 		const contextWindow = usage?.contextWindow ?? ctx.model?.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
 		const settings = ctx.getCompactionSettings();
@@ -1513,14 +1530,21 @@ export default function compactionExtension(
 			idleWarmupAttempt = 0;
 			sessionIdleSinceAgentEnd = true;
 			await replaceRewrittenWarmJob(ctx);
+			if (!sessionIdleSinceAgentEnd || !stillCurrent()) return;
 			const finished = speculativeJob?.completed && speculativeJob.result ? speculativeJob : undefined;
 			const fit = finished ? (await assessWarmJob(ctx, finished)).fit : undefined;
+			if (!sessionIdleSinceAgentEnd || !stillCurrent()) return;
 			if (finished && speculativeJob !== finished) return;
 			if (finished && fit && !fit.fits) {
 				await regenerateWarmCandidate(ctx, finished, idle.IDLE_COMPACTION_INSTRUCTIONS);
 			} else {
-				await startSpeculativeCompaction(ctx, idle.IDLE_COMPACTION_INSTRUCTIONS);
+				await startSpeculativeCompaction(
+					ctx,
+					idle.IDLE_COMPACTION_INSTRUCTIONS,
+					() => sessionIdleSinceAgentEnd && stillCurrent(),
+				);
 			}
+			if (!sessionIdleSinceAgentEnd || !stillCurrent()) return;
 			armIdleWarmupRetry(ctx);
 			armIdleApply(ctx);
 		} else {
@@ -1540,7 +1564,7 @@ export default function compactionExtension(
 				hasResult: job.result !== undefined,
 			};
 			const assessment = job ? await assessWarmJob(ctx, job) : undefined;
-			if (speculativeJob !== job) return;
+			if (!stillCurrent() || speculativeJob !== job) return;
 			const fit = assessment?.fit;
 			const warmAction = resolveIdleWarmAction(
 				decision,
@@ -1561,6 +1585,7 @@ export default function compactionExtension(
 				return;
 			}
 			idleWarmupAttempt = 0;
+			if (!stillCurrent()) return;
 			sessionIdleSinceAgentEnd = true;
 			if (warmAction === "regenerate" && job) {
 				await regenerateWarmCandidate(ctx, job, idle.IDLE_COMPACTION_INSTRUCTIONS);
@@ -1575,8 +1600,13 @@ export default function compactionExtension(
 					invalidateSpeculativeCompaction(ctx);
 					warmRegenerations = 0;
 				}
-				await startSpeculativeCompaction(ctx, idle.IDLE_COMPACTION_INSTRUCTIONS);
+				await startSpeculativeCompaction(
+					ctx,
+					idle.IDLE_COMPACTION_INSTRUCTIONS,
+					() => sessionIdleSinceAgentEnd && stillCurrent(),
+				);
 			}
+			if (!sessionIdleSinceAgentEnd || !stillCurrent()) return;
 			armIdleWarmupRetry(ctx);
 			armIdleApply(ctx);
 		}

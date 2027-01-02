@@ -31,12 +31,15 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-async function setup(cacheMiss = false) {
+async function setup(
+	cacheMiss = false,
+	options?: { tokens?: number; contextWindow?: number; cacheRetention?: "none" | "short" | "long" },
+) {
 	const offer = deferred();
 	const notify = vi.fn((text: string) => {
 		if (text === OFFER) offer.resolve();
 	});
-	const tokens = cacheMiss ? 75_000 : 120_000;
+	const tokens = options?.tokens ?? (cacheMiss ? 75_000 : 120_000);
 	const usage = {
 		...fauxAssistantMessage("").usage,
 		cacheRead: tokens,
@@ -65,8 +68,9 @@ async function setup(cacheMiss = false) {
 		models: [
 			{
 				id: "idle-fixture",
-				contextWindow: cacheMiss ? 80_000 : 1_000_000,
+				contextWindow: options?.contextWindow ?? (cacheMiss ? 80_000 : 1_000_000),
 				cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+				...(options?.cacheRetention ? { cacheRetention: options.cacheRetention } : {}),
 			},
 		],
 		settings: {
@@ -87,13 +91,17 @@ async function setup(cacheMiss = false) {
 	});
 	harness = h;
 	h.agent.sessionId = h.sessionManager.getSessionId();
-	h.agent.state.model = { ...h.getModel(), baseUrl: "https://api.anthropic.com" };
+	h.agent.state.model = {
+		...h.getModel(),
+		baseUrl: "https://api.anthropic.com",
+		...(options?.cacheRetention ? { cacheRetention: options.cacheRetention } : {}),
+	};
 	await h.session.bindExtensions({ mode: "tui", uiContext: createTestUiContext({ notify }) });
 	const runner = h.getExtensionRunner();
 	const createContext = runner.createContext.bind(runner);
 	vi.spyOn(runner, "createContext").mockImplementation((...args) => ({
 		...createContext(...args),
-		getPromptCacheSafeWaitSeconds: () => 300,
+		getPromptCacheSafeWaitSeconds: () => (options?.cacheRetention === "none" ? undefined : 300),
 		takeIdlePromptCacheRequest: () => ({ warm, canExtend: () => true }),
 	}));
 	h.setResponses([fauxAssistantMessage(SUMMARY)]);
@@ -237,5 +245,90 @@ describe("TUI idle cache swap (#10263)", () => {
 		expect(history).toContain("User message arrived during the swap");
 		expect(history).toContain(originalUserText(0));
 		expect(history).not.toContain(SUMMARY);
+	});
+
+	it("does not start legacy idle compaction when a new prompt arrives during its preflight await (r5120883509)", async () => {
+		vi.useFakeTimers();
+		// 80k / 150k = 53.3%: above idle-compaction warm floor, below before_agent_start proactive threshold.
+		const { h, manager } = await setup(true, { tokens: 80_000, contextWindow: 150_000 });
+		const runner = h.getExtensionRunner();
+		// Pause the first branch read inside runLegacyIdle (replaceRewrittenWarmJob / startSpeculativeCompaction)
+		// while a real user prompt arrives mid-await after fallback triggers offerLegacyIdle.
+		const paused = deferred();
+		const release = deferred();
+		const origGetBranch = manager.getBranch.bind(manager);
+		let intercepted = false;
+		const spy = vi.spyOn(manager, "getBranch").mockImplementation(async (...args) => {
+			if (!intercepted) {
+				intercepted = true;
+				const result = await origGetBranch(...args);
+				spy.mockRestore();
+				paused.resolve();
+				await release.promise;
+				return result;
+			}
+			return origGetBranch(...args);
+		});
+		h.session.recordUserActivity("prompt");
+		await runner.emit({ type: "agent_end", messages: h.agent.state.messages });
+		await runner.emit({ type: "agent_settled" });
+		await vi.advanceTimersByTimeAsync(240_000);
+		await paused.promise;
+		// Real user prompt arrives while runLegacyIdle is suspended on its preflight await.
+		// Track every model request: only the user prompt itself should hit the model, never a stale compaction summary.
+		// A real new prompt arrives while runLegacyIdle is suspended on its preflight await.
+		// Resolve the paused preflight await on `agent_start` while the new turn is active,
+		// and verify no stale idle compaction starts before that turn finishes (`agent_end`).
+		const STALE_SUMMARY = "STALE_LEGACY_COMPACTION_SUMMARY";
+		let newPromptFinished = false;
+		let staleIdleSummaryCalled = false;
+		const responder = (request: { messages: unknown }) => {
+			const text = JSON.stringify(request.messages);
+			if (text.includes("Proactively compact at idle before the next agent turn")) {
+				if (!newPromptFinished) staleIdleSummaryCalled = true;
+				return fauxAssistantMessage(STALE_SUMMARY);
+			}
+			return fauxAssistantMessage("Answered new prompt");
+		};
+		h.setResponses([responder, responder, responder]);
+		vi.useRealTimers();
+		const unsubscribe = h.session.subscribe((ev) => {
+			if (ev.type === "agent_start") {
+				release.resolve();
+			} else if (ev.type === "agent_end") {
+				newPromptFinished = true;
+				unsubscribe();
+			}
+		});
+		await h.session.prompt("New prompt during legacy idle await");
+		expect(staleIdleSummaryCalled).toBe(false);
+		const history = JSON.stringify((await manager.buildSessionContext()).messages);
+		expect(history).toContain("New prompt during legacy idle await");
+		expect(history).not.toContain(STALE_SUMMARY);
+	});
+
+	it("falls back to legacy idle compaction on an Anthropic route without a cache TTL (r5119857207)", async () => {
+		vi.useFakeTimers();
+		const { h, warm, manager } = await setup(true, { cacheRetention: "none" });
+		const runner = h.getExtensionRunner();
+		h.session.recordUserActivity("prompt");
+		await runner.emit({ type: "agent_end", messages: h.agent.state.messages });
+		await runner.emit({ type: "agent_settled" });
+		await vi.advanceTimersByTimeAsync(60_000);
+		await vi.waitFor(
+			() =>
+				expect(h.eventsOfType("compaction_end")).toEqual([
+					expect.objectContaining({
+						accepted: true,
+						result: expect.objectContaining({ summary: SUMMARY }),
+					}),
+				]),
+			{ timeout: 1_000 },
+		);
+		expect(warm).not.toHaveBeenCalled();
+		const keepaliveEntries = (await manager.getEntries()).filter(
+			(e) => e.type === "custom" && e.customType === "cache-keepalive",
+		);
+		expect(keepaliveEntries).toEqual([]);
 	});
 });
