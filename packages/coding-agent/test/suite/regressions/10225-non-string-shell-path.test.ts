@@ -52,7 +52,7 @@ describe("issue #10225 non-string shellPath", () => {
 	}
 
 	function noticeFor(file: string, typeLabel: string): string {
-		return `"shellPath" in ${file} must be a string, got ${typeLabel}; the setting is ignored.`;
+		return `"shellPath" in ${file} must be a non-blank string, got ${typeLabel}; the setting is ignored.`;
 	}
 
 	describe("1. invalid shellPath values are ignored without rewriting the file", () => {
@@ -156,7 +156,7 @@ describe("issue #10225 non-string shellPath", () => {
 
 			expect(manager.getShellPath()).toBeUndefined();
 			const undecided = manager.drainErrors();
-			expect(undecided.some((entry) => entry.error.message.includes("must be a string"))).toBe(false);
+			expect(undecided.some((entry) => entry.error.message.includes("must be a non-blank string"))).toBe(false);
 			expect(
 				undecided.some(
 					(entry) =>
@@ -187,7 +187,9 @@ describe("issue #10225 non-string shellPath", () => {
 			writeFileSync(jsoncPath, JSON.stringify({ shellPath: 5 }));
 			await manager.reload();
 
-			const notices = manager.drainErrors().filter((entry) => entry.error.message.includes("must be a string"));
+			const notices = manager
+				.drainErrors()
+				.filter((entry) => entry.error.message.includes("must be a non-blank string"));
 			expect(notices).toHaveLength(1);
 			expect(notices[0]?.path).toBe(jsoncPath);
 			expect(notices[0]?.error.message).toBe(noticeFor(jsoncPath, "number"));

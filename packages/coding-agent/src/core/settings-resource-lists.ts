@@ -56,5 +56,5 @@ export function dropInvalidShellPath(settings: Settings, file: string): Error[] 
 	if (typeof value === "string" && !isBlankShellPath(value)) return [];
 	delete settings.shellPath;
 	const typeLabel = typeof value === "string" ? "blank string" : shapeOf(value);
-	return [new Error(`"shellPath" in ${file} must be a string, got ${typeLabel}; the setting is ignored.`)];
+	return [new Error(`"shellPath" in ${file} must be a non-blank string, got ${typeLabel}; the setting is ignored.`)];
 }
