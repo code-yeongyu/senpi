@@ -1,7 +1,7 @@
 name: Release
 # senpi#7469: the version is in the run title, so the draft cleanup and the publisher guard can see which run published it.
 # Only a "publish-only" run that is not a "dry-run" publishes; the stamp run and dry runs carry the version too.
-run-name: Release ${{ inputs.version || 'auto' }}${{ inputs.publish-only && ' publish-only' || '' }}${{ inputs.hotfix_prs && ' hotfix' || '' }}${{ inputs.dry_run && ' dry-run' || '' }}${{ inputs.shell_run_id && ' shell' || '' }}
+run-name: ${{ inputs.ask-publishing-right && 'Check npm publishing right (publishes nothing)' || format('Release {0}{1}{2}{3}{4}', inputs.version || 'auto', inputs.publish-only && ' publish-only' || '', inputs.hotfix_prs && ' hotfix' || '', inputs.dry_run && ' dry-run' || '', inputs.shell_run_id && ' shell' || '') }}
 
 'on':
   workflow_dispatch:
@@ -32,7 +32,7 @@ run-name: Release ${{ inputs.version || 'auto' }}${{ inputs.publish-only && ' pu
         type: boolean
         default: false
       ask-publishing-right:
-        description: 'Ask npm whether this workflow may publish each package, without publishing anything.'
+        description: 'Ask npm for a short-lived publishing token for each package and throw it away. It proves the exchange, not that the npm entry allows direct publishing.'
         required: false
         type: boolean
         default: false

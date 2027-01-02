@@ -51,6 +51,7 @@ async function requestWithRetry(label, url, init, { request = fetch, sleep = set
 	}
 }
 
+/** Proves that npm exchanges this job's identity for a token. Whether the package's entry allows direct publishing, npm doesn't say here. */
 async function verifyPublisher(pkg, token, options = {}) {
 	const response = await requestWithRetry(
 		pkg,
@@ -58,7 +59,9 @@ async function verifyPublisher(pkg, token, options = {}) {
 		{ method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: "{}" },
 		options,
 	);
-	await response.body?.cancel();
+	// Only its presence counts; the token is neither kept nor shown, and an unreadable answer is not quoted.
+	const answer = await response.json().catch(() => undefined);
+	if (typeof answer?.token !== "string" || !answer.token) throw new Error(`${pkg} HTTP ${response.status}: npm answered without a token`);
 }
 
 export async function main(packages = PACKAGES, env = process.env, options = {}) {

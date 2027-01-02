@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { independentlyPublishedPackages, registryPackageNames } from "./registry-packages.mjs";
 import { main } from "./verify-npm-publisher.mjs";
 
+const NPM_TOKEN = JSON.stringify({ token_type: "oidc", token: "npm_short-lived" });
 const packages = ["@code-yeongyu/senpi", "@code-yeongyu/senpi-shell-win32-x64"];
 const allPackages = [...registryPackageNames.values(), ...independentlyPublishedPackages];
 
@@ -27,7 +28,7 @@ describe("npm publishing-right probe", () => {
 		}, {
 			request: async (url, init) => {
 				requests.push({ url: String(url), init });
-				return requests.length === 1 ? response(200, JSON.stringify({ value: "identity-token" })) : response(200);
+				return requests.length === 1 ? response(200, JSON.stringify({ value: "identity-token" })) : response(201, NPM_TOKEN);
 			},
 			log: (line) => logs.push(line),
 		});
@@ -53,7 +54,7 @@ describe("npm publishing-right probe", () => {
 		}, {
 			request: async (url) => {
 				requests.push(String(url));
-				return requests.length === 1 ? response(200, JSON.stringify({ value: "identity-token" })) : response(200);
+				return requests.length === 1 ? response(200, JSON.stringify({ value: "identity-token" })) : response(201, NPM_TOKEN);
 			},
 			log: () => {},
 		});
@@ -77,4 +78,23 @@ describe("npm publishing-right probe", () => {
 		);
 		assert.equal(requests.length, 2);
 	});
+
+	for (const [name, answer] of [["an empty object", "{}"], ["an empty token", '{"token":""}'], ["no JSON", "npm_short-lived <html>"], ["null", "null"]]) {
+		it(`fails when npm answers 200 with ${name}, and never shows the answer`, async () => {
+			let asked = 0;
+			const logs = [];
+			await assert.rejects(
+				main(packages, {
+					ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.actions.example/oidc",
+					ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-secret",
+				}, {
+					request: async () => (++asked === 1 ? response(200, JSON.stringify({ value: "identity-token" })) : response(200, answer)),
+					log: (line) => logs.push(line),
+				}),
+				(error) => /without a token/.test(error.message) && !/npm_short-lived/.test(error.message),
+			);
+			assert.equal(asked, 2);
+			assert.deepEqual(logs, []);
+		});
+	}
 });
