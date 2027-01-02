@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { constants } from "node:fs";
 import { mkdir, open, readFile, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { opErrorCode } from "../../src/errors.ts";
 import type { OpName } from "../../src/types.ts";
 import {
@@ -247,6 +247,33 @@ export function defineFileCases(runner: ConformanceRunner, target: ConformanceTa
 					}
 				}),
 			);
+			if (process.platform !== "win32") {
+				it(
+					"an fd that does not know --no-require-git still answers outside a repository",
+					withFixture(target, async ({ base, ops, ctx, root }) => {
+						const bin = join(base, "bin");
+						await mkdir(bin);
+						const refusal = "error: Found argument '--no-require-git' which wasn't expected";
+						const script = [
+							"#!/bin/sh",
+							`for arg; do [ "$arg" = --no-require-git ] && echo "${refusal}" >&2 && exit 2; done`,
+							'echo "$arg/dir/a.ts"',
+						];
+						await writeFile(join(bin, "fd"), `${script.join("\n")}\n`, { mode: 0o755 });
+						const previousPath = process.env.PATH;
+						process.env.PATH = `${bin}${delimiter}${previousPath}`;
+						try {
+							const result = await ops.files.glob({ pattern: "*.ts" }, ctx());
+							assert.deepEqual(
+								result.entries.map((entry) => entry.path),
+								[join(root, "dir", "a.ts")],
+							);
+						} finally {
+							process.env.PATH = previousPath;
+						}
+					}),
+				);
+			}
 		}
 		it(
 			"inside root finds matching files",

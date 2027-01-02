@@ -34,6 +34,7 @@ function collector(limit: number, order: GlobOrder) {
 export type FdResolver = () => Promise<string | undefined>;
 
 const DEFAULT_LIMIT = 1000;
+const NO_REQUIRE_GIT = "--no-require-git";
 const WALK_SKIP = new Set([".git", "node_modules"]);
 
 async function pathExists(filePath: string): Promise<boolean> {
@@ -77,6 +78,9 @@ async function findFdOnPath(): Promise<string | undefined> {
  * The fd search the built-in find/glob tools have always run: gitignore-aware inside a repository (parent
  * .gitignore rules stop at nested repo boundaries), `--no-require-git` outside one, hidden files included, and a
  * path-containing pattern matched against the full path. Error text is the tool's own.
+ *
+ * An fd older than 8.7 (Debian 12, Ubuntu 22.04) rejects `--no-require-git`. The search then runs once more without it:
+ * such an fd cannot apply .gitignore outside a repository, so ignored files are listed too.
  */
 function runFdGlob(
 	fdPath: string,
@@ -86,6 +90,7 @@ function runFdGlob(
 	signal: AbortSignal,
 	guard: WalkGuard,
 	order: GlobOrder,
+	withoutFlag = false,
 ): Promise<GlobResult> {
 	return (async () => {
 		const args: string[] = ["--glob", "--color=never", "--hidden"];
@@ -108,7 +113,8 @@ function runFdGlob(
 			if (parent === current) break;
 			current = parent;
 		}
-		if (!insideGitRepo) args.push("--no-require-git");
+		const gitignoreFlag = !insideGitRepo && !withoutFlag;
+		if (gitignoreFlag) args.push(NO_REQUIRE_GIT);
 		// Sorted order reads every match (fd has no sorted walk), keeping only the smallest `limit` of them.
 		if (order === "walk") args.push("--max-results", String(limit));
 
@@ -165,6 +171,9 @@ function runFdGlob(
 				throw new MachineOpError("io_error", `Failed to run fd: ${spawnError.message}`, { cause: spawnError });
 			if (signal.aborted) throw new MachineOpError("aborted", "Operation aborted");
 			if (code !== 0 && !printed) {
+				if (gitignoreFlag && stderr.includes(NO_REQUIRE_GIT)) {
+					return await runFdGlob(fdPath, pattern, searchPath, limit, signal, guard, order, true);
+				}
 				const message = stderr.trim() || `fd exited with code ${code}`;
 				throw new MachineOpError((await isMissing(searchPath)) ? "not_found" : "io_error", message);
 			}

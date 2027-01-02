@@ -11574,6 +11574,10 @@
       "class": "constant",
       "reason": "path or version resolved once at load; never written after load"
     },
+    "packages/coding-agent/src/utils/tools-manager.ts#settledSystemTools": {
+      "class": "per-copy-safe",
+      "reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
+    },
     "packages/coding-agent/src/utils/version-check.ts#LATEST_VERSION_URL": {
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
