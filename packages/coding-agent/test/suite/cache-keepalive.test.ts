@@ -28,6 +28,7 @@ function harness(
 	options: {
 		warm?: (options?: WarmPromptCacheOptions) => Promise<WarmPromptCacheResult>;
 		maxConsecutive?: number;
+		marginSeconds?: number;
 		mode?: "tui" | "rpc";
 		tokens?: number;
 		settingsEnabled?: boolean;
@@ -77,6 +78,7 @@ function harness(
 			keepAlive: {
 				enabled: options.settingsEnabled,
 				maxConsecutive: options.maxConsecutive,
+				marginSeconds: options.marginSeconds,
 			},
 		},
 	});
@@ -241,6 +243,14 @@ describe("cache keep-alive", () => {
 			expect(h.warm).toHaveBeenCalledTimes(turnCacheReported ? 1 : 0);
 		},
 	);
+
+	it("stops without pinging when marginSeconds is at least the cache wait", async () => {
+		const h = harness({ marginSeconds: 300 });
+		await h.endTurn();
+		await advance(480_000);
+		expect(h.warm).not.toHaveBeenCalled();
+		expect(h.entries.at(-1)?.data.stopReason).toBe("cache-expired");
+	});
 
 	it("does not reopen a warming stretch for an agent-driven completion", async () => {
 		const h = harness();
