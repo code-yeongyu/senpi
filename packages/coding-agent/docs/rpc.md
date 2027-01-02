@@ -240,7 +240,9 @@ The reasons are `idle`, `ended`, `stalled`, `unattended` and `blocked`.
 With a blocker, `quiet` is false. The `blockers` array identifies all observed
 kinds, including work masked by a hold, child or background work, incoming
 input, real human waits, holds, restoration and retries. A retry with a known
-deadline supplies the earliest `retryAtMs` in Unix milliseconds.
+deadline supplies the earliest `retryAtMs` in Unix milliseconds. Only a retry that
+starts by itself blocks. A turn that ended on a limit with nothing armed is quiet,
+and `lifecycle.failure.retryAtMs` still says when the provider can be asked again.
 
 The three revision fields come from the accompanying lifecycle. Recheck on
 each read, even when the revision is unchanged. An input can enter admission
