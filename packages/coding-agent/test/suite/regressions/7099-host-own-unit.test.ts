@@ -2,21 +2,22 @@
  * senpi#7099: on Linux/systemd a host supervisor started by `host ensure` stayed in its caller's cgroup, so
  * stopping the caller's transient unit (a terminal's service, an ssh scope, a CI job) SIGTERMed the shared host.
  */
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { realpathSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { readHostStatus } from "../../../src/modes/rpc/host-status.ts";
 import {
+	callerScope,
 	decideHostUnitPlacement,
 	hostUnitFromCgroupTable,
 	placedLaunch,
 	probeHostUnitPlacement,
+	userLingers,
 } from "../../../src/modes/rpc/host-unit-placement.ts";
 import { stopHost } from "../../../src/modes/rpc/host-stop.ts";
 import { STOP_WAIT_BUDGET_MS } from "../../../src/modes/rpc/host-ensure-stop.ts";
@@ -33,15 +34,12 @@ import { probeSandboxHost } from "../../helpers/rpc-sandbox-host.ts";
 
 const CALLER = join(import.meta.dirname, "..", "..", "fixtures", "host-unit-caller.ts");
 
-function userManagerReachable(): boolean {
+async function userManagerReachable(): Promise<boolean> {
 	if (process.platform !== "linux") return false;
-	try {
-		execFileSync("systemctl", ["--user", "is-system-running"], { encoding: "utf8", stdio: "pipe" });
-		return true;
-	} catch (error: unknown) {
-		const stdout = (error as { stdout?: unknown }).stdout;
-		return typeof stdout === "string" && /^(degraded|starting|initializing|maintenance)$/mu.test(stdout);
-	}
+	const state = await systemctl("is-system-running").catch(() => undefined);
+	return (
+		state !== undefined && (state.code === 0 || /^(degraded|starting|initializing|maintenance)$/u.test(state.stdout))
+	);
 }
 
 function systemctl(...args: string[]): Promise<{ code: number | null; stdout: string }> {
@@ -124,13 +122,34 @@ describe("where a generation's supervisor is placed", () => {
 
 	it.each([
 		[{ ...linux, platform: "darwin" as const }, "not_linux"],
+		[{ ...linux, platform: "win32" as const }, "not_linux"],
 		[{ ...linux, userManager: false }, "no_user_manager"],
 		[{ ...linux, systemdRun: undefined }, "no_systemd_run"],
+		[{ ...linux, caller: "no_linger" as const, scopeAccepted: false }, "no_linger"],
 		[{ ...linux, scopeAccepted: false }, "scope_refused"],
 	])("keeps today's spawn without a usable manager (%o)", (probe, reason) => {
 		const placement = decideHostUnitPlacement("0b0e", probe);
 		expect(placement).toEqual({ kind: "caller_unit", reason });
 		expect(placedLaunch(launch, placement)).toBe(launch);
+	});
+
+	it.each([
+		[{ slice: "app-work.slice", memoryMax: "1572864000" }, ["--slice=app-work.slice", "-p", "MemoryMax=1572864000"]],
+		[{ slice: "app-work.slice" }, ["--slice=app-work.slice"]],
+		[{ memoryMax: "2000000000" }, ["-p", "MemoryMax=2000000000"]],
+	] as const)("keeps the caller's limits on a new supervisor scope (%o)", (caller, flags) => {
+		const placement = decideHostUnitPlacement("0b0e", { ...linux, caller });
+		expect(placedLaunch(launch, placement).args).toEqual([
+			"--user",
+			"--scope",
+			"--unit=senpi-host-0b0e.scope",
+			"--collect",
+			"--quiet",
+			...flags,
+			"--",
+			launch.command,
+			...launch.args,
+		]);
 	});
 
 	it("does not look for a user manager without XDG_RUNTIME_DIR or off Linux", async () => {
@@ -148,10 +167,59 @@ describe("where a generation's supervisor is placed", () => {
 		});
 	});
 
+	it("takes the nearest slice and tightest limit, including ancestors above the user manager", async () => {
+		const user = "/user.slice/user-1000.slice";
+		const slice = `${user}/user@1000.service/app.slice/app-work.slice`;
+		const group = `${slice}/caller.service`;
+		const limits = new Map([
+			[user, "2048\n"],
+			[slice, "max\n"],
+			[group, "4096\n"],
+		]);
+		const probes = {
+			memoryMax: async (path: string) => limits.get(path),
+			lingers: async () => {
+				throw new Error("a managed caller must not query logind");
+			},
+		};
+		expect(await callerScope(group, 1000, probes)).toEqual({ slice: "app-work.slice", memoryMax: "2048" });
+		limits.clear();
+		expect(await callerScope(group, 1000, probes)).toEqual({ slice: "app-work.slice" });
+	});
+
+	it.each(["/user.slice/user-1000.slice/session-3.scope", "/system.slice/server.service"])(
+		"does not transfer a non-lingering caller to the user manager (%s)",
+		async (group) => {
+			const memoryMax = async () => undefined;
+			expect(await callerScope(group, 1000, { memoryMax, lingers: async () => false })).toBe("no_linger");
+			expect(await callerScope(group, 1000, { memoryMax, lingers: async () => true })).toEqual({});
+		},
+	);
+
+	it("keeps the limit of a caller outside the user manager whose user lingers", async () => {
+		const memoryMax = async (path: string) => (path === "/system.slice/server.service" ? "1572864000\n" : "max\n");
+		expect(await callerScope("/system.slice/server.service", 1000, { memoryMax, lingers: async () => true })).toEqual(
+			{
+				memoryMax: "1572864000",
+			},
+		);
+	});
+
+	it.skipIf(process.platform === "win32").each([
+		['[ "$*" = "show-user 1000 -p Linger --value" ] && echo no', false],
+		["echo yes", true],
+		["echo no; exit 1", true],
+	])("takes only a clear answer of loginctl for a user who does not linger (%s)", async (script, lingers) => {
+		const bin = await realpath(await mkdtemp(join(tmpdir(), "s7099-bin-")));
+		onTestFinished(() => rm(bin, { recursive: true, force: true }));
+		await writeFile(join(bin, "loginctl"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+		expect(await userLingers(1000, { PATH: bin })).toBe(lingers);
+	});
+
 	it.skipIf(process.platform === "win32")(
 		"keeps today's spawn when the manager answers but systemd-run refuses the transient scope",
 		async () => {
-			const bin = realpathSync(await mkdtemp(join(tmpdir(), "s7099-bin-")));
+			const bin = await realpath(await mkdtemp(join(tmpdir(), "s7099-bin-")));
 			try {
 				await writeFile(join(bin, "systemctl"), "#!/bin/sh\necho running\n", { mode: 0o755 });
 				await writeFile(
@@ -173,6 +241,26 @@ describe("where a generation's supervisor is placed", () => {
 		},
 	);
 
+	it.skipIf(process.platform === "win32").each([
+		["accepts the option", "exit 0", { surviveOom: true }],
+		["refuses the option", 'case "$*" in *OOMPolicy*) exit 1;; esac', {}],
+	])("lets the host outlive a command killed for memory when the manager %s", async (_name, run, extra) => {
+		const bin = await realpath(await mkdtemp(join(tmpdir(), "s7099-bin-")));
+		onTestFinished(() => rm(bin, { recursive: true, force: true }));
+		await writeFile(join(bin, "systemctl"), "#!/bin/sh\necho running\n", { mode: 0o755 });
+		await writeFile(join(bin, "loginctl"), "#!/bin/sh\necho yes\n", { mode: 0o755 });
+		await writeFile(join(bin, "systemd-run"), `#!/bin/sh\n${run}\n`, { mode: 0o755 });
+
+		const placement = decideHostUnitPlacement(
+			"0b0e",
+			await probeHostUnitPlacement({ PATH: bin, XDG_RUNTIME_DIR: bin }, "linux"),
+		);
+
+		expect(placement).toMatchObject({ kind: "own_unit", ...extra });
+		const args = placedLaunch(launch, placement).args;
+		expect(args.includes("OOMPolicy=continue")).toBe("surviveOom" in extra);
+	});
+
 	it("names the unit a generation's cgroup belongs to and whether it is its own", () => {
 		const terminal = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/term-4c3d.service\n";
 		expect(hostUnitFromCgroupTable(terminal, "0b0e")).toEqual({
@@ -192,7 +280,7 @@ describe("where a generation's supervisor is placed", () => {
 	});
 });
 
-const reachable = userManagerReachable();
+const reachable = await userManagerReachable();
 
 describe.skipIf(!reachable)(
 	"a host started from a caller inside a transient unit (needs a user systemd manager; skipped when `systemctl --user is-system-running` cannot reach one)",
@@ -200,6 +288,11 @@ describe.skipIf(!reachable)(
 		it("outlives the caller's unit and still answers get_protocol_info", async () => {
 			const qa = endpointScratch("u7099");
 			const unit = `senpi-test-7099-${randomBytes(4).toString("hex")}.service`;
+			const slice = `app-senpi${randomBytes(4).toString("hex")}.slice`;
+			// systemd keeps the slice it made for the unit; this runs after the units in it were swept.
+			onTestFinished(async () => {
+				await systemctl("stop", slice);
+			});
 			const passed = ["PATH", "HOME", "LANG", "TMPDIR", "XDG_RUNTIME_DIR", "BUN_RUNTIME_TRANSPILER_CACHE_PATH"]
 				.filter((name) => process.env[name] !== undefined)
 				.map((name) => `--setenv=${name}=${process.env[name]}`);
@@ -215,6 +308,9 @@ describe.skipIf(!reachable)(
 				[
 					"--user",
 					`--unit=${unit}`,
+					`--slice=${slice}`,
+					"-p",
+					"MemoryMax=1500M",
 					"--collect",
 					"--quiet",
 					"--pipe",
@@ -245,6 +341,8 @@ describe.skipIf(!reachable)(
 			expect(processAlive(pid)).toBe(true);
 			const after = await probeSandboxHost(qa, { socket: qa.legacy, timeoutMs: 10_000 });
 			expect(after?.instanceId).toBe(instanceId);
+			expect(await unitProperty(ownUnit, "Slice")).toBe(slice);
+			expect(await unitProperty(ownUnit, "MemoryMax")).toBe("1572864000");
 
 			const status = await readHostStatus({ socket: qa.legacy, agentDir: qa.agentDir });
 			const row = status.generations.find((generation) => generation.pid === pid);
