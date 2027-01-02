@@ -801,14 +801,32 @@ describe("/goal-wake lanes (#8684)", () => {
 		expect(harness.warm).not.toHaveBeenCalled();
 	});
 
-	it("leaves the opt-in cache-keepalive independent while goal follow-ups are suppressed", async () => {
+	it("leaves a human turn's cache-keepalive independent while goal follow-ups are suppressed", async () => {
 		const { harness, ctx } = await setup({
 			threadId: "goal-wake-keepalive",
 			lanes: true,
 			sources: [["senpi-task", 1]],
 			cacheKeepAlive: { enabled: true },
 		});
-		await endGoalTurn(harness, ctx);
+		const answer = cleanAssistantStop();
+		if (answer.role !== "assistant") throw new Error("Expected an assistant message");
+		await endGoalTurn(
+			harness,
+			{
+				...ctx,
+				mode: "tui",
+				getMessageRevision: () => 1,
+				takeIdlePromptCacheRequest: () => ({
+					warm: async () => {
+						const result = await harness.warm();
+						if (!result.supported) throw new Error("Expected a cached request");
+						return result;
+					},
+					canExtend: () => true,
+				}),
+			},
+			[{ ...answer, usage: { ...answer.usage, cacheRead: 45_000 } }],
+		);
 
 		await vi.advanceTimersByTimeAsync(239_999);
 		expect(harness.warm).not.toHaveBeenCalled();

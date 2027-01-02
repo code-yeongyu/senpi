@@ -1,9 +1,21 @@
 import { type Agent, type AgentMessage, buildProviderContext, sendableReasoning } from "@earendil-works/pi-agent-core";
-import type { AssistantMessageEventStream, Message, SimpleStreamOptions } from "@earendil-works/pi-ai";
+import type {
+	AnthropicPromptCacheRequest,
+	AssistantMessageEventStream,
+	Message,
+	SimpleStreamOptions,
+} from "@earendil-works/pi-ai";
 import { loopReasoning } from "./prompt-cache-prefix-request.ts";
 
 /** Text to ask, or a function that writes it from the messages as the request carries them. A throw sends nothing. */
 export type ConversationForkQuestion = string | ((sent: readonly Message[]) => string);
+
+export interface ConversationForkOptions {
+	signal?: AbortSignal;
+	/** Cap output and send one attempt for paid background work. */
+	maxTokens?: number;
+	requireAnthropicPromptCache?: AnthropicPromptCacheRequest;
+}
 
 export interface ConversationForkSource {
 	readonly agent: Agent;
@@ -20,9 +32,10 @@ export interface ConversationForkSource {
 export async function streamConversationFork(
 	source: ConversationForkSource,
 	question: ConversationForkQuestion,
-	signal?: AbortSignal,
+	forkOptions?: ConversationForkOptions,
 ): Promise<AssistantMessageEventStream> {
 	const { agent } = source;
+	const { signal, maxTokens, requireAnthropicPromptCache } = forkOptions ?? {};
 	const { model, tools, declaredTools, reasoningBaseline, thinkingLevel, thinkingSelection } = agent.state;
 	// Both Cursor lanes continue a conversation of their own by session id, and neither can fork it.
 	if (model.api === "cursor-agent" || model.api === "cursor-cli-oauth")
@@ -49,6 +62,7 @@ export async function streamConversationFork(
 	);
 	const options: SimpleStreamOptions = {
 		reasoning: sendableReasoning(model, loopReasoning(reasoningBaseline, thinkingLevel)),
+		requireAnthropicPromptCache,
 		thinkingSelection,
 		thinkingBudgets: agent.thinkingBudgets,
 		sessionId: agent.sessionId ?? source.sessionId,
@@ -57,9 +71,11 @@ export async function streamConversationFork(
 		maxRetryDelayMs: agent.maxRetryDelayMs,
 		abortServerSideFallback: agent.abortServerSideFallback,
 		apiKey: await agent.getApiKey?.(model.provider),
+		...(maxTokens === undefined ? {} : { maxTokens, maxRetries: 0 }),
 		streamKind: "auxiliary",
 		forkSession: true,
 		signal,
 	};
+	signal?.throwIfAborted();
 	return await agent.streamFunction(model, context, options);
 }

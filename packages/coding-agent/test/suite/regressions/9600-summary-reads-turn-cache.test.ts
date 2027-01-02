@@ -42,7 +42,7 @@ const noticeExtension: ExtensionFactory = (pi) => {
 		{ mutatesMessages: handlersMutate },
 	);
 	pi.on("before_agent_start", (_event, ctx) => {
-		askOnTop = async (question) => await ctx.streamConversationFork?.(question);
+		askOnTop = async (question, maxTokens) => await ctx.streamConversationFork?.(question, { maxTokens });
 		return { message: { customType: "notice", content: "Reply in the language of the user.", display: false } };
 	});
 };
@@ -51,7 +51,7 @@ let contextPasses: (string | undefined)[] = [];
 let holdProjection: () => Promise<void>;
 let handlersMutate = false;
 let passedIds: unknown[][] = [];
-let askOnTop: (question: string) => Promise<unknown>;
+let askOnTop: (question: string, maxTokens?: number) => Promise<unknown>;
 const runTool = vi.fn(async () => ({ content: [{ type: "text" as const, text: "ran" }], details: undefined }));
 const lookup: AgentTool = {
 	name: "lookup",
@@ -146,6 +146,22 @@ describe("a compaction summary reads the conversation's prompt cache (senpi#9600
 			expectRepeats(second[0], laterTurn);
 		},
 	);
+
+	it("keeps the turn's request identity when the summary has an output cap", async () => {
+		const { harness, ask } = await openSession("anthropic-messages");
+		const turn = await ask("Read the original conversation");
+		const requested = Promise.withResolvers<Request>();
+		harness.setResponses([
+			(context, options) => {
+				requested.resolve({ context, options });
+				return summary();
+			},
+		]);
+		await askOnTop("Summarize the conversation", 4096);
+		const request = await requested.promise;
+		expectRepeats(request, turn);
+		expect(request.options?.maxTokens).toBe(4096);
+	});
 
 	it.each(["go on", "go on and on"])(
 		"marks the kept range by an opening that begins no other message (%s)",
