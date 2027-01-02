@@ -205,6 +205,56 @@ describe("the images of a tool card", () => {
 		}
 	});
 
+	// senpi#10187
+	it("never hold back the text below them in a DoriTerm pane, and all reach it, scrolled away or not", () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		vi.stubEnv("HC_TERMINAL_ID", "t1");
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true, kittyUnicodePlaceholders: true });
+		let sent = "";
+		const write = (text: string) => {
+			sent += text;
+		};
+		const terminal = { start() {}, stop() {}, hideCursor() {}, showCursor() {}, setTitle() {}, write };
+		const tui = new TUI({ ...terminal, columns: 100, rows: 30 } as unknown as ProcessTerminal);
+		const transcript = new ProgressiveTranscriptContainer({
+			tailBudget: 400,
+			warmChunkSize: 10,
+			requestRender: () => {},
+		});
+		for (let n = 0; n < 100; n++) {
+			const card = new ToolExecutionComponent("custom_tool", `p${n}`, {}, {}, undefined, tui, "/");
+			// A few rows each, so the kept history holds them all.
+			card.updateResult(imageResult(png(32, 4, 100 + n)));
+			transcript.addChild(card);
+		}
+		transcript.addChild(new Text("the answer", 0, 0));
+		tui.addChild(transcript);
+		const uploads = () => [...sent.matchAll(/\x1b_Ga=T,[^;]*\bi=(\d+)/g)].map((match) => match[1]);
+		/** The pictures whose cells are on the terminal: a cell's color names its picture. */
+		const cells = () => new Set(sent.match(/\x1b\[38;2;\d+;\d+;\d+m(?=\u{10eeee})/gu));
+		try {
+			// The first frame has every card's cells and the answer, and one picture.
+			tui.renderNow();
+			expect(sent.includes("the answer")).toBe(true);
+			expect(cells().size).toBe(100);
+			expect(uploads()).toHaveLength(1);
+
+			// Then one picture per interval, each sent once, though most of their rows have left the screen.
+			for (let frame = 2; frame <= 100; frame++) {
+				vi.advanceTimersByTime(17);
+				tui.renderNow();
+				expect(new Set(uploads()).size).toBe(frame);
+			}
+			expect(uploads()).toHaveLength(100);
+			expect(sent.split("the answer")).toHaveLength(2);
+		} finally {
+			transcript.clear();
+			tui.stop();
+			vi.unstubAllEnvs();
+			vi.useRealTimers();
+		}
+	});
+
 	it.each(["png", "jpeg"] as const)(
 		"are in the first frame a main screen paints of their card: %s",
 		async (format) => {

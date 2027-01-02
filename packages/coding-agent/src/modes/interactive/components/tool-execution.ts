@@ -265,6 +265,11 @@ export class ToolExecutionComponent extends Container {
 		return this.images?.pictureKey();
 	}
 
+	/** See `ToolExecutionImages.holdPictures`. */
+	holdPictures(on: boolean): void {
+		if (this.images?.holdPictures(on)) this.invalidateRenderCache();
+	}
+
 	override render(width: number): string[] {
 		if (this.presentation === "grok") return super.render(width);
 

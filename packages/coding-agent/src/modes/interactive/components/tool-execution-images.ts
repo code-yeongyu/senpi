@@ -10,6 +10,7 @@ import {
 	Image,
 	type ImageDimensions,
 	imageFallback,
+	imagePlaceholderRows,
 	imageRows,
 	imagesStayOff,
 	Spacer,
@@ -52,6 +53,8 @@ type ImageSlot = {
 	failed: boolean;
 	/** One Kitty id for every time the image is built again, so a terminal replaces it instead of collecting copies. */
 	imageId: number | undefined;
+	/** Its rows were painted as placeholder cells: they stay so until its data is there. */
+	cells?: boolean;
 	cancel: (() => void) | undefined;
 	/**
 	 * What names the image, for one that arrived on a terminal whose images stay off (`imagesStayOff`): no preview is
@@ -102,6 +105,7 @@ export class ToolExecutionImages extends Container {
 	};
 	private readonly held = new HeldRows();
 	private holding = false;
+	private picturesHeld = false;
 
 	/** `holdFrames` keeps the screen from painting the card until a preview is there (`TUI.holdFrames`). */
 	constructor(onAsyncChange: () => void, holdFrames: () => () => void = () => () => {}) {
@@ -114,6 +118,17 @@ export class ToolExecutionImages extends Container {
 	pictureKey(): string | undefined {
 		if (this.slots.length === 0 || !this.options.showImages || !getCapabilities().images) return undefined;
 		return this.slots.map((slot) => slot.fingerprint).join();
+	}
+
+	/**
+	 * While on, a terminal with Kitty placeholder cells gets the cells of the pictures without their data. True when this
+	 * changed what the card renders.
+	 */
+	holdPictures(on: boolean): boolean {
+		if (this.picturesHeld === on) return false;
+		this.picturesHeld = on;
+		this.held.release();
+		return true;
 	}
 
 	updateOptions(options: ToolExecutionImageOptions): void {
@@ -278,6 +293,15 @@ export class ToolExecutionImages extends Container {
 		const imageTheme = { fallbackColor: (text: string) => theme.fg("toolOutput", text) };
 		if (slot.name !== undefined) return new Text(theme.fg("toolOutput", slot.name), 0, 0);
 		const data = slot.preview?.base64();
+		const { size, imageId } = slot;
+		const waiting = this.picturesHeld || (slot.cells && data === undefined);
+		if (waiting && size && !slot.failed && imageId !== undefined && getCapabilities().kittyUnicodePlaceholders) {
+			slot.cells = true;
+			return {
+				render: (width) => imagePlaceholderRows(size, width, imageId, imageOptions),
+				invalidate: () => {},
+			};
+		}
 		if (slot.preview && data !== undefined) {
 			// Laid out for the image's own size, not the preview's rounded one: the rows a card takes do not depend on
 			// how its picture was scaled. The pixels are the preview's: they are what a terminal decodes.
@@ -290,7 +314,6 @@ export class ToolExecutionImages extends Container {
 			);
 		}
 		// The rows the image will take, under a label, so the card does not change its height when the preview arrives.
-		const size = slot.size;
 		if (size && !slot.failed) {
 			return {
 				render: (width) => {

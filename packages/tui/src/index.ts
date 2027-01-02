@@ -65,7 +65,7 @@ export {
 	type EditorTheme,
 } from "./components/editor.ts";
 export { HStack } from "./components/h-stack.ts";
-export { Image, type ImageOptions, type ImageTheme, imageRows } from "./components/image.ts";
+export { Image, type ImageOptions, type ImageTheme, imagePlaceholderRows, imageRows } from "./components/image.ts";
 export { Input } from "./components/input.ts";
 export { Loader, type LoaderIndicatorOptions } from "./components/loader.ts";
 export {

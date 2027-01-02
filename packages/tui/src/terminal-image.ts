@@ -146,6 +146,11 @@ function detectCapabilitiesFromEnvironment(
 	}
 
 	if (termProgram === "ghostty" || term.includes("ghostty") || process.env.GHOSTTY_RESOURCES_DIR) {
+		// A DoriTerm pane names itself Ghostty and never rewrites rows in its scrollback: only placeholder cells can take
+		// a picture that arrives after they scrolled away (#10187).
+		if (allowPlaceholders && process.env.HC_TERMINAL_ID) {
+			return { images: "kitty", trueColor: true, hyperlinks: true, kittyUnicodePlaceholders: true };
+		}
 		return { images: "kitty", trueColor: true, hyperlinks: true };
 	}
 
@@ -498,6 +503,19 @@ export function buildKittyPlaceholderRow(imageId: number, row: number, columns: 
 		cells += KITTY_PLACEHOLDER + rowDiacritic + columnDiacritic + idDiacritic;
 	}
 	return `\x1b[38;2;${r};${g};${b}m${cells}\x1b[39m`;
+}
+
+/** Every row of a virtual placement's placeholder cells: the picture shows in them once its data is uploaded. */
+export function buildKittyPlaceholderRows(imageId: number, { columns, rows }: ImageCellSize): string[] {
+	return Array.from({ length: rows }, (_, row) => buildKittyPlaceholderRow(imageId, row, columns));
+}
+
+/** Splits the first row of a virtual placement into its upload and its placeholder cells; undefined for other lines. */
+export function splitKittyVirtualUpload(line: string): { upload: string; cells: string } | undefined {
+	if (!isImageLine(line)) return undefined;
+	const end = line.lastIndexOf("\x1b\\") + 2;
+	const cells = line.slice(end);
+	return cells.includes(KITTY_PLACEHOLDER) ? { upload: line.slice(0, end), cells } : undefined;
 }
 
 /**
@@ -955,11 +973,8 @@ export function renderImage(
 		const imageId = options.imageId ?? allocateImageId();
 		const { columns, rows } = size;
 		const sequence = encodeKitty(base64Data, { columns, rows, imageId, virtual: true });
-		const lines: string[] = [];
-		for (let row = 0; row < rows; row++) {
-			const placeholderRow = buildKittyPlaceholderRow(imageId, row, columns);
-			lines.push(row === 0 ? sequence + placeholderRow : placeholderRow);
-		}
+		const lines = buildKittyPlaceholderRows(imageId, size);
+		lines[0] = sequence + (lines[0] ?? "");
 		return { sequence, columns, rows, imageId, lines };
 	}
 

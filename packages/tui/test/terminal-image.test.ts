@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { Image } from "../src/components/image.ts";
 import { detectTerminalCapabilities, outerKittyGraphicsMode } from "../src/terminal-capabilities.ts";
 import {
+	activateRegularImages,
 	buildKittyPlaceholderRow,
 	cropKittyImageLine,
 	deleteAllKittyImages,
@@ -50,6 +51,7 @@ const ENV_KEYS = [
 	"VSCODE_IPC_HOOK_CLI",
 	"VSCODE_GIT_IPC_HANDLE",
 	"CMUX_WORKSPACE_ID",
+	"HC_TERMINAL_ID",
 	"WARP_SESSION_ID",
 	"WARP_TERMINAL_SESSION_UUID",
 	"REX_SESSION",
@@ -297,6 +299,19 @@ describe("detectCapabilities", () => {
 			assert.strictEqual(caps.trueColor, true);
 			assert.strictEqual(caps.hyperlinks, true);
 		});
+	});
+
+	it("uses placeholder cells on the main screen of a DoriTerm pane, and nowhere else in Ghostty", () => {
+		const placeholders = (env: Record<string, string>) =>
+			withEnv({ TERM_PROGRAM: "ghostty", ...env }, () => detectCapabilities().kittyUnicodePlaceholders);
+		assert.strictEqual(placeholders({ HC_TERMINAL_ID: "t1" }), undefined);
+		const leave = activateRegularImages();
+		try {
+			assert.strictEqual(placeholders({ HC_TERMINAL_ID: "t1" }), true);
+			assert.strictEqual(placeholders({}), undefined);
+		} finally {
+			leave();
+		}
 	});
 
 	it("disables images for Warp inside tmux", () => {
