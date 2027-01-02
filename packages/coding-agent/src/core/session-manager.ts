@@ -147,6 +147,7 @@ import {
 	reserveSessionWrite,
 	unregisterSessionWriter,
 } from "./session-write-reservation.ts";
+import { addUsageToTotals, entryUsage } from "./usage-totals.ts";
 import { isVirtualModel } from "./virtual-models.ts";
 
 export type { SessionListProgress } from "./session-discovery.ts";
@@ -2908,17 +2909,13 @@ export class SessionManager {
 	 * (not branch-scoped), matching the footer hot path's historical semantics.
 	 */
 	private _accumulateUsage(entry: SessionEntry): void {
-		if (entry.type !== "message" || entry.message.role !== "assistant") return;
-		const usage = entry.message.usage;
 		// Assistant messages persisted without usage (e.g. aborted/error turns in
 		// older session files) contribute nothing to the running totals.
+		const usage = entryUsage(entry);
 		if (!usage) return;
-		this.usageTotals.input += usage.input;
-		this.usageTotals.output += usage.output;
-		this.usageTotals.cacheRead += usage.cacheRead;
-		this.usageTotals.cacheWrite += usage.cacheWrite;
-		this.usageTotals.cost += usage.cost?.total ?? 0;
-		if (usage.costUnknown) this.usageTotals.costUnknown = true;
+		addUsageToTotals(this.usageTotals, usage);
+		// The cache hit rate is the last answer's: a ping or a summary says nothing about it.
+		if (entry.type !== "message" || entry.message.role !== "assistant") return;
 		const latestPromptTokens = usage.input + usage.cacheRead + usage.cacheWrite;
 		this.usageTotals.latestCacheHitRate =
 			latestPromptTokens > 0 ? (usage.cacheRead / latestPromptTokens) * 100 : undefined;

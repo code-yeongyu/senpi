@@ -1225,7 +1225,7 @@
     "typescript/no-explicit-any": 2
   },
   "packages/coding-agent/src/core/extensions/builtin/cache-keepalive/session-prewarm.ts": {
-    "typescript/no-explicit-any": 4
+    "typescript/no-explicit-any": 3
   },
   "packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts": {
     "typescript/no-explicit-any": 4

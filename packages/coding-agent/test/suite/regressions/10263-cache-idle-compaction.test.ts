@@ -47,7 +47,8 @@ async function setup(
 	};
 	const warm = vi.fn(async () => ({
 		supported: true as const,
-		usage: cacheMiss ? { ...usage, cacheRead: 0, cacheWrite: tokens } : usage,
+		// As the Anthropic adapter answers: tokens without a price.
+		usage: { input: 0, output: 0, cacheRead: cacheMiss ? 0 : tokens, cacheWrite: cacheMiss ? tokens : 0 },
 		usageRaw: { cache_read_input_tokens: tokens },
 	}));
 	const manager = SessionManager.inMemory();
@@ -161,6 +162,35 @@ describe("TUI idle cache swap (#10263)", () => {
 		expect(nextTurnMessages).toContain(SUMMARY);
 		expect(nextTurnMessages.includes(originalUserText(2))).toBe(false);
 		expect(nextTurnMessages).toContain("Next turn after swap");
+	});
+
+	it("counts each ping and the summary once in the session's cost (#10293)", async () => {
+		vi.useFakeTimers();
+		const fixture = await setup();
+		const { h, manager } = fixture;
+		const before = { ...manager.getUsageTotals() };
+		await warmAndOffer(fixture);
+
+		// Three times 120,000 cached tokens at $0.20 per million.
+		expect(manager.getUsageTotals().cost - before.cost).toBeCloseTo(3 * 0.024, 6);
+		expect(manager.getUsageTotals().latestCacheHitRate).toBe(before.latestCacheHitRate);
+
+		await vi.advanceTimersByTimeAsync(10_000);
+		await vi.waitFor(() => expect(h.session.compactionState).toMatchObject({ status: "completed" }), {
+			timeout: 1_000,
+		});
+		const rows = (await manager.getEntries()).flatMap((entry) => (entry.type === "usage" ? [entry] : []));
+		expect(rows.map(({ kind }) => kind)).toEqual(["cache_warm", "cache_warm", "cache_warm", "compaction"]);
+		const summary = rows[3]?.usage;
+		if (!summary) throw new Error("the summary left no usage row");
+		// The scripted model has no price for its replies, so its share shows in the tokens.
+		expect(summary.output).toBeGreaterThan(0);
+		const after = manager.getUsageTotals();
+		expect(after.output - before.output).toBe(summary.output);
+		expect(after.cost - before.cost).toBeCloseTo(3 * 0.024 + summary.cost.total, 6);
+		const stats = await h.session.getSessionStats();
+		expect(stats.cost).toBeCloseTo(after.cost, 6);
+		expect(stats.tokens.output).toBe(after.output);
 	});
 
 	it("restores legacy idle compaction after a cache miss below the warm-summary threshold", async () => {

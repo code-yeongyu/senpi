@@ -17,7 +17,8 @@ import {
 	type IdlePrecompactRequest,
 	usesIdleCacheWarming,
 } from "./policy.ts";
-import { createSessionPrewarm, type WarmPromptCacheFn } from "./session-prewarm.ts";
+import { recordCallUsage } from "../compaction/summary-usage.ts";
+import { cacheWrite1h, createSessionPrewarm, type WarmPromptCacheFn, warmUsage } from "./session-prewarm.ts";
 
 const CACHE_KEEPALIVE_ENTRY_TYPE = "cache-keepalive";
 export const CACHE_WARM_PING_EVENT = "cache_warm_ping";
@@ -140,6 +141,8 @@ export function createCacheKeepAliveExtension(
 				attempts++;
 				const requestStartedAt = Date.now();
 				const result = await prefix.warm(signal, REQUEST_TIMEOUT_MS);
+				// Billed as soon as it answered, also when the person came back meanwhile.
+				recordCallUsage(current, "cache_warm", model, warmUsage(model, result));
 				if (signal.aborted) return;
 				append({
 					phase: "ping",
@@ -286,13 +289,6 @@ export function createCacheKeepAliveExtension(
 function lastAssistant(messages: readonly AgentMessage[]) {
 	const last = messages.findLast((message) => message.role === "assistant");
 	return last?.role === "assistant" && last.stopReason === "stop" ? last : undefined;
-}
-
-function cacheWrite1h(raw: unknown): number {
-	return (
-		(raw as { cache_creation?: { ephemeral_1h_input_tokens?: number } } | undefined)?.cache_creation
-			?.ephemeral_1h_input_tokens ?? 0
-	);
 }
 
 export default createCacheKeepAliveExtension();

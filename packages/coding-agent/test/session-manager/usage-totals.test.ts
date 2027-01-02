@@ -136,6 +136,43 @@ describe("SessionManager.getUsageTotals()", () => {
 		expect(reopened.getUsageTotals().input).toBe(42);
 	});
 
+	it("counts everything that was billed, live and after the session is opened again (senpi#10293)", () => {
+		const session = SessionManager.create(dir, dir);
+		const cost = (costTotal: number) =>
+			assistantMsgWithUsage({ input: 10, output: 1, cacheRead: 30, cacheWrite: 0, costTotal }).usage;
+		const question = session.appendMessage(userMsg("hello"));
+		session.appendMessage(
+			assistantMsgWithUsage({ input: 50, output: 1, cacheRead: 50, cacheWrite: 0, costTotal: 1 }),
+		);
+		session.appendMessage({
+			role: "toolResult",
+			toolCallId: "call-1",
+			toolName: "work",
+			content: [{ type: "text", text: "done" }],
+			isError: false,
+			timestamp: 1,
+			usage: cost(0.5),
+		});
+		session.appendUsage("cache_warm", "anthropic", "a-model", cost(0.25));
+		session.appendCompaction("a summary", question, 100, undefined, false, cost(0.125));
+		session.appendCustomEntry("prompt-cache-prewarm", {
+			phase: "warmed",
+			provider: "anthropic",
+			model: "a-model",
+			usage: cost(0.0625),
+		});
+
+		const totals = session.getUsageTotals();
+		expect(totals).toMatchObject({ cost: 1.9375, input: 90, cacheRead: 170 });
+		expect(totals.latestCacheHitRate).toBe(50);
+
+		const file = session.getSessionFile();
+		if (file === undefined) throw new Error("the session has no file");
+		const reopened = SessionManager.inMemory();
+		reopened.setSessionFile(file);
+		expect(reopened.getUsageTotals()).toEqual(totals);
+	});
+
 	it("resets totals on newSession", async () => {
 		const session = SessionManager.inMemory();
 		session.appendMessage(
