@@ -18,7 +18,7 @@ describe.skipIf(process.platform === "win32")("terminal tools after an ended com
 		for (const manager of managers.splice(0)) await manager.teardown();
 	});
 
-	it("a foreground command over 200,000 chars returns the same result, then a later log view shows the dropped tail", async () => {
+	it("a foreground command over 100,000 chars returns the same result, then a later log view shows the dropped tail", async () => {
 		const manager = new TerminalManager();
 		managers.push(manager);
 		const lines = Array.from(

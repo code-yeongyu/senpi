@@ -7,6 +7,7 @@ import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
 import { detachedCopy } from "../../../src/core/tools/encoding.ts";
 import { truncateTail } from "../../../src/core/tools/truncate.ts";
+import { TextTap } from "../../../src/core/extensions/builtin/job-widgets/text-tap.ts";
 
 setFlagsFromString("--expose-gc");
 const collectGarbage: () => void = runInNewContext("gc");
@@ -26,6 +27,19 @@ it("keeps only the end of a long output alive", () => {
 	// 16 outputs of 800 KB each, below the size from which Node keeps a string outside its heap; 16 times 50 KB stay.
 	expect(liveHeap() - before).toBeLessThan(4_000_000);
 	expect(kept.every(({ truncated, outputBytes }) => truncated && outputBytes <= 50 * 1024)).toBe(true);
+});
+
+it("keeps only its capacity of a widget's long output alive", () => {
+	const before = liveHeap();
+
+	const taps = Array.from({ length: 16 }, () => {
+		const tap = new TextTap("output", "Output", 50_000);
+		tap.append(Buffer.from("x".repeat(800_000)).toString("latin1"));
+		return tap;
+	});
+
+	expect(liveHeap() - before).toBeLessThan(4_000_000);
+	expect(taps.every((tap) => tap.read(0).text.length === 50_000)).toBe(true);
 });
 
 it("copies every text unchanged, lone surrogates included", () => {

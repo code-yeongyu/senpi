@@ -92,7 +92,8 @@ export class TerminalRuntimeSession {
 			scrollback: options.scrollback ?? DEFAULT_SCROLLBACK,
 		});
 		this.session = new pty.TerminalSession(
-			options,
+			// `output` is what every reader here uses; the raw bytes would be a second copy.
+			{ ...options, rawTailBytes: 0 },
 			options.onTreeKillFallback === undefined ? {} : { onTreeKillFallback: options.onTreeKillFallback },
 		);
 		this.unsubscribeData = this.session.onData((chunk) => {

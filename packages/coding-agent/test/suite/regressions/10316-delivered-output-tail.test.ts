@@ -26,12 +26,12 @@ describe("SessionOutputBuffer", () => {
 
 		expect(buffer.text).toHaveLength(MAX_DELIVERED_OUTPUT_CHARS);
 		expect(buffer.text).toBe(text.slice(-MAX_DELIVERED_OUTPUT_CHARS));
-		expect(buffer.dropped).toBe(400_000);
+		expect(buffer.dropped).toBe(600_000 - MAX_DELIVERED_OUTPUT_CHARS);
 		expect(buffer.total).toBe(600_000);
 
 		buffer.retain(300_000);
 		expect(buffer.text).toHaveLength(MAX_DELIVERED_OUTPUT_CHARS);
-		expect(buffer.dropped).toBe(400_000);
+		expect(buffer.dropped).toBe(600_000 - MAX_DELIVERED_OUTPUT_CHARS);
 	});
 });
 
@@ -42,7 +42,7 @@ describe.skipIf(process.platform === "win32")("terminal output of an ended comma
 		for (const manager of managers.splice(0)) await manager.teardown();
 	});
 
-	it("returns everything to a read after exit, then cuts the kept output to its last 200,000 chars", async () => {
+	it("returns everything to a read after exit, then cuts the kept output to its last 100,000 chars", async () => {
 		const manager = new TerminalManager();
 		managers.push(manager);
 		const { id, runtime } = await manager.create("exited-unread", {
@@ -70,7 +70,7 @@ describe.skipIf(process.platform === "win32")("terminal output of an ended comma
 		expect(runtime.readDelta()).toEqual({ text: "", droppedChars: 0 });
 	});
 
-	it("keeps only the 200,000-char tail after an exited session is fully read, and says output was dropped", async () => {
+	it("keeps only the 100,000-char tail after an exited session is fully read, and says output was dropped", async () => {
 		const manager = new TerminalManager();
 		managers.push(manager);
 		const { id, runtime } = await manager.create("exited-read", {
