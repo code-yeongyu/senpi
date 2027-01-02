@@ -13,6 +13,16 @@
       "description": "No importer registers a JavaScript trap listener before a fatal fault (senpi#10266)"
     },
     {
+      "id": "cache-warm-precompact",
+      "spec": "specs/tla/cache-warm-precompact.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/cache-keepalive/**/*.ts",
+        "packages/coding-agent/src/core/extensions/builtin/compaction/index.ts",
+        "packages/coding-agent/src/core/agent-session.ts"
+      ],
+      "description": "Configurable consecutive idle cache pings and one speculative summary per human turn, with typing veto and exact-revision publication"
+    },
+    {
       "id": "desktop-startup",
       "spec": "specs/tla/desktop-startup.tla.ts",
       "watch": [

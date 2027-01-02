@@ -121,10 +121,13 @@ describe.runIf(process.platform === "win32")("bundled Windows shell end to end (
 	it("runs bash from a js cell's tool call and from a python cell's subprocess", async () => {
 		const harness = await openEvalSession();
 		const js = 'print((await tool.bash({ command: "echo k" })).text)';
-		expect(linesOf(await modelCalls(harness, "eval", { language: "js", code: js, summary: "probe" }))).toContain("k");
+		const fromJs = await modelCalls(harness, "eval", { language: "js", code: js, summary: "probe" });
+		// The text is the message, because a failed list check prints only how many lines there were.
+		expect(linesOf(fromJs), fromJs).toContain("k");
 		const py =
-			'import subprocess\nprint(subprocess.run(["bash", "-c", "echo k"], capture_output=True).stdout.decode())';
-		expect(linesOf(await modelCalls(harness, "eval", { language: "py", code: py, summary: "probe" }))).toContain("k");
+			'import subprocess\nr = subprocess.run(["bash", "-c", "echo k"], capture_output=True)\nprint(r.stdout.decode(), r.returncode, r.stderr.decode())';
+		const fromPy = await modelCalls(harness, "eval", { language: "py", code: py, summary: "probe" });
+		expect(linesOf(fromPy), fromPy).toContain("k");
 	});
 
 	it("reports a missing and a refused bundled shell everywhere, and starts no other shell", async () => {

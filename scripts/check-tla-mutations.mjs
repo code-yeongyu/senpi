@@ -13,6 +13,14 @@ const faults = {
 		["withoutTrap.add(importer);", 'if (importer === "lock") withoutTrap.add(importer);', "noTrapListener", "load"],
 		["withoutTrap.add(importer);", 'if (importer !== "pluginCopy") withoutTrap.add(importer);', "noTrapListener", "load"],
 	],
+	"cache-warm-precompact": [
+		["if (revision !== snapshotRevision) {", "if (false) {", "NoLostUserMessages", "deadline"],
+		["rawThrough = snapshotRawThrough", "rawThrough = snapshotRawThrough - 1", "NoLostUserMessages", "deadline"],
+		["notices++", "notices += 2", "SingleNotifyPerSwap", "deadline"],
+		["\twarmIssued = 0", "\twarmIssued = warmIssued", "FreshStretchResetsCount", "nextIdleStretch"],
+		["summaryIssued++", "summaryIssued += 2", "SummaryBound", "resolveWarm"],
+		['phase = "compacted"', 'phase = "waitWarm"', "NoPingsAfterSummary", "deadline"],
+	],
 	"desktop-startup": [
 		["!pending || held || stopped", "!pending || stopped", "controlsFirst", "reopen"],
 		["closing || observed !== epoch", "closing", "noStaleRelease", "release"],

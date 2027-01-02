@@ -3137,11 +3137,17 @@ export class SessionManager {
 		return entry;
 	}
 
+	/** Whether a materialized branch still includes the current journal leaf. */
+	isCurrentCompactionSource(source: SessionEntry[]): boolean {
+		return this.compactionRevisions.get(source) === this.mutationCount;
+	}
+
 	/**
 	 * Append a compaction summary as child of current leaf, then advance leaf. Returns entry id. `replyLanguage` is the
 	 * reply language the caller read from the context the compaction replaces (`compactionReplyLanguageFields` over an
 	 * awaited read, omo#11527). Engine callers pass that read as `source` so pinning the brief needs no file I/O.
 	 * A direct synchronous caller without a current source still resolves a paged brief from the file.
+	 * Passing `onCurrentAppend` requires a current source and delivers the exact saved entry before yielding.
 	 */
 	appendCompaction<T = unknown>(
 		summary: string,
@@ -3154,11 +3160,15 @@ export class SessionManager {
 		source?: SessionEntry[],
 		modelEntries?: SessionEntry[],
 		refusalPlan?: CompactionEntry["refusalPlan"],
+		onCurrentAppend?: (entry: CompactionEntry<T>) => void,
 	): string {
 		const timestamp = new Date().toISOString();
 		const current =
-			source && this.compactionRevisions.get(source) === this.mutationCount ? modelEntries ?? source : undefined;
-		if (refusalPlan && !current) throw new Error("The session changed before the refusal checkpoint was saved");
+			source && this.isCurrentCompactionSource(source) ? modelEntries ?? source : undefined;
+		if (!current) {
+			if (refusalPlan) throw new Error("The session changed before the refusal checkpoint was saved");
+			if (onCurrentAppend) throw new Error("The session changed before the compaction checkpoint was saved");
+		}
 		const from = current
 			? projectSession(current, this.leafId, undefined, current).projection
 			: this._structuralProjection();
@@ -3191,7 +3201,8 @@ export class SessionManager {
 			),
 		);
 		this._trimMirrorAfterCompaction(entry);
-		return entry.id;
+		onCurrentAppend?.(entry);
+		return id;
 	}
 
 	/**

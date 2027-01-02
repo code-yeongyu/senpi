@@ -38,6 +38,7 @@ import type { ReadonlySessionManager, SessionManager } from "../session-manager.
 import {
 	DEFAULT_EXTENSION_EVENT_HANDLER_TIMEOUT_MS,
 	DEFAULT_EXTENSION_EVENT_HANDLER_WARN_MS,
+	DEFAULT_PROMPT_CACHE_KEEP_ALIVE_MAX_CONSECUTIVE,
 	DEFAULT_SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS,
 	DEFAULT_SESSION_SHUTDOWN_HANDLER_WARN_MS,
 	DEFAULT_SESSION_SHUTDOWN_QUIT_BUDGET_MS,
@@ -769,7 +770,11 @@ export class ExtensionRunner {
 	private getPromptCacheSafeWaitSecondsFn: () => number | undefined = () => undefined;
 	private getPromptCacheGoalBackstopMaxSecondsFn: () => number | undefined = () => undefined;
 	private getPromptCacheKeepAliveSettingsFn: NonNullable<ExtensionContextActions["getPromptCacheKeepAliveSettings"]> =
-		() => ({ enabled: false, maxRequestsPerSession: 3, maxCostUsdPerSession: 0.05, marginSeconds: 60 });
+		() => ({
+			enabled: false,
+			maxConsecutive: DEFAULT_PROMPT_CACHE_KEEP_ALIVE_MAX_CONSECUTIVE,
+			marginSeconds: 60,
+		});
 	private getLookAtSettingsFn: ExtensionContextActions["getLookAtSettings"] = () => ({
 		enabled: true,
 		models: undefined,
@@ -793,6 +798,7 @@ export class ExtensionRunner {
 	private beginCompactionFn: ExtensionContextActions["beginCompaction"] = undefined;
 	private updateCompactionFn: ExtensionContextActions["updateCompaction"] = undefined;
 	private endCompactionFn: ExtensionContextActions["endCompaction"] = undefined;
+	private getIdleWorkSignalFn?: () => AbortSignal;
 	private getMessageRevisionFn: () => number = () => 0;
 	private recordUsageFn: ExtensionContextActions["recordUsage"] = undefined;
 	private applyCompactionFn: ExtensionContextActions["applyCompaction"] = async () => ({
@@ -814,6 +820,7 @@ export class ExtensionRunner {
 	});
 	private getSystemPromptOptionsFn: () => BuildSystemPromptOptions = () => ({ cwd: this.cwd });
 	private readonly sessionlessBoundMembers = new Set<string>();
+	private takeIdlePromptCacheRequestFn: ExtensionContextActions["takeIdlePromptCacheRequest"] = undefined;
 	private getPromptCachePrefixRequestFn: ExtensionContextActions["getPromptCachePrefixRequest"] = undefined;
 	private streamConversationForkFn: ExtensionContextActions["streamConversationFork"] = undefined;
 	private onUserActivityFn: ExtensionContextActions["onUserActivity"];
@@ -1095,6 +1102,7 @@ export class ExtensionRunner {
 		this.updateCompactionFn = contextActions.updateCompaction;
 		this.endCompactionFn = contextActions.endCompaction;
 		this.getMessageRevisionFn = contextActions.getMessageRevision;
+		this.getIdleWorkSignalFn = contextActions.getIdleWorkSignal;
 		this.applyCompactionFn = contextActions.applyCompaction;
 		this.recordUsageFn = contextActions.recordUsage;
 		this.getSystemPromptFn = contextActions.getSystemPrompt;
@@ -1103,6 +1111,7 @@ export class ExtensionRunner {
 		if (contextActions.getAgentDir) this.getAgentDirFn = contextActions.getAgentDir;
 		this.getInstructionScopeFn = contextActions.getInstructionScope;
 		this.getSystemPromptOptionsFn = contextActions.getSystemPromptOptions ?? (() => ({ cwd: this.cwd }));
+		this.takeIdlePromptCacheRequestFn = contextActions.takeIdlePromptCacheRequest;
 		this.getPromptCachePrefixRequestFn = contextActions.getPromptCachePrefixRequest;
 		this.streamConversationForkFn = contextActions.streamConversationFork;
 		this.onUserActivityFn = contextActions.onUserActivity;
@@ -2293,6 +2302,10 @@ export class ExtensionRunner {
 				runner.assertActive();
 				return runner.prepareProviderRequest(messages, excludeBeforeProviderRequestExtensionPath, options);
 			},
+			takeIdlePromptCacheRequest: () => {
+				runner.assertActive();
+				return runner.takeIdlePromptCacheRequestFn?.();
+			},
 			getPromptCachePrefixRequest: async (options) => {
 				runner.assertActive();
 				const build = runner.getPromptCachePrefixRequestFn;
@@ -2315,6 +2328,10 @@ export class ExtensionRunner {
 			endCompaction: (options) => {
 				runner.assertActive();
 				runner.endCompactionFn?.({ ...options, signal: options.signal ?? compactionSignal });
+			},
+			get getIdleWorkSignal() {
+				runner.assertActive();
+				return runner.getIdleWorkSignalFn;
 			},
 			getMessageRevision: () => {
 				runner.assertActive();

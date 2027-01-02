@@ -1423,6 +1423,57 @@ function emptyUsage(): Usage {
 	};
 }
 
+function lastMessageCacheCheckpoint(messages: MessageParam[]): { index: number; block: number } | undefined {
+	let block = -1;
+	let checkpoint: { index: number; block: number } | undefined;
+	for (const [index, { content }] of messages.entries()) {
+		if (typeof content === "string") {
+			block++;
+			continue;
+		}
+		for (const value of content) {
+			block++;
+			if ("cache_control" in value && value.cache_control != null) checkpoint = { index, block };
+		}
+	}
+	return checkpoint;
+}
+
+function matchesCachedMessages(original: MessageParam[], next: MessageParam[]): boolean {
+	const checkpoint = lastMessageCacheCheckpoint(original);
+	const nextCheckpoint = lastMessageCacheCheckpoint(next);
+	// Anthropic searches back at most 20 blocks from the new cache breakpoint.
+	if (
+		!checkpoint ||
+		!nextCheckpoint ||
+		nextCheckpoint.block < checkpoint.block ||
+		nextCheckpoint.block - checkpoint.block >= 20
+	)
+		return false;
+	// An active effort marker can move after the appended question. Historical
+	// effort markers inside the cached messages and the active effort both match.
+	if (
+		JSON.stringify((original.findLast(isEffortMarker) as { output_config?: unknown } | undefined)?.output_config) !==
+		JSON.stringify((next.findLast(isEffortMarker) as { output_config?: unknown } | undefined)?.output_config)
+	)
+		return false;
+	const throughCheckpoint = (messages: MessageParam[]) =>
+		JSON.stringify(
+			messages.slice(0, checkpoint.index + 1).map((message) => ({
+				...message,
+				content: Array.isArray(message.content)
+					? message.content.map((block) => {
+							const { cache_control: _mark, ...value } = block as ContentBlockParam & {
+								cache_control?: unknown;
+							};
+							return value;
+						})
+					: [{ type: "text", text: message.content }],
+			})),
+		);
+	return throughCheckpoint(original) === throughCheckpoint(next);
+}
+
 export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 	model: Model<"anthropic-messages">,
 	context: TranscriptContext,
@@ -1562,6 +1613,9 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				};
 				// Logged before the call: the SDK throws on a non-2xx, and a rejected attempt is the one worth rebuilding.
 				const send = (body: MessageCreateParamsStreaming) => {
+					if (options?.requireAnthropicPromptCache?.canExtend(model, options, body) === false) {
+						throw new Error("Anthropic idle summary would change the cached prefix");
+					}
 					logAnthropicRequestShape(model, body);
 					return awaitProviderTransport(
 						() => client.beta.messages.create({ ...body, stream: true }, requestOptions).asResponse(),
@@ -1576,6 +1630,80 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					send,
 					prime: (response) => primeAnthropicResponse(response, requestSignal, options?.onTransportActivity),
 				});
+				if (options?.onAnthropicPromptCacheRequest) {
+					const { stream: _stream, max_tokens: _maxTokens, ...prefix } = sent.params;
+					// max_tokens=0 accepts adaptive thinking and automatic tool choice. Changing a
+					// rejected option would defeat the refresh and can rewrite the entire prompt.
+					if (
+						prefix.thinking?.type !== "enabled" &&
+						prefix.output_config?.format === undefined &&
+						!isForcedAnthropicToolChoice(sent.params.tool_choice) &&
+						lastMessageCacheCheckpoint(prefix.messages) !== undefined
+					) {
+						const cacheInputs = (body: MessageCreateParamsStreaming) =>
+							JSON.stringify([
+								body.system,
+								body.tools,
+								body.thinking,
+								body.output_config,
+								body.tool_choice,
+								body.metadata,
+								body.context_management,
+								body.cache_control,
+								body.betas?.filter((beta) => beta !== RESUMPTION_BETA),
+							]);
+						const identity = cacheInputs(sent.params);
+						const routeHeaders = JSON.stringify(options.headers);
+						const transport = client;
+						options.onAnthropicPromptCacheRequest({
+							warm: async (signal, timeoutMs) => {
+								signal.throwIfAborted();
+								const body = { ...prefix, max_tokens: 0 };
+								if (options.onPayload) {
+									// Give current request policy a chance to refuse the ping. A hook
+									// that changes the saved request would invalidate its cache proof.
+									const draft = structuredClone({
+										...body,
+										...(requestOptions.headers && { headers: requestOptions.headers }),
+									});
+									const expected = JSON.stringify(draft);
+									const checked = await options.onPayload(draft, model);
+									if (JSON.stringify(checked ?? draft) !== expected) {
+										throw new Error("Anthropic idle refresh policy changed the cached request");
+									}
+									signal.throwIfAborted();
+								}
+								const { usage } = await transport.beta.messages.create(body, {
+									...requestOptions,
+									signal,
+									timeout: timeoutMs,
+								});
+								return {
+									supported: true,
+									usage: {
+										input: usage.input_tokens,
+										output: usage.output_tokens,
+										cacheRead: usage.cache_read_input_tokens ?? 0,
+										cacheWrite: usage.cache_creation_input_tokens ?? 0,
+									},
+									usageRaw: usage,
+								};
+							},
+							canExtend: (target, nextOptions, payload) => {
+								const next = payload as MessageCreateParamsStreaming;
+								return (
+									target.baseUrl === model.baseUrl &&
+									next.model === prefix.model &&
+									nextOptions?.apiKey === options.apiKey &&
+									JSON.stringify(nextOptions?.headers) === routeHeaders &&
+									cacheInputs(next) === identity &&
+									matchesCachedMessages(prefix.messages, next.messages)
+								);
+							},
+						});
+					}
+				}
+
 				return { params: sent.params, response: sent.result, send };
 			};
 			// True when the error names web search payloads this request had not demoted yet.
@@ -2259,6 +2387,8 @@ export const streamSimple: StreamFunction<"anthropic-messages", SimpleStreamOpti
 	const base = {
 		...buildBaseOptions(model, context, options, options?.apiKey),
 		toolChoice: options?.toolChoice,
+		onAnthropicPromptCacheRequest: options?.onAnthropicPromptCacheRequest,
+		requireAnthropicPromptCache: options?.requireAnthropicPromptCache,
 		// buildBaseOptions always fills in maxTokens, so only the caller's own value counts as a cap.
 		maxResumes: options?.maxTokens === undefined ? DEFAULT_MAX_RESUMES : 0,
 	} satisfies AnthropicOptions;
