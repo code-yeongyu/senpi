@@ -14,6 +14,7 @@ import {
 	isDeepseekV4ProModel,
 	isDeepseekV41FlashModel,
 	isGemini4ArgonModel,
+	isGemini4NeonModel,
 	isGlm52Model,
 	isGlm53Model,
 	isGpt6BaseAstraModel,
@@ -133,13 +134,16 @@ export function resolvePresetName(input: {
 	if (isGemini4ArgonModel(model)) {
 		return "gemini-4-argon";
 	}
+	if (isGemini4NeonModel(model)) {
+		return "gemini-4-neon";
+	}
 	return undefined;
 }
 
 /**
  * Presets that render the shared prompt generators' full wording (senpi#5665): after the senpi#5335 diet
- * shipped, Opus and Fable got slower and worse, so these keep the pre-diet text and every other preset,
- * gpt-6-astra included, keeps the diet.
+ * shipped, Opus and Fable got slower and worse, so these keep the pre-diet text. Neon joins them because its
+ * replies were hard to read (senpi#8279). Every other preset, gpt-6-astra included, keeps the diet.
  */
 const FULL_SHARED_SECTION_PRESETS: ReadonlySet<ResolvedPresetName> = new Set<ResolvedPresetName>([
 	"claude-fable-5",
@@ -152,6 +156,7 @@ const FULL_SHARED_SECTION_PRESETS: ReadonlySet<ResolvedPresetName> = new Set<Res
 	"claude-opus-4-7",
 	"claude-opus-4-6",
 	"claude-opus-4-5",
+	"gemini-4-neon",
 ]);
 
 /** The shared-section wording a preset declares; no preset (the default prompt) renders `diet`. */
@@ -168,10 +173,11 @@ export function presetCoreName(name: ResolvedPresetName, model?: ModelWithPrompt
  * The handoff block a preset's prompt defines, so the todo tool's cue can name that block in the
  * prompt's own words instead of the default core's (senpi#6977): the GPT block presets render the
  * outcome-first block, the gpt-6.3, gpt-6.2 and deepseek-v4-1-flash cores render no handoff block on any
- * surface (senpi#6979, senpi#7100), so a cue there would name a block those prompts do not define, and
+ * surface (senpi#6979, senpi#7100), so a cue there would name a block those prompts do not define,
+ * gemini-4-neon renders the default block for open work only and closes with the result itself (senpi#8279), and
  * every other preset (and the default dynamic prompt) renders the Ask / For you / Now / Next block.
  */
-export type HandoffCueKind = "default" | "gpt-block" | "none";
+export type HandoffCueKind = "default" | "gpt-block" | "progress-block" | "none";
 
 const GPT_BLOCK_HANDOFF_PRESETS: ReadonlySet<ResolvedPresetName> = new Set(["gpt-5.5", "gpt-5.6", "gpt-6-astra"]);
 const NO_HANDOFF_BLOCK_PRESETS: ReadonlySet<ResolvedPresetName> = new Set([
@@ -179,6 +185,7 @@ const NO_HANDOFF_BLOCK_PRESETS: ReadonlySet<ResolvedPresetName> = new Set([
 	"gpt-6.2",
 	"deepseek-v4-1-flash",
 ]);
+const PROGRESS_BLOCK_HANDOFF_PRESETS: ReadonlySet<ResolvedPresetName> = new Set(["gemini-4-neon"]);
 
 export function presetHandoffCueKind(
 	name: ResolvedPresetName | undefined,
@@ -188,6 +195,7 @@ export function presetHandoffCueKind(
 	const core = presetCoreName(name, model);
 	if (GPT_BLOCK_HANDOFF_PRESETS.has(core)) return "gpt-block";
 	if (NO_HANDOFF_BLOCK_PRESETS.has(core)) return "none";
+	if (PROGRESS_BLOCK_HANDOFF_PRESETS.has(core)) return "progress-block";
 	return "default";
 }
 
@@ -274,6 +282,7 @@ export const PROMPT_PRESET_MODEL_CASES: readonly PromptPresetModelCase[] = [
 	{ providerID: "xai", modelID: "grok-4.6", preset: "grok-4.6" },
 	{ providerID: "xai", modelID: "grok-4.5", preset: "grok-4.5" },
 	{ providerID: "google", modelID: "gemini-4-argon", preset: "gemini-4-argon" },
+	{ providerID: "google", modelID: "gemini-4-neon", preset: "gemini-4-neon" },
 ];
 
 // Presets a model id can auto-resolve to. gpt-5 is a manual-only preset (settings union +
@@ -315,4 +324,5 @@ export const AUTO_RESOLVED_PRESET_NAMES: readonly ResolvedPresetName[] = [
 	"claude-opus-4-6",
 	"claude-opus-4-5",
 	"gemini-4-argon",
+	"gemini-4-neon",
 ];

@@ -1,3 +1,232 @@
+## 2027-01-01 - Select the opening batch of a queued continuation (senpi#10102)
+
+### What changed
+
+- `packages/agent/src/agent.ts` filters the opening batch at claim time when the caller supplies a queue predicate, and returns the whole claim when the inputs left out of it cannot be released.
+
+### Why
+
+A waiting person could let unrelated automatic inputs bypass a refusal hold.
+
+### Why an extension could not handle it
+
+The agent owns queue consumption and the first steering poll.
+
+### Expected merge conflict zones
+
+The queue drain and claim paths in `packages/agent/src/agent.ts`.
+
+## 2027-01-01 - A command comes back while its background program keeps printing (senpi#10202)
+
+### What changed
+
+- `packages/agent/src/harness/env/nodejs.ts`: output extends the wait after the exit for 750 ms at most.
+
+### Why
+
+- Every chunk after the exit started the wait anew, without an end. A server left with `&` that prints held its command until the time limit.
+
+### Why an extension could not handle it
+
+- The wait is inside the execution environment.
+
+### Expected merge conflict zones
+
+- LOW: `waitForChildProcess` in this file.
+
+## 2026-12-31 - One response can end without its run (senpi#10148)
+
+### What changed
+
+- `packages/agent/src/agent.ts`: `responseId` names the response being streamed and `endResponse(id)` ends that one as a completed reply.
+- `packages/agent/src/agent-loop.ts`: the loop hands out the end of each response, finalizes the partial message with `stop`, drops a tool call that opened meanwhile, and lets a caller's abort win.
+- `packages/agent/src/assistant-terminal-state.ts`: `ResponseEndedError`.
+- `packages/agent/src/internal-events.ts`: `onResponseOpen` on the internal loop config.
+
+### Why
+
+- Aborting the run parks queued input, marks `agent_end` aborted and drops the finished answer from later requests. A stream rule only needs the response to end. `specs/tla/response-end.tla.ts` holds the contract.
+
+### Why an extension could not handle it
+
+- Only the loop owns the provider request and the partial message.
+
+### Expected merge conflict zones
+
+- MEDIUM: the idle-as-stop branch and the terminal event case in `streamAssistantResponse`; LOW: `createLoopConfig` in `agent.ts`.
+
+## 2026-12-31 - The echoed-tag rule of #10151 is taken back
+
+### What changed
+
+- `packages/agent/src/agent-loop.ts`: as before #10151.
+- `packages/agent/src/agent.ts`: as before #10151.
+- `packages/agent/src/assistant-terminal-state.ts`: as before #10151.
+- `packages/agent/src/internal-events.ts`: as before #10151.
+
+### Why
+
+- It counted equal blocks in a code block as a loop and cut text after engine tags (senpi#10148).
+
+### Why an extension could not handle it
+
+- The change it takes back was in the core.
+
+### Expected merge conflict zones
+
+- LOW.
+
+## 2026-12-31 - One response can end without its run (senpi#10148)
+
+### What changed
+
+- `packages/agent/src/agent.ts`: `responseId` names the response being streamed and `endResponse(id)` ends that one as a completed reply.
+- `packages/agent/src/agent-loop.ts`: the loop hands out the end of each response, finalizes the partial message with `stop`, drops a tool call that opened meanwhile, and lets a caller's abort win.
+- `packages/agent/src/assistant-terminal-state.ts`: `ResponseEndedError`.
+- `packages/agent/src/internal-events.ts`: `onResponseOpen` on the internal loop config.
+
+### Why
+
+- Aborting the run parks queued input, marks `agent_end` aborted and drops the finished answer from later requests. A stream rule only needs the response to end. `specs/tla/response-end.tla.ts` holds the contract.
+
+### Why an extension could not handle it
+
+- Only the loop owns the provider request and the partial message.
+
+### Expected merge conflict zones
+
+- MEDIUM: the idle-as-stop branch and the terminal event case in `streamAssistantResponse`; LOW: `createLoopConfig` in `agent.ts`.
+
+## 2026-12-31 - What a command leaves with & runs on in the bundled shell (senpi#10133)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: the bundled shell's configuration carries `SENPI_SHELL_ANSWER`.
+
+### Why
+
+- omp's standalone shell ends everything it started when it exits, and loops and pipes run inside its own process.
+
+### Why an extension could not handle it
+
+- The shell and the code that starts it have to agree on how the shell answers before it exits.
+
+### Expected merge conflict zones
+
+- LOW: `getBundledShellConfig` and `shellInvocation` exist only in this fork.
+
+## 2026-12-31 - The bundled shell gets its command in the environment (senpi#10142)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `getBundledShellConfig` uses the environment transport of Git Bash.
+
+### Why
+
+- A Windows command line is at most 32,767 characters, so a longer command did not start.
+
+### Why an extension could not handle it
+
+- The shell look-up decides how a command reaches the shell.
+
+### Expected merge conflict zones
+
+- LOW: `getBundledShellConfig` exists only in this fork.
+
+## 2026-12-31 - Windows takes a Bash of the machine first again, for a limited time (senpi#10133)
+
+### What changed
+
+- `harness/env/shell-config.ts`: without a setting, a real `bash.exe` of the machine comes before the bundled shell, and a WSL launcher after it.
+
+### Why
+
+- A program that a command leaves with `&` ends together with its command in the bundled shell.
+
+### Why an extension could not handle it
+
+- The harness starts the shell itself.
+
+### Expected merge conflict zones
+
+- LOW: `getShellConfig`.
+
+## 2026-12-29 - `shellPath: "system"` asks for the shell of the machine (senpi#10005)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `SYSTEM_SHELL` and `shellLookupEnv`.
+- `packages/agent/src/harness/env/shell-config.ts`: `system` is not a path. On Windows it means `SENPI_WINDOWS_SHELL=installed`.
+
+### Why
+
+- The bundled shell comes first now, and a setting has to lead back to the shell of the machine. The value travels wherever `shellPath` does already.
+
+### Why an extension could not handle it
+
+- The engine chooses the shell before an extension sees the command.
+
+### Expected merge conflict zones
+
+- LOW: the first branch of `getShellConfig`.
+
+## 2026-12-29 - On Windows the bundled shell runs first (senpi#10005)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `SENPI_WINDOWS_SHELL` also takes `installed`. `auto` means the bundled shell first.
+- `packages/agent/src/harness/env/shell-config.ts`: follows that order. The bash of the machine runs when the bundled shell cannot.
+- `locateBundledShell` and `explicitWindowsShell` are asynchronous, and so are the readers they take.
+
+### Why
+
+- omp runs commands in its own shell on every machine. senpi carries the same shell and used it only where no other bash was found, so commands behaved differently from one Windows machine to the next.
+
+### Why an extension could not handle it
+
+- The engine chooses the shell before an extension sees the command.
+
+### Expected merge conflict zones
+
+- LOW: the Windows branch of `getShellConfig`.
+
+## 2026-12-28 - Storing a tool result does not copy its images (senpi#9949)
+
+### What changed
+
+- `packages/agent/src/execution/prepared/executor-freeze.ts`: `toStoreValue` shares strings of 32 KiB and more with the value it returns instead of serializing and parsing them.
+
+### Why
+
+- Each image a tool returned was stringified and parsed twice, about four times its size in short-lived strings.
+
+### Why an extension could not handle it
+
+- The prepared executor is engine code.
+
+### Expected merge conflict zones
+
+- LOW: one function.
+
+## 2026-12-28 - A command reaches Git Bash in the environment (senpi#9822)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `getBashShellConfig` answers `commandTransport: { env }` for Git Bash and MSYS2 on Windows. `shellInvocation` turns a shell and a command into arguments, a variable or stdin; `getBundledShellConfig` keeps the bundled shell on arguments.
+- `packages/agent/src/harness/env/nodejs.ts`, `packages/agent/src/harness/env/shell-config.ts`: use both.
+
+### Why
+
+- Git Bash parses its command line again: it cut a command over about 8 KB, exited with 0, and turned `\\` into `\`.
+
+### Why an extension could not handle it
+
+- The engine starts the shell; an extension sees the command only before that.
+
+### Expected merge conflict zones
+
+- MEDIUM: upstream passes the command in a variable as well (earendil-works/pi#12369), with other names, in `nodejs.ts` and the shell config.
+
 ## 2026-12-27 - A reply of nothing but empty thinking blocks is ended (oh-my-openagent#18035)
 
 ### What changed

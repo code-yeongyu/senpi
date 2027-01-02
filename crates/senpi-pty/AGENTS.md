@@ -34,6 +34,6 @@ index.js, index.d.ts    Generated Node loader and types
 ## VALIDATION
 
 - Run `cargo test -p senpi-pty --locked` from the repository root.
-- After native changes, run the loader and ABI tests in `packages/pty`, and `bun run check:prebuild` there on a darwin-arm64 machine. The check compares bytes with the checked-in prebuild, so it cannot pass on other hosts.
+- After native changes, run the loader and ABI tests in `packages/pty`, and `bun run check:prebuild` there. The checked-in prebuild carries a hash of its sources, so the check runs on any machine, and `scripts/check-pty-prebuild-fresh.test.mjs` runs it in CI.
 - Refresh the checked-in prebuild by dispatching `.github/workflows/pty-prebuild-refresh.yml` for the open pull request; a Linux cross build does not match.
 - Native lifecycle changes require manual PTY QA on affected platforms plus root `bun run check`.

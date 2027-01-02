@@ -1,3 +1,288 @@
+## 2026-12-31 - Preserve the host's original input decision over RPC (senpi#7395)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/client-admission-record.ts` keeps proof alongside the recorded original and `packages/coding-agent/src/modes/rpc/client-admissions.ts` drops them on replacement.
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts` checks the sending connection for prompts, steers, follow-ups, resume text and answers. `packages/coding-agent/src/modes/rpc/client-input-handler.ts` forwards that decision and excludes attached startup prompts.
+- `packages/coding-agent/src/modes/rpc/connection-question-bridge.ts` checks the answering peer, including every fallback dialog. `packages/coding-agent/src/modes/rpc/held-input-commands.ts` distinguishes interactive input from a task parent's guidance.
+- `packages/coding-agent/src/modes/rpc/session-entry-schema.ts` validates the two forms and `packages/coding-agent/src/modes/rpc/rpc-input-validation.ts` refuses client claims on raw entries and replay records.
+
+### Why
+
+A different client can edit or restore an input. Only the original admission can identify the text the person sent.
+
+### Why an extension could not handle it
+
+The RPC host validates writes and restores prepared input before any extension sees it.
+
+### Expected merge conflict zones
+
+RPC entry validation, resume dispatch and queued admission replay.
+
+## 2026-12-30 - Explain why a host stop was refused (senpi#10021)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/rpc-auth-client.ts`, `packages/coding-agent/src/modes/rpc/host-socket-request.ts` and `packages/coding-agent/src/modes/rpc/host-probe.ts`: distinguish connection failure, silence and unusable replies on the existing protocol probe. A missing Windows pipe secret prevents checking the pipe; it does not prove the pipe is absent.
+- `packages/coding-agent/src/modes/rpc/host-daemon-state.ts`, `packages/coding-agent/src/modes/rpc/host-daemon-registration.ts` and `packages/coding-agent/src/modes/rpc/host-generations.ts`: report registration and process identity failures where the checks run.
+- `packages/coding-agent/src/modes/rpc/host-stop.ts`, `packages/coding-agent/src/modes/rpc/host-stop-all.ts` and `packages/coding-agent/src/modes/rpc/host-stop-drain.ts`: carry those observations through the stop paths. No failed probe authorizes a signal.
+- `packages/coding-agent/src/modes/rpc/host-stop-diagnostics.ts` and `packages/coding-agent/src/modes/rpc/host-stop-outcome.ts`: add `probe`, `registration`, `diagnosis` and `inventory` to refusals. Keep the empty `stopped_all` result and exit 0 for an absent endpoint with no registration or an exited process, and for a Windows endpoint with neither secret nor registration. Say nothing was stopped. A held endpoint or uncertain ownership still refuses.
+- `packages/coding-agent/src/modes/rpc/host-gc-evidence.ts` and `packages/coding-agent/src/modes/rpc/host-stop-all.ts`: on Linux and macOS, reuse the read-only socket check after a real connection refusal. Return an empty success only if every registered PID has exited, its start time is usable and its recorded child is gone. Without a child record nothing is proven, so the stop refuses. Leave the socket for the next start.
+- `packages/coding-agent/src/modes/rpc/host-stop-outcome.ts`: keep conditional `host_busy`, `host_attached` and `drain_unsupported` replies unchanged. Only conditional ownership failures get diagnostics.
+
+### Why
+
+- A missing endpoint and a live host with a broken registration both returned `unknown_owner`. A client could not tell which check failed.
+
+### Why an extension could not handle it
+
+- The host operator probes the endpoint and checks the generation before loading session extensions.
+
+### Expected merge conflict zones
+
+- MEDIUM: the protocol handshake, registration reader and generation stop paths.
+
+## 2026-12-30 - Hold Desktop recovery before the listener opens (senpi#10019)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/multi-session-host.ts`, `packages/coding-agent/src/modes/rpc/desktop-startup.ts`, `packages/coding-agent/src/modes/rpc/session-command-router.ts` and `packages/coding-agent/src/modes/rpc/host-handover-reopen.ts` gate restoration on a dedicated socket, expose the current epoch and allow inventory and Stop without opening a parked session.
+- `packages/coding-agent/src/modes/rpc/host-core-gate.ts` fences readiness during an update. A held endpoint passes its pending hold to its successor. Live sessions still accept ordinary abort and other reductions without waking dormant handles.
+- `packages/coding-agent/src/modes/rpc/rpc-types.ts`, `rpc-host-command-types.ts`, `rpc-host-response-types.ts` and `rpc-protocol-info-types.ts` expose `desktop_startup` and its state. `method-classes.ts`, `method-classes-schema-host.ts`, `method-effects.ts` and `delegated-connection.ts` classify it as a direct connection control.
+
+### Why
+
+- `packages/coding-agent/src/modes/rpc/multi-session-host.ts` starts recovery before a client can connect. An RPC sent after launch cannot stop a burst of automatic turns.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/rpc/multi-session-host.ts` decides whether to create sessions before extensions load.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/rpc/multi-session-host.ts`: `createHostCore`, restoration and command admission.
+
+## 2026-12-29 - Worker-hosted `session_info_changed` publishes the updated name on `session_status` (senpi#9968)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-worker.ts`: included `record.type === "session_info_changed"` in the `output` frame replacement snapshot list in `WorkerEventWriter.enqueue`, so the host has the updated `state.sessionName` before publishing `session_status` (`cause: "rename"`).
+- `packages/coding-agent/test/suite/regressions/9968-worker-rename-status.test.ts` (new): verifies `set_session_name` (initial and subsequent renames) and auto-title emit `session_status` (`cause: "rename"`) with the new `name` on a real worker-hosted session.
+
+### Why
+
+- Without a replacement snapshot on `session_info_changed`, `session-worker-client.ts` left `this.snapshot` stale when `writer.enqueue` published `cause: "rename"`, so subscribers received the previous (or absent) name.
+
+### Why an extension could not handle it
+
+- The worker isolate event frame and host snapshot replacement are part of the core RPC runtime.
+
+### Expected merge conflict zones
+
+- LOW: `WorkerEventWriter.enqueue` replacement record list in `packages/coding-agent/src/modes/rpc/session-worker.ts`.
+
+## 2026-12-30 - RPC preserves the host's input decisions (senpi#10117)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts` and `packages/coding-agent/src/modes/rpc/extension-owner.ts` expose the host's role at extension dispatch.
+- `packages/coding-agent/src/modes/rpc/client-admission-record.ts` keeps optional attribution. `packages/coding-agent/src/modes/rpc/client-admissions.ts` drops the original decision when a client replaces the text.
+- `packages/coding-agent/src/modes/rpc/session-entry-schema.ts` validates the entry fields. `packages/coding-agent/src/modes/rpc/rpc-input-validation.ts` refuses raw writes that claim them, including delivery authors inside work custody records and single or batched notices that the host replays on reopen.
+
+### Why
+
+A later connection can reopen another client's queue. Its own role cannot identify who sent those messages.
+
+### Why an extension could not handle it
+
+The host validates commands and restores the admission records before extensions receive input.
+
+### Expected merge conflict zones
+
+Extension request dispatch, queue replay, raw entry validation and the RPC entry schema.
+
+## 2026-12-31 - `move_session` is offered only where it works (senpi#10114)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-capabilities.ts`, `session-router-host-reads.ts`: a worker host leaves the `move_session` capabilities out.
+- `packages/coding-agent/src/modes/rpc/session-move-commands.ts`, `session-move-import.ts`, `multi-session-host.ts`: the core's new options; old forks are dropped before a fork and when a host starts.
+- `packages/coding-agent/src/modes/rpc/client-admission-record.ts`: takes `CLIENT_ADMISSION_ENTRY` from the core.
+
+### Why
+
+- A client couldn't tell from the capabilities that the export would be refused.
+
+### Why an extension could not handle it
+
+- The host answers these.
+
+### Expected merge conflict zones
+
+- LOW: the capability list.
+
+## 2026-12-31 - `switch_session` answers `session_held` without a host, too (senpi#10053)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts`: a single-session process refuses a held session with its holders; so does an extension's `switchSession`.
+- `packages/coding-agent/src/modes/rpc/session-held.ts`: `heldBy` holds the shape of the holders.
+
+### Why
+
+- Only the multi-session host asked.
+
+### Why an extension could not handle it
+
+- The command replaces the session itself.
+
+### Expected merge conflict zones
+
+- LOW: the `switch_session` case.
+
+## 2026-12-27 - Parked sessions deliver extension requests only to an opted-in owner (senpi#9821)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-capabilities.ts`, `custom-capability.ts`, `connection-handler.ts`, `session-router-host-reads.ts`: advertise the host capability `park_owner_events` when the in-process host supports park claims; it says the host understands `park_session.ownerEvents`.
+- `packages/coding-agent/src/modes/rpc/rpc-host-command-types.ts`, `rpc-input-validation.ts`: accept optional boolean `park_session.ownerEvents`; absent or false keeps main's shared park, true opts into an owned park.
+- `packages/coding-agent/src/modes/rpc/host-park-ledger.ts`, `session-router-park.ts`, `session-router-open.ts`, `session-router-attachments.ts`, `session-registry-types.ts`, `session-router-context.ts`: keep shared parks shared by folder across connections exactly as on main; key owned parks by connection, give owned parks at most three of the four slots so a shared park always has the fourth, claim the connection's own owned park before a shared one, carry the kind into replacement parks, and retire only an owner's owned parks and scheduled replacements when its connection closes.
+- `packages/coding-agent/src/modes/rpc/session-binding.ts`, `session-event-writer.ts`, `session-router-routing.ts`: give only owned parks the parking connection's capabilities, route only owned parked `extension_event` records and owner `extension_request` replies directly to the owner, and admit only the owner's parked `extension_request`; shared parks emit nothing and keep main's gates.
+
+### Why
+
+- A parked session dropped every record including extension requests it needs answered to build its toolkit, so the first turn after claim waited for the extension timeout; making ownership unconditional broke callers that park on one connection and claim on another.
+- A parked session built with no owner could not use the owner's negotiated capabilities or receive its extension traffic when a client explicitly wants those events.
+
+### Why an extension could not handle it
+
+- The parked binding and routing gate live inside the host process before any session attachment exists; an extension cannot make a speculative session visible or route its own records to a connection without host changes.
+
+### Expected merge conflict zones
+
+- LOW: `session-router-park.ts`, `host-park-ledger.ts`, `session-router-routing.ts` and `session-binding.ts` are shared with future RPC host changes.
+
+## 2026-12-30 - `move_session` `export` and `finish` take `forkSessionId` (senpi#7457)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-move-commands.ts`, `session-move-request.ts`, `session-move-wire.ts`, `session-move-refusals.ts`, `method-classes-schema-host.ts`: the field, its checks and the answer.
+- `packages/coding-agent/src/modes/rpc/host-capabilities.ts`: `move_session_export_fork`.
+- `packages/coding-agent/src/modes/rpc/session-router-open-fork.ts`: its folder check is exported.
+
+### Why
+
+- A client forks a session onto another device in the steps it already has for a move.
+
+### Why an extension could not handle it
+
+- The command and its capabilities are the host's.
+
+### Expected merge conflict zones
+
+- MEDIUM: `session-move-commands.ts`, the `export` case.
+
+## 2026-12-30 - A user command stopped during the shell look-up does not start (senpi#10005)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/tool-child/user-bash-job.ts`: the same check for the user's own command. It also acts on a stop that came before it listened.
+
+### Why
+
+- The first look at a new shell takes seconds. A stop in that time was not heard, and the command ran to its end.
+
+### Why an extension could not handle it
+
+- The tool child starts the command.
+
+### Expected merge conflict zones
+
+- LOW: this file exists only in this fork.
+
+## 2026-12-29 - `set_project_trust` with `no_inherit` or `do_not_trust` holds for the whole host
+
+### What changed
+
+- `project-workspace-commands.ts`: both choices also end the yes the process remembers for the folder; other open sessions of it drop the trust at their next use of project content.
+- `remembered-permissions.ts`: `list_remembered_permissions` goes by what is saved now.
+
+### Why
+
+- A decision about a project holds for every session of the host.
+
+### Why an extension could not handle it
+
+- These are RPC commands of the host.
+
+### Expected merge conflict zones
+
+- LOW: `writeProjectTrust`.
+
+## 2026-12-29 - A loaded session is attachable while the open that loaded it is unfinished (senpi#10023)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-open-turn.ts` (new): an open's turn on its durable id ends when the session is loaded. The next open waits for it as long as for any load of its session (45 s); only the successor's restore still waits for `closeGraceMs`, so that one slow load does not hold up its other parks.
+- `packages/coding-agent/src/modes/rpc/session-router-open-binding.ts`, `session-router-starting-binding.ts` (new): the open that loads a session registers its binding before its extensions start (`startingBindings`); an open or `attach_session` that joins uses that one. A session that closed meanwhile is no longer bound or announced.
+- `packages/coding-agent/src/modes/rpc/session-binding.ts`, `connection-handler.ts`: `get_state`, `get_messages`, `get_entries`, `abort` and `extension_ui_response` are answered while the extensions start; an `abort` sent after a command that waits, waits too.
+- `packages/coding-agent/src/modes/rpc/session-router-open-rollback.ts` (new, moved out of `session-router-open.ts`): a failed open gives back only its own attachment when other clients hold the session.
+- `packages/coding-agent/src/modes/rpc/session-router-open.ts`, `compact-open-admission.ts`: a client that left is released once, not a second time at the end of its open.
+- `packages/coding-agent/src/modes/rpc/session-router-open-result.ts`, `session-attachment-commands.ts`: `session_opened` is sent by the first client that has the session, before any `attach` status, and once.
+- `packages/coding-agent/src/modes/rpc/session-router-close.ts`: a close and a host stop also end a session whose extensions still start.
+- `packages/coding-agent/src/modes/rpc/session-registry-attach.ts`: `openInProgress()` is the one refusal for an open that waited behind another one.
+
+### Why
+
+- The retirement lock covered the whole open. While one open was unfinished, a session that was loaded and running refused every other client and used up the attempts of the successor's restore.
+
+### Why an extension could not handle it
+
+- Admission, attachment and binding belong to the host's router.
+
+### Expected merge conflict zones
+
+- MEDIUM: `open()` in `session-router-open.ts`.
+- LOW: `rebindSession`'s caller and `handleInputLine` in `connection-handler.ts`.
+
+## 2026-12-28 - A handover keeps a parked session held by the endpoint's own generations (senpi#9959)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-holder-records.ts`: `liveHolders` re-reads a holder record that changed or moved aside to `.asked` between the identity probe and its read, and after repeated changes still reports the holder with its pid but no endpoint labels, so a live holder is never missing.
+- `packages/coding-agent/src/modes/rpc/host-reservations.ts`: the endpoint generation's live holder pids (`daemonHolderPids`) are one exported source, shared by `createSessionPathReservations.holderPids` and the successor's parked reopen.
+- `packages/coding-agent/src/modes/rpc/host-handover-reopen.ts`: `reopenOne` passes the family pids to `heldByStandaloneProcess`, so a draining predecessor's holder keeps the park and waits on `session_path_in_use`; a real standalone terminal still drops the park, and a reused pid is not family.
+
+### Why
+
+- During a host change under load the successor read a predecessor holder record that its drain had just removed; `liveHolders` reported it without `host_instance`, and `reopenOne` took the predecessor for a standalone terminal and cleared the park, losing the session from the list and its unfinished work.
+
+### Why an extension could not handle it
+
+- The host owns the handover park and the session holder check before extensions load their sessions.
+
+### Expected merge conflict zones
+
+- LOW: `reopenOne` in `host-handover-reopen.ts` and the extracted `daemonHolderPids` in `host-reservations.ts`.
+
+## 2026-12-28 - A user's own bash command reaches Git Bash whole (senpi#9822)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/tool-child/user-bash-job.ts`: starts the shell with `shellInvocation`.
+
+### Why
+
+- Git Bash parses its command line again: it cut a command over about 8 KB, exited with 0, and turned `\\` into `\`.
+
+### Why an extension could not handle it
+
+- The engine starts the shell; an extension sees the command only before that.
+
+### Expected merge conflict zones
+
+- LOW: the launch in `runUserBash`.
+
 ## 2026-12-29 - `get_entries`, `get_snapshot` and message admission don't load the session file (senpi#9978)
 
 ### What changed

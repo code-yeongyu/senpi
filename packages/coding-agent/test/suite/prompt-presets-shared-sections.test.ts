@@ -64,6 +64,7 @@ const FULL_PRESETS: readonly PromptPresetName[] = [
 	"claude-opus-4-7",
 	"claude-opus-4-6",
 	"claude-opus-4-5",
+	"gemini-4-neon",
 ];
 
 const PRESET_ROWS: ReadonlyArray<{
@@ -353,7 +354,7 @@ async function firstTurnPrompt(modelId: string, variant: (typeof VARIANTS)[Varia
 }
 
 describe("shared sections per preset (senpi#5665)", () => {
-	it("declares full shared sections for exactly the Opus and Fable presets", () => {
+	it("declares full shared sections for exactly the Opus, Fable and Neon presets", () => {
 		for (const name of ["gpt-5", ...AUTO_RESOLVED_PRESET_NAMES] as const) {
 			expect(presetSharedSections(name), name).toBe(FULL_PRESETS.includes(name) ? "full" : "diet");
 		}

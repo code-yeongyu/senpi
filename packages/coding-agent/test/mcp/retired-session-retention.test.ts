@@ -8,6 +8,7 @@ import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
+import { ProviderScope, runWithProviderScope } from "@earendil-works/pi-ai/node/provider-scope";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ENV_AGENT_DIR } from "../../src/config.ts";
 import { createEventBus } from "../../src/core/event-bus.ts";
@@ -76,6 +77,23 @@ it("releases every replaced session while the next one reuses the shared server 
 	await expectReleased(replaced);
 });
 
+// senpi#9878: in an RPC host each session has an MCP service of its own, which must go with the session.
+it("releases every replaced session of a host, whose MCP service is its own", async () => {
+	configureServer([], { lifecycle: "lazy" });
+	const scope = new ProviderScope();
+	cleanups.push(() => scope.close());
+	await runWithProviderScope(scope, async () => {
+		const runtime = await openRuntime();
+		const replaced: WeakRef<object>[] = [];
+		for (let replacement = 0; replacement < 3; replacement++) {
+			replaced.push(new WeakRef(runtime.session.sessionManager));
+			expect((await runtime.newSession()).cancelled).toBe(false);
+			await runtime.session.bindExtensions({});
+		}
+		await expectReleased(replaced);
+	});
+});
+
 it("releases replaced sessions while their server's startup connect is still blocked", async () => {
 	// A zero startup window backgrounds the connect, and the gate holds the server's initialize reply until it opens.
 	vi.stubEnv(MCP_STARTUP_TIMEOUT_ENV, "0");
@@ -117,14 +135,15 @@ it("admits a reused project server under its live successor's own trust once the
 	await expect(callProjectTool(successor.pi, "untrusted")).rejects.toThrow("the project is not trusted");
 });
 
-it("refuses a reused project server to a peer from another project once the opening session retired", async () => {
+it("runs a project server of its own for a peer from another project, on that project's trust", async () => {
 	const elsewhere = join(dirname(root.cwd), "elsewhere");
 	writeProjectConfig(elsewhere, { proj: PROJECT_SERVER });
 	const pid = await retiredProjectOpener();
 	const stranger = await attachPeer(elsewhere);
-	expect(requiredPid(getMcpService(), "proj")).toBe(pid);
-	// Its own project is trusted, yet the connection serves another project's declaration: no trust read moves across.
-	await expect(callProjectTool(stranger.pi, "elsewhere")).rejects.toThrow("the project is not trusted");
+	expect(await getMcpService().whenAttachSettled(WAIT_MS)).toBe("settled");
+	// The same declaration in another folder: neither the process nor the trust read moves across (senpi#9615).
+	expect(getMcpService().getConnection("proj", stranger.pi)?.getRootPid()).not.toBe(pid);
+	expect(await callProjectTool(stranger.pi, "elsewhere")).toContain("elsewhere");
 });
 
 it("never re-keys a connection as a session released while its queued credential re-key waited", async () => {

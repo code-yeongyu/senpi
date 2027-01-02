@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "../../types.ts";
-import { COLLAPSE_RULE_NAME, CONTROL_LEAK_RULE_NAME } from "./prompts.ts";
+import { COLLAPSE_RULE_NAME, CONTROL_LEAK_RULE_NAME, ECHOED_TAG_RULE_NAME } from "./prompts.ts";
 import {
 	COLLAPSE_REMEDIATION,
 	CONTROL_LEAK_REMEDIATION,
@@ -33,6 +33,12 @@ const BUILTIN_RULES: readonly BuiltinRuleStatus[] = [
 		detector: "control-leak",
 		remediation: CONTROL_LEAK_REMEDIATION,
 		summary: "abort the stream, replace the generation with an error shell, then resample via bounded provider retry",
+	},
+	{
+		name: ECHOED_TAG_RULE_NAME,
+		detector: "echoed-tag",
+		remediation: COLLAPSE_REMEDIATION,
+		summary: "end the response and keep the answer without the echoed tags; nudge only when there was no answer",
 	},
 ];
 

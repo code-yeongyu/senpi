@@ -95,45 +95,51 @@ export function mcpGenerationRenewal(
 	};
 }
 
+/** A server some session declares, and the scope its references resolve in. */
+export interface WantedMcpServer {
+	readonly name: string;
+	readonly server: ResolvedMcpServer;
+	readonly scope: Pick<McpGenerationScope, "env" | "agentDir"> & { readonly logDir?: string };
+}
+
 /**
- * Resolves every wanted server's generation. A server whose reference fails is recorded in `failures` and
- * removed from `wanted`, so it never connects and never aborts its siblings.
+ * Resolves every wanted server's generation, under the same ids. A server whose reference fails is recorded in
+ * `failures` and removed from `wanted`, so it never connects and never aborts its siblings.
  */
 export async function resolveWantedMcpGenerations(
-	wanted: Map<string, ResolvedMcpServer>,
-	scopeOf: (name: string) => Pick<McpGenerationScope, "env" | "agentDir"> & { readonly logDir?: string },
+	wanted: Map<string, WantedMcpServer>,
 	failures: Map<string, ConfigReferenceError>,
 ): Promise<Map<string, McpConfigGeneration>> {
 	const generations = new Map<string, McpConfigGeneration>();
 	failures.clear();
 	await Promise.all(
-		[...wanted].map(async ([name, server]) => {
+		[...wanted].map(async ([id, { name, server, scope }]) => {
 			if (server.config === undefined) return;
 			try {
 				const generation = await resolveMcpConfigGeneration({
 					serverName: name,
 					declared: server.config,
-					...scopeOf(name),
+					...scope,
 				});
 				// A server that declares no reference keeps its declared identity: re-hashing it under another session's
 				// agent dir (a re-sync whose declarer has released) would re-key and respawn an unchanged server.
 				const declaredHash = server.configHash;
 				generations.set(
-					name,
+					id,
 					declaredHash !== undefined && mcpServerReferences(name, server.config).length === 0
 						? { config: generation.config, configHash: declaredHash }
 						: generation,
 				);
-				failures.delete(name);
+				failures.delete(id);
 			} catch (error) {
 				if (!(error instanceof ConfigReferenceError)) throw error;
-				failures.set(name, error);
-				createMcpLogger(name, { logDir: scopeOf(name).logDir }).error(error.name, {
+				failures.set(id, error);
+				createMcpLogger(name, { logDir: scope.logDir }).error(error.name, {
 					field: error.field,
 					reference: error.reference,
 					reason: error.reason,
 				});
-				wanted.delete(name);
+				wanted.delete(id);
 			}
 		}),
 	);

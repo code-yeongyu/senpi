@@ -169,6 +169,14 @@ export function listWindowsProcessRowsSync(timeoutMs: number): WindowsProcessRow
 	return rows.length > 0 ? rows : undefined;
 }
 
+/** Ends a process and what descends from it, beside this thread; rejects when taskkill.exe could not do it. */
+export async function endWindowsProcessTree(rootPid: number, timeoutMs: number): Promise<void> {
+	// Without a list the kill goes by /T, as windowsTreeKillArgs says.
+	const rows = await listWindowsProcesses(PROCESS_TREE_QUERY, timeoutMs).catch(() => undefined);
+	const args = windowsTreeKillArgs(rootPid, rows);
+	if (args.length > 0) await runWindowsTool("taskkill.exe", args, timeoutMs);
+}
+
 /**
  * `taskkill` arguments for one tree kill. With a process listing, the checked tree is named pid by pid
  * (never `/T`). Without one, `/T` is kept: leaving every descendant running is the worse failure, and the

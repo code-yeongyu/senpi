@@ -10,6 +10,8 @@ export type ConformanceCase = {
 	legs: readonly ConformanceLeg[];
 	oracle: boolean;
 	platform?: "win32";
+	/** Leaves work that writes `out` only once `go` exists, which it does after the command was answered. */
+	background?: true;
 };
 
 const both = ["oracle", "git-free"] as const;
@@ -32,6 +34,12 @@ const row = (
 const windows = (id: string, script: string, stdout: string, compare = false): ConformanceCase => ({
 	...row(id, script, stdout, compare ? both : win, compare),
 	platform: "win32",
+});
+// What a command leaves with `&` runs on after it (senpi#10133). Loops, `cat` and `sleep` run inside omp's shell itself.
+const background = (id: string, script: string, out: string): ConformanceCase => ({
+	...row(id, `${script}\necho up; exit 7`, `up\n${out}`),
+	expect: { stdout: `up\n${out}`, exit: 7 },
+	background: true,
 });
 // Frozen from the first artifact run: https://github.com/code-yeongyu/senpi/actions/runs/51016543858
 const nativePwd = "cd resolves a drive path to its native Windows spelling, which pwd prints";
@@ -137,4 +145,39 @@ bash no-such-script.sh 2>/dev/null || echo $?; ./x.sh; mv crlf.sh x.sh; ./x.sh`,
 		"a\nb\nc\ne\nposix on\n",
 	),
 	windows("W17", "cmd.exe /c wait.cmd", "rc=0\n"),
+	row(
+		"D01",
+		"head -c 2 /dev/zero | od -An -tx1; head -c 4 </dev/zero | wc -c | tr -d ' '; dd if=/dev/zero of=z bs=1M count=3 2>/dev/null; wc -c <z | tr -d ' '",
+		" 00 00\n4\n3145728\n",
+	),
+	row(
+		"D02",
+		`for s in urandom random; do head -c 32 /dev/$s | wc -c | tr -d ' '; done; LC_ALL=C tr -dc a-z </dev/urandom | head -c 8 | wc -c | tr -d ' '
+a=$(head -c 16 /dev/urandom | od -An -tx1); b=$(head -c 16 /dev/urandom | od -An -tx1); [ -n "$a" ] && [ "$a" != "$b" ] && echo differ`,
+		"32\n32\n8\ndiffer\n",
+	),
+	row(
+		"D03",
+		"echo old >f; cp /dev/null f; wc -c <f | tr -d ' '; cat /dev/null f && cat /dev/zero | head -c 9 | wc -c | tr -d ' '; for n in null zero urandom full; do [ -c /dev/$n ] && echo $n; done",
+		"0\n9\nnull\nzero\nurandom\nfull\n",
+	),
+	row(
+		"D05",
+		"echo b >f; tail -n 1 /dev/null f | tail -n 1; sort -o /dev/null f && timeout 1 tail -f /dev/null; echo $?; timeout 1 grep -c zzz /dev/zero; echo $?",
+		"b\n124\n124\n",
+	),
+	// No oracle: in Git Bash this command did not end within 15 s, on x64 and arm64.
+	row(
+		"D04",
+		`"$NODE" -e 'const b=Buffer.alloc(8,1);let n=0;while(n<8)n+=require("fs").readSync(0,b,n,8-n,null);console.log(b.toString("hex"))' </dev/zero`,
+		"0000000000000000\n",
+		both,
+		false,
+	),
+	background("B01", '"$NODE" late.cjs >out 2>&1 &', "late\n"),
+	background("B02", 'f() { "$NODE" -e 1 && "$NODE" late.cjs; }; (f) >out 2>&1 &', "late\n"),
+	background("B03", '"$NODE" late.cjs 2>/dev/null | cat >out &', "late\n"),
+	background("B04", '"$NODE" late.cjs 2>/dev/null | "$NODE" copy.cjs >out &', "late\n"),
+	background("B05", "{ until [ -e go ]; do sleep 0.05; done; echo late; } >out 2>&1 &", "late\n"),
+	background("B06", `"$NODE" copy.cjs >out 2>/dev/null <<EOF &\n$("$NODE" lines.cjs)\nEOF`, "line\n".repeat(20_000)),
 ];

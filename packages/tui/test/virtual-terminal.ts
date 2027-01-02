@@ -147,6 +147,26 @@ export class VirtualTerminal implements Terminal {
 	 * Get the visible viewport (what's currently on screen)
 	 * Note: You should use getViewportAfterWrite() for testing after writing data
 	 */
+	getViewportCellForegrounds(): Array<{ rgb: boolean; color: number }> {
+		const out: Array<{ rgb: boolean; color: number }> = [];
+		const buffer = this.xterm.buffer.active;
+		for (let y = 0; y < this.xterm.rows; y++) {
+			const line = buffer.getLine(buffer.viewportY + y);
+			let found = { rgb: false, color: 0 };
+			if (line) {
+				for (let x = 0; x < line.length; x++) {
+					const cell = line.getCell(x);
+					if (cell && cell.getChars().trim() !== "") {
+						found = { rgb: cell.isFgRGB(), color: cell.getFgColor() };
+						break;
+					}
+				}
+			}
+			out.push(found);
+		}
+		return out;
+	}
+
 	getViewport(): string[] {
 		const lines: string[] = [];
 		const buffer = this.xterm.buffer.active;

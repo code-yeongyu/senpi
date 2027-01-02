@@ -2,13 +2,14 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { userInfo } from "node:os";
 import { type ClaudeCliLoginRead, parseClaudeCliLogin } from "./claude-cli-account-dir.ts";
+import { separatePersonHome } from "./person-home.ts";
 
 /** Runs `security` with the given arguments and resolves its stdout; rejects on a non-zero exit or the timeout. */
 export type SecurityRunner = (args: readonly string[], timeoutMs: number) => Promise<string>;
 
 export interface KeychainReaderDeps {
 	readonly platform: NodeJS.Platform;
-	readonly user: () => string | undefined;
+	readonly user: () => string | undefined | Promise<string | undefined>;
 	readonly run: SecurityRunner;
 }
 
@@ -29,19 +30,21 @@ function isItemNotFound(error: unknown): boolean {
 }
 const ACCOUNT_NAME = /^[a-zA-Z0-9._-]+$/;
 
-const runSecurity: SecurityRunner = (args, timeoutMs) =>
-	new Promise((resolve, reject) => {
-		execFile("security", [...args], { timeout: timeoutMs, windowsHide: true }, (error, stdout, stderr) => {
+const runSecurity: SecurityRunner = async (args, timeoutMs) => {
+	const env = { ...process.env, ...(await separatePersonHome(process.env)) };
+	return new Promise((resolve, reject) => {
+		execFile("security", [...args], { timeout: timeoutMs, windowsHide: true, env }, (error, stdout, stderr) => {
 			if (error) reject(Object.assign(error, { stderr }));
 			else resolve(stdout);
 		});
 	});
+};
 
 const defaultDeps: KeychainReaderDeps = {
 	platform: process.platform,
-	user: () => {
+	user: async () => {
 		try {
-			return process.env.USER || userInfo().username;
+			return (await separatePersonHome(process.env))?.USER || process.env.USER || userInfo().username;
 		} catch {
 			return undefined;
 		}
@@ -52,6 +55,17 @@ const defaultDeps: KeychainReaderDeps = {
 /** The Keychain service Claude Code uses for a non-default config dir: the first 8 hex of the dir's sha256. */
 export function claudeCliKeychainService(configDir: string): string {
 	return `Claude Code-credentials-${createHash("sha256").update(configDir.normalize("NFC")).digest("hex").slice(0, 8)}`;
+}
+
+/**
+ * Names the Keychain item a sign-out that did not run leaves behind, for an engine with a home of its own: the person
+ * can find and delete it. Empty in every other case. It is always the account dir's item, never the person's own, whose
+ * name has no suffix.
+ */
+export async function remainingKeychainItem(configDir: string, environment: NodeJS.ProcessEnv): Promise<string> {
+	return (await separatePersonHome(environment)) === undefined
+		? ""
+		: ` (login keychain item "${claudeCliKeychainService(configDir)}")`;
 }
 
 /** Claude Code's Keychain account: the user name when it is a plain name, else its fixed fallback. */
@@ -87,7 +101,7 @@ export async function readClaudeCliKeychainToken(
 	deps: KeychainReaderDeps = defaultDeps,
 ): Promise<ClaudeCliKeychainRead | undefined> {
 	if (deps.platform !== "darwin") return undefined;
-	const item = ["-a", keychainAccount(deps.user()), "-s", claudeCliKeychainService(configDir)];
+	const item = ["-a", keychainAccount(await deps.user()), "-s", claudeCliKeychainService(configDir)];
 	let metadata: string;
 	try {
 		metadata = await deps.run(["find-generic-password", ...item], KEYCHAIN_READ_TIMEOUT_MS);

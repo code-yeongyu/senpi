@@ -6,7 +6,7 @@ import type { KernelToHostMessage } from "../src/bridge/protocol.ts";
 import { PythonKernel } from "../src/kernels/py/kernel.ts";
 import { createEvalTool } from "../src/tool/eval-tool.ts";
 import type { EvalKernelRunInput, ExecuteTool } from "../src/tool/types.ts";
-import { cellMayWrite } from "../src/written-files/cell-may-write.ts";
+import { analyzeCellWrites, cellMayWrite } from "../src/written-files/cell-may-write.ts";
 import { createDiskCwdVerdictCache } from "../src/written-files/cwd-verdict-cache.ts";
 import { createNodeFsAccess } from "../src/written-files/scan-boundaries.ts";
 import { SOURCE_FILE_MAX_BYTES } from "../src/written-files/source-file.ts";
@@ -39,6 +39,40 @@ class WritingKernel extends FakeKernel {
 const unusedTool: ExecuteTool = async () => ({ content: [{ type: "text", text: "ok" }], details: {} });
 
 describe("written-files review regressions (senpi#8078)", () => {
+	it("keeps scan and client decisions separate across direct, mixed and indirect calls", () => {
+		for (const [language, code, isolated, needsWorkspaceScan, mayWrite] of [
+			["js", "await tools?.edit?.(args)", true, false, true],
+			["js", "await tool.write(args); await Bun.write(path, data)", false, true, true],
+			["js", "const save = tools.write; await save(args)", true, false, true],
+			["js", "await tools[name](args)", true, true, true],
+			["py", 'print(f"{tool.edit(args)}")', false, false, true],
+			["py", "tool.write(args); open(path, 'w')", false, true, true],
+			["py", "tool.edit(args)", true, false, true],
+			["py", 'print("tool.write(args)")', false, false, false],
+		] as const) {
+			expect(analyzeCellWrites(language, code, isolated)).toEqual({ needsWorkspaceScan, mayWrite });
+		}
+	});
+
+	it("does not scan the workspace for write and edit tools that report their own files", async () => {
+		for (const language of ["js", "py"] as const) {
+			for (const name of ["write", "edit"]) {
+				const harness = writtenFilesHarness();
+				const kernel = new FakeKernel([result("direct", "done")]);
+				const tool = createEvalTool({
+					enabledLanguages: { js: true, py: true, rb: false, jl: false },
+					kernelManager: new FakeManager([[language, kernel]]),
+					cellTimeoutSeconds: 30,
+					executeTool: unusedTool,
+					writtenFiles: harness.writtenFiles,
+				});
+				const code = `${language === "js" ? "await " : ""}tool.${name}(args)`;
+				await tool.execute("direct", { language, code, summary: name }, undefined, undefined, harness.ctx);
+				expect(harness.workspace.gitCalls).toEqual([]);
+			}
+		}
+	});
+
 	it("treats JS local aliases, isolated tools aliases, and unguarded methods as mayWrite", () => {
 		expect(cellMayWrite("js", 'const w = Bun.write; await w("src/a.ts", "x")', false)).toBe(true);
 		expect(cellMayWrite("js", 'const { write } = Bun; await write("src/a.ts", "x")', false)).toBe(true);

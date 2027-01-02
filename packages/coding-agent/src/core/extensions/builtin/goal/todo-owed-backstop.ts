@@ -200,6 +200,8 @@ export class TodoOwedBackstop {
 		const { todo } = await readGoalBranchFacts(ctx.sessionManager);
 		const openTaskContents = openTodoTaskContents(todo.phases);
 		const openTasks = openTaskContents.length;
+		// A full stop may have closed the list since the first read.
+		if (openTasks === 0) return "no-open-tasks";
 		const stillOpen = new Set(openTaskContents);
 		const previous = this.#openTasksAtLastNudge;
 		if (previous !== undefined && [...previous].some((task) => !stillOpen.has(task))) this.resetChain();

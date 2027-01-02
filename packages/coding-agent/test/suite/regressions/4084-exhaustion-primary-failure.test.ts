@@ -18,6 +18,7 @@ vi.mock("../../../src/core/output-guard.ts", () => ({
 const primary = "faux/faux-1";
 const usage = "API Error: 400 invalid_request_error: credits are required to use this model";
 const connection = "Connection error.";
+const connectionNotice = "Could not connect to the provider. Check your connection and try again.";
 
 type Exhausted = Extract<AgentSessionEvent, { type: "retry_fallback_exhausted" }>;
 
@@ -94,7 +95,8 @@ describe("senpi#4084 fallback exhaustion leads with the primary failure", () => 
 
 		const line = errors.mock.calls.map((call) => String(call[0])).find((text) => text.includes("exhausted")) ?? "";
 		expect(line).toContain(usage);
-		expect(line.indexOf(usage)).toBeLessThan(line.indexOf(connection));
+		expect(line.indexOf(usage)).toBeLessThan(line.indexOf(connectionNotice));
+		expect(line).not.toContain(connection);
 		expect(line).toContain("faux/faux-3");
 	});
 
@@ -120,7 +122,8 @@ describe("senpi#4084 fallback exhaustion leads with the primary failure", () => 
 
 		const why = String(notices.at(-1)?.why ?? "");
 		expect(why.startsWith(`${primary}: ${usage}`)).toBe(true);
-		expect(why).toContain(`faux/faux-3: ${connection}`);
+		expect(why).toContain(`faux/faux-3: ${connectionNotice}`);
+		expect(why).not.toContain(connection);
 		expect(providerErrors.hasActiveRetry).toBe(false);
 	});
 });

@@ -18,6 +18,7 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { InputContent, Message } from "@earendil-works/pi-ai";
 import type { CustomMessage } from "./messages.ts";
+import { shiftRepeatableText } from "./repeated-text.ts";
 
 export const ENVIRONMENT_CONTEXT_MESSAGE_TYPE = "environment-context";
 
@@ -132,7 +133,9 @@ export function foldEnvironmentContextIntoNextUserMessage(
 			next?.role === "user" &&
 			!environmentMessages.has(next)
 		) {
-			folded.push({ ...next, content: [...contentBlocks(message.content), ...contentBlocks(next.content)] });
+			const lead = contentBlocks(message.content);
+			const details = shiftRepeatableText(next.details, lead.length);
+			folded.push({ ...next, ...(details && { details }), content: [...lead, ...contentBlocks(next.content)] });
 			index++;
 			continue;
 		}

@@ -1,3 +1,4 @@
+import { INPUT_SENDER, type InputSenderProof, inputSenderOfSurface } from "../../core/client-message-identity.ts";
 import { projectCwdMismatch } from "./project-expected-cwd.ts";
 import { AnswererPresence } from "./answerer-presence.ts";
 import {
@@ -104,8 +105,15 @@ import { DURABLE_CLIENT_MESSAGE_ID_CAPABILITY } from "./client-admission-record.
 import { ClientAdmissions } from "./client-admissions.ts";
 import { admitInputChain } from "./chain-admission.ts";
 import { handleClientInput } from "./client-input-handler.ts";
-import { ConnectionQuestionBridge, degradeQuestion, sessionQuestionBridges } from "./connection-question-bridge.ts";
+import {
+	ConnectionQuestionBridge,
+	DIALOG_SENDER,
+	degradeQuestion,
+	sessionQuestionBridges,
+} from "./connection-question-bridge.ts";
 import { refusePromptAtMovedLeaf } from "./prompt-expected-leaf.ts";
+import { SessionHeldError, switchToUnheldSession } from "../../core/foreign-session-holders.ts";
+import { heldBy } from "./session-held.ts";
 import { EXPECTED_SESSION_CAPABILITY, identityRefusal } from "./session-identity-guard.ts";
 import { type PromptPreflight, PromptPreflights } from "./prompt-preflights.ts";
 import { remoteOriginDeclaration, remoteOriginField } from "./remote-origin.ts";
@@ -207,6 +215,7 @@ import {
 	RPC_ERROR_INVALID_EVAL_CELL_REQUEST,
 	RPC_ERROR_MEDIA_NOT_FOUND,
 	RPC_ERROR_MODEL_NOT_FOUND,
+	RPC_ERROR_SESSION_HELD,
 	STEER_AS_TEXT_CAPABILITY,
 	STEER_WHEN_IDLE_CAPABILITY,
 	USER_ACTIVITY_CAPABILITY,
@@ -328,8 +337,11 @@ export interface RpcConnectionHandler {
 	 * identity now, as the outgoing one a later replacement announces.
 	 */
 	sessionPersisted(): void;
-	/** Feed one inbound JSONL line (command or extension_ui_response). */
-	handleInputLine(line: string): Promise<void>;
+	/**
+	 * Feed one inbound JSONL line (command or extension_ui_response). It waits for `ready`, unless `whileStarting` says
+	 * that this command needs no started extension.
+	 */
+	handleInputLine(line: string, whileStarting?: boolean): Promise<void>;
 	/**
 	 * `prompt` calls this handler started that have not settled. The command answers before the
 	 * prompt's preflight ends, so this is the only record of a prompt that has not started its run yet.
@@ -475,6 +487,7 @@ export function createRpcConnectionHandler(
 	const connectionRoles = options.connectionRoles ?? new ConnectionRoles();
 	const currentConnectionId = (): string => roleConnection(options.clientInfo?.connectionId());
 	const hasRole = (role: string): boolean => connectionRoles.has(currentConnectionId(), role);
+	const inputSender = (): InputSenderProof => (hasRole(INTERACTIVE_USER_CAPABILITY) ? "interactive_user" : "agent");
 	const connectionOrigin = (): ConnectionOrigin =>
 		connectionRoles.isDelegated(currentConnectionId()) ? "delegated" : "local";
 	// senpi#6342: a turn follows this machine's own setting; only a device the forwarder did not state is the same account
@@ -771,6 +784,8 @@ export function createRpcConnectionHandler(
 				frame: { type: "extension_ui_request", id, ...raised } as RpcExtensionUIRequest,
 				resolve: (response: RpcExtensionUIResponse) => {
 					cleanup();
+					if (opts && DIALOG_SENDER in opts && typeof opts[DIALOG_SENDER] === "function")
+						opts[DIALOG_SENDER](inputSenderOfSurface(response));
 					resolve(parseResponse(response));
 				},
 				reject,
@@ -850,7 +865,7 @@ export function createRpcConnectionHandler(
 						(r) => ("cancelled" in r && r.cancelled ? undefined : "value" in r ? r.value : undefined),
 					),
 
-		notify(message: string, type?: "info" | "warning" | "error"): void {
+		notify(message: string, type?: "info" | "warning" | "error", code?: string): void {
 			// Fire and forget - no response needed
 			output({
 				type: "extension_ui_request",
@@ -858,6 +873,7 @@ export function createRpcConnectionHandler(
 				method: "notify",
 				message,
 				notifyType: type,
+				...(code === undefined ? {} : { code }),
 			} as RpcExtensionUIRequest);
 		},
 
@@ -1251,7 +1267,7 @@ export function createRpcConnectionHandler(
 							return { cancelled: result.cancelled, unchanged: result.unchanged, entryId: result.entryId };
 						},
 						switchSession: async (sessionPath, options) => {
-							return runtimeHost.switchSession(sessionPath, options);
+							return switchToUnheldSession(sessionPath, () => runtimeHost.switchSession(sessionPath, options));
 						},
 						reload: async () => {
 							await refreshLoadedSurfacesAfter(async () => {
@@ -1466,6 +1482,10 @@ export function createRpcConnectionHandler(
 		try {
 			return await run();
 		} catch (cause) {
+			if (cause instanceof SessionHeldError)
+				return error(command.id, command.type, RPC_ERROR_SESSION_HELD, RPC_ERROR_SESSION_HELD, {
+					holders: heldBy(cause.holders),
+				});
 			const refusal =
 				cause instanceof ExpectedSessionReplacedError
 					? identityRefusal(command, undefined, "another_session")
@@ -1539,6 +1559,7 @@ export function createRpcConnectionHandler(
 									(capability) =>
 										capability !== SESSION_HELD_CAPABILITY &&
 										capability !== "park_claim" &&
+										capability !== "park_owner_events" &&
 										!isHostOwnedToolRuntimeCapability(capability),
 								),
 							]),
@@ -1557,6 +1578,7 @@ export function createRpcConnectionHandler(
 			// =================================================================
 
 			case "prompt": {
+				const sender = inputSender();
 				const person = personInput(command.origin, hasRole);
 				if (person === undefined) return error(id, "prompt", ORIGIN_NOT_PERMITTED, ORIGIN_NOT_PERMITTED_CODE);
 				// senpi#6922: a prompt decided at one leaf never runs from another; nothing is appended or sent.
@@ -1579,7 +1601,7 @@ export function createRpcConnectionHandler(
 					session,
 					command,
 					{ output, promptCalls, preflights },
-					{ interactiveUser: person, connectionOrigin: turnOrigin() },
+					{ interactiveUser: person, sender, connectionOrigin: turnOrigin() },
 				);
 				promptCalls.add(admission);
 				void admission.finally(() => promptCalls.delete(admission));
@@ -1616,6 +1638,7 @@ export function createRpcConnectionHandler(
 			case "resume_session": {
 				turnRequested = true;
 				const { answer, settled } = await session.beginResume({
+					[INPUT_SENDER]: inputSender(),
 					expectedSeq: command.expectedSeq,
 					mode: command.mode,
 					message: command.message,
@@ -1652,6 +1675,7 @@ export function createRpcConnectionHandler(
 
 			case "steer":
 			case "follow_up": {
+				const sender = inputSender();
 				const person = personInput(command.origin, hasRole);
 				if (person === undefined) return error(id, command.type, ORIGIN_NOT_PERMITTED, ORIGIN_NOT_PERMITTED_CODE);
 				const chain = admitInputChain(command.chainCount, session.settingsManager);
@@ -1664,7 +1688,7 @@ export function createRpcConnectionHandler(
 					session,
 					command,
 					{ output, promptCalls, preflights },
-					{ interactiveUser: person, connectionOrigin: turnOrigin() },
+					{ interactiveUser: person, sender, connectionOrigin: turnOrigin() },
 				);
 				return undefined;
 			}
@@ -1688,7 +1712,7 @@ export function createRpcConnectionHandler(
 						return (
 							command.intent === "stop"
 								? session.stop().finally(() => kept?.release())
-								: session.abort(command.keepQueued === true ? { keepQueued: true } : undefined)
+								: session.abort({ goesOn: true, ...(command.keepQueued === true && { keepQueued: true }) })
 						).catch((cause: unknown) => {
 							// Report quiesce failures out of band; the answer never waits on them.
 							outputEvent({ type: "rpc_error", error: String(cause) });
@@ -1740,7 +1764,7 @@ export function createRpcConnectionHandler(
 						command.turnId,
 						() => {
 							ClientAdmissions.forSession(session).noteAbort(effectContext().by);
-							return session.abort(command.keepQueued === true ? { keepQueued: true } : undefined);
+							return session.abort({ goesOn: true, ...(command.keepQueued === true && { keepQueued: true }) });
 						},
 						command.background,
 					),
@@ -2259,10 +2283,15 @@ export function createRpcConnectionHandler(
 
 			case "switch_session":
 				return replaceSession(command, async () => {
-					const result = await runtimeHost.switchSession(command.sessionPath, {
-						cwdOverride: command.cwdOverride,
-						expectedSessionId: command.expectedDurableSessionId,
-					});
+					const switchTo = () =>
+						runtimeHost.switchSession(command.sessionPath, {
+							cwdOverride: command.cwdOverride,
+							expectedSessionId: command.expectedDurableSessionId,
+						});
+					// A multi-session host has asked already, and knows its own other generations.
+					const result = await (routingSessionId === undefined
+						? switchToUnheldSession(command.sessionPath, switchTo)
+						: switchTo());
 					if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
 						await rebindAfterLocalReplacement();
 					return success(id, "switch_session", result);
@@ -2616,7 +2645,9 @@ export function createRpcConnectionHandler(
 					const data = await session.extensionRunner.requestRpc(
 						name,
 						command.type === "extension_request" ? command.data : command,
-						requestContext,
+						requestContext === undefined
+							? undefined
+							: Object.freeze({ ...requestContext, interactiveUser: hasRole(INTERACTIVE_USER_CAPABILITY) }),
 					);
 					return success(id, command.type, data);
 				} catch (cause) {
@@ -2922,7 +2953,7 @@ export function createRpcConnectionHandler(
 			"type" in parsed &&
 			parsed.type === "extension_ui_response"
 		) {
-			const response = parsed as RpcExtensionUIResponse;
+			const response = { ...(parsed as RpcExtensionUIResponse), [INPUT_SENDER]: inputSender() };
 			const requestId = answeredUiRequestId(response);
 			const owner =
 				(requestId === undefined ? undefined : sessionDialogRequests.get(session)?.find(requestId)) ??
@@ -3024,12 +3055,20 @@ export function createRpcConnectionHandler(
 	// as soon as the caller awaits `ready`.
 	let unbindMcpForms: (() => void) | undefined;
 	const ready = rebindSession();
+	let started = false;
+	void ready.then(
+		() => {
+			started = true;
+		},
+		() => {},
+	);
 
 	return {
 		ready,
-		async handleInputLine(line: string) {
+		async handleInputLine(line: string, whileStarting = false) {
 			const requestContext = rpcOwners.capture()?.context;
-			await ready;
+			// Once started every line takes the same path, so a read never overtakes the command sent before it.
+			if (started || !whileStarting) await ready;
 			await handleInputLine(line, requestContext);
 		},
 		pendingPrompts() {

@@ -53,7 +53,7 @@ async function manage(
 		const bind = (): void => {
 			for (const stop of disconnect) stop();
 			disconnect = service.getOwnServerSnapshots(pi).flatMap((snapshot) => {
-				const connection = service.getConnection(snapshot.name);
+				const connection = service.getConnection(snapshot.name, pi);
 				return connection ? [connection.onStateChange(listener)] : [];
 			});
 		};
@@ -70,7 +70,7 @@ async function manage(
 	for (;;) {
 		const name = await view.menu(async () => {
 			const rows = await buildMcpStatusRows(service.getOwnServerSnapshots(pi), (server) =>
-				service.getServerExposureStatus(server),
+				service.getServerExposureStatus(server, pi),
 			);
 			return {
 				title: "MCP servers",
@@ -102,7 +102,9 @@ async function manage(
 				return {
 					title: `MCP server ${name}`,
 					details: [snapshot?.lastError, message].filter(Boolean).join("\n") || undefined,
-					items: snapshot ? serverActions(snapshot, config, service.getServerAuthStatus(name) === "oAuth") : [],
+					items: snapshot
+						? serverActions(snapshot, config, service.getServerAuthStatus(name, pi) === "oAuth")
+						: [],
 					empty: "This server is no longer configured.",
 					confirmLabel: "select",
 					cancelLabel: "back",
@@ -115,12 +117,14 @@ async function manage(
 			message = undefined;
 			try {
 				if (action === "status") {
-					const rows = await buildMcpStatusRows([snapshot], (server) => service.getServerExposureStatus(server));
+					const rows = await buildMcpStatusRows([snapshot], (server) =>
+						service.getServerExposureStatus(server, pi),
+					);
 					await showText(view, `Details of ${name}`, formatMcpStatus("", rows).trim());
 				} else if (action === "logs") {
-					await showText(view, `Logs of ${name}`, service.getLogLines(name, 20).join("\n") || "(empty)");
+					await showText(view, `Logs of ${name}`, service.getLogLines(name, 20, pi).join("\n") || "(empty)");
 				} else if (action === "tools") {
-					const connection = service.getConnection(name);
+					const connection = service.getConnection(name, pi);
 					if (connection?.state !== "connected") continue;
 					const tools = await collectAllPages((cursor) =>
 						listMcpTools(connection.client, cursor === undefined ? {} : { cursor }, { timeout: 2000 }),

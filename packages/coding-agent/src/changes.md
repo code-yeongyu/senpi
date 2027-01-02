@@ -1,3 +1,219 @@
+## 2027-01-01 - Print mode reports a declined request (senpi#10238)
+
+### What changed
+
+- `packages/coding-agent/src/modes/print-mode.ts`: the last declined reply of the run is remembered from its event and decides the exit code and the message, unless another reply followed it.
+
+### Why
+
+- A declined reply leaves the session's messages. Print mode found no failed reply there and ended with 0, or took the answer of an earlier run for the new one.
+
+### Why an extension could not handle it
+
+- The exit code and the output of print mode are decided after the session has settled, outside the reach of extensions.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/print-mode.ts`: the event subscription and the choice of the last reply.
+
+## 2027-01-01 - A command comes back while its background program keeps printing (senpi#10202)
+
+### What changed
+
+- `packages/coding-agent/src/package-manager-cli.ts`, `packages/coding-agent/src/beta/omo-local-update.ts`, `packages/coding-agent/src/core/extensions/builtin/hooks/command-runner.ts`: imports `waitForChildProcess` from machine-ops.
+
+### Why
+
+- The second copy of the wait in `utils/child-process.ts` is gone.
+
+### Why an extension could not handle it
+
+- It is an import inside the core.
+
+### Expected merge conflict zones
+
+- LOW: the import lines.
+
+## 2027-01-01 - Check that instruction and rule files lie inside the project
+
+### What changed
+
+- `packages/coding-agent/src/main.ts`: print, json and rpc name an instruction file that was left out on stderr.
+
+### Why
+
+- These files belong to the project they lie in.
+
+### Why an extension could not handle it
+
+- Reading them is internal to this code; an extension can't change it.
+
+### Expected merge conflict zones
+
+- LOW: the list of startup warnings.
+
+## 2026-12-31 - A client's abort says that the session goes on (senpi#9479)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts`, `packages/coding-agent/src/modes/interactive/session-control-rpc-commands.ts`: `abort` and `interrupt` pass `goesOn`.
+
+### Why
+
+- An abort that leaves the session must not start a turn in it.
+
+### Why an extension could not handle it
+
+- The commands are the host's.
+
+### Expected merge conflict zones
+
+- LOW: the `abort` and `interrupt` commands.
+
+## 2026-12-31 - Print mode refuses to switch onto a held session (senpi#10053)
+
+### What changed
+
+- `packages/coding-agent/src/modes/print-mode.ts`: an extension's `switchSession` goes through `switchToUnheldSession`.
+
+### Why
+
+- The same second writer.
+
+### Why an extension could not handle it
+
+- The mode owns the switch.
+
+### Expected merge conflict zones
+
+- LOW: `switchSession`.
+
+## 2026-12-30 - The goal types of `ctx.goal` are exported (oh-my-openagent#17988)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: exports the types an extension needs for `ctx.goal`.
+
+### Why
+
+- Extensions import their types from the package's entry.
+
+### Why an extension could not handle it
+
+- The entry belongs to the package.
+
+### Expected merge conflict zones
+
+- LOW: the type exports.
+
+## 2026-12-29 - Exports the system shell value (senpi#10005)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: exports `SYSTEM_SHELL` and `shellLookupEnv` for `packages/senpi-codemode`.
+
+### Why
+
+- The eval kernel resolves the same shell as the bash tool.
+
+### Why an extension could not handle it
+
+- The kernel's PATH is set before a cell runs.
+
+### Expected merge conflict zones
+
+- LOW: the shell exports at the end of the file.
+
+## 2026-12-29 - The saved word on a project reaches the session as it is
+
+### What changed
+
+- `main.ts`, `modes/rpc/loopless-runtime-settings.ts`: a session opens with the saved word itself, `no_inherit` included, as the basis later looks compare with.
+
+### Why
+
+- A `no_inherit` that was already there when the session opened isn't a new decision.
+
+### Why an extension could not handle it
+
+- The basis is read before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: `createServices` in `main.ts`.
+
+## 2026-12-29 - The start decides trust by the person's decision
+
+### What changed
+
+- `main.ts`: `--approve` counts for the start folder, full access trusts no project, and one line says what `defaultProjectTrust` set to `"always"` lets run.
+
+### Why
+
+- The start is where the flag, the saved decision and the default meet.
+
+### Why an extension could not handle it
+
+- Trust is decided before a project's extensions load.
+
+### Expected merge conflict zones
+
+- LOW: the session runtime factory in `main.ts`.
+
+## 2026-12-29 - An open holds its session's identity until the session is loaded, not until it is answered (senpi#10023)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-retirement.ts`: the marker of a reopen that fails after it released the lock is put back under a new one. An open refused behind another open of the same host gets the caller's own refusal (`busy`), not `retirement_store_unavailable`.
+
+### Why
+
+- See the entry for `packages/coding-agent/src/modes/rpc/session-router-open-turn.ts`.
+
+### Why an extension could not handle it
+
+- The host admits opens before any session exists.
+
+### Expected merge conflict zones
+
+- LOW: `queueOpen` and `admitRetirement` in `packages/coding-agent/src/core/session-retirement.ts`.
+
+## 2026-12-29 - Log thrown print errors before displaying them (senpi#10011)
+
+### What changed
+
+`packages/coding-agent/src/modes/print-mode.ts` writes the original error through the session logger when it changes the wording for stderr.
+
+### Why
+
+A rejected prompt may leave no assistant message with the original diagnostic.
+
+### Why an extension could not handle it
+
+Print mode catches the exception outside extension callbacks.
+
+### Expected merge conflict zones
+
+The outer print-mode catch.
+
+## 2026-12-29 - Keep runtime advice out of print mode (senpi#9991)
+
+### What changed
+
+- `packages/coding-agent/src/modes/print-mode.ts` uses the shared cause for long waits and formats terminal and thrown errors on stderr.
+
+### Why
+
+The long-wait line and exception path could print the original fetch error.
+
+### Why an extension could not handle it
+
+Print mode writes directly to stderr.
+
+### Expected merge conflict zones
+
+The retry subscription and final stderr write in `packages/coding-agent/src/modes/print-mode.ts`.
+
 ## 2026-12-29 - senpi starts its own programs on Bun with an explicit runtime config file
 
 ### What changed

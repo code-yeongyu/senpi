@@ -18,7 +18,8 @@ import { createRpcSessionBinding, type RpcSessionBinding } from "./session-bindi
 import { drainSessionEffects, installSessionEffectSink } from "./session-effect-status.ts";
 import type { SessionEventWriter } from "./session-event-writer.ts";
 
-import type { RpcSessionRegistry } from "./session-registry.ts";
+import type { RpcSessionEntry, RpcSessionRegistry } from "./session-registry.ts";
+import type { StartingBinding } from "./session-router-starting-binding.ts";
 import { SessionAttachOrder } from "./session-attach-order.ts";
 import { tearDownReleased } from "./session-router-close.ts";
 import { routingIdOf } from "./session-router-errors.ts";
@@ -33,13 +34,23 @@ import { hostGeneration } from "./protocol-identity.ts";
 import { exitForTelemetryContainment } from "./session-router-telemetry.ts";
 export class RouterContext {
 	readonly routes = new PredecessorRoutes(this);
-	readonly parks = new HostParkLedger((opened) => closePark(this, opened));
+	readonly parks = new HostParkLedger(
+		(opened) => closePark(this, opened),
+		(opened) => {
+			const entry = this.registry.peek(opened.sessionId);
+			if (entry !== undefined) entry.parkClosed = true;
+		},
+	);
 	readonly admissions = compactUpdatesEnabled()
 		? new CompactAdmissions(ADMISSION_LIMITS, (socketEpoch, admissionId) =>
 				this.writer.routesAdmission(socketEpoch, admissionId),
 			)
 		: undefined;
 	readonly bindings = new Map<string, RpcSessionBinding>();
+	/** Loaded sessions whose extensions are still starting (senpi#10023): attachable, but not yet in `bindings`. */
+	readonly startingBindings = new Map<string, StartingBinding>();
+	/** Loaded sessions whose `session_opened` is still owed: the first client that has one, opener or not, sends it. */
+	readonly unannouncedOpens = new WeakSet<RpcSessionEntry>();
 
 	readonly stopLimitBroadcast: () => void;
 
@@ -150,6 +161,9 @@ export class RouterContext {
 	idleSweep: Promise<void> | undefined;
 
 	readonly handoffClosed = new Set<string>();
+
+	/** Handles of recently retired speculative parks: an extension_request naming one stays unknown_session. */
+	readonly retiredParkSessions = new Set<string>();
 
 	/** Sessions whose automatic turns this draining generation already held (senpi#3114, `session-drain-hold.ts`). */
 	readonly drainHeldSessions = new Set<string>();

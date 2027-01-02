@@ -13,7 +13,13 @@ export type WindowsJobEvent =
 	| { readonly event: "started"; readonly pid: number }
 	| { readonly event: "exit"; readonly code: number }
 	| { readonly event: "emptied" }
-	| { readonly event: "error"; readonly message: string; readonly stage: "supervisor" | "shell" | "launched" };
+	| {
+			readonly event: "error";
+			readonly message: string;
+			readonly stage: "supervisor" | "shell" | "launched";
+			/** Node's name for why the program could not start, `ENOENT` for example, when there is one. */
+			readonly errno?: string;
+	  };
 
 export declare function quoteWindowsArgument(argument: string): string;
 export declare function windowsCommandLine(argv: readonly string[]): string;

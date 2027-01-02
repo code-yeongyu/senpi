@@ -28,8 +28,21 @@ const entry = <T extends SessionEntry["type"], S extends z.ZodRawShape>(type: T,
 		...shape,
 	});
 
+function inputMetadata() {
+	return {
+		inputAttribution: z.enum(["user", "agent"]).optional(),
+		inputText: z.string().optional(),
+		inputUnchanged: z.literal(true).optional(),
+		inputSender: z.object({ id: z.string().min(1), label: z.string().optional() }).optional(),
+	};
+}
+
 const BY_TYPE = {
-	message: entry("message", { message: agentMessageSchema, inputSource: z.enum(INPUT_SOURCES).optional() }),
+	message: entry("message", {
+		...inputMetadata(),
+		message: agentMessageSchema,
+		inputSource: z.enum(INPUT_SOURCES).optional(),
+	}),
 	thinking_level_change: entry("thinking_level_change", { thinkingLevel: z.string() }),
 	configuration_update: entry("configuration_update", { reasoning: z.looseObject({ effort: z.string() }) }),
 	model_change: entry("model_change", { provider: z.string(), modelId: z.string() }),
@@ -49,6 +62,7 @@ const BY_TYPE = {
 	branch_summary: entry("branch_summary", { fromId: z.string(), summary: z.string(), usage: usageSchema.optional() }),
 	custom: entry("custom", { customType: z.string() }),
 	custom_message: entry("custom_message", {
+		...inputMetadata(),
 		customType: z.string(),
 		content: userContentSchema,
 		display: z.boolean(),
@@ -61,21 +75,30 @@ const BY_TYPE = {
 	session_info: entry("session_info", { name: z.string().optional() }),
 } satisfies { [T in SessionEntry["type"]]: z.ZodType };
 
-const sessionEntrySchema = z.discriminatedUnion("type", [
-	BY_TYPE.message,
-	BY_TYPE.thinking_level_change,
-	BY_TYPE.configuration_update,
-	BY_TYPE.model_change,
-	BY_TYPE.model_change_rejected,
-	BY_TYPE.usage,
-	BY_TYPE.compaction,
-	BY_TYPE.branch_summary,
-	BY_TYPE.custom,
-	BY_TYPE.custom_message,
-	BY_TYPE.context_edit,
-	BY_TYPE.label,
-	BY_TYPE.session_info,
-]);
+const sessionEntrySchema = z
+	.discriminatedUnion("type", [
+		BY_TYPE.message,
+		BY_TYPE.thinking_level_change,
+		BY_TYPE.configuration_update,
+		BY_TYPE.model_change,
+		BY_TYPE.model_change_rejected,
+		BY_TYPE.usage,
+		BY_TYPE.compaction,
+		BY_TYPE.branch_summary,
+		BY_TYPE.custom,
+		BY_TYPE.custom_message,
+		BY_TYPE.context_edit,
+		BY_TYPE.label,
+		BY_TYPE.session_info,
+	])
+	.refine((entry) => {
+		if (entry.inputText === undefined && entry.inputUnchanged === undefined) return true;
+		return (
+			(entry.type === "message" || entry.type === "custom_message") &&
+			entry.inputAttribution === "user" &&
+			(entry.inputText === undefined || entry.inputUnchanged === undefined)
+		);
+	});
 
 export const isSessionEntry = (value: unknown): value is SessionEntry => sessionEntrySchema.safeParse(value).success;
 export const isCustomEntry = (value: unknown): value is CustomEntry => BY_TYPE.custom.safeParse(value).success;

@@ -2,11 +2,24 @@ import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 
 export const WINDOWS_SHELL_MODE_ENV = "SENPI_WINDOWS_SHELL";
-export function readWindowsShellMode(env: NodeJS.ProcessEnv): "auto" | "bundled" {
+/**
+ * `auto` takes a real bash of the machine, then the bundled shell, then the WSL launcher; `installed` takes the launcher
+ * before the bundled shell; `bundled` takes nothing but the bundled one.
+ */
+export type WindowsShellMode = "auto" | "installed" | "bundled";
+export function readWindowsShellMode(env: NodeJS.ProcessEnv): WindowsShellMode {
 	const mode = env[WINDOWS_SHELL_MODE_ENV];
 	if (!mode || mode === "auto") return "auto";
-	if (mode === "bundled") return mode;
-	throw new Error(`${WINDOWS_SHELL_MODE_ENV} must be auto or bundled`);
+	if (mode === "bundled" || mode === "installed") return mode;
+	throw new Error(`${WINDOWS_SHELL_MODE_ENV} must be auto, installed or bundled`);
+}
+
+/** The `shellPath` value that asks for a shell of this machine instead of the one senpi brings (senpi#10005). */
+export const SYSTEM_SHELL = "system";
+
+/** The environment a shell look-up goes by: on Windows `SYSTEM_SHELL` means `SENPI_WINDOWS_SHELL=installed`. */
+export function shellLookupEnv(shellPath: string | undefined, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+	return shellPath === SYSTEM_SHELL ? { ...env, [WINDOWS_SHELL_MODE_ENV]: "installed" } : env;
 }
 
 export function gitBashCandidates(env: NodeJS.ProcessEnv): string[] {
@@ -17,10 +30,15 @@ export function gitBashCandidates(env: NodeJS.ProcessEnv): string[] {
 	return paths;
 }
 
+/** How a command reaches its shell: as the last argument (default), on stdin, or in the named environment variable. */
+export type CommandTransport = "argv" | "stdin" | { readonly env: string };
+
 export interface BashShellConfig {
 	shell: string;
 	args: string[];
-	commandTransport?: "argv" | "stdin";
+	commandTransport?: CommandTransport;
+	/** What this shell needs in its environment. */
+	env?: Record<string, string>;
 	/** The way out named when this shell is the WSL launcher and it fails, beside a usable bundled shell. */
 	failureHint?: string;
 }
@@ -74,8 +92,48 @@ export function chooseBashMatch(matches: readonly string[]): string | null {
 	return launcher;
 }
 
+const COMMAND_ENV = "SENPI_SHELL_COMMAND";
+// The variable is gone before the command runs, so no program sees it. The `unset` shares the first line of the command,
+// which keeps line numbers as they are under `bash -c`. A caller that forgets the variable gets an error.
+const RUN_COMMAND_FROM_ENV = `eval "unset SENPI_SHELL_COMMAND; \${SENPI_SHELL_COMMAND?senpi: the command was not passed in SENPI_SHELL_COMMAND}"`;
+
+/**
+ * Whether `shell` is a bash or sh built on Cygwin (Git Bash, MSYS2). Its runtime parses the command line again: a quoted
+ * argument is cut near 8 KB without an error, and \\ becomes \ (senpi#9822). A bash below WindowsApps may start WSL,
+ * which does not get the Windows environment.
+ */
+function isCygwinShell(shell: string): boolean {
+	const path = shell.replace(/\//g, "\\").toLowerCase();
+	return (
+		process.platform === "win32" && /(?:^|\\)(?:bash|sh)(?:\.exe)?$/.test(path) && !path.includes("\\windowsapps\\")
+	);
+}
+
 export function getBashShellConfig(shell: string): BashShellConfig {
-	return isWslLauncherPath(shell) ? { shell, args: ["-s"], commandTransport: "stdin" } : { shell, args: ["-c"] };
+	if (isWslLauncherPath(shell)) return { shell, args: ["-s"], commandTransport: "stdin" };
+	if (isCygwinShell(shell))
+		return { shell, args: ["-c", RUN_COMMAND_FROM_ENV], commandTransport: { env: COMMAND_ENV } };
+	return { shell, args: ["-c"] };
+}
+
+/** A command line is at most 32,767 characters on Windows; the environment has no such limit (senpi#10142). */
+export function getBundledShellConfig(shell: string): BashShellConfig {
+	// It stays for loops and pipes a command left with `&`, and answers whoever takes the answer before it ends: on Windows
+	// the job helper of packages/pty, elsewhere packages/machine-ops. Nobody else understands `inherit`, and then only
+	// programs run on (senpi#10133).
+	const env = { SENPI_SHELL_ANSWER: "inherit" };
+	return { shell, args: ["-c", RUN_COMMAND_FROM_ENV], commandTransport: { env: COMMAND_ENV }, env };
+}
+
+/** What to start `config`'s shell with so that it runs `command`: the arguments, and what else carries the command. */
+export function shellInvocation(
+	{ args, commandTransport = "argv", env }: Pick<BashShellConfig, "args" | "commandTransport" | "env">,
+	command: string,
+): { args: string[]; env?: Record<string, string>; stdin?: string } {
+	const own = env === undefined ? {} : { env };
+	if (commandTransport === "argv") return { args: [...args, command], ...own };
+	if (commandTransport === "stdin") return { args: [...args], stdin: command, ...own };
+	return { args: [...args], env: { ...env, [commandTransport.env]: command } };
 }
 
 type Host = "win32-x64" | "win32-arm64";
@@ -86,6 +144,7 @@ export function bundledShellHost(platform: string, arch: string): Host | undefin
 
 const executables = ["bash.exe", "sh.exe", "tools/timeout.exe"] as const;
 type Files = Record<(typeof executables)[number], { size: number; sha256?: string }>;
+type Awaitable<T> = T | Promise<T>;
 export interface BundledShellOptions {
 	platform: string;
 	arch: string;
@@ -93,12 +152,12 @@ export interface BundledShellOptions {
 	/** How the running program was installed. */
 	install: BundledShellInstall;
 	packageDir?: (name: string) => string | undefined;
-	readText: (path: string) => string | undefined;
+	readText: (path: string) => Awaitable<string | undefined>;
 	/** Return stat.size for existing paths (including directories), undefined for missing paths. */
-	fileSize: (path: string) => number | undefined;
+	fileSize: (path: string) => Awaitable<number | undefined>;
 	/** The first of `files` in `dir` whose content is not the pinned one, undefined when none is known to differ. */
-	damagedFile?: (dir: string, files: Files) => string | undefined;
-	canStart?: (bashPath: string) => { ok: true } | { ok: false; code: string };
+	damagedFile?: (dir: string, files: Files) => Awaitable<string | undefined>;
+	canStart?: (bashPath: string) => Awaitable<{ ok: true } | { ok: false; code: string }>;
 	expected: { version: string; artifacts: Partial<Record<Host, { files: Files }>> } | null;
 }
 /**
@@ -116,23 +175,23 @@ export type BundledShellResult =
 	| BundledShellFailure
 	| { kind: "found"; dir: string; bash: string; sh: string; manifest: Manifest };
 
-function inspect(
+async function inspect(
 	dir: string,
 	install: BundledShellInstall,
 	host: Host,
 	{ readText, fileSize, expected, damagedFile, canStart }: BundledShellOptions,
-): BundledShellResult {
+): Promise<BundledShellResult> {
 	const invalid = (reason: string): BundledShellFailure => ({ kind: "invalid", dir, reason, install });
 	if (!expected) return { kind: "missing", searched: [] };
 	let manifest: Manifest;
 	try {
-		manifest = JSON.parse(readText(join(dir, "manifest.json")) ?? "");
+		manifest = JSON.parse((await readText(join(dir, "manifest.json"))) ?? "");
 	} catch {
 		return invalid("Missing, unreadable or malformed manifest.json");
 	}
 	if (manifest?.target !== host) return invalid(`manifest.json target ${manifest?.target} does not match ${host}`);
 	for (const name of executables) {
-		const actual = fileSize(join(dir, name));
+		const actual = await fileSize(join(dir, name));
 		if (actual === undefined) return invalid(`Missing ${name}; antivirus software may have quarantined the file`);
 		const recorded = manifest.files?.[name]?.size;
 		if (actual !== recorded) return invalid(`${name}: ${actual} bytes, manifest.json expects ${recorded}`);
@@ -140,41 +199,42 @@ function inspect(
 		if (actual !== pinned) return invalid(`${name}: ${actual} bytes, pin ${expected.version} expects ${pinned}`);
 	}
 	const pinnedFiles = expected.artifacts[host]?.files;
-	const damaged = pinnedFiles && damagedFile?.(dir, pinnedFiles);
+	const damaged = pinnedFiles && (await damagedFile?.(dir, pinnedFiles));
 	if (damaged !== undefined)
 		return invalid(`${damaged}: its content was changed or damaged and does not match pin ${expected.version}`);
 	const bash = join(dir, "bash.exe");
-	const probe = canStart?.(bash);
+	const probe = await canStart?.(bash);
 	if (probe && !probe.ok)
 		return { kind: "invalid", dir, reason: `refused to start (${probe.code})`, install, blocked: true };
 	return { kind: "found", dir, bash, sh: join(dir, "sh.exe"), manifest };
 }
 
-export function locateBundledShell(options: BundledShellOptions): BundledShellResult {
+/** Asynchronous throughout: the check of a new shell reads ~76 MB and starts a program, and a host serves many sessions. */
+export async function locateBundledShell(options: BundledShellOptions): Promise<BundledShellResult> {
 	const host = bundledShellHost(options.platform, options.arch);
 	if (!host || !options.expected) return { kind: "missing", searched: [] };
 	const beside = join(dirname(options.execPath), "native", "shell", host);
-	if (options.fileSize(beside) !== undefined) return inspect(beside, options.install, host, options);
+	if ((await options.fileSize(beside)) !== undefined) return inspect(beside, options.install, host, options);
 	const name = `@code-yeongyu/senpi-shell-${host}`;
 	const pkg = options.packageDir?.(name);
-	if (pkg && options.fileSize(pkg) !== undefined) return inspect(pkg, "npm", host, options);
+	if (pkg && (await options.fileSize(pkg)) !== undefined) return inspect(pkg, "npm", host, options);
 	return { kind: "missing", searched: [beside, pkg ?? name], install: options.install };
 }
 
 /**
- * The answer to an explicit `SENPI_WINDOWS_SHELL`: the bundled shell, or why it cannot be given. Undefined in auto mode.
- * An explicit choice never falls through to another shell, so an unknown value is a failure too.
+ * The answer to `SENPI_WINDOWS_SHELL=bundled`: the bundled shell, or why it cannot be given. Undefined in the other modes,
+ * which only order the shells. This choice never falls through to another shell, so an unknown value is a failure too.
  */
-export function explicitWindowsShell(
+export async function explicitWindowsShell(
 	env: NodeJS.ProcessEnv,
-	locateBundled: () => BundledShellResult,
-): { bash: string } | { failure: string } | undefined {
+	locateBundled: () => Awaitable<BundledShellResult>,
+): Promise<{ bash: string } | { failure: string } | undefined> {
 	try {
-		if (readWindowsShellMode(env) === "auto") return undefined;
+		if (readWindowsShellMode(env) !== "bundled") return undefined;
 	} catch (error) {
 		return { failure: error instanceof Error ? error.message : String(error) };
 	}
-	const bundled = locateBundled();
+	const bundled = await locateBundled();
 	if (bundled.kind === "found") return { bash: bundled.bash };
 	return {
 		failure:

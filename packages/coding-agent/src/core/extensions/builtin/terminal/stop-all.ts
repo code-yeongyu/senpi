@@ -61,7 +61,10 @@ export async function dropStoppedMonitorStateDir(terminalDir: string, monitorId:
  * session stop (oh-my-openagent#14390), which also empties the restore manifest. A shell that already exited is not
  * reported (it was not running), and one state dir that cannot be removed is reported without skipping the rest.
  */
-export async function stopAllTerminalWork(ctx: TerminalToolContext): Promise<StoppedTerminalWork> {
+export async function stopAllTerminalWork(
+	ctx: TerminalToolContext,
+	options: { readonly fullStop?: boolean } = {},
+): Promise<StoppedTerminalWork> {
 	const watches = ctx.monitorRegistry?.snapshot() ?? [];
 	const watchIds = new Set(watches.map((entry) => entry.id));
 	const running = ctx.manager.list().filter(({ runtime }) => !runtime.exited);
@@ -76,7 +79,7 @@ export async function stopAllTerminalWork(ctx: TerminalToolContext): Promise<Sto
 	const terminalCount = ctx.manager.size;
 	const fileCount = (await ctx.monitorRegistry?.stopAllFiles()) ?? 0;
 	const rpcCount = ctx.monitorRegistry?.stopAllRpc() ?? 0;
-	await ctx.manager.teardown();
+	await ctx.manager.teardown(options);
 	const terminalDir = terminalStateDir(ctx.getSessionContext?.());
 	const failed: SessionStopFailedItem[] = [];
 	if (terminalDir !== undefined)

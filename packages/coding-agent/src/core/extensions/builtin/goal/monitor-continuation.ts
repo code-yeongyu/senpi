@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { subscribeProviderAccountEvents } from "../anthropic-subscription/account-events.ts";
+import type { RepeatableText } from "../../../repeated-text.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../types.ts";
 import {
 	isHumanInputMonitorNotification,
@@ -76,6 +78,7 @@ import {
 	buildGoalWaitLookNotice,
 	buildGoalWaitNotice,
 	buildTruncationRecoveryPrompt,
+	repeatableContinuationText,
 } from "./prompt.ts";
 import {
 	exhaustedLadderResumeDelayMs,
@@ -141,6 +144,7 @@ export class MonitorAwareGoalContinuation {
 	#hasStarted = false;
 	#ctx: ExtensionContext | undefined;
 	#goal: Goal | null = null;
+	#instructions: { readonly state: string; readonly source: string } | undefined;
 	#timer: ReturnType<typeof setTimeout> | undefined;
 	#deadlineTimer: ReturnType<typeof setTimeout> | undefined;
 	#timerGeneration = 0;
@@ -152,6 +156,7 @@ export class MonitorAwareGoalContinuation {
 	#recentNormalizedOutputHashes: string[] = [];
 	#toollessContinuationStreak = 0;
 	#recentToolEffects: string[] = [];
+	#lastTurnNewToolEffect = false;
 	#recentToolCalls: string[] = [];
 	#idleReplyStreak = 0;
 	/** Timer wakes in a row that fired only because a question to the user was still pending (#5160). */
@@ -293,6 +298,7 @@ export class MonitorAwareGoalContinuation {
 		}
 		const immediateInput = await this.#buildVerdictInput(options.ctx, options.goal, "immediate", options.messages);
 		const toolEffect = this.#recordToolEffect(options.messages);
+		this.#lastTurnNewToolEffect = toolEffect.newEffect;
 		const otherProgress = humanInput || hasGoalTodoProgress(immediateInput);
 		const madeProgress = toolEffect.progress || otherProgress;
 		// Work done between wakes means the goal is not only waiting on the question.
@@ -634,7 +640,7 @@ export class MonitorAwareGoalContinuation {
 	/** A retired ctx throws from its getters (see `#ctxHasUI`); it has no branch to restore from. */
 	async #parkedWait(goalId: string): Promise<ParkedGoalWait | undefined> {
 		try {
-			return findParkedGoalWait((await this.#ctx?.sessionManager?.getBranch()) ?? [], goalId);
+			return findParkedGoalWait((await this.#ctx?.sessionManager?.getBranch(undefined, { withoutImages: true })) ?? [], goalId);
 		} catch (error) {
 			if (isStaleExtensionContextError(error)) return undefined;
 			throw error;
@@ -1044,6 +1050,7 @@ export class MonitorAwareGoalContinuation {
 		messages: readonly AgentMessage[],
 		timedLook = false,
 	): Promise<GoalContinuationAdmission> {
+		const repeatableText = await this.repeatableInstructions(ctx, goal);
 		const input = {
 			...(await this.#buildVerdictInput(ctx, goal, path, messages)),
 			...(path === "providerRecovery" && this.#limitWait ? { limitWait: true } : {}),
@@ -1053,6 +1060,7 @@ export class MonitorAwareGoalContinuation {
 		const admittedGoal = await admitAndQueueGoalContinuation(this.#pi, ctx, goal, {
 			input,
 			content: (continuationVerdict) => this.#buildContinuationContent(ctx, goal, continuationVerdict, timedLook),
+			repeatableText,
 			markContinuationPending: this.#markContinuationPending,
 		});
 		if (admittedGoal === null) {
@@ -1070,6 +1078,20 @@ export class MonitorAwareGoalContinuation {
 			this.#resetToollessContinuationStreak();
 		}
 		return { goal: admittedGoal, admitted: verdict.kind === "continue" };
+	}
+
+	/**
+	 * Names the goal instructions a request may send once. The name is new, so the next continuation goes out whole,
+	 * in a new process and whenever the objective or the todo list changed.
+	 */
+	async repeatableInstructions(ctx: ExtensionContext, goal: Goal): Promise<(content: string) => RepeatableText[]> {
+		const { todo } = await readGoalBranchFacts(ctx.sessionManager);
+		const state = JSON.stringify([goal.id, goal.objective, todo.phases]);
+		if (this.#instructions?.state !== state) {
+			this.#instructions = { state, source: `the goal instructions (copy ${randomUUID().slice(0, 8)})` };
+		}
+		const { source } = this.#instructions;
+		return (content) => repeatableContinuationText(content, goal, source);
 	}
 
 	#appendWarmupEntry(data: LiveGoalCacheWarmupEntryData): void {
@@ -1091,6 +1113,7 @@ export class MonitorAwareGoalContinuation {
 			lastTurnWasMalformedToolUse: lastAssistant?.role === "assistant" && isMalformedToolUseTurn(lastAssistant),
 			consecutiveContinuations: goal.consecutiveContinuations ?? 0,
 			lastContinuationSignature: goal.lastContinuationSignature,
+			newToolEffect: this.#lastTurnNewToolEffect,
 			currentSignature: await buildCurrentGoalContinuationSignature(ctx, goal, lastAssistantText(messages)),
 			consecutiveLengthRecoveries: this.#consecutiveLengthRecoveries.get(goal.id) ?? 0,
 			recentNormalizedOutputHashes: this.#recentNormalizedOutputHashes,
@@ -1432,6 +1455,7 @@ export class MonitorAwareGoalContinuation {
 		this.#consecutiveLengthRecoveries.clear();
 		this.#recentNormalizedOutputHashes = [];
 		this.#recentToolEffects = [];
+		this.#lastTurnNewToolEffect = false;
 		this.#recentToolCalls = [];
 		this.#idleReplyStreak = 0;
 		this.#askUserWaitWakes = 0;

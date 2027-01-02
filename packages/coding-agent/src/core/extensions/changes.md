@@ -1,3 +1,228 @@
+## 2027-01-02 - A full stop ends the planned work too (senpi#10251)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: `emitSessionStop("user")` calls the new context action `fullStopRequested` before the first handler runs.
+- `packages/coding-agent/src/core/extensions/types.ts`: that optional action.
+
+### Why
+
+- The session has to know of a person's full stop before anything is stopped, so that a message sent meanwhile already stands alone.
+
+### Why an extension could not handle it
+
+- The runner owns the order of a stop, and the session owns the saved mark.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/extensions/runner.ts`, `emitSessionStop()`.
+
+## 2026-12-31 - A login asks the session that runs it (senpi#10204)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/provider-login-start.ts`: `joinSessionLogins()` records a runner under the provider scope it is built in; the login wrapper emits `provider_login_start` to the first running runner of the scope the login runs in, and to the registering runtime only outside any scope.
+- `packages/coding-agent/src/core/extensions/runner.ts`: a runner joins on construction and leaves in `invalidate()`. On a reload the new runner takes the place before the one that shut down.
+
+### Why
+
+- The sessions of a host share one ModelRuntime, where the last registration of a provider replaces the others. After a `warm`, whose load has no runner, no handler ran, and a Claude sign-in failed for want of the binary the handler fetches.
+
+### Why an extension could not handle it
+
+- The extension's handler is what was never called.
+
+### Expected merge conflict zones
+
+- LOW: `provider-login-start.ts` (fork-only file) and the constructor and `invalidate()` in `runner.ts`.
+
+## 2026-12-31 - `ctx.endResponse()` (senpi#10148)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`, `packages/coding-agent/src/core/extensions/runner.ts`: optional `endResponse()` on the extension context, false when nothing was ended.
+
+### Why
+
+- `ctx.abort()` was the only way to stop a stream, and it stops the run.
+
+### Why an extension could not handle it
+
+- It is the extension API itself.
+
+### Expected merge conflict zones
+
+- LOW: beside `abort` in both files.
+
+## 2026-12-31 - The echoed-tag rule of #10151 is taken back
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: as before #10151.
+- `packages/coding-agent/src/core/extensions/types.ts`: as before #10151.
+
+### Why
+
+- It counted equal blocks in a code block as a loop and cut text after engine tags (senpi#10148).
+
+### Why an extension could not handle it
+
+- The change it takes back was in the core.
+
+### Expected merge conflict zones
+
+- LOW.
+
+## 2026-12-31 - `ctx.endResponse()` (senpi#10148)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`, `packages/coding-agent/src/core/extensions/runner.ts`: optional `endResponse()` on the extension context, false when nothing was ended.
+
+### Why
+
+- `ctx.abort()` was the only way to stop a stream, and it stops the run.
+
+### Why an extension could not handle it
+
+- It is the extension API itself.
+
+### Expected merge conflict zones
+
+- LOW: beside `abort` in both files.
+
+## 2026-12-31 - A handler wait knows whose start it prepares (senpi#9479)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/handler-budget.ts`, `packages/coding-agent/src/core/extensions/runner.ts`: preflight waits carry the signal of their prompt, so one prompt's handlers can be released and its walk stops there.
+
+### Why
+
+- Releasing all preflight waits would let other prompts go on without their handlers.
+
+### Why an extension could not handle it
+
+- The host owns the waits.
+
+### Expected merge conflict zones
+
+- LOW: `emitInput`'s parameters and `walkHandlers`.
+
+## 2026-12-30 - Extensions can read the connection role and record a verified outside author (senpi#10117)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/rpc-context.ts` exposes read-only `interactiveUser`.
+- `packages/coding-agent/src/core/extensions/session-control-types.ts` accepts a gateway's authenticated author and describes the stored sender.
+
+### Why
+
+A connection can carry a person's own requests and mail from other senders.
+
+### Why an extension could not handle it
+
+Only the host owns connection roles and the delivery entry format.
+
+### Expected merge conflict zones
+
+ExtensionRpcRequestContext and the external delivery input and details types.
+
+## 2026-12-30 - The goal records an extension's pause (senpi#10098)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/types.ts`, `store.ts`, `transitions.ts`: `pausedBy` stands while an extension's pause does; an extension resumes no other pause.
+- `packages/coding-agent/src/core/extensions/types.ts`: the comment of `setStatus`.
+- `packages/coding-agent/src/core/extensions/builtin/goal/index.ts`: a continuation whose session closed meanwhile ends quietly; the error had stayed unhandled.
+
+### Why
+
+- A person's pause was lifted by any extension that asked for a resume.
+
+### Why an extension could not handle it
+
+- The goal store and its transitions belong to the engine.
+
+### Expected merge conflict zones
+
+- LOW: `store.ts`, the status update.
+
+## 2026-12-30 - `ctx.goal`: read, pause and resume the session's goal (oh-my-openagent#17988)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/goal-control.ts` (new), `goal/index.ts`, `goal/command-registration.ts`, `goal/transitions.ts`, `goal/types.ts`: `/goal pause`, `/goal resume` and `ctx.goal.setStatus` share one function; the check runs inside the store's lock.
+- `packages/coding-agent/src/core/extensions/runner.ts`, `types.ts`, `index.ts`, `packages/coding-agent/src/index.ts`: `ctx.goal` and its types.
+
+### Why
+
+- An extension only got the path of the goal file and had to rewrite it with a copy of senpi's lock. The standalone binary offers no way to that lock at all.
+
+### Why an extension could not handle it
+
+- The store, its lock and the running goal belong to the engine.
+
+### Expected merge conflict zones
+
+- MEDIUM: `packages/coding-agent/src/core/extensions/builtin/goal/index.ts` and `command-registration.ts`.
+
+## 2026-12-29 - A UI can say that it shows one dialog (senpi#9963)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: `capabilities.singleDialog`.
+
+### Why
+
+- A caller with several questions needs to know whether a second dialog closes the first.
+
+### Why an extension could not handle it
+
+- The mode that draws the dialogs is the only one that knows.
+
+### Expected merge conflict zones
+
+- LOW: `ExtensionUIContext.capabilities`.
+
+## 2026-12-28 - `withoutImages` for session reads (senpi#9949)
+
+### What changed
+
+- `ReadonlySessionManager` reads take `{ withoutImages: true }`, and a history reducer may declare `withoutImages: true`. The built-in extensions that only look for a marker pass it: goal, loop, todo tools, ask-user, cache keep-alive, the compaction todo bridge and checkpoint state, the Stop hook state and the Anthropic subscription wiring.
+- `packages/coding-agent/docs/extensions.md` and `docs/session-format.md` describe the option.
+- `packages/coding-agent/src/core/extensions/types.ts`: `ToolDefinition.renderResultWithoutImageData`. A tool with its own `renderResult` is handed its images whole, as before, and its card keeps them whole. A tool that sets the flag lets the card keep display-size previews instead and gets every image part with an empty `data`. `packages/coding-agent/src/core/extensions/builtin/mcp/expose/proxy.ts` and `packages/coding-agent/src/core/extensions/builtin/mcp/expose/register.ts` set it: their renderers show a one-line title.
+
+### Why
+
+- A handler that scans the branch on every turn loaded every image of the session each time.
+
+### Why an extension could not handle it
+
+- The option is part of the read contract the engine gives extensions.
+
+### Expected merge conflict zones
+
+- LOW: the call sites are one argument each.
+
+## 2026-12-29 - A notice can carry a code
+
+### What changed
+
+- `types.ts`: `ui.notify` takes an optional third argument, a code that a client can read.
+
+### Why
+
+- A client can tell the notice about ignored project settings from any other.
+
+### Why an extension could not handle it
+
+- Trust is decided before a project's extensions load.
+
+### Expected merge conflict zones
+
+- LOW: the signature of `notify`.
+
 ## 2026-12-28 - Extensions see whether the goal backstop is set (senpi#3877)
 
 ### What changed

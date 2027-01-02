@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { performance } from "node:perf_hooks";
-import { waitForChildProcess } from "../../../../utils/child-process.ts";
+import { waitForChildProcess } from "@code-yeongyu/senpi-machine-ops";
 import { withCredentialProxy } from "../../../credential-proxy/runtime.ts";
 import { killProcessTree, trackDetachedChildPid, untrackDetachedChildPid } from "../../../../utils/shell.ts";
 import {

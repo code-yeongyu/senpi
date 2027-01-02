@@ -8649,6 +8649,24 @@
 			"reason": "senpi#8868: the Python kernel requires Python 3.10+. Detection skips an older interpreter and names its version and the minimum when none fits; an explicit languages.pyInterpreter below 3.10 is refused; the prelude exits on < 3.10 with that message. The five new contracts cover the fall-through, the reasons, 3.10+ acceptance and a real python3.9 start. No prompt, schema or import changes.",
 			"changes": []
 		},
+		"senpi#9929": {
+			"additions": [
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) finds a Python installed only as python3.12 when python3 is too old",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) keeps a 3.10 python3, such as an activated virtual environment, over a newer numbered name",
+				"legacyContracts/test/python-end-of-life-notice.test.ts/the Python 3.10 notice reaches the user once per session (senpi#9929) shows it at session start for an explicit languages.pyInterpreter on 3.10",
+				"legacyContracts/test/python-end-of-life-notice.test.ts/the Python 3.10 notice reaches the user once per session (senpi#9929) shows it when the first Python cell resolves a 3.10, and not again on a second resolve",
+				"legacyContracts/test/python-end-of-life-notice.test.ts/the Python 3.10 notice reaches the user once per session (senpi#9929) shows it at session start when a warm cache already knows python3 is 3.10",
+				"legacyContracts/test/python-end-of-life-notice.test.ts/the Python 3.10 notice reaches the user once per session (senpi#9929) shows nothing for Python 3.11",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) prefers the newest numbered name",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) keeps a lone Python 3.10 usable and adds a one-line notice",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) accepts an explicit languages.pyInterpreter on 3.10 with the notice",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) adds no notice for 3.11 and later",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 end-of-life notice and numbered names (senpi#9929) does not look up numbered names on Windows",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 minimum (senpi#8868) accepts 3.10.0, with the end-of-life notice (senpi#9929)"
+			],
+			"reason": "senpi#9929: Python 3.10 stays supported (product owner decision of 2026-12-28). Detection now also tries python3.20 down to python3.10 outside Windows, when python3 and python are missing or too old; a Python 3.10 that is used is kept (it may be an activated virtual environment) and carries a one-line notice that it no longer gets upstream updates. The new contracts pin the numbered-name discovery, keeping a 3.10 python3, the notice on detected and explicit 3.10, no notice on 3.11+, and no numbered names on Windows. No prompt, schema or import changes.",
+			"changes": []
+		},
 		"senpi#8875": {
 			"additions": [
 				"legacyContracts/test/js-kernel-cell-process-group-bun.test.ts/JavaScript kernel children start their own process group (senpi#2995) Given a driver killed at its timeout after the cell started its job when the test finishes then no sleep 30 is left"
@@ -8711,7 +8729,7 @@
 		},
 		"senpi#9395": {
 			"additions": [
-				"legacyContracts/test/kernel-path-env.test.ts/answers as the shell-resolve model for all 864 kernel machines (senpi#9395)",
+				"legacyContracts/test/kernel-path-env.test.ts/answers as the shell-resolve model for all 1296 kernel machines (senpi#9395)",
 				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) does not promote a bundled shell directory without sh.exe",
 				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) in bundled mode throws the searched paths, or the hint for a refused start",
 				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) in auto mode names nothing for a refused start and logs the hint once",
@@ -8968,6 +8986,23 @@
 			"reason": "senpi#9700: the written-files scanner copies the user's index into its scratch directory and refreshes it there; five new extension and first-kernel imports and eighteen contracts cover the private index.",
 			"changes": []
 		},
+		"senpi#10052": {
+			"additions": [
+				"imports/extension/packages/senpi-codemode/src/extension/detached-cell-ledger.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/extension/detached-cell-ledger.ts",
+				"legacyContracts/test/detached-cell-ledger.test.ts/the next opening says once what became of a cell its process left running, and wakes the session",
+				"legacyContracts/test/detached-cell-ledger.test.ts/says nothing about a cell that finished",
+				"legacyContracts/test/detached-cell-ledger.test.ts/says nothing about a cell that was ended by a full stop",
+				"legacyContracts/test/detached-cell-ledger.test.ts/says nothing about a cell that was cancelled when its session closed",
+				"legacyContracts/test/detached-cell-ledger.test.ts/says nothing about a cell that was cancelled by a reload",
+				"legacyContracts/test/detached-cell-ledger.test.ts/is on disk before the model hears that the cell is in the background",
+				"legacyContracts/test/detached-cell-ledger.test.ts/names every cell left running in one message, beside a cell that detaches meanwhile",
+				"legacyContracts/test/detached-cell-ledger.test.ts/a print run reads it with its own prompt",
+				"legacyContracts/test/detached-cell-ledger.test.ts/a session of another file, a fork among them, isn't told"
+			],
+			"reason": "senpi#10052: a background cell that a killed process left running is named at the next opening. One small module remembers the detached cells on disk, loaded with the extension and the first kernel; nine contracts cover when the session is told and when it isn't.",
+			"changes": []
+		},
 		"senpi#9980": {
 			"additions": [
 				"legacyContracts/test/js-process-kernel-start-folder.test.ts/starts beside the kernel's own program",
@@ -8975,6 +9010,63 @@
 				"legacyContracts/test/js-process-kernel-start-folder.test.ts/runs its cells in the session's folder under node"
 			],
 			"reason": "senpi#9980: a JavaScript kernel in a process of its own starts beside its program and runs its cells in the session's folder.",
+			"changes": []
+		},
+		"senpi#10005": {
+			"additions": [
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) skips the Store's WSL alias on PATH"
+			],
+			"reason": "senpi#10005: the kernel's PATH scan skips the Store's WSL alias, as the bash tool does; one new contract.",
+			"changes": []
+		},
+		"senpi#10005 system shell": {
+			"additions": [
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) names Git Bash before the bundled shell when shellPath is system (senpi#10005)"
+			],
+			"reason": "senpi#10005: shellPath system puts the machine's own bash before the bundled shell in the kernel too; one new contract.",
+			"changes": []
+		},
+		"omo#10894 trust": {
+			"additions": [
+				"legacyContracts/test/kernel-path-env.test.ts/sessionShellPath (omo#10894) keeps the session's agent-dir setting for a trust nobody decided",
+				"legacyContracts/test/kernel-path-env.test.ts/sessionShellPath (omo#10894) on Windows names the bash tool's shell to the kernel, with a saved trust",
+				"legacyContracts/test/kernel-path-env.test.ts/sessionShellPath (omo#10894) on Windows names the bash tool's shell to the kernel, with a trust nobody decided"
+			],
+			"reason": "A kernel uses the project's shell under the same condition as the bash tool: the person trusts the project. Three contracts cover a trust nobody decided and, on Windows, that both name the same shell.",
+			"changes": []
+		},
+		"senpi#10082": {
+			"additions": [
+				"legacyContracts/test/written-files-review-regressions.test.ts/written-files review regressions (senpi#8078) keeps scan and client decisions separate across direct, mixed and indirect calls",
+				"legacyContracts/test/written-files-review-regressions.test.ts/written-files review regressions (senpi#8078) does not scan the workspace for write and edit tools that report their own files"
+			],
+			"reason": "Clients need a warning for direct file tools even when the written-files tracker can skip the workspace scan.",
+			"changes": []
+		},
+		"senpi#9778": {
+			"additions": [
+				"legacyContracts/test/config.test.ts/codemode settings with an agent directory of its own (senpi#9778) reads the trusted project's file, then the agent directory's, then the one in ~/.senpi/agent",
+				"legacyContracts/test/config.test.ts/codemode settings with an agent directory of its own (senpi#9778) never takes a blank agent directory for the working directory",
+				"legacyContracts/test/config.test.ts/codemode settings with an agent directory of its own (senpi#9778) takes an agent directory without the blanks around it",
+				"legacyContracts/test/config.test.ts/codemode settings with an agent directory of its own (senpi#9778) doesn't read an untrusted project's file because the agent directory is the project's folder",
+				"legacyContracts/test/config.test.ts/codemode settings with an agent directory of its own (senpi#9778) stops at the agent directory's file when it has invalid JSON",
+				"legacyContracts/test/config.test.ts/codemode settings with an agent directory of its own (senpi#9778) stops at the agent directory's file when it has an invalid value",
+				"legacyContracts/test/settings-reach-user.test.ts/Given a settings file with a problem When the file is in the session's agent directory, then its interpreter is the one that is tried, also in an untrusted project"
+			],
+			"reason": "senpi#9778: the settings file in the session's agent directory is read before the one in ~/.senpi/agent. Seven contracts cover the order, a blank directory, blanks around a directory, an agent directory inside an untrusted project, a file with a mistake, and the interpreter of a real session start. No prompt, schema, helper or import changes.",
+			"changes": []
+		},
+		"senpi#9864": {
+			"additions": [
+				"legacyContracts/test/py-kernel-idle-retirement.test.ts/Python idle kernel retirement and GC/trim (K1, #8072) with memory.idleParkMinutes (senpi#9864) closes an idle kernel that holds a global, and names what is lost",
+				"legacyContracts/test/py-kernel-idle-retirement.test.ts/Python idle kernel retirement and GC/trim (K1, #8072) with memory.idleParkMinutes (senpi#9864) keeps a kernel with a thread alive in it",
+				"legacyContracts/test/py-kernel-idle-retirement.test.ts/Python idle kernel retirement and GC/trim (K1, #8072) with memory.idleParkMinutes (senpi#9864) keeps a kernel with a timer alive in it",
+				"legacyContracts/test/py-kernel-idle-retirement.test.ts/Python idle kernel retirement and GC/trim (K1, #8072) with memory.idleParkMinutes (senpi#9864) keeps a kernel with a child process alive in it",
+				"legacyContracts/test/py-kernel-idle-retirement.test.ts/Python idle kernel retirement and GC/trim (K1, #8072) with memory.idleParkMinutes (senpi#9864) keeps a kernel whose cell defined a @tool",
+				"legacyContracts/test/py-kernel-idle-retirement.test.ts/Python idle kernel retirement and GC/trim (K1, #8072) with memory.idleParkMinutes (senpi#9864) keeps a kernel that holds a global when it is not set",
+				"legacyContracts/test/py-kernel-idle-retirement.test.ts/Python idle kernel retirement and GC/trim (K1, #8072) with memory.idleParkMinutes (senpi#9864) keeps a kernel that holds a global when it is 0"
+			],
+			"reason": "senpi#9864: an idle window that a person set closes a Python kernel that holds globals; the default keeps it. Seven contracts with a real Python process cover the loss notice, live work of four kinds, the default and 0. The retire offer gains one optional field; no prompt, tool schema, helper or import changes.",
 			"changes": []
 		}
 	}

@@ -21,6 +21,11 @@ export class EngineTurnInput {
 		return this.pending !== undefined;
 	}
 
+	/** Whether an input took the release with it, into a turn or its queue. */
+	get admitted(): boolean {
+		return this.pending?.admitted === true;
+	}
+
 	/**
 	 * A release that ends a user Stop (senpi#3811) consumes its notices only when the delivering turn settles, so a
 	 * newer Stop during that turn keeps them held for the next release.

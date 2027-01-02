@@ -2,9 +2,9 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { waitForChildProcess } from "@code-yeongyu/senpi-machine-ops";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createLocalBashOperations } from "../src/core/tools/bash.ts";
-import { waitForChildProcess } from "../src/utils/child-process.ts";
 
 /**
  * Aborting a bash command must release the tool promptly even when a
