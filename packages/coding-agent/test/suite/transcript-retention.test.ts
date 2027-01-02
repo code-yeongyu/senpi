@@ -10,6 +10,7 @@ import {
 	type Component,
 	Container,
 	getCapabilities,
+	HStack,
 	isImageLine,
 	nextRenderRevision,
 	renderImage,
@@ -666,11 +667,11 @@ describe("pictures in the fullscreen transcript", () => {
 		}
 	}
 
-	function showPictures(withViewport: boolean) {
+	function showPictures(withViewport: boolean, { requestRender = () => {}, sideColumn = false } = {}) {
 		const transcript = new ProgressiveTranscriptContainer({
 			tailBudget: 1000,
 			warmChunkSize: 1000,
-			requestRender: () => {},
+			requestRender,
 			...(withViewport
 				? {
 						viewport: () => ({
@@ -686,7 +687,8 @@ describe("pictures in the fullscreen transcript", () => {
 		const terminal = new RecordingTerminal();
 		terminal.rows = 20;
 		const tui = new TuiAltScreen(terminal, false);
-		tui.setLayoutRoot(view);
+		const column = { component: new Text("side", 0, 0), basis: 20, shrink: 0 };
+		tui.setLayoutRoot(sideColumn ? new HStack([{ component: view, basis: 0, grow: 1 }, column]) : view);
 		tui.start();
 		const content = vi.spyOn(view, "updateContent");
 		return { tui, view, transcript, paintedRows: (): readonly string[] => content.mock.lastCall?.[1] ?? [] };
@@ -721,6 +723,25 @@ describe("pictures in the fullscreen transcript", () => {
 		} finally {
 			windowed.tui.stop();
 			reference.tui.stop();
+			setCapabilities(previous);
+		}
+	});
+
+	it("asks for no more frames once the far pictures beside another column are released", () => {
+		const previous = getCapabilities();
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false });
+		const requestRender = vi.fn();
+		const { tui } = showPictures(true, { requestRender, sideColumn: true });
+		try {
+			tui.renderNow();
+			// Releasing a picture asks for one more frame, which lets its lines go.
+			expect(requestRender).toHaveBeenCalled();
+			tui.renderNow();
+			requestRender.mockClear();
+			tui.renderNow();
+			expect(requestRender).not.toHaveBeenCalled();
+		} finally {
+			tui.stop();
 			setCapabilities(previous);
 		}
 	});
