@@ -72,7 +72,8 @@ export const monitorSchema = Type.Object({
 		Type.Number({
 			minimum: 1,
 			maximum: MAX_MONITOR_TIMEOUT_MS,
-			description: "Watcher deadline in milliseconds (default 300000; ignored when persistent).",
+			description:
+				"Watcher deadline in milliseconds (default 300000, at most 3600000; for longer, set persistent, which ignores it).",
 		}),
 	),
 	persistent: Type.Optional(
