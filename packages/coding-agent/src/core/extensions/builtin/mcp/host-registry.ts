@@ -92,7 +92,9 @@ export class HostMcpRegistry {
 	}
 	#watchProjectPolicy(policy: ProjectMcpAuthority | undefined): void {
 		if (policy === undefined || this.#grantObservers.has(policy.storePath)) return;
-		const stop = observe(policy.storePath, ({ snapshot, conservative }) => {
+		const stop: Promise<() => void> = observe(policy.storePath, ({ snapshot, conservative }) => {
+			// A watch that was ended while it started must not judge the connections of the one that followed it.
+			if (this.#grantObservers.get(policy.storePath) !== stop) return;
 			const identities = new Set<string>();
 			for (const connection of this.#projectConnections()) {
 				const authority = connection.projectPolicy;
