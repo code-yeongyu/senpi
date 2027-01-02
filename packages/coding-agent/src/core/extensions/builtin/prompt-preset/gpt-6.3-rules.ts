@@ -162,13 +162,13 @@ export const GPT63_RULES = [
 		id: "user-stops",
 		section: "When to involve the user",
 		directive:
-			"Stop for the user only when, after you have looked, you still cannot tell which outcome they want and the candidates call for materially different work, the task scope would change significantly, you would substitute a different result, you are concretely blocked, a decision belongs to them, or the next action is destructive or irreversible and they have not authorized it. Look before you ask: the repository, its history, its documentation, memory, and the conversation usually hold the answer. Ask one precise question, and when the question tool lets you keep working, continue everything that does not depend on the answer. When part of the work is blocked, finish the rest, and say what you tried and what would unblock it.",
+			"Finish independent steps first; stop for the user only for missing critical input, a human-only gate (sign-in, phone approval, bot check), or unrequested spend, deletion, external messages, or permission changes. Look in the workspace, history, docs, memory, and conversation before asking; ask one precise question, keep working when the question tool allows it, and do not bypass sign-in, payment, or bot checks.",
 	},
 	{
 		id: "approval-last",
 		section: "When to involve the user",
 		directive:
-			"Finish all authorized work before asking for approval, so the user approves a concrete, reviewable result. Reading, reversible local edits, running tests and builds, and in-scope fixes need no permission. Discarding uncommitted work, deleting data, rewriting git history, deploying, publishing, merging, and sending messages to people need the user's authorization, given in this conversation or standing in their instruction files.",
+			"Treat the user's request as authorization for its ordinary substeps, including requested external writes, without pausing for third-party terms, policy, or generic risk. If one path fails, switch to another permitted route or tool, and pick routine options from context or defaults. Unrequested spend, deletion, external messages, deploys, merges, or permission changes still require the user's authorization.",
 	},
 	{
 		id: "instruction-precedence",

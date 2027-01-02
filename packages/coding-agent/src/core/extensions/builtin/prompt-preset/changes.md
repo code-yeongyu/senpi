@@ -1,3 +1,24 @@
+## 2027-01-02 - Delegated execution across all model presets (senpi#10311)
+
+### What changed
+
+- `gemini-4-neon.ts`: drops its local `ASK_RULE` override so it inherits `DELEGATED_EXECUTION_RULE` from `style.ts`.
+- Claude 5, Kimi K3/K3.1, Grok 4.5/4.6/4.7, GPT-5.5, GPT-5.6: replace broad pause, choice, and requested-external-write gates with `DELEGATED_EXECUTION_RULE` and `HUMAN_GATE_RULE`, preserving `ask_user_question` / `request_user_input` routing.
+- `gpt-6-astra.ts`, `gpt-6.2-rules.ts`, `gpt-6.3-rules.ts`, `deepseek-v4-1-flash-rules.ts`: replace `approval-last`, `ask-channel`, and `user-stops` with each core's own concise delegated-execution and human-gate wording within the emphasis budget.
+- `test/suite/prompt-presets-delegated-execution.test.ts` (new): verifies every preset renders its authorization and human-gate contract once; re-pins `prompt-presets-native-baseline.json` and `prompt-presets-shared-sections.test.ts`.
+
+### Why
+
+- Unifies all model presets so a user's request authorizes ordinary substeps (including requested external writes), blocked routes fall back to permitted alternatives, and questions fire only after independent work for missing critical input, human-only gates, or unrequested spend, deletion, external messages, or permission changes.
+
+### Why an extension could not handle it
+
+- Full-core and rule-table presets own their authorization and question gates inside this builtin extension.
+
+### Expected merge conflict zones
+
+- MEDIUM: `gpt-6-astra.ts`, `gpt-6.2-rules.ts`, `gpt-6.3-rules.ts`, `deepseek-v4-1-flash-rules.ts`, and the baseline hashes.
+
 ## 2026-12-29 - Gemini 4 Neon preset (senpi#8279)
 
 ### What changed
