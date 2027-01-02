@@ -51,7 +51,10 @@ export class HostMcpRegistry {
 					credentialsCurrent: undefined,
 					onGenerationChanged: undefined,
 				},
-				() => this.#shared.delete(identity),
+				() => {
+					this.#shared.delete(identity);
+					this.#retireGrantObservers();
+				},
 			);
 			this.#shared.set(identity, shared);
 		}
@@ -89,7 +92,9 @@ export class HostMcpRegistry {
 	}
 	#watchProjectPolicy(policy: ProjectMcpAuthority | undefined): void {
 		if (policy === undefined || this.#grantObservers.has(policy.storePath)) return;
-		const stop = observe(policy.storePath, ({ snapshot, conservative }) => {
+		const stop: Promise<() => void> = observe(policy.storePath, ({ snapshot, conservative }) => {
+			// A watch that was ended while it started must not judge the connections of the one that followed it.
+			if (this.#grantObservers.get(policy.storePath) !== stop) return;
 			const identities = new Set<string>();
 			for (const connection of this.#projectConnections()) {
 				const authority = connection.projectPolicy;
@@ -103,6 +108,7 @@ export class HostMcpRegistry {
 			}
 			for (const identity of identities) {
 				void this.invalidateIdentity(identity).catch(() => {
+					if (this.#grantObservers.get(policy.storePath) !== stop) return;
 					for (const connection of this.#projectConnections()) {
 						if (connection.declarationIdentity === identity) {
 							connection.markDegraded(new Error("MCP grant invalidation failed; retry required"));
@@ -112,6 +118,17 @@ export class HostMcpRegistry {
 			}
 		});
 		this.#grantObservers.set(policy.storePath, stop);
+	}
+	/** A grants file is watched only while a connection that depends on it is left (senpi#9878). */
+	#retireGrantObservers(): void {
+		const needed = new Set<string>();
+		for (const { projectPolicy } of this.#projectConnections())
+			if (projectPolicy) needed.add(projectPolicy.storePath);
+		for (const [storePath, observer] of this.#grantObservers) {
+			if (needed.has(storePath)) continue;
+			this.#grantObservers.delete(storePath);
+			void observer.then((stop) => stop());
+		}
 	}
 	/** Closes the underlying transport now, not when its final lease goes idle. */
 	async invalidateIdentity(digest: string): Promise<void> {
@@ -147,6 +164,7 @@ export class HostMcpRegistry {
 			if (entry.owners.size > 0) return;
 			entries.delete(entry);
 			if (entries.size === 0) this.#entries.delete(key);
+			this.#retireGrantObservers();
 			await entry.connection.dispose(mode);
 			return;
 		}
