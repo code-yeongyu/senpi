@@ -23,7 +23,7 @@ import {
 } from "./policy.ts";
 import { createSessionPrewarm, type WarmPromptCacheFn } from "./session-prewarm.ts";
 
-export const CACHE_KEEPALIVE_ENTRY_TYPE = "cache-keepalive";
+const CACHE_KEEPALIVE_ENTRY_TYPE = "cache-keepalive";
 export const CACHE_WARM_PING_EVENT = "cache_warm_ping";
 
 const GOAL_TIMER_EVENT = "goal_continuation_timer_state";
