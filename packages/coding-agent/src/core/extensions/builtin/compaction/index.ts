@@ -108,7 +108,7 @@ import {
 	requiresDeterministicCompactionFallback,
 	withAdditionalTokens,
 } from "./extension-wiring.ts";
-import { isIneffectiveCompaction, withTokensBefore } from "./yield.ts";
+import { computeStructuralYield, isIneffectiveCompaction, withTokensBefore } from "./yield.ts";
 
 const DEFAULT_CONTEXT_WINDOW = 200_000;
 const EMERGENCY_COMPACTION_INSTRUCTIONS =
@@ -1386,6 +1386,17 @@ export default function compactionExtension(
 			!eligible()
 		)
 			return;
+
+		// Skip paying for a summary when even a 0-token summary would still be ineffective
+		// (e.g. two huge messages on a 1M window where keepRecentTokens leaves 0 replaceable tokens).
+		const upperBoundYield = computeStructuralYield({
+			previousSummary: snapshot.preparation.previousSummary ?? "",
+			messagesToSummarize: snapshot.preparation.messagesToSummarize,
+			turnPrefixMessages: snapshot.preparation.turnPrefixMessages,
+			summary: "",
+			tokensBefore: snapshot.preparation.tokensBefore,
+		});
+		if (isIneffectiveCompaction(upperBoundYield)) return;
 
 		const controller = new AbortController();
 		const unlink = linkAbortSignal(request.signal, controller);

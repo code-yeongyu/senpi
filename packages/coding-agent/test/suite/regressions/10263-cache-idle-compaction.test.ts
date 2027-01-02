@@ -331,4 +331,79 @@ describe("TUI idle cache swap (#10263)", () => {
 		);
 		expect(keepaliveEntries).toEqual([]);
 	});
+
+	it("skips paying for an idle pre-compaction summary when even a 0-token summary would be ineffective on a 1M window", async () => {
+		vi.useFakeTimers();
+		const manager = SessionManager.inMemory();
+		const huge = "Huge unsplit conversation payload. ".repeat(6_000);
+		manager.appendMessage({ role: "user", content: huge, timestamp: Date.now() - 2_000 });
+		manager.appendMessage({
+			role: "assistant",
+			content: [{ type: "text", text: huge }],
+			api: "anthropic-messages",
+			provider: "idle-fixture",
+			model: "idle-fixture",
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 108_000,
+				cacheWrite: 0,
+				totalTokens: 108_000,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "stop",
+			timestamp: Date.now() - 1_000,
+		});
+
+		const notify = vi.fn();
+		const warm = vi.fn(async () => ({
+			supported: true as const,
+			usage: { input: 0, output: 0, cacheRead: 108_000, cacheWrite: 0 },
+			usageRaw: {},
+		}));
+		const h = await createHarness({
+			api: "anthropic-messages",
+			provider: "idle-fixture",
+			models: [
+				{
+					id: "idle-fixture",
+					contextWindow: 1_000_000,
+					cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+				},
+			],
+			settings: {
+				compaction: { keepRecentTokens: 50_000 },
+			},
+			sessionManager: manager,
+			restoreSessionContext: true,
+			autoTitleSessions: false,
+			extensionFactories: [compactionExtension, createCacheKeepAliveExtension()],
+		});
+		harness = h;
+		h.agent.sessionId = h.sessionManager.getSessionId();
+		h.agent.state.model = { ...h.getModel(), baseUrl: "https://api.anthropic.com" };
+		await h.session.bindExtensions({ mode: "tui", uiContext: createTestUiContext({ notify }) });
+		const runner = h.getExtensionRunner();
+		const createContext = runner.createContext.bind(runner);
+		vi.spyOn(runner, "createContext").mockImplementation((...args) => ({
+			...createContext(...args),
+			getPromptCacheSafeWaitSeconds: () => 300,
+			takeIdlePromptCacheRequest: () => ({ warm, canExtend: () => true }),
+		}));
+		let summaryCalls = 0;
+		h.setResponses([
+			() => {
+				summaryCalls += 1;
+				return fauxAssistantMessage(SUMMARY);
+			},
+		]);
+		h.session.recordUserActivity("prompt");
+		await runner.emit({ type: "agent_end", messages: h.agent.state.messages });
+		await runner.emit({ type: "agent_settled" });
+		await vi.advanceTimersByTimeAsync(3 * 240_000 + 20_000);
+		expect(warm).toHaveBeenCalledTimes(3);
+		expect(summaryCalls).toBe(0);
+		expect(notify).not.toHaveBeenCalled();
+		expect(h.eventsOfType("compaction_end")).toEqual([]);
+	});
 });
