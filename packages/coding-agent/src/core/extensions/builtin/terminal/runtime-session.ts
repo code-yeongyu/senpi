@@ -233,6 +233,14 @@ export class TerminalRuntimeSession {
 		return this.finalScreen ?? RELEASED_SCREEN;
 	}
 
+	/** The screen as of all output fed so far: queued screen writes are parsed before snapshotting. */
+	async settledSnapshot(): Promise<TerminalScreenSnapshot> {
+		const screen = this.screen;
+		if (!screen) return this.finalScreen ?? RELEASED_SCREEN;
+		await screen.flush().catch(() => {});
+		return this.screen === screen ? screen.snapshot() : (this.finalScreen ?? RELEASED_SCREEN);
+	}
+
 	resizeScreen(cols: number, rows: number): void {
 		if (this.screen) this.ownScreenWrite(this.screen.resize(cols, rows));
 	}

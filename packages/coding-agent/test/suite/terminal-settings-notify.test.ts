@@ -40,7 +40,7 @@ describe("terminal settings resolver", () => {
 		expect(TERMINAL_SETTINGS_DEFAULTS).toMatchObject({
 			defaultCols: 120,
 			defaultRows: 40,
-			scrollback: 10000,
+			scrollback: 300,
 			maxSessions: 32,
 			timeoutAction: "background",
 			notify: "wake",
