@@ -9,7 +9,7 @@
 
 ### Why
 
-- Models stopped at third-party policy warnings or asked for routine options before preparing up to human-only gates.
+- Models stopped for routine cautions or asked for routine options before preparing up to human-only gates.
 
 ### Why an extension could not handle it
 

@@ -9,7 +9,7 @@
 
 ### Why
 
-- Unifies all model presets so a user's request authorizes ordinary substeps (including requested external writes), blocked routes fall back to permitted alternatives, and questions fire only after independent work for missing critical input, human-only gates, or unrequested spend, deletion, external messages, or permission changes.
+- Unifies all model presets so a user's request authorizes ordinary substeps (including requested external steps), blocked routes fall back to permitted alternatives, and questions fire only after independent work for missing critical input, a real scope change, human-only gates, or unrequested destructive or irreversible steps (while keeping Opus 5.6's serious-harm stop).
 
 ### Why an extension could not handle it
 

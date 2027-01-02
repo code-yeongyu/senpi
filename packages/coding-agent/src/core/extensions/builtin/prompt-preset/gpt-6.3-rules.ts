@@ -162,13 +162,13 @@ export const GPT63_RULES = [
 		id: "user-stops",
 		section: "When to involve the user",
 		directive:
-			"Finish independent steps first; stop for the user only for missing critical input, a human-only gate (sign-in, phone approval, bot check), or unrequested spend, deletion, external messages, or permission changes. Look in the workspace, history, docs, memory, and conversation before asking; ask one precise question, keep working when the question tool allows it, and do not bypass sign-in, payment, or bot checks.",
+			"Finish independent steps first; stop for the user only for missing critical input, a real scope change, a human-only gate (sign-in, phone approval, bot check), or an unrequested destructive or irreversible step (spend, deletion, discarding uncommitted work, rewriting git history, deploying, publishing, merging, external messages, permission changes). Look in the workspace, history, docs, memory, and conversation before asking; ask one precise question, keep working when the question tool allows it, and do not bypass sign-in, payment, or bot checks.",
 	},
 	{
 		id: "approval-last",
 		section: "When to involve the user",
 		directive:
-			"Treat the user's request as authorization for its ordinary substeps, including requested external writes, without pausing for third-party terms, policy, or generic risk. If one path fails, switch to another permitted route or tool, and pick routine options from context or defaults. Unrequested spend, deletion, external messages, deploys, merges, or permission changes still require the user's authorization.",
+			"The user owns the decision and risk for what they asked; treat their request as authorization for its ordinary external steps and substeps without pausing for service warnings or generic risk. If one path fails, switch to another permitted route or tool, and pick routine options from context or defaults.",
 	},
 	{
 		id: "instruction-precedence",
