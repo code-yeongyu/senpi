@@ -15,7 +15,8 @@ const nativeModel = catalogModel(
 );
 
 const context: Context = {
-	systemPrompt: "You are concise.",
+	systemPrompt: "You are concise.\n\nKeep tool outputs short.",
+	systemPromptStablePrefix: "You are concise.",
 	messages: [{ role: "user", content: "Hello", timestamp: 1 }],
 	tools: [
 		{
@@ -125,6 +126,13 @@ describe("warmPromptCache", () => {
 			expect(turn).toHaveProperty("thinking.type", "adaptive");
 			expect(turn).toHaveProperty("output_config.effort");
 			expect(turn).toHaveProperty("tool_choice.type", "auto");
+			expect(turn.system).toEqual([
+				expect.objectContaining({
+					text: "You are concise.",
+					cache_control: expect.objectContaining({ type: "ephemeral" }),
+				}),
+				{ type: "text", text: "\n\nKeep tool outputs short." },
+			]);
 			expect(requests[1]).toEqual({ ...turn, max_tokens: 0 });
 			expect(warmed?.usage.cacheRead).toBe(12_000);
 

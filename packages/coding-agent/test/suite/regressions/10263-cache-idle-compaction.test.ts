@@ -36,15 +36,16 @@ async function setup(fallback?: "cache-miss" | "cost-cap") {
 	const notify = vi.fn((text: string) => {
 		if (text === OFFER) offer.resolve();
 	});
+	const tokens = fallback ? 75_000 : 120_000;
 	const usage = {
 		...fauxAssistantMessage("").usage,
-		cacheRead: 120_000,
-		totalTokens: 120_000,
+		cacheRead: tokens,
+		totalTokens: tokens,
 	};
 	const warm = vi.fn(async () => ({
 		supported: true as const,
-		usage: fallback === "cache-miss" ? { ...usage, cacheRead: 0, cacheWrite: 120_000 } : usage,
-		usageRaw: { cache_read_input_tokens: 120_000 },
+		usage: fallback === "cache-miss" ? { ...usage, cacheRead: 0, cacheWrite: tokens } : usage,
+		usageRaw: { cache_read_input_tokens: tokens },
 	}));
 	const manager = SessionManager.inMemory();
 	for (let index = 0; index < 6; index++) {
@@ -64,7 +65,7 @@ async function setup(fallback?: "cache-miss" | "cost-cap") {
 		models: [
 			{
 				id: "idle-fixture",
-				contextWindow: fallback ? 125_000 : 1_000_000,
+				contextWindow: fallback ? 80_000 : 1_000_000,
 				cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
 			},
 		],

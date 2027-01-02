@@ -1466,8 +1466,7 @@ export default function compactionExtension(
 			isContextRetired(ctx) ||
 			ctx.getMessageRevision() !== pending.revision ||
 			!ctx.isIdle() ||
-			ctx.hasPendingMessages() ||
-			(ctx.getContextUsage()?.tokens ?? 0) < IDLE_COMPACTION_MIN_TOKENS
+			ctx.hasPendingMessages()
 		)
 			return;
 		void runLegacyIdle(pending.outcome, ctx).catch(() => {});

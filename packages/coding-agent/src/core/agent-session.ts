@@ -14158,7 +14158,8 @@ export class AgentSession {
 			// The reply language is read here, off the awaited branch, so the append reads no history (omo#11527).
 			const preview = view?.exchange?.plan ? pathEntries : undefined;
 			const replyLanguage = compactionReplyLanguageFields(buildSessionProjection(preview ?? source).messages);
-			const appendedEntry = this.sessionManager.appendCompactionEntry(
+			let idleEntry: CompactionEntry | undefined;
+			const entryId = this.sessionManager.appendCompaction(
 				compactionResult.summary,
 				compactionResult.firstKeptEntryId,
 				compactionResult.tokensBefore,
@@ -14169,10 +14170,14 @@ export class AgentSession {
 				source,
 				preview,
 				view?.exchange?.plan,
-				idleSwap !== undefined,
+				idleSwap
+					? (entry) => {
+							idleEntry = entry;
+						}
+					: undefined,
 			);
 			if (view?.exchange?.plan) this._compactionLifecycle.markCommitted(operationId);
-			const savedEntry = idleSwap ? appendedEntry : await this.sessionManager.getEntry(appendedEntry.id);
+			const savedEntry = idleSwap ? idleEntry : await this.sessionManager.getEntry(entryId);
 			if (savedEntry?.type !== "compaction") {
 				throw new Error("Compaction entry was not saved");
 			}
