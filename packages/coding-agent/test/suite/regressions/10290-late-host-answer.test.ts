@@ -148,7 +148,7 @@ describe.skipIf(process.platform === "win32")(
 			expect(late.connections()).toBe(2);
 			expect(late.server.listening).toBe(true);
 			expect(stderr.join("")).toContain(`timed out after ${PROBE_TIMEOUT_MS} ms`);
-		}, 60_000);
+		});
 
 		it("keeps a silent live host as fallback when it never answers the probe", async () => {
 			const qa = await scratch("silent");
@@ -179,7 +179,7 @@ describe.skipIf(process.platform === "win32")(
 			expect(silent.connections()).toBe(2);
 			expect(silent.server.listening).toBe(true);
 			expect(stderr.join("")).toContain(`timed out after ${PROBE_TIMEOUT_MS} ms`);
-		}, 60_000);
+		});
 
 		it("reuses a host of the same version that answers after the limit", async () => {
 			const qa = await scratch("same-version");
@@ -197,7 +197,7 @@ describe.skipIf(process.platform === "win32")(
 			expect(outcome.exitCode).toBe(HOST_EXIT_OK);
 			expect(outcome.payload).toMatchObject({ action: "reuse", reused: true, socket: qa.socket });
 			expect(late.server.listening).toBe(true);
-		}, 60_000);
+		});
 
 		it("replaces a host that is really gone, even with its dead socket entry still on disk", async () => {
 			const qa = await scratch("gone");
@@ -226,7 +226,7 @@ describe.skipIf(process.platform === "win32")(
 			expect(await probeHost({ socket: qa.socket, timeoutMs: 5_000, keyRoot: qa.agentDir })).toMatchObject({
 				protocolVersion: 1,
 			});
-		}, 60_000);
+		});
 	},
 );
 
