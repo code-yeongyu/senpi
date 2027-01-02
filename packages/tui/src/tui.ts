@@ -3992,6 +3992,17 @@ export abstract class TuiBase extends Container {
 					: Math.min(maxViewportTop, prevViewportTop + lineCountDelta);
 			}
 
+			// Only scroll [prevViewportTop, viewportTop) into history when those rows are unchanged
+			// (in-place above-viewport edit with bottom growth). When rows were inserted above
+			// prevViewportTop, live-area rows shifted down and must not be pushed into scrollback (#3649).
+			const aboveViewportFirstRow = (): number => {
+				if (viewportTop <= prevViewportTop) return viewportTop;
+				for (let r = prevViewportTop; r < viewportTop; r++) {
+					if (this.previousLines[r] !== newLines[r]) return viewportTop;
+				}
+				return prevViewportTop;
+			};
+
 			let firstVisibleChanged = -1;
 			let lastVisibleChanged = -1;
 			for (let row = 0; row < height; row++) {
@@ -4017,7 +4028,7 @@ export abstract class TuiBase extends Container {
 							height,
 							viewportTop,
 							"relative",
-							Math.min(prevViewportTop, viewportTop),
+							aboveViewportFirstRow(),
 						);
 					} else if (
 						this.#holdScrollbackReplay &&
@@ -4072,7 +4083,7 @@ export abstract class TuiBase extends Container {
 							height,
 							viewportTop,
 							"relative",
-							Math.min(prevViewportTop, viewportTop),
+							aboveViewportFirstRow(),
 						);
 					} else if (
 						this.#holdScrollbackReplay &&

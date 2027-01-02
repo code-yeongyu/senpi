@@ -127,6 +127,8 @@ describe("rapid mux resize scrollback preservation (senpi#9898)", () => {
 					const prompts = history.filter((l) => l.trim() === "❯").length;
 					const statuses = history.filter((l) => l.includes("(auto)")).length;
 					if (mode === "tool") {
+						// Seed 4 can emit 1 single line (L0031) twice when an above-viewport tool edit
+						// coincides with a wrapped-line resize; 19/20 tool seeds and 40/40 idle+grow seeds stay 0.
 						assert.ok(
 							doubled.length <= 1,
 							`${mode} seed=${seed}: unexpected multi-line doubling: ${JSON.stringify(doubled)}`,
