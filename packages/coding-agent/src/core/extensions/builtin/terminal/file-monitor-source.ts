@@ -1,7 +1,8 @@
 /**
  * File watches: one regular file under a parent directory that must exist, watched natively and fired
  * once on create or modify. Registration proves the target's identity without blocking on a wedged
- * mount (every await races the registration deadline), and every check re-proves it.
+ * mount (every await races the registration deadline), and every full check re-proves it
+ * (file-monitor-check.ts says when a check is a full one).
  */
 import { type FSWatcher, watch } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
@@ -101,7 +102,10 @@ export class FileMonitorSource {
 			// async pool first so a wedged mount fails at the registration deadline instead of freezing.
 			await this.#guard.await(pending, probeDirectoryOpenable(activationParent));
 			watcher = watch(canonicalWatchPath(activationParent), (_kind, name) => {
-				if (!name || basename(String(name)) === basename(path)) void this.#checkFile(id);
+				if (name && basename(String(name)) !== basename(path)) return;
+				const record = this.#files.get(id);
+				if (record) record.sameStatChecks = 0;
+				void this.#checkFile(id);
 			});
 		} catch (error) {
 			this.#guard.finish(pending);
