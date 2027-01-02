@@ -1,3 +1,5 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/compat";
 import { describe, expect, it } from "vitest";
 import type { QuestionResponse } from "../../src/core/extensions/types.ts";
@@ -36,6 +38,10 @@ async function observe(client: SessionClient) {
 async function pair() {
 	const harness = await createHarness({ persistSession: true });
 	const { session } = harness;
+	// A session usually runs in a git checkout, and its status names it.
+	const git = join(session.sessionManager.getCwd(), ".git");
+	mkdirSync(git);
+	writeFileSync(join(git, "HEAD"), "ref: refs/heads/main\n");
 	const answers: QuestionResponse[] = [];
 	const questions = {
 		pendingQuestionIds: () => (answers.length ? [] : ["choice"]),
@@ -125,6 +131,7 @@ describe("SessionClient conformance (#9993)", () => {
 		expect(localFinal.entries).toEqual(final.entries);
 		expect(getAssistantTexts(harness)).toEqual(["First", "Second"]);
 		const records = owner.records();
+		expect(records.find((record) => record.type === "session_status")).toMatchObject({ branch: "main" });
 		expect(comparable(records)).toEqual(comparable(remote.records()));
 		const updates = records.filter((record) => record.type === "message_update");
 		expect(getMessageText(updates.at(-1)?.message)).toBe("Second");

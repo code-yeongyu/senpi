@@ -5,6 +5,7 @@ import { withoutRepeatedMessage } from "../rpc/session-event-writer-compaction.t
 import { subscribeSessionRecords } from "../rpc/session-record-stream.ts";
 import { causeOfRecord, deriveSessionStatus } from "../rpc/session-status.ts";
 import { sessionRuntimeView } from "../rpc/session-status-source.ts";
+import { type SessionWorktree, sessionWorktrees } from "../rpc/session-worktree.ts";
 import { LocalSessionCommands, type LocalSessionOptions } from "./local-session-commands.ts";
 import {
 	type DialogAnswer,
@@ -47,7 +48,10 @@ export class LocalSessionClient implements SessionClient {
 	private readonly observers = new Set<(state: SessionLinkState) => void>();
 	private closed = false;
 	private unsubscribe?: () => void;
+	private emit?: Listener;
 	private sequence = 0;
+	/** The checkout as it was at attach, like the one a socket subscription reports. */
+	private checkout?: { readonly cwd: string; readonly fields: SessionWorktree };
 	private leaving?: Promise<void>;
 	readonly link: Watchable<SessionLinkState> = {
 		get: () => (this.closed ? "closed" : "live"),
@@ -60,7 +64,9 @@ export class LocalSessionClient implements SessionClient {
 	constructor(options: LocalSessionOptions) {
 		this.options = options;
 		this.session = options.session;
-		this.commands = new LocalSessionCommands(options);
+		this.commands = new LocalSessionCommands(options, (record) => {
+			if (this.emit) this.publish(record, this.emit);
+		});
 		this.session.onDispose(() => this.close());
 	}
 
@@ -69,6 +75,7 @@ export class LocalSessionClient implements SessionClient {
 		this.closed = true;
 		this.unsubscribe?.();
 		this.unsubscribe = undefined;
+		this.emit = undefined;
 		for (const observer of this.observers) observer("closed");
 		this.observers.clear();
 	}
@@ -94,6 +101,7 @@ export class LocalSessionClient implements SessionClient {
 		);
 		emit({
 			...status,
+			...(this.checkout?.cwd === status.cwd ? this.checkout.fields : {}),
 			type: "session_status",
 			sessionId,
 			subscriptionId: "local",
@@ -119,7 +127,11 @@ export class LocalSessionClient implements SessionClient {
 			if (marked) this.publish(value, emit);
 		});
 		this.unsubscribe = stop;
+		this.emit = emit;
 		try {
+			const cwd = this.session.sessionManager.getCwd();
+			this.checkout = { cwd, fields: (await sessionWorktrees([cwd])).get(cwd) ?? {} };
+			this.requireLive();
 			const snapshot = await getSnapshot(
 				this.session,
 				{},
@@ -151,6 +163,7 @@ export class LocalSessionClient implements SessionClient {
 		} catch (error) {
 			stop();
 			this.unsubscribe = undefined;
+			this.emit = undefined;
 			throw error;
 		}
 	}

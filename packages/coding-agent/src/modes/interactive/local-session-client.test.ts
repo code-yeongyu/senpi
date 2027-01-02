@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createHarness } from "../../../test/suite/harness.ts";
 import { LocalSessionClient } from "./local-session-client.ts";
 
@@ -30,6 +30,29 @@ describe("LocalSessionClient (#9993)", () => {
 		await expect(client.call("abort", { intent: "abort", effectId: "halt", awaitIdle: true })).rejects.toMatchObject({
 			code: "refused",
 		});
+	});
+
+	it("returns the saved models at once and reports the end of a requested refresh to the listener", async () => {
+		const { session } = await createHarness();
+		const refresh = Promise.withResolvers<boolean>();
+		vi.spyOn(session.modelRuntime, "requestModelCatalogRefresh").mockReturnValue(refresh.promise);
+		const controls = {
+			selectModel: async () => undefined,
+			selectThinkingLevel: () => {},
+			interruptTurn: async () => {},
+		};
+		const client = new LocalSessionClient({ session, controls });
+		const finished = Promise.withResolvers<object>();
+		const seen: string[] = [];
+		await client.attach((record) => {
+			seen.push(record.type);
+			if (String(record.type) === "model_catalog_refresh_finished") finished.resolve(record);
+		});
+		const { models } = await client.call("get_available_models", { refresh: true });
+		expect(models.length).toBeGreaterThan(0);
+		expect(seen).not.toContain("model_catalog_refresh_finished");
+		refresh.resolve(true);
+		expect(await finished.promise).toMatchObject({ refreshed: true, sessionId: session.sessionId });
 	});
 
 	it("disposes the owned session exactly once and refuses commands after leaving", async () => {
