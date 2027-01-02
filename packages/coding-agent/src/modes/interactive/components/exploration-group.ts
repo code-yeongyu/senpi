@@ -153,6 +153,10 @@ export class ExplorationGroup extends Container {
 			);
 		const rulesChanged =
 			rules.length !== this.rules.length || rules.some((rule, index) => rule !== this.rules[index]);
+		if (this.holding && callsChanged) {
+			const kept = new Set(calls.map(({ component }) => component));
+			for (const { component } of this.calls) if (!kept.has(component)) component.holdRows(false);
+		}
 		this.children = members;
 		this.calls = calls;
 		if (!calls.some(({ call }) => call.pending)) this.animation.cancel();

@@ -186,6 +186,7 @@ export class ToolExecutionComponent extends Container {
 
 	stopAnimation(): void {
 		this.animation.stop();
+		this.images?.holdRows(false);
 	}
 
 	/** While on, the card's rows stay in memory from frame to frame (`held-rows.ts`). */

@@ -163,7 +163,7 @@ export class ToolExecutionImages extends Container {
 	override render(width: number): string[] {
 		if (this.slots.length === 0) return [];
 		const cell = getCellDimensions();
-		const key = `${getCapabilities().images}:${cell.widthPx}x${cell.heightPx}`;
+		const key = `${JSON.stringify(getCapabilities())}:${cell.widthPx}x${cell.heightPx}`;
 		const held = this.held.read(width, key);
 		if (held) return [...held];
 		this.build();

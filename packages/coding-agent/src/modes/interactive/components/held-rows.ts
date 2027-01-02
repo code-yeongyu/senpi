@@ -1,6 +1,7 @@
 /**
- * Every `HeldRows` of the process together holds at most this much: 2 bytes per UTF-16 code unit plus 8 per line slot,
- * the estimate the rendered-lines cache uses. Picture rows are one-byte strings, so their real size is about half.
+ * Every `HeldRows` of the engine copy that owns the terminal together holds at most this much: 2 bytes per UTF-16 code
+ * unit of the rows and their keys plus 8 per line slot, the estimate the rendered-lines cache uses. Picture rows are
+ * one-byte strings, so their real size is about half.
  */
 const MAX_HELD_BYTES = 128 * 1024 * 1024;
 const BYTES_PER_LINE_SLOT = 8;
@@ -35,9 +36,10 @@ export class HeldRows {
 	hold(width: number, key: string, lines: readonly string[]): boolean {
 		this.release();
 		const bytes = lineArrayBytes(lines);
-		if (heldBytes + bytes > MAX_HELD_BYTES) return false;
+		const charged = bytes + key.length * 2;
+		if (heldBytes + charged > MAX_HELD_BYTES) return false;
 		this.#rows = { width, key, lines: [...lines], bytes };
-		heldBytes += bytes;
+		heldBytes += charged;
 		this.#onChange(lines.length, bytes);
 		return true;
 	}
@@ -46,7 +48,7 @@ export class HeldRows {
 		const rows = this.#rows;
 		if (rows === undefined) return;
 		this.#rows = undefined;
-		heldBytes -= rows.bytes;
+		heldBytes -= rows.bytes + rows.key.length * 2;
 		this.#onChange(-rows.lines.length, -rows.bytes);
 	}
 }

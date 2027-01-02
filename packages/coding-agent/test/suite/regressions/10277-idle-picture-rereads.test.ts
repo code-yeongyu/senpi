@@ -1,7 +1,7 @@
 import { randomFillSync } from "node:crypto";
 import { crc32, deflateSync } from "node:zlib";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { resetCapabilitiesCache, setCapabilities, type TUI } from "@earendil-works/pi-tui";
+import { boundedCacheTotals, resetCapabilitiesCache, setCapabilities, Text, type TUI } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { INTERRUPTED_WITHOUT_RESULT } from "../../../src/modes/interactive/aborted-error-label.ts";
 import { HeldRows } from "../../../src/modes/interactive/components/held-rows.ts";
@@ -172,6 +172,28 @@ describe("pictures next to a call without a result (senpi#10277)", () => {
 		expect(picturesDrawn(surface, 40)).toBe(2);
 	});
 
+	it("gives up the rows of a card that leaves the group while another call is running", async () => {
+		await surface.event({ type: "agent_start" });
+		await surface.event({ type: "tool_execution_start", ...call("slow") });
+		await surface.event({ type: "tool_execution_start", ...call("shot") });
+		await surface.event({
+			type: "tool_execution_end",
+			...call("shot"),
+			result: pictureResult(picture),
+			isError: false,
+		});
+		// Held rows are outside the shared cache, and a card that is no longer held goes back to it.
+		const sharedBytes = () =>
+			boundedCacheTotals().find(({ name }) => name === "tool-execution.rendered-lines")?.bytes ?? 0;
+		surface.chat.render(120);
+		const whileHeld = sharedBytes();
+
+		surface.chat.children.splice(-1, 0, new Text("Visible boundary", 0, 0));
+		expect(picturesDrawn(surface)).toBe(1);
+
+		expect(sharedBytes() - whileHeld).toBeGreaterThan(picture.length);
+	});
+
 	it("reads the pictures of one spinning card once", () => {
 		const ui: TUI = Reflect.get(surface.mode, "ui");
 		const card = new ToolExecutionComponent("custom_tool", "card", {}, {}, undefined, ui, "/");
@@ -199,6 +221,7 @@ describe("held rows (senpi#10277)", () => {
 			expect(second.hold(80, "b", [line])).toBe(false);
 			expect(first.read(80, "a")).toEqual([line]);
 			expect(second.read(80, "b")).toBeUndefined();
+			expect(second.hold(80, line, [])).toBe(false);
 			first.release();
 			expect(second.hold(80, "b", [line])).toBe(true);
 		} finally {

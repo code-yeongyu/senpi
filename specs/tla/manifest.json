@@ -640,7 +640,11 @@
       "spec": "specs/tla/idle-picture-rows.tla.ts",
       "watch": [
         "packages/coding-agent/src/modes/interactive/components/exploration-group.ts",
-        "packages/coding-agent/src/modes/interactive/components/held-rows.ts"
+        "packages/coding-agent/src/modes/interactive/components/held-rows.ts",
+        "packages/coding-agent/src/modes/interactive/components/tool-execution.ts",
+        "packages/coding-agent/src/modes/interactive/components/tool-execution-cache.ts",
+        "packages/coding-agent/src/modes/interactive/components/tool-execution-images.ts",
+        "packages/coding-agent/src/modes/interactive/interactive-mode.ts"
       ],
       "description": "A call without a result asks for no frames once no run is active, and an unchanged picture beside a running call is read once (senpi#10277)"
     },
