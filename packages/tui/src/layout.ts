@@ -224,8 +224,10 @@ function layoutComponent(
 		typeof entry.basis === "number" ? entry.basis : measureWidth(context, entry.component, safeWidth),
 	);
 	const widths = allocateStackSizes(entries, intrinsicWidths, safeWidth, node.gap);
-	const intrinsicHeights = entries.map((entry, index) =>
-		measureHeight(context, entry.component, Math.max(1, widths[index]!)),
+	// Stretched children take the row's height. Measuring them would render a scroll view's content without its viewport.
+	const stretchedHeight = node.align === "stretch" ? height : undefined;
+	const intrinsicHeights = entries.map(
+		(entry, index) => stretchedHeight ?? measureHeight(context, entry.component, Math.max(1, widths[index]!)),
 	);
 	const allocatedHeight =
 		height === undefined
