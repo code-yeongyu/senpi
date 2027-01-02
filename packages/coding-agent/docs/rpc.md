@@ -2927,7 +2927,7 @@ which prints the bare socket path).
   the current one; `--socket` is ignored), and answers `{ removed: [{ socket, dir, reason }], kept: [{ socket,
   dir, reason }] }` with exit `0` whatever it found (`2` for a bad flag). It never signals a process and never
   runs implicitly - not inside `ensure`, not inside `status`. For each endpoint whose socket is known it takes
-  that socket's ENSURE lock (`<tmp>/senpi-rpc-host-locks/<sha256(transport address)[:32]>.lock`, the one
+  that socket's ENSURE lock (`<tmp>/senpi-rpc-host-locks-<uid>/<sha256(transport address)[:32]>.lock`, then `<socket>.ensure.lock`, the two
   `ensureHost` serializes on - not `daemon.lock`; on POSIX the address is the socket path with its directory
   realpath-canonicalized, so every spelling of one socket shares one lock) for at most 2 s, and inside it requires all three: (a) no
   `generations/*/host.pid` names a live process (pid live and start time matching; a live pid whose identity

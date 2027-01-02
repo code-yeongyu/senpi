@@ -31,6 +31,7 @@ import { SessionManager } from "../../src/core/session-manager.ts";
 import { type Settings, SettingsManager } from "../../src/core/settings-manager.ts";
 import type { InlineExtension, ResourceLoader } from "../../src/index.ts";
 import { theme } from "../../src/modes/interactive/theme/theme.ts";
+import { settledOpportunisticHostGcWithin } from "../../src/modes/rpc/host-gc-pass-registry.ts";
 import {
 	type CreateTestExtensionsResultInput,
 	createTestExtensionsResult,
@@ -371,16 +372,18 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 	// The directory goes only after this session's tool child has exited, every fallback logger has settled and the
 	// compaction log is written (senpi#3570): dispose() starts the child's close, and tests also start sessions of
 	// their own under this directory (an agentDir like "<tempDir>/sdk-agent"), whose fallback log's first-start work still wrote
-	// "<agent>/logs/.fallback-log-v2" while the directory was removed (ENOTEMPTY).
+	// "<agent>/logs/.fallback-log-v2" while the directory was removed (ENOTEMPTY). A terminal endpoint sweeps dead ones
+	// after its start, and holds a lock file beside each socket meanwhile.
 	settleBeforeRemoval(
 		tempDir,
 		async () => {
 			await session.whenToolChildClosed();
 			await settledFallbackLoggers();
 			await flushCompactionLogs();
+			await settledOpportunisticHostGcWithin(tempDir);
 		},
 		() =>
-			`session ${session.sessionId}'s tool child (${JSON.stringify(session.toolChildRow())}), a fallback logger or the compaction log`,
+			`session ${session.sessionId}'s tool child (${JSON.stringify(session.toolChildRow())}), a fallback logger, the compaction log or an endpoint sweep`,
 	);
 	const cleanup = () => {
 		if (!cleanups.delete(cleanup)) return;
