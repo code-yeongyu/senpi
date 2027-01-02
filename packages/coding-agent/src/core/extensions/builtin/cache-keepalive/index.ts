@@ -177,7 +177,7 @@ export function createCacheKeepAliveExtension(
 					!current.getCompactionSettings().enabled ||
 					current.getCompactionSettings().idleCompactionEnabled === false
 				)
-					return stop("max-requests");
+					return stop("max-requests", tokens < IDLE_COMPACTION_MIN_TOKENS);
 				summaryOffered = true;
 				pi.events?.emit(IDLE_PRECOMPACT_EVENT, {
 					revision,

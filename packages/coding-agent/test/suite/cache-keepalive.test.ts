@@ -413,18 +413,28 @@ describe("cache keep-alive", () => {
 		).toHaveLength(1);
 	});
 
-	it.each([99_999, 100_000])("offers pre-compaction after exactly three hits at %d tokens", async (tokens) => {
-		const h = harness({ tokens });
-		await h.endTurn();
-		await advance(720_000);
-		expect(h.warm).toHaveBeenCalledTimes(3);
-		const handoffs = h.emitted.filter(({ channel }) => channel === IDLE_PRECOMPACT_EVENT);
-		expect(handoffs).toHaveLength(tokens === 100_000 ? 1 : 0);
-		if (tokens === 100_000) expect(handoffs[0]?.data).toMatchObject({ revision: 7, signal: { aborted: false } });
-		await advance(720_000);
-		expect(h.warm).toHaveBeenCalledTimes(3);
-		await h.endTurn();
-		await advance(240_000);
-		expect(h.warm).toHaveBeenCalledTimes(4);
-	});
+	it.each([99_999, 100_000])(
+		"after exactly three hits at %d tokens, hands off to one idle compaction path",
+		async (tokens) => {
+			const h = harness({ tokens });
+			await h.endTurn();
+			await advance(720_000);
+			expect(h.warm).toHaveBeenCalledTimes(3);
+			const handoffs = h.emitted.filter(({ channel }) => channel === IDLE_PRECOMPACT_EVENT);
+			const fallbacks = h.emitted.filter(
+				({ channel, data }) =>
+					channel === IDLE_CACHE_STATE_EVENT && (data as { state: string }).state === "fallback",
+			);
+			// Below the speculative-summary floor the legacy idle compaction takes over, exactly as after a miss.
+			expect(handoffs).toHaveLength(tokens === 100_000 ? 1 : 0);
+			expect(fallbacks).toHaveLength(tokens === 100_000 ? 0 : 1);
+			if (tokens === 100_000) expect(handoffs[0]?.data).toMatchObject({ revision: 7, signal: { aborted: false } });
+			else expect(h.entries.at(-1)?.data.stopReason).toBe("max-requests");
+			await advance(720_000);
+			expect(h.warm).toHaveBeenCalledTimes(3);
+			await h.endTurn();
+			await advance(240_000);
+			expect(h.warm).toHaveBeenCalledTimes(4);
+		},
+	);
 });
