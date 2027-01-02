@@ -29,6 +29,9 @@
 		"OPENGATEWAY_API_KEY": {
 			"description": "(Optional) OpenGateway API key (https://opengateway.ai/api-keys)."
 		},
+		"TRUSTEDROUTER_API_KEY": {
+			"description": "(Optional) TrustedRouter API key."
+		},
 		"GEMINI_API_KEY": {
 			"description": "(Optional) Google Gemini API key (senpi's default provider is google)."
 		},

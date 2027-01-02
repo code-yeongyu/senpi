@@ -60,6 +60,7 @@ describe("builtin providers", () => {
 		expect(providers.map((p) => p.id)).toContain("anthropic");
 		expect(providers.map((p) => p.id)).toContain("bai");
 		expect(providers.map((p) => p.id)).toContain("ollama");
+		expect(providers.map((p) => p.id)).toContain("trustedrouter");
 
 		const anthropic = models.getModel("anthropic", "claude-haiku-4-5");
 		expect(anthropic?.api).toBe("anthropic-messages");
@@ -68,10 +69,11 @@ describe("builtin providers", () => {
 		expect(all.length).toBeGreaterThan(500);
 
 		// Static providers list models immediately; Ollama, B.AI, and Cursor discover
-		// account-specific availability only after authentication.
+		// account-specific availability only after authentication, and TrustedRouter
+		// reads its live list then.
 		for (const provider of providers) {
 			const list = models.getAllModels(provider.id);
-			if (provider.id === "ollama" || provider.id === "bai" || provider.id === "cursor") {
+			if (["ollama", "bai", "cursor", "trustedrouter"].includes(provider.id)) {
 				expect(list).toEqual([]);
 			} else expect(list.length).toBeGreaterThan(0);
 			expect(list.every((m) => m.provider === provider.id)).toBe(true);

@@ -59,6 +59,16 @@ describe("parseArgs", () => {
 			expect(result.help).toBe(true);
 		});
 
+		test("documents TrustedRouter authentication", () => {
+			const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+			try {
+				printHelp();
+				expect(logSpy.mock.calls.map(([message]) => String(message)).join("\n")).toContain("TRUSTEDROUTER_API_KEY");
+			} finally {
+				logSpy.mockRestore();
+			}
+		});
+
 		test("documents Ollama Cloud authentication", () => {
 			const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 			try {

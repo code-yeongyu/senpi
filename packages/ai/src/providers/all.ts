@@ -42,6 +42,7 @@ import { qwenTokenPlanCnProvider } from "./qwen-token-plan-cn.ts";
 import { qwenTokenPlanIndividualProvider } from "./qwen-token-plan-individual.ts";
 import { radiusProvider } from "./radius.ts";
 import { togetherProvider } from "./together.ts";
+import { trustedrouterProvider } from "./trustedrouter.ts";
 import { typesafeProvider } from "./typesafe.ts";
 import { veniceProvider } from "./venice.ts";
 import { vercelAIGatewayProvider } from "./vercel-ai-gateway.ts";
@@ -299,6 +300,7 @@ export function builtinProviders(): Provider[] {
 		qwenTokenPlanIndividualProvider(),
 		radiusProvider(),
 		togetherProvider(),
+		trustedrouterProvider(),
 		typesafeProvider(),
 		veniceProvider(),
 		vercelAIGatewayProvider(),

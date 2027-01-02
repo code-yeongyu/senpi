@@ -10,6 +10,7 @@ Senpi supports subscription-based providers via OAuth and API key providers via 
 - [Auth File](#auth-file)
 - [Provider Specific Config](#provider-specific-config)
 - [Ollama Cloud](#ollama-cloud)
+- [TrustedRouter](#trustedrouter)
 - [Custom Providers](#custom-providers)
 - [Resolution Order](#resolution-order)
 
@@ -332,6 +333,26 @@ The provider streams through Ollama's OpenAI-compatible `/v1/chat/completions` e
 Existing local Ollama configurations remain supported. When an `ollama` provider in `models.json` includes
 an explicit `models` catalog, that catalog takes precedence and Senpi does not run Ollama Cloud discovery.
 
+## TrustedRouter
+
+TrustedRouter is an OpenAI-compatible gateway to models from many providers. Create a key in the
+[TrustedRouter console](https://trustedrouter.com/console/api-keys?utm_source=senpi), then use `/login trustedrouter`
+or export `TRUSTEDROUTER_API_KEY`, and refresh the model list:
+
+```bash
+export TRUSTEDROUTER_API_KEY=...
+senpi update --models
+senpi --provider trustedrouter --model moonshotai/kimi-k3.1-pro
+```
+
+- Senpi lists every model that calls tools from the public `https://api.trustedrouter.com/v1/models`, with its context
+  window, output limit, image input, thinking levels, and price, and caches the list in `models-store.json` for offline
+  startup. The model picker reads the list again at most once an hour; `senpi update --models` reads it at once.
+- A model shows only the thinking levels that the list names for it. A model with none runs at its own default.
+- Pools such as `trustedrouter/auto` pick a model per request, so their cost is shown as unknown.
+- Requests go to `/v1/chat/completions`. Claude models get prompt cache markers.
+- `whitelist` and `blacklist` in `models.json` shorten the list in the picker.
+
 ## B.AI
 
 Use `/login bai` to store an API key, or export `BAI_API_KEY`. B.AI model availability is credential-scoped,
@@ -396,6 +417,7 @@ senpi
 | OpenRouter | `OPENROUTER_API_KEY` | `openrouter` |
 | Vercel AI Gateway | `AI_GATEWAY_API_KEY` | `vercel-ai-gateway` |
 | OpenGateway | `OPENGATEWAY_API_KEY` | `opengateway` |
+| TrustedRouter | `TRUSTEDROUTER_API_KEY` | `trustedrouter` |
 | ZAI Coding Plan (Global) | `ZAI_API_KEY` | `zai` |
 | ZAI Coding Plan (China) | `ZAI_CODING_CN_API_KEY` | `zai-coding-cn` |
 | OpenCode Zen | `OPENCODE_API_KEY` | `opencode` |
