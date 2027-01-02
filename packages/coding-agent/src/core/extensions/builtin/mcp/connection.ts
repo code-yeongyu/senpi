@@ -108,6 +108,10 @@ export class ServerConnection {
 	async admitRequest(): Promise<void> {
 		await this.requestAdmission?.();
 	}
+	/** Each connect starts a process, unlike one to an HTTP server. */
+	get startsProcess(): boolean {
+		return this.#config.type === "stdio";
+	}
 	get startedGrantNames(): readonly string[] {
 		return this.#startedGrantNames;
 	}

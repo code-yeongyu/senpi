@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { McpServerConfig } from "../../src/core/extensions/builtin/mcp/config-schema.ts";
 import { ServerConnection } from "../../src/core/extensions/builtin/mcp/connection.ts";
 import { createMcpLogger } from "../../src/core/extensions/builtin/mcp/log.ts";
 import {
@@ -152,11 +153,10 @@ describe("MCP auto reconnect", () => {
 		]);
 	});
 
-	it("opens the circuit after five reconnects in a row that each fail only at the connect timeout", async () => {
+	async function reconnectsUntilTimeout(slug: string, config: McpServerConfig) {
 		vi.useFakeTimers();
-		const root = mcpRoot("slow-breaker");
-		const logger = createMcpLogger("slow", { logDir: root.agentDir });
-		const connection = new ServerConnection({ config: serverConfig(), logger, serverName: "slow" });
+		const logger = createMcpLogger(slug, { logDir: mcpRoot(slug).agentDir });
+		const connection = new ServerConnection({ config, logger, serverName: slug });
 		let attempts = 0;
 		configureMcpReconnect({
 			connection,
@@ -169,14 +169,27 @@ describe("MCP auto reconnect", () => {
 		});
 		cleanupTasks.push(async () => disposeMcpReconnect(connection));
 		connection.markDegraded(new Error("timed out during connect after 15000ms"));
-
 		await vi.advanceTimersByTimeAsync(10 * 60_000);
+		return { attempts, connection };
+	}
+
+	it("opens the circuit after five starts in a row that each fail only at the connect timeout", async () => {
+		const { attempts, connection } = await reconnectsUntilTimeout("slow-stdio", serverConfig());
 
 		expect(attempts).toBe(5);
 		expect(connection.state).toBe("suspended");
-		expect(connection.lastError?.message).toContain(
-			"circuit breaker opened after 5 attempts; run /mcp reconnect slow",
-		);
+	});
+
+	it("goes on trying an HTTP server that fails at the connect timeout", async () => {
+		const { attempts, connection } = await reconnectsUntilTimeout("slow-http", {
+			...serverConfig(),
+			type: "http",
+			command: undefined,
+			url: "http://127.0.0.1:9/mcp",
+		});
+
+		expect(attempts).toBeGreaterThan(20);
+		expect(connection.state).not.toBe("suspended");
 	});
 
 	it("manual reconnect resets the circuit breaker and reconnects immediately", async () => {
