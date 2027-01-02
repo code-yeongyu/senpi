@@ -1485,12 +1485,17 @@ should use a second connection without the role.
 
 A client that carries several senders over one connection (for example a link client relaying its owner's chat rows
 beside mail, other members and observations) declares `person_inputs` in `set_client_info` instead. The connection's
-input stays automatic, but a single `prompt`, `steer` or `follow_up` it marks `origin: "person"` is a person's input,
-exactly as if an `interactive_user` connection had sent it: it is not held as a notice while a Stop or a run hold is
-live, it releases the Stop, and it is attributed to the user. Only that input changes; the next one without `origin`
-is automatic again. The role grants nothing else: a Stop (`intent: "stop"`) still needs `interactive_user`. It is
-declared and fixed exactly like `interactive_user` (`connection_role_fixed`), and a connection may declare both, where
-`origin` is redundant. A host that honors it names `person_inputs` in `get_protocol_info` capabilities.
+input stays automatic, but a single `prompt`, `steer` or `follow_up` it marks `origin: "person"` is a person's input:
+it is not held as a notice while a Stop or a run hold is live, it releases the Stop, and it is attributed to the user.
+Only that input changes; the next one without `origin` is automatic again. The mark is the client's word about a
+sender, so by itself it is no proof of the text the person typed: unless the connection also declares
+`interactive_user`, the entry carries neither `inputText` nor `inputUnchanged` (see
+[session-format.md](session-format.md)). A client that takes the person's own typing and needs that proof opens a
+second connection that declares `interactive_user` and sends nothing else over it.
+
+The role grants nothing else: a Stop (`intent: "stop"`) still needs `interactive_user`. It is declared and fixed
+exactly like `interactive_user` (`connection_role_fixed`), and a connection may declare both, where `origin` is
+redundant. A host that honors it names `person_inputs` in `get_protocol_info` capabilities.
 
 ```json
 {"type": "set_client_info", "width": 80, "capabilities": ["person_inputs"]}
@@ -3064,6 +3069,15 @@ load the spec's `extensions` and nothing else - no agent-dir or project discover
 built-in extensions. That is the set an in-process `noExtensions` session and a per-child `--no-extensions` RPC
 process load, so a task runner that sets it gets the same children on every runner. A value that is not a boolean
 is `launch_spec_invalid`; absent or `false` keeps discovery on, as before the field existed.
+
+`core.no_startup_model_catalog_refresh` (optional boolean, default `false`) starts the daemon with
+`--no-startup-model-catalog-refresh`: neither the host nor the sessions it starts make the automatic model catalog
+request at startup. You can also set `SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH=1`,
+`PI_SKIP_STARTUP_MODEL_CATALOG_REFRESH=1` or, in OmO, `OMO_SKIP_STARTUP_MODEL_CATALOG_REFRESH=1`.
+The flag sets the variable for the entire process, including workers and engines launched from a shell inside the session.
+Attaching a terminal to an existing host rejects the flag because the host has already started.
+`/model` and `get_available_models { refresh: true }` respect the provider pauses below. `senpi update --models` forces a refresh.
+A value that is not a boolean is `launch_spec_invalid`; absent or `false` keeps today's startup refresh.
 
 Four refusals are proven before any process is started, each reported with exit 2:
 
@@ -5963,8 +5977,9 @@ before, unless `expandPromptTemplates` is `false`.
 
 **A person's input on a shared connection**: `prompt`, `steer` and `follow_up` accept `origin: "person"` from a
 connection that declared [`person_inputs`](#person_inputs) (or `interactive_user`, where it changes nothing): that one
-input is a person's. From any other connection the command is refused with `errorCode: "origin_not_permitted"` before
-anything of it is recorded; it is never quietly taken as automatic input.
+input is a person's. Without `interactive_user` it carries no proof of the typed text. From any other connection
+the command is refused with `errorCode: "origin_not_permitted"` before anything of it is recorded; it is never quietly
+taken as automatic input.
 
 ```json
 {"type": "steer", "message": "Use the other file", "expectedTurnId": "3"}
@@ -6609,6 +6624,32 @@ List all configured models, refreshing credential availability on each request s
 
 ```json
 {"type": "get_available_models"}
+```
+
+Pass `"refresh": true` (capability `model_catalog_refresh_v1`) to ask for a background model catalog refresh. The reply
+carries the saved list at once. `PI_OFFLINE=1` prevents the request. When hosts share a file-backed store, one host fetches
+and the others wait in the background up to the model refresh timeout. With the startup switch, each waiter reads
+the saved results under the lock. If the writer dies, the next host requests only providers still due for a check.
+If it dies in the middle of a save, the saved list stays as it is until the store's own lock expires after 30 seconds.
+Each host emits `available_models_changed` to its clients if its available chat models change. Read `get_available_models`
+again to receive the updated list. `RpcClient.getAvailableModels({ refresh: true })` requests the same refresh.
+
+On the terminal control socket, keep the connection open after the saved list. The caller receives
+`model_catalog_refresh_finished` with the original `requestId` and a boolean `refreshed` when the attempt ends,
+even if the list stayed the same. A completed pass can still contain individual provider failures.
+
+With `--no-startup-model-catalog-refresh`, each eligible provider gets one pi.dev attempt. An HTTP answer, including
+an error, starts a four-hour pause. If the connection fails or times out before an answer, the pause is 60 seconds.
+Both pauses survive a restart. Failures preserve the saved models. The same limits apply to unforced remote catalog
+checks from SDK and registration refreshes in that process. A forced update bypasses an existing pause,
+keeps its retries and records its own result for the next unforced check.
+
+The host also reloads a newer `models-store.json` written by another engine
+process (without network) before answering `get_available_models` or resolving `set_model`, so a model found by one host is
+selectable in another without a restart.
+
+```json
+{"type": "get_available_models", "refresh": true}
 ```
 
 Response contains an array of full [Model](#model) objects with supported thinking levels. A row's `serviceTier` and `upstreamModelId` are the values the session resolves for that model, including ones declared only in `models.json` or by an extension provider, so a `-fast` priority alias names its base model there and a client can tell a child opened on the base model is the alias it asked for. Each row also carries `supportsAssistantPrefill`: whether the model accepts a request ending with an assistant message, given the session's current thinking level. It is `false` for every model today, so clients continue an edited answer with `continue_from_leaf`:
@@ -8325,6 +8366,7 @@ Events are streamed to stdout as JSON lines during agent operation. Events do no
 | `skill_invocation` | Ordered explicit skill metadata after prompt expansion |
 | `loaded_surfaces_changed` | Loaded skills, extensions, or MCP inventory changed; re-read `get_commands` and `get_loaded_surfaces` |
 | `model_changed` | Active model changed (any source), with the thinking level in force afterwards |
+| `available_models_changed` | An on-request model catalog refresh changed the models a session can list; re-read `get_available_models` |
 | `model_change_cancelled` | A held model switch ended without applying: `origin` carries its source and optional `effectId`, `reason` is `superseded`, `context-budget` or `error`, and optional `detail` describes the failure |
 | `service_tier_changed` | Effective service tier or fast-mode state changed |
 | `session_closed` | Multi-session host: a routing handle ended. Optional `reason`: `client_close`, `last_detach`, `idle_evicted`, `host_shutdown`, `replaced`, `handoff_parked`, `session_dir_removed`, `released`, `not_persisted`, `error` |

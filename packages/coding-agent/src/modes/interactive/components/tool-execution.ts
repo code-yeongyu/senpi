@@ -145,7 +145,17 @@ export class ToolExecutionComponent extends Container {
 
 	updateResult(result: ToolExecutionResult, isPartial = false): void {
 		this.images?.updateResult(result);
-		this.result = this.ownRendererReadsImages() ? result : withoutImageData(result);
+		this.setResult(this.ownRendererReadsImages() ? result : withoutImageData(result), isPartial);
+	}
+
+	/** Ends a call whose result will not come: what it showed so far stays, with `text` after it. */
+	interrupt(text: string): void {
+		const shown = this.result?.content ?? [];
+		this.setResult({ ...this.result, content: [...shown, { type: "text", text }], isError: true }, false);
+	}
+
+	private setResult(result: ToolExecutionResult, isPartial: boolean): void {
+		this.result = result;
 		this.isPartial = isPartial;
 		// senpi#1960: a finished card's retained result is measured once at finalize; a streaming card keeps its last figure.
 		if (!isPartial) {
@@ -176,6 +186,12 @@ export class ToolExecutionComponent extends Container {
 
 	stopAnimation(): void {
 		this.animation.stop();
+		this.images?.holdRows(false);
+	}
+
+	/** While on, the card's rows stay in memory from frame to frame (`held-rows.ts`). */
+	holdRows(on: boolean): void {
+		this.renderCache.hold(on);
 	}
 
 	override dispose(): void {
@@ -263,6 +279,7 @@ export class ToolExecutionComponent extends Container {
 		let lines: string[];
 		const renderer = this.renderer!;
 		const images = this.images!;
+		images.holdRows(this.animation.running);
 		if (renderer.hasRendererDefinition && renderer.renderShell === "self") {
 			const contentLines = renderer.render(width);
 			const imageLines = images.render(width);

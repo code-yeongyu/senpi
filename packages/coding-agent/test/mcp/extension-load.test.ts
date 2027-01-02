@@ -59,7 +59,7 @@ describe("mcp builtin extension load", () => {
 
 		expect(extension.tools.size).toBe(0);
 		expect([...extension.commands.keys()]).toEqual(["mcp"]);
-		expect(extension.flags.size).toBe(0);
+		expect([...extension.flags.keys()]).toEqual(["no-mcp"]);
 		expect(extension.handlers.get("session_start")).toHaveLength(1);
 		expect(extension.handlers.get("session_shutdown")).toHaveLength(1);
 		expect(extension.handlers.get("session_extensions_removed")).toHaveLength(1);

@@ -87,7 +87,8 @@ describe("RPC abort/interrupt { keepQueued }", () => {
 			await settled(fixture);
 
 			expect(fixture.harness.faux.getCallLog()).toHaveLength(2);
-			expect(getMessageText(requests[1]?.at(-1))).toBe("run me next");
+			// senpi#10247: a note about the aborted turn goes in front of the kept input, in the same message.
+			expect(getMessageText(requests[1]?.at(-1))).toMatch(/The user stopped.*\nrun me next$/);
 			expect(fixture.session.pendingMessageCount).toBe(0);
 			expect(await effect(rpc, "hung-input")).toMatchObject({ state: "done", outcome: { kind: "aborted" } });
 			expect(await effect(rpc, "kept-input")).toMatchObject({ state: "done", outcome: { kind: "completed" } });
@@ -131,7 +132,7 @@ describe("RPC abort/interrupt { keepQueued }", () => {
 		await settled(fixture);
 
 		expect(requests).toHaveLength(3);
-		expect(getMessageText(requests[2]?.at(-1))).toBe("run me next");
+		expect(getMessageText(requests[2]?.at(-1))).toMatch(/The user stopped.*\nrun me next$/);
 		const deliveredSends = requests[2]?.filter((message) => getMessageText(message) === "delivered before the hang");
 		expect(deliveredSends).toHaveLength(1);
 		expect(await effect(rpc, "delivered-input")).toMatchObject({ state: "done", outcome: { kind: "aborted" } });

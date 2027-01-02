@@ -287,6 +287,11 @@ describe("start flags an attaching start cannot apply", () => {
 			args: ["--no-context-files", "--approve"],
 			flag: "--no-context-files, --approve/--no-approve",
 		},
+		{
+			kind: "catalog policy",
+			args: ["--no-startup-model-catalog-refresh"],
+			flag: "--no-startup-model-catalog-refresh",
+		},
 		{ kind: "session runtime", args: ["--name", "n", "--offline"], flag: "--name, --offline" },
 		{ kind: "extension flags", args: ["--my-flag", "v"], flag: "--my-flag" },
 		{ kind: "stdin", args: ["-"], flag: "- (stdin)" },

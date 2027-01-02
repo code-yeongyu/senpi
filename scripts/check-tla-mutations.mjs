@@ -8,6 +8,19 @@ import { isMainThread, parentPort, Worker, workerData } from "node:worker_thread
 
 // #9118: Change one transition at a time. Require both the invariant and the action that exposes the fault.
 const faults = {
+	"fatal-trap-exit": [
+		["withoutTrap.add(importer);", "", "noTrapListener", "load"],
+		["withoutTrap.add(importer);", 'if (importer === "lock") withoutTrap.add(importer);', "noTrapListener", "load"],
+		["withoutTrap.add(importer);", 'if (importer !== "pluginCopy") withoutTrap.add(importer);', "noTrapListener", "load"],
+	],
+	"cache-warm-precompact": [
+		["if (revision !== snapshotRevision) {", "if (false) {", "NoLostUserMessages", "deadline"],
+		["rawThrough = snapshotRawThrough", "rawThrough = snapshotRawThrough - 1", "NoLostUserMessages", "deadline"],
+		["notices++", "notices += 2", "SingleNotifyPerSwap", "deadline"],
+		["\twarmIssued = 0", "\twarmIssued = warmIssued", "FreshStretchResetsCount", "nextIdleStretch"],
+		["summaryIssued++", "summaryIssued += 2", "SummaryBound", "resolveWarm"],
+		['phase = "compacted"', 'phase = "waitWarm"', "NoPingsAfterSummary", "deadline"],
+	],
 	"desktop-startup": [
 		["!pending || held || stopped", "!pending || stopped", "controlsFirst", "reopen"],
 		["closing || observed !== epoch", "closing", "noStaleRelease", "release"],
@@ -51,6 +64,11 @@ const faults = {
 		["  text++\n  known = nothing\n  mirrorKnown = nothing\n", "  text++\n  known = nothing\n", "totalUsesTheTextItPrices", "totalOfMirror"],
 		["  cloneText = held()\n  cloneKnown = nothing\n", "  cloneText = held()\n", "totalUsesTheTextItPrices", "totalOfClone"],
 		["  cloneBusy = false\n  cloneKnown = nothing\n", "  cloneBusy = false\n", "totalUsesTheTextItPrices", "totalOfClone"],
+	],
+	"idle-picture-rows": [
+		["if (!hasResult) interrupted = true;", "", "idleSessionAsksForNoFrames", "processEndsAndSessionIsResumed"],
+		["if (rowsOf === picture) return;", "", "unchangedPictureIsReadOnce", "frame"],
+		["if (rowsOf === picture) return;", "if (rowsOf !== 0) { stale = rowsOf !== picture; return; }", "shownPictureIsCurrent", "frame"],
 	],
 	"prune-prefix": [["cut < 3", "cut < 4", "keepRequest", "advance"]],
 	"responses-stream-parse": [["parsed = raw", "parsed = raw.slice(0, -1)", "parsedMatchesPrefix", "append"]],

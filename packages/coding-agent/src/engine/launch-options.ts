@@ -70,6 +70,7 @@ export const LaunchSetupSchema = Type.Object(
 		context_files: Type.Optional(Type.Boolean()),
 		project_trust: Type.Optional(Type.Boolean()),
 		offline: Type.Optional(Type.Literal(true)),
+		no_startup_model_catalog_refresh: Type.Optional(Type.Literal(true)),
 		session_runtime: Type.Optional(Type.Union([Type.Literal("in-process"), Type.Literal("worker")])),
 		tool_runtime: Type.Optional(Type.Union([Type.Literal("in-process"), Type.Literal("child")])),
 		auto_title: Type.Optional(Type.Literal(true)),

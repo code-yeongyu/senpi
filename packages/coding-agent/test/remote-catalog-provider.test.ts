@@ -7,7 +7,8 @@ import {
 	type Provider,
 	type RefreshModelsContext,
 } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { brandEnvNames } from "../src/core/brand.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VERSION } from "../src/config.ts";
 import {
 	FORK_ONLY_BUILTIN_PROVIDERS,
@@ -74,7 +75,14 @@ async function refreshProvider(
 	});
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+	vi.unstubAllEnvs();
+	vi.restoreAllMocks();
+});
+
+beforeEach(() => {
+	for (const name of brandEnvNames("SKIP_STARTUP_MODEL_CATALOG_REFRESH")) vi.stubEnv(name, undefined);
+});
 
 describe("remoteCatalogServesProvider", () => {
 	it("excludes fork-only builtin providers under the default catalog base URL", () => {
@@ -319,6 +327,242 @@ describe("remote catalog provider", () => {
 
 		expect(provider.getModels().map((entry) => entry.id)).toEqual(["static", "newer"]);
 		expect((await store.read(provider.id))?.models.map((entry) => entry.id)).toEqual(["newer"]);
+	});
+
+	// omo-desktop-app#9335: the default launch must keep the existing retry and store contract.
+	it("without the switch, retries transport errors and leaves the empty store untouched", async () => {
+		const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("refused"));
+		const provider = testProvider();
+		const store = new InMemoryModelsStore();
+		await expect(refreshProvider(provider, store)).rejects.toThrow("refused");
+		expect(fetchSpy).toHaveBeenCalledTimes(3);
+		expect(await store.read(provider.id)).toBeUndefined();
+	});
+
+	it("without the switch, a cold 503 still retries on the next launch and writes only checkedAt and models", async () => {
+		const fetchSpy = vi
+			.spyOn(globalThis, "fetch")
+			.mockImplementation(async () => new Response(null, { status: 503 }));
+		const provider = testProvider();
+		const store = new InMemoryModelsStore();
+		await expect(refreshProvider(provider, store)).rejects.toThrow(/503/);
+		expect(await store.read(provider.id)).toEqual({ models: [], checkedAt: expect.any(Number) });
+		await expect(refreshProvider(testProvider(), store)).rejects.toThrow(/503/);
+		expect(fetchSpy).toHaveBeenCalledTimes(6);
+	});
+
+	it.each(["refused", "ENOTFOUND", "TimeoutError"])(
+		"limits 20 offline opens after %s and recovers at 61 seconds",
+		async (reason) => {
+			vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
+			const now = Date.now();
+			const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+			const network = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError(reason));
+			const store = new InMemoryModelsStore();
+			await store.write("test-provider", {
+				models: [model("saved")],
+				lastModified: 123,
+				etag: '"old"',
+				checkedAt: now - 5 * 3600000,
+			});
+			await expect(refreshProvider(testProvider(), store)).rejects.toThrow(reason);
+			for (let i = 1; i < 20; i++) {
+				clock.mockReturnValue(now + i * 3000);
+				await refreshProvider(testProvider(), store);
+			}
+			expect(network).toHaveBeenCalledTimes(1);
+			expect(await store.read("test-provider")).toMatchObject({
+				models: [model("saved")],
+				etag: '"old"',
+				checkedAt: now - 5 * 3600000,
+			});
+			clock.mockReturnValue(now + 61000);
+			network.mockResolvedValueOnce(Response.json([model("online")]));
+			const online = testProvider();
+			await refreshProvider(online, store);
+			expect(network).toHaveBeenCalledTimes(2);
+			expect(online.getModels().map(({ id }) => id)).toContain("online");
+			await refreshProvider(testProvider(), store);
+			expect(network).toHaveBeenCalledTimes(2);
+		},
+	);
+
+	// omo-desktop-app#9335: a picker that reads a forced result must not spend a second request.
+	it.each([
+		["success", 1],
+		["HTTP 400", 1],
+		["HTTP 500", 3],
+		["invalid body", 1],
+		["disconnect", 3],
+	] as const)(
+		"honors a forced refresh on the next unforced read after %s (%i attempts)",
+		async (outcome, attempts) => {
+			vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
+			const store = new InMemoryModelsStore();
+			const network = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+				if (outcome === "disconnect") throw new TypeError("disconnected");
+				if (outcome === "HTTP 400" || outcome === "HTTP 500")
+					return new Response(null, { status: outcome === "HTTP 400" ? 400 : 500 });
+				if (outcome === "invalid body") return new Response("not JSON");
+				return Response.json([model("forced")]);
+			});
+			const forced = refreshProvider(testProvider(), store, { force: true });
+			if (outcome === "success") await forced;
+			else await expect(forced).rejects.toThrow();
+			expect(network).toHaveBeenCalledTimes(attempts);
+			await refreshProvider(testProvider(), store);
+			expect(network).toHaveBeenCalledTimes(attempts);
+		},
+	);
+
+	it("keeps the retries of a forced refresh with the switch on", async () => {
+		vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
+		const network = vi
+			.spyOn(globalThis, "fetch")
+			.mockRejectedValueOnce(new TypeError("disconnected"))
+			.mockImplementation(async () => Response.json([model("forced")]));
+		const provider = testProvider();
+		await refreshProvider(provider, new InMemoryModelsStore(), { force: true });
+		expect(network).toHaveBeenCalledTimes(2);
+		expect(provider.getModels().map(({ id }) => id)).toContain("forced");
+	});
+
+	it("pauses later unforced requests after a transport failure without lastModified, while force retries at once", async () => {
+		vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
+		const failure = new TypeError("fetch failed");
+		const fetchSpy = vi
+			.spyOn(globalThis, "fetch")
+			.mockRejectedValueOnce(failure)
+			.mockResolvedValue(
+				new Response(JSON.stringify({ dynamic: model("dynamic") }), {
+					headers: { "content-type": "application/json" },
+				}),
+			);
+		const provider = testProvider();
+		const store = new InMemoryModelsStore();
+
+		await expect(refreshProvider(provider, store)).rejects.toThrow("fetch failed");
+		const stored = await store.read(provider.id);
+		expect(stored).toMatchObject({ transportFailedAt: expect.any(Number) });
+		expect(stored).not.toHaveProperty("checkedAt");
+		expect(stored).not.toHaveProperty("lastModified");
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+		await refreshProvider(provider, store);
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+		await refreshProvider(provider, store, { force: true });
+		expect(fetchSpy).toHaveBeenCalledTimes(2);
+		expect(provider.getModels().map((entry) => entry.id)).toEqual(["static", "dynamic"]);
+		expect((await store.read(provider.id))?.models.map((entry) => entry.id)).toEqual(["dynamic"]);
+	});
+
+	it("pauses four hours after a failed request without lastModified and resumes after it", async () => {
+		vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
+		const response = () => new Response("bad request", { status: 400 });
+		const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => response());
+		const provider = testProvider();
+		const store = new InMemoryModelsStore();
+
+		await expect(refreshProvider(provider, store)).rejects.toThrow(/400/);
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
+		expect(await store.read(provider.id)).toMatchObject({
+			checkedAt: expect.any(Number),
+		});
+		expect(await store.read(provider.id)).not.toHaveProperty("lastModified");
+
+		await refreshProvider(provider, store);
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+		const failed = await store.read(provider.id);
+		expect(failed).toBeDefined();
+		await store.write(provider.id, {
+			...failed,
+			models: failed?.models ?? [],
+			checkedAt: Date.now() - 3 * 60 * 60_000,
+		});
+		await refreshProvider(provider, store);
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
+		await store.write(provider.id, {
+			...failed,
+			models: failed?.models ?? [],
+			checkedAt: Date.now() - 4 * 60 * 60_000,
+		});
+		await expect(refreshProvider(provider, store)).rejects.toThrow(/400/);
+		expect(fetchSpy).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps the four-hour pause after a failed request even when a cached lastModified exists", async () => {
+		vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
+		const fetchSpy = vi
+			.spyOn(globalThis, "fetch")
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ dynamic: model("dynamic") }), {
+					headers: {
+						"content-type": "application/json",
+						etag: '"catalog-1"',
+						"last-modified": new Date(Date.now() + 86_400_000).toUTCString(),
+					},
+				}),
+			)
+			.mockImplementation(async () => new Response("bad request", { status: 400 }));
+		const provider = testProvider();
+		const store = new InMemoryModelsStore();
+
+		await refreshProvider(provider, store);
+		await expect(refreshProvider(provider, store, { force: true })).rejects.toThrow(/400/);
+		expect(fetchSpy).toHaveBeenCalledTimes(2);
+		const failed = await store.read(provider.id);
+		expect(failed).toMatchObject({ etag: '"catalog-1"' });
+
+		await refreshProvider(provider, store);
+		expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+		expect(failed).toBeDefined();
+		await store.write(provider.id, {
+			...failed,
+			models: failed?.models ?? [],
+			checkedAt: Date.now() - 3 * 60 * 60_000,
+		});
+		await refreshProvider(provider, store);
+		expect(fetchSpy).toHaveBeenCalledTimes(2);
+		await store.write(provider.id, {
+			...failed,
+			models: failed?.models ?? [],
+			checkedAt: Date.now() - 4 * 60 * 60_000,
+		});
+		await expect(refreshProvider(provider, store)).rejects.toThrow(/400/);
+		expect(fetchSpy).toHaveBeenCalledTimes(3);
+		expect(provider.getModels().map((entry) => entry.id)).toEqual(["static", "dynamic"]);
+	});
+
+	it("pauses after an invalid catalog body and retries immediately only when forced", async () => {
+		vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
+		const fetchSpy = vi
+			.spyOn(globalThis, "fetch")
+			.mockResolvedValueOnce(
+				new Response("not json", { status: 200, headers: { "content-type": "application/json" } }),
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ dynamic: model("dynamic") }), {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				}),
+			);
+		const provider = testProvider();
+		const store = new InMemoryModelsStore();
+
+		await expect(refreshProvider(provider, store)).rejects.toThrow();
+		expect(await store.read(provider.id)).toMatchObject({
+			checkedAt: expect.any(Number),
+		});
+		await refreshProvider(provider, store);
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+		await refreshProvider(provider, store, { force: true });
+		expect(fetchSpy).toHaveBeenCalledTimes(2);
+		expect(provider.getModels().map((entry) => entry.id)).toEqual(["static", "dynamic"]);
+		expect((await store.read(provider.id))?.models.map((entry) => entry.id)).toEqual(["dynamic"]);
 	});
 
 	it("treats unimplemented pi.dev catalog routes as an unavailable overlay", async () => {

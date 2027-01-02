@@ -196,6 +196,11 @@ export interface Provider<TApi extends Api = Api> {
 	readonly headers?: ProviderHeaders;
 	/** Omitting it means the shipped senpi default profile applies. */
 	readonly retryPolicy?: RetryPolicyProfile;
+	/**
+	 * Capability flag: every request runs through a binary on this machine, under a login stored on this
+	 * machine (for example a CLI driven as a subprocess). Metadata only: selection and resolution ignore it.
+	 */
+	readonly localOnly?: boolean;
 
 	/**
 	 * Required: at least one of `apiKey`/`oauth`. Every provider has auth
@@ -1118,6 +1123,8 @@ export interface CreateProviderOptions<TApi extends Api = Api> {
 	headers?: ProviderHeaders;
 	/** Omitting it means the shipped senpi default profile applies. */
 	retryPolicy?: RetryPolicyProfile;
+	/** Capability flag (see `Provider.localOnly`). Metadata only. */
+	localOnly?: boolean;
 	/** Required — every provider has auth semantics, even ambient/keyless ones. */
 	auth: ProviderAuth;
 	/**
@@ -1214,6 +1221,7 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 		baseUrl: input.baseUrl,
 		headers: input.headers,
 		retryPolicy: input.retryPolicy,
+		...(input.localOnly !== undefined ? { localOnly: input.localOnly } : {}),
 		auth: input.auth,
 		getModels: () => currentModels().filter((model): model is Model<TApi> => isModelType(model, "chat")),
 		getAllModels: currentModels,

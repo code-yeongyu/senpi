@@ -23,6 +23,7 @@ interface McpReconnectState {
 	readonly random: () => number;
 	readonly unsubscribe: () => void;
 	attemptTimes: number[];
+	/** Attempts since the last one that connected. */
 	backoffIndex: number;
 	disposed: boolean;
 	timer: NodeJS.Timeout | undefined;
@@ -141,16 +142,22 @@ async function runReconnectAttempt(state: McpReconnectState, generation: number,
 	}
 }
 
+/**
+ * The window catches a server that connects and dies at once. One that never answers fails only at its connect timeout,
+ * too slowly for any window. Each try of a stdio server costs a process, so there failures in a row count however long
+ * they take (senpi#10278). An HTTP server behind a network that is silent for a while comes back by itself.
+ */
 function breakerShouldOpen(state: McpReconnectState, now: number): boolean {
 	state.attemptTimes = pruneAttemptTimes(state, now);
-	return state.attemptTimes.length >= MCP_RECONNECT_BREAKER_ATTEMPTS;
+	const failuresInARow = state.connection.startsProcess ? state.backoffIndex : 0;
+	return Math.max(state.attemptTimes.length, failuresInARow) >= MCP_RECONNECT_BREAKER_ATTEMPTS;
 }
 
 function openCircuit(state: McpReconnectState, cause?: Error): void {
 	clearReconnectTimer(state);
 	state.connection.markSuspended(
 		new ConnectError(
-			`MCP server ${state.connection.serverName} reconnect circuit breaker opened after ${MCP_RECONNECT_BREAKER_ATTEMPTS} attempts in ${MCP_RECONNECT_BREAKER_WINDOW_MS / 1000}s; run /mcp reconnect ${state.connection.serverName}`,
+			`MCP server ${state.connection.serverName} reconnect circuit breaker opened after ${MCP_RECONNECT_BREAKER_ATTEMPTS} attempts; run /mcp reconnect ${state.connection.serverName}`,
 			{ cause, phase: "reconnect", retriable: false, serverName: state.connection.serverName },
 		),
 	);

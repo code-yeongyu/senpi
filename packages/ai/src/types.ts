@@ -1,3 +1,4 @@
+import type { AnthropicPromptCacheRequest } from "./api/warm-prompt-cache.ts";
 import type { TelemetryContext } from "@earendil-works/pi-telemetry";
 import type { AnthropicOptions } from "./api/anthropic-messages.ts";
 import type { AzureOpenAIResponsesOptions } from "./api/azure-openai-responses.ts";
@@ -294,6 +295,10 @@ export interface ProviderRequestOptions<TModel = Model<Api>> {
 }
 
 export interface StreamOptions extends ProviderRequestOptions<Model<Api>> {
+	/** Receive the accepted request so idle work can refresh its exact cache entry. */
+	onAnthropicPromptCacheRequest?: (request: AnthropicPromptCacheRequest) => void;
+	/** Refuse a paid fork if its finalized provider request would miss this prefix. */
+	requireAnthropicPromptCache?: AnthropicPromptCacheRequest;
 	/**
 	 * Optional observer for each parsed provider stream event before Pi normalization.
 	 * Event data is adapter-owned and must be treated as read-only.
@@ -862,10 +867,10 @@ export interface AssistantMessage {
 	/** Structured provider failure family, minted only by a provider adapter from structured error metadata. */
 	providerDiagnostic?: ProviderDiagnostic;
 	/**
-	 * Explicit owner of an abort: the provider retry watchdog, or the session's compaction, which stopped the turn to
-	 * rebuild its context and continues the work afterwards (senpi#4172).
+	 * Explicit owner of an abort: the provider retry watchdog, the session's compaction, which stopped the turn to
+	 * rebuild its context and continues the work afterwards (senpi#4172), or the user, who ended the question (senpi#10247).
 	 */
-	abortSource?: "provider" | "compaction";
+	abortSource?: "provider" | "compaction" | "user";
 	/**
 	 * Set when the run failed in local code (session bookkeeping, a local file) rather than in a provider request.
 	 * No model produced the failure, so retry and model fallback must not act on it.

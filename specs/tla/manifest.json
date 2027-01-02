@@ -2,6 +2,27 @@
   "version": 1,
   "models": [
     {
+      "id": "fatal-trap-exit",
+      "spec": "specs/tla/fatal-trap-exit.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/file-lock.ts",
+        "packages/coding-agent/src/core/process-crash-record.ts",
+        "packages/coding-agent/src/core/exit-signals.cts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/env-grants-store.ts"
+      ],
+      "description": "No importer registers a JavaScript trap listener before a fatal fault (senpi#10266)"
+    },
+    {
+      "id": "cache-warm-precompact",
+      "spec": "specs/tla/cache-warm-precompact.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/cache-keepalive/**/*.ts",
+        "packages/coding-agent/src/core/extensions/builtin/compaction/index.ts",
+        "packages/coding-agent/src/core/agent-session.ts"
+      ],
+      "description": "Configurable consecutive idle cache pings and one speculative summary per human turn, with typing veto and exact-revision publication"
+    },
+    {
       "id": "desktop-startup",
       "spec": "specs/tla/desktop-startup.tla.ts",
       "watch": [
@@ -633,6 +654,19 @@
         "packages/coding-agent/src/core/extensions/builtin/todotools/**/*.ts"
       ],
       "description": "One todo argument resolver: repair and inference rules keep today's effects, note every guess, keep refusals inert and runnable, and hold one in-progress task"
+    },
+    {
+      "id": "idle-picture-rows",
+      "spec": "specs/tla/idle-picture-rows.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/interactive/components/exploration-group.ts",
+        "packages/coding-agent/src/modes/interactive/components/held-rows.ts",
+        "packages/coding-agent/src/modes/interactive/components/tool-execution.ts",
+        "packages/coding-agent/src/modes/interactive/components/tool-execution-cache.ts",
+        "packages/coding-agent/src/modes/interactive/components/tool-execution-images.ts",
+        "packages/coding-agent/src/modes/interactive/interactive-mode.ts"
+      ],
+      "description": "A call without a result asks for no frames once no run is active, and an unchanged picture beside a running call is read once (senpi#10277)"
     },
     {
       "id": "eval-binding-lifecycle",

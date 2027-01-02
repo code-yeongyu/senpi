@@ -1,4 +1,4 @@
-import type { Context, Model, ProviderHeaders, SimpleStreamOptions, Usage } from "../types.ts";
+import type { Api, Context, Model, ProviderHeaders, SimpleStreamOptions, Usage } from "../types.ts";
 import { withGzipRequestBodies } from "../utils/gzip-request-body.ts";
 import { providerHeadersToRecord } from "../utils/headers.ts";
 import { getAnthropicCompat, supportsAnthropicCacheWarming } from "../utils/prompt-cache-ttl.ts";
@@ -18,6 +18,16 @@ export interface WarmPromptCacheUsage {
 export type WarmPromptCacheResult =
 	| { readonly supported: false }
 	| { readonly supported: true; readonly usage: WarmPromptCacheUsage; readonly usageRaw: unknown };
+
+/** A finalized, accepted Anthropic request. The transport and cache inputs belong to that turn. */
+export interface AnthropicPromptCacheRequest {
+	warm(signal: AbortSignal, timeoutMs: number): Promise<Extract<WarmPromptCacheResult, { supported: true }>>;
+	canExtend(
+		model: Model<Api>,
+		options: Pick<SimpleStreamOptions, "apiKey" | "headers"> | undefined,
+		payload: unknown,
+	): boolean;
+}
 
 export type WarmPromptCacheOptions = Pick<
 	SimpleStreamOptions,

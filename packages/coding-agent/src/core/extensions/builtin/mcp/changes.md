@@ -1,3 +1,40 @@
+## 2027-01-02 - The watch on a grants file ends with its last connection (senpi#9878)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/host-registry.ts`: when a connection leaves, a grants file that no remaining connection depends on is no longer watched. A watch that was ended while it started says nothing about later connections.
+
+### Why
+
+- The watch ended only with the whole registry. A session that is replaced detaches its connections, and the watch kept its registry in memory.
+
+### Why an extension could not handle it
+
+- This is the builtin MCP extension, which owns the registry.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/extensions/builtin/mcp/host-registry.ts`, `detach()` and `attachShared()`.
+
+## 2026-12-28 - A session's own MCP service ends with the session (senpi#9878)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`: `handleSessionShutdown` disposes a service that serves one session for every shutdown reason; the shared one still outlives a replacement.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service-types.ts`: `McpDisposeReason` covers every shutdown reason.
+
+### Why
+
+- After `new_session`, a resume or a fork in an RPC host, the replaced session stayed in memory and its own server process kept running.
+
+### Why an extension could not handle it
+
+- The builtin MCP extension owns the service.
+
+### Expected merge conflict zones
+
+- LOW: `handleSessionShutdown` in `service.ts`.
+
 ## 2026-12-31 - One MCP connection per name, settings and credentials (senpi#9615)
 
 ### What changed

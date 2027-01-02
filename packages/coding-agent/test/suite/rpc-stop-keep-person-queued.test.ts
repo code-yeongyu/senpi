@@ -78,8 +78,12 @@ describe("RPC Stop { keepQueued } runs the person's queued input next", () => {
 	const effect = async (rpc: Rpc, effectId: string) =>
 		(await send(rpc, { type: "get_effect_status", effectId })).data?.effect;
 
+	/** The input the request answers, without the note that names the stopped turn in front of it (senpi#10247). */
 	const lastText = (request: readonly unknown[] | undefined) =>
-		getMessageText(request?.at(-1) as Parameters<typeof getMessageText>[0]);
+		getMessageText(request?.at(-1) as Parameters<typeof getMessageText>[0]).replace(
+			/^<system-reminder>The user stopped[^<]*<\/system-reminder>\n/,
+			"",
+		);
 
 	const sentAnywhere = (requests: readonly (readonly unknown[])[], text: string) =>
 		requests.some((request) => JSON.stringify(request).includes(text));

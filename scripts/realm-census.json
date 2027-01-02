@@ -4181,10 +4181,6 @@
       "class": "constant",
       "reason": "extension factory or entry value built once; holds no module-level state"
     },
-    "packages/coding-agent/src/core/extensions/builtin/cache-keepalive/index.ts#renderCacheKeepAliveEntry": {
-      "class": "constant",
-      "reason": "schema or descriptor built once at load; never written after load"
-    },
     "packages/coding-agent/src/core/extensions/builtin/chat-reply-scrub/scaffold-strip.ts#HANDOFF_SIGNATURE": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
@@ -5392,6 +5388,14 @@
     "packages/coding-agent/src/core/extensions/builtin/mcp/transport.ts#SHUTDOWN_STAGES": {
       "class": "constant",
       "reason": "fixed shutdown stage durations; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/mcp/windows-server-job.ts#defaultHost": {
+      "class": "per-copy-safe",
+      "reason": "this copy's handle on kernel32, opened once; another copy opens its own"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/mcp/windows-server-job.ts#servers": {
+      "class": "per-copy-safe",
+      "reason": "records of the MCP servers this copy started, by pid; the copy that starts a server also stops it"
     },
     "packages/coding-agent/src/core/extensions/builtin/mcp/wrap.ts#clientCloseObservers": {
       "class": "per-copy-safe",
@@ -9336,6 +9340,10 @@
     "packages/coding-agent/src/modes/interactive/components/todo-strike.ts#TODO_STRIKE_TOTAL_FRAMES": {
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
+    },
+    "packages/coding-agent/src/modes/interactive/components/held-rows.ts#heldBytes": {
+      "class": "per-copy-safe",
+      "reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
     },
     "packages/coding-agent/src/modes/interactive/components/tool-execution-cache.ts#nextCardKey": {
       "class": "per-copy-safe",

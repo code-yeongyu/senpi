@@ -3,20 +3,11 @@ import {
 	registerTuiRenderCacheSource,
 	type TuiRenderCacheTotals,
 } from "../../../core/memory-report/memory-report-registry.ts";
+import { HeldRows, lineArrayBytes } from "./held-rows.ts";
 
 // Process-wide totals over every live tool card, kept by O(1) updates; the memory report reads them.
 const totals = { components: 0, cachedLines: 0, images: 0, finishedCards: 0, cachedLinesBytes: 0, resultBytes: 0 };
 let totalsReported = false;
-
-/** 8 bytes per array slot: the same estimate the TUI's frame figure uses, so the two compare. */
-const BYTES_PER_LINE_SLOT = 8;
-
-/** Byte cost of a cached line set: 2 per UTF-16 code unit plus the array slots. */
-function lineArrayBytes(lines: readonly string[]): number {
-	let bytes = lines.length * BYTES_PER_LINE_SLOT;
-	for (const line of lines) bytes += line.length * 2;
-	return bytes;
-}
 
 function readTotals(): TuiRenderCacheTotals {
 	return { ...totals };
@@ -52,6 +43,11 @@ export class ToolExecutionRenderCache {
 	#finished = false;
 	#disposed = false;
 	#revision = nextRenderRevision();
+	#holding = false;
+	readonly #held = new HeldRows((lines, bytes) => {
+		totals.cachedLines += lines;
+		totals.cachedLinesBytes += bytes;
+	});
 
 	constructor() {
 		totals.components++;
@@ -65,14 +61,27 @@ export class ToolExecutionRenderCache {
 		return this.#revision;
 	}
 
+	/** While on, the card's lines are held outside the shared cache, where other cards cannot push them out. */
+	hold(on: boolean): void {
+		this.#holding = on;
+		if (!on) this.#held.release();
+	}
+
 	read(width: number, signature: string): string[] | undefined {
+		const held = this.#held.read(width, signature);
+		if (held) return [...held];
 		const cached = renderedLines.get(this.#key);
 		if (!cached || cached.width !== width || cached.signature !== signature) return undefined;
+		if (this.#holding && this.#held.hold(width, signature, cached.lines)) renderedLines.delete(this.#key);
 		return [...cached.lines];
 	}
 
 	/** Replaces the card's lines; lines the budget cannot hold are not cached and render again next frame. */
 	store(width: number, signature: string, lines: readonly string[]): void {
+		if (this.#holding && this.#held.hold(width, signature, lines)) {
+			renderedLines.delete(this.#key);
+			return;
+		}
 		const cached: CachedLines = { width, signature, lines: [...lines], linesBytes: lineArrayBytes(lines) };
 		if (!renderedLines.set(this.#key, cached)) return;
 		totals.cachedLines += cached.lines.length;
@@ -81,6 +90,7 @@ export class ToolExecutionRenderCache {
 
 	invalidate(): void {
 		renderedLines.delete(this.#key);
+		this.#held.release();
 		this.#revision = nextRenderRevision();
 	}
 
@@ -109,6 +119,7 @@ export class ToolExecutionRenderCache {
 		if (this.#disposed) return;
 		this.#disposed = true;
 		renderedLines.delete(this.#key);
+		this.hold(false);
 		this.setImages(0);
 		if (this.#finished) {
 			totals.finishedCards--;

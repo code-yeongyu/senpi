@@ -4,6 +4,7 @@ import type { Model, ThinkingSelection } from "@earendil-works/pi-ai";
 import { getAgentDir } from "../config.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { AuthStorage } from "./auth-storage.ts";
+import { builtinOffSwitches } from "./extensions/builtin/index.ts";
 import type { HostMcpRegistry } from "./extensions/builtin/mcp/host-registry.ts";
 import type { ServiceTier } from "./extensions/builtin/service-tier.ts";
 import type { SessionStartEvent, ToolDefinition } from "./extensions/index.ts";
@@ -51,6 +52,8 @@ export interface CreateAgentSessionServicesOptions {
 	modelRuntime?: ModelRuntime;
 	mcpRegistry?: HostMcpRegistry;
 	modelRuntimeSignal?: AbortSignal;
+	/** Per-call startup policy for engine queries that share the caller’s process. */
+	skipStartupModelCatalogRefresh?: boolean;
 	extensionFlagValues?: Map<string, boolean | string>;
 	resourceLoaderOptions?: Omit<DefaultResourceLoaderOptions, "cwd" | "agentDir" | "settingsManager">;
 	resourceLoaderReloadOptions?: ResourceLoaderReloadOptions;
@@ -116,7 +119,8 @@ export interface AgentSessionServices {
 	diagnostics: AgentSessionRuntimeDiagnostic[];
 	/**
 	 * Settles once the background network catalog refresh of a runtime built for this session has
-	 * published. Absent for a shared runtime, which its host refreshes.
+	 * published. Absent for a shared runtime, which its host refreshes, and when
+	 * `skipStartupModelCatalogRefresh` leaves the startup refresh out.
 	 */
 	catalogRefresh?: Promise<void>;
 }
@@ -140,10 +144,12 @@ function applyExtensionFlagValues(
 		}
 	}
 
+	const offSwitches = new Set(builtinOffSwitches());
 	const unknownFlags: string[] = [];
 	for (const [name, value] of extensionFlagValues) {
 		const flag = registeredFlags.get(name);
 		if (!flag) {
+			if (offSwitches.has(name)) continue;
 			unknownFlags.push(name);
 			continue;
 		}
@@ -250,7 +256,7 @@ export async function createAgentSessionServices(
 	let catalogRefresh: Promise<void> | undefined;
 	if (options.modelRuntime === undefined) {
 		await modelRuntime.refresh({ allowNetwork: false });
-		catalogRefresh = modelRuntime.startBackgroundCatalogRefresh();
+		if (!options.skipStartupModelCatalogRefresh) catalogRefresh = modelRuntime.startBackgroundCatalogRefresh();
 	} else if (await modelRuntime.refreshIfConfigChanged({ allowNetwork: false })) {
 		// The full rebuild composed this open's registrations too.
 	} else if (registeredProviders.size > 0) {

@@ -33,6 +33,7 @@ export function registerMcpCommands(
 	pi: ExtensionAPI,
 	service = getMcpService(),
 	pendingAttach: () => Promise<void> | undefined = () => undefined,
+	isOff: () => boolean = () => false,
 ): void {
 	pi.registerEntryRenderer(
 		"mcp-auth",
@@ -45,6 +46,12 @@ export function registerMcpCommands(
 		getArgumentCompletions: (prefix) =>
 			SUBCOMMANDS.filter((item) => item.startsWith(prefix)).map((value) => ({ value, label: value })),
 		handler: async (rawArgs, ctx) => {
+			if (isOff()) {
+				ctx.ui.notify(
+					"MCP is off for this run: it was started with --no-mcp. Start without it to use MCP servers.",
+				);
+				return;
+			}
 			try {
 				// Startup attach no longer blocks the first frame, so /mcp can be reached while it is still
 				// in flight. Every subcommand reports or mutates attached state, so wait for the single

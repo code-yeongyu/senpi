@@ -169,10 +169,15 @@ export function listWindowsProcessRowsSync(timeoutMs: number): WindowsProcessRow
 	return rows.length > 0 ? rows : undefined;
 }
 
+/** Every process with its parent and start time, beside this thread; rejects when there is no list. */
+export function listWindowsProcessRows(timeoutMs: number): Promise<WindowsProcessRow[]> {
+	return listWindowsProcesses(PROCESS_TREE_QUERY, timeoutMs);
+}
+
 /** Ends a process and what descends from it, beside this thread; rejects when taskkill.exe could not do it. */
 export async function endWindowsProcessTree(rootPid: number, timeoutMs: number): Promise<void> {
 	// Without a list the kill goes by /T, as windowsTreeKillArgs says.
-	const rows = await listWindowsProcesses(PROCESS_TREE_QUERY, timeoutMs).catch(() => undefined);
+	const rows = await listWindowsProcessRows(timeoutMs).catch(() => undefined);
 	const args = windowsTreeKillArgs(rootPid, rows);
 	if (args.length > 0) await runWindowsTool("taskkill.exe", args, timeoutMs);
 }

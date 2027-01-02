@@ -6,6 +6,7 @@ import type { McpLogger } from "./log.ts";
 import { redactMcpLogText } from "./log.ts";
 import { reapProcessTree } from "./process-tree.ts";
 import { loadMcpSdkStdioTransport } from "./sdk.lazy.ts";
+import { trackWindowsServer } from "./windows-server-job.ts";
 import { type McpAsyncErrorSink, safeOn, safeTimer } from "./wrap.ts";
 
 const MCP_STDIO_DIAGNOSTIC_TIMEOUT_MS = 5000;
@@ -162,9 +163,12 @@ function execFileForDiagnostics(
 			},
 			(error, stdout, stderr) => {
 				clearTimeout(timeout);
+				// A launcher that ended by itself leaves what it started, and Windows keeps no group to find it by.
+				if (process.platform === "win32") stop();
 				void Promise.resolve(stopping).then(() => resolve({ error, stdout, stderr, timedOut }));
 			},
 		);
+		if (process.platform === "win32" && child.pid !== undefined) trackWindowsServer(child.pid, options.logger);
 		const stop = (): void => {
 			if (stopping !== undefined || child.pid === undefined) return;
 			clearTimeout(timeout);

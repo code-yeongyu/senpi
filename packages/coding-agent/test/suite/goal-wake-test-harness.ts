@@ -34,8 +34,6 @@ export interface GoalWakeStatusUpdate {
 
 export interface GoalWakeCacheKeepAliveSettings {
 	readonly enabled: boolean;
-	readonly maxRequestsPerSession?: number;
-	readonly maxCostUsdPerSession?: number;
 	readonly marginSeconds?: number;
 }
 
@@ -179,8 +177,7 @@ export async function makeGoalWakeContext(options: GoalWakeContextOptions): Prom
 		getPromptCacheGoalBackstopMaxSeconds: () => options.goalBackstopMaxSeconds,
 		getPromptCacheKeepAliveSettings: () => ({
 			enabled: keepAlive.enabled,
-			maxRequestsPerSession: keepAlive.maxRequestsPerSession ?? 10,
-			maxCostUsdPerSession: keepAlive.maxCostUsdPerSession ?? 10,
+			maxConsecutive: 3,
 			marginSeconds: keepAlive.marginSeconds ?? 60,
 		}),
 		getSystemPrompt: () => "system prompt",

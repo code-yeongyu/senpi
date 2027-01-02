@@ -66,7 +66,7 @@ export function createSessionPrewarm(pi: ExtensionAPI, dependencies: SessionPrew
 				return;
 			}
 			const { request } = prefix;
-			if (submitted || ctx.getPromptCacheKeepAliveSettings?.().enabled !== true) return;
+			if (submitted || !startupPrewarmEnabled(ctx)) return;
 			const result = await dependencies.warm(request.model, request.context, {
 				...request.options,
 				signal,
@@ -98,7 +98,7 @@ export function createSessionPrewarm(pi: ExtensionAPI, dependencies: SessionPrew
 		const ctx = context;
 		const model = ctx.model;
 		if (
-			ctx.getPromptCacheKeepAliveSettings?.().enabled !== true ||
+			!startupPrewarmEnabled(ctx) ||
 			model === undefined ||
 			model.cacheRetention === "none" ||
 			!isPrewarmModel(model) ||
@@ -161,4 +161,9 @@ function toUsage(model: Model<any>, usage: WarmPromptCacheUsage): Usage {
 		cost: { ...cost, total: cost.input + cost.output + cost.cacheRead + cost.cacheWrite },
 		...(usage.cost === undefined && model.cost.unknown ? { costUnknown: true as const } : {}),
 	};
+}
+
+function startupPrewarmEnabled(ctx: ExtensionContext): boolean {
+	const settings = ctx.getPromptCacheKeepAliveSettings?.();
+	return (settings?.startupPrewarmEnabled ?? settings?.enabled) === true;
 }
