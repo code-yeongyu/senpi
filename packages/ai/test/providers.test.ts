@@ -296,10 +296,9 @@ describe("builtin providers", () => {
 			});
 		}
 		for (const provider of ["moonshotai", "moonshotai-cn"] as const) {
-			for (const modelId of ["kimi-k2.6", "kimi-k2.7-code", "kimi-k2.7-code-highspeed"] as const) {
-				expect(models.getModel(provider, modelId)?.compat, `${provider}/${modelId}`).not.toHaveProperty(
-					"supportsMidConvoToolAdditions",
-				);
+			// Only K3 has it. Which K2 rows are left differs by provider, and Moonshot retires them.
+			for (const model of models.getModels(provider).filter((row) => row.id.startsWith("kimi-k2"))) {
+				expect(model, `${provider}/${model.id}`).not.toHaveProperty("compat.supportsMidConvoToolAdditions");
 			}
 		}
 		const copilotCompletions = models
