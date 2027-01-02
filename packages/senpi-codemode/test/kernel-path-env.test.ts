@@ -102,7 +102,7 @@ describe("kernelShellEnv (omo#10894)", () => {
 				})
 			)[KERNEL_BASH_ENV];
 
-		expect([await named(undefined), await named("system")]).toEqual([GIT_BASH, GIT_BASH]);
+		expect([await named(undefined), await named("system")]).toEqual([BUNDLED_BASH, GIT_BASH]);
 	});
 
 	it("skips the Store's WSL alias on PATH", async () => {

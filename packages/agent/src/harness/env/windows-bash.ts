@@ -2,10 +2,7 @@ import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 
 export const WINDOWS_SHELL_MODE_ENV = "SENPI_WINDOWS_SHELL";
-/**
- * `auto` takes a real bash of the machine, then the bundled shell, then the WSL launcher; `installed` takes the launcher
- * before the bundled shell; `bundled` takes nothing but the bundled one.
- */
+/** `auto` takes the bundled shell first, `installed` a bash of the machine first, `bundled` nothing but the bundled one. */
 export type WindowsShellMode = "auto" | "installed" | "bundled";
 export function readWindowsShellMode(env: NodeJS.ProcessEnv): WindowsShellMode {
 	const mode = env[WINDOWS_SHELL_MODE_ENV];

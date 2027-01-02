@@ -9,20 +9,20 @@
   "published": {
     "commit": "83588ff44170f7d425c20e3d09a708fb8ee18a76",
     "tag": "v19.8.16",
-    "version": "1.1.0",
+    "version": "1.1.3",
     "artifacts": {
       "win32-arm64": {
         "files": {
           "bash.exe": {
-            "sha256": "ad12a7d57dd5683db87d42d5345f2c3201e5601fb3878547f881863c9175a782",
-            "size": 68095488
+            "sha256": "3b3b83378f4da00d59e7756cd558a86c9a53e6360a9ed942947a447fb17f54c5",
+            "size": 68104192
           },
           "sh.exe": {
-            "sha256": "ed911bcd107c736edcd7c291c9455e7e793b082f775375ba8411e59f5a2b19b9",
+            "sha256": "68fedd4345cb6633cb18475f8b8a86507d01f1e58e87333c1b42afe3424a41e7",
             "size": 318464
           },
           "tools/timeout.exe": {
-            "sha256": "9056aa07c72f28ffb7d0c0dbe3cea9361713f80ff2930914f444a5f3f499f3c7",
+            "sha256": "797e3ca23c1c8679160336f37f949d37d66e2ab0fc62d11f208736a2f61b9335",
             "size": 411648
           }
         }
@@ -30,24 +30,20 @@
       "win32-x64": {
         "files": {
           "bash.exe": {
-            "sha256": "de9d51c9ba2b719e17a867a603f8261aa006a94e0c868d7cf3ad669756a94a35",
-            "size": 75645440
+            "sha256": "821801c76c4a9efe847b33c6a37cddfde19fb7e22002871a171aa6efe54fd1d0",
+            "size": 75656704
           },
           "sh.exe": {
-            "sha256": "f9fdbe11943c05a11869bcc2345181c0eb66e4e8e40a4e86cb0d2e0159cff35c",
+            "sha256": "7172c314f37bcca42b2af46443d34bde11530219f328293bdd3f3de5925ce04b",
             "size": 328192
           },
           "tools/timeout.exe": {
-            "sha256": "ed5986c2e7a6e0c8a995557a5520f483338c0f05ec7ee5da72c1f97f6ed7ebbb",
+            "sha256": "503a063a035deec84233251d16ff8f0a9c02683756eee02134c35ab1e0d63667",
             "size": 425472
           }
         }
       }
     }
   },
-  "candidate": {
-    "commit": "83588ff44170f7d425c20e3d09a708fb8ee18a76",
-    "tag": "v19.8.16",
-    "version": "1.1.3"
-  }
+  "candidate": null
 }

@@ -1,6 +1,6 @@
 # Windows Setup
 
-Senpi runs commands in Bash. On Windows it uses the Bash you have, for example Git Bash. If you have none, it uses the Bash that comes with it, called the bundled shell, so you do not need [Git for Windows](https://git-scm.com/download/win). To choose the shell yourself, see [Environment Variables](#environment-variables).
+Senpi runs commands in Bash. On Windows it uses the Bash that comes with it, called the bundled shell, also when you have Git Bash. If the bundled shell cannot run, senpi uses the Bash you have. You do not need [Git for Windows](https://git-scm.com/download/win). To use your own Bash first, see [Environment Variables](#environment-variables).
 
 ## Which Shell Runs
 
@@ -8,10 +8,9 @@ The `bash` tool, terminal sessions, and the `!` and `!!` editor commands use the
 
 1. The `shellPath` setting in `~/.senpi/agent/settings.json`. See [Custom Bash Path](#custom-bash-path).
 2. The path in the `SENPI_GIT_BASH_PATH` environment variable.
-3. Git Bash: `Git\bin\bash.exe` in `C:\Program Files`, then in `C:\Program Files (x86)`.
-4. `bash.exe` on PATH, for example from Cygwin or MSYS2. Senpi uses the first match that is not a WSL launcher: `C:\Windows\System32\bash.exe` (or `Sysnative`), or the Microsoft Store alias `%LOCALAPPDATA%\Microsoft\WindowsApps\bash.exe`.
-5. The bundled shell.
-6. A WSL launcher on PATH. See [WSL](#wsl).
+3. The bundled shell.
+4. Git Bash: `Git\bin\bash.exe` in `C:\Program Files`, then in `C:\Program Files (x86)`.
+5. `bash.exe` on PATH, for example from Cygwin or MSYS2. Senpi uses the first match that is not a WSL launcher: `C:\Windows\System32\bash.exe` (or `Sysnative`), or the Microsoft Store alias `%LOCALAPPDATA%\Microsoft\WindowsApps\bash.exe`. If only WSL launchers are on PATH, see [WSL](#wsl).
 
 If nothing matches, the command fails, and the error lists what you can do.
 
@@ -31,12 +30,12 @@ With `SENPI_WINDOWS_SHELL` set to `installed`, senpi keeps a registered WSL laun
 |----------|-------|--------|
 | `SENPI_GIT_BASH_PATH` | Path to a `bash.exe` | Uses that shell, unless `shellPath` is set |
 | `SENPI_WINDOWS_SHELL` | `auto` (default) | Uses the list above |
-| `SENPI_WINDOWS_SHELL` | `installed` | Moves the bundled shell to the end of the list, after a WSL launcher |
+| `SENPI_WINDOWS_SHELL` | `installed` | Moves the bundled shell to the end of the list, after the Bash you have |
 | `SENPI_WINDOWS_SHELL` | `bundled` | Uses only the bundled shell |
 
 `shellPath` and `SENPI_GIT_BASH_PATH` win over all three values. With `bundled`, senpi never switches to another shell: if the bundled shell is missing or cannot start, you get an error. Any other value is an error too.
 
-`shellPath` set to `system` in `~/.senpi/agent/settings.json` means the same as `installed` and wins over the variable:
+To use Git Bash first, set `shellPath` to `system` in `~/.senpi/agent/settings.json`. It means the same as `installed` and wins over the variable:
 
 ```json
 {
@@ -62,8 +61,6 @@ It also comes with `sh` and `timeout`. Inside it, `bash` and `sh` start the bund
 Windows has its own programs named `find` and `sort`. In the bundled shell, `find . -name data` and `sort data` run the Unix-style commands, as they do in Git Bash. `find /c` still reaches the Windows program, so batch-style line counts keep working.
 
 ### Not provided by the bundled shell
-
-A program that a command leaves in the background with `&` ends together with its command. In Git Bash it runs on until senpi ends.
 
 The bundled shell has no `nohup` or `setsid`: both exit 127. To keep a command running, use a background session of the [terminal tools](terminal-tools.md).
 
