@@ -1,5 +1,23 @@
 # todotools Fork Tracker
 
+## 2027-01-02 - A full stop ends the planned work too (senpi#10251)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/todotools/index.ts`: answers `session_stop`. Open tasks become `abandoned` and keep their text, completed ones stay, the list is saved and hidden, and each closed task is reported as a `todo` item. At `turn_end` the list in force is saved again when a result of the batch shows an older one.
+
+### Why
+
+- Open tasks are work the session owns, so a full stop ends them like the goal and the running commands.
+
+### Why an extension could not handle it
+
+- This is the builtin todo extension, which owns the list.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/extensions/builtin/todotools/index.ts`, after the `session_shutdown` handler and in `message_end`.
+
 ## 2026-12-29 - Closing cue without a handoff block (senpi#8279)
 
 ### What changed

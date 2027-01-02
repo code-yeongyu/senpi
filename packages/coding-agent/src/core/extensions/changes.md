@@ -1,3 +1,22 @@
+## 2027-01-02 - A full stop ends the planned work too (senpi#10251)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: `emitSessionStop("user")` calls the new context action `fullStopRequested` before the first handler runs.
+- `packages/coding-agent/src/core/extensions/types.ts`: that optional action.
+
+### Why
+
+- The session has to know of a person's full stop before anything is stopped, so that a message sent meanwhile already stands alone.
+
+### Why an extension could not handle it
+
+- The runner owns the order of a stop, and the session owns the saved mark.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/extensions/runner.ts`, `emitSessionStop()`.
+
 ## 2026-12-31 - A login asks the session that runs it (senpi#10204)
 
 ### What changed

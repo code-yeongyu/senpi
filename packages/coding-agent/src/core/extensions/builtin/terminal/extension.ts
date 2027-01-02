@@ -189,7 +189,19 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 	pi.on("session_stop", async () => {
 		await state.restoreInFlight;
 		const described = new Map(state.bundle?.backgroundSnapshot().map((entry) => [entry.id, entry.description]));
-		const work = await stopAllTerminalWork(toolCtx);
+		const dropAgeWakes = () => {
+			state.bundle?.unseenAgeIds.clear();
+			clearTimeout(state.lostWakeTimer);
+		};
+		dropAgeWakes();
+		const stop = () => stopAllTerminalWork(toolCtx, { fullStop: true });
+		const work = await (state.monitorNotifier?.duringFullStop(stop, (error) =>
+			state.ctx?.ui?.notify?.(
+				`What a monitor said before the stop could not be passed on: ${error instanceof Error ? error.message : String(error)}`,
+				"warning",
+			),
+		) ?? stop());
+		dropAgeWakes();
 		await state.manifestWriter?.recordClosed();
 		const items = work.items.map(({ item, outcome }) => ({
 			item: { ...item, label: described.get(item.id) ?? item.label },

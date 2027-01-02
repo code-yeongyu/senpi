@@ -12,6 +12,20 @@
 
 ### Removed
 
+## [2027.1.2] - 2027-01-02
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A full stop (`/stop all`, `stop_session`, `ctx.stopSession`) closes the open todos and names them in its report, and the commands and watches it ended do not wake the session; after a person's full stop the next message no longer asks the model to continue. A plain Stop still pauses the work ([#10257](https://github.com/code-yeongyu/senpi/pull/10257))
+
+### Removed
+
 ## [2027.1.1-4] - 2027-01-01
 
 ### Breaking Changes

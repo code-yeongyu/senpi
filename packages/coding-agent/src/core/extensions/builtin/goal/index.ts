@@ -170,6 +170,9 @@ export default function goalExtension(pi: ExtensionAPI): void {
 	// await: a continuation falling due during the store reads, or a handler cut off at its budget, must not resume work.
 	pi.on("session_stop", async (_event, ctx) => {
 		monitorContinuation.syncGoal(null);
+		// The todo list ends with the stop as well (senpi#10251): no footer and no reminder count outlives it.
+		ctx.ui.setStatus("todo-waiting", undefined);
+		todoOwedBackstop.resetChain();
 		const goal = await readGoal(goalStoreRef(ctx));
 		if (goal === null) return undefined;
 		await accountCurrentAgentTurn(ctx, "active");

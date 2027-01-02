@@ -422,7 +422,8 @@ describe("getSupportedThinkingLevels", () => {
 	it.each(["moonshotai", "moonshotai-cn"] as const)(
 		"excludes thinking off for a %s Kimi model that vetoes only off (Kimi K2.7 Code)",
 		(provider) => {
-			const model = catalogModel(provider, "openai-completions", mapIs({ off: null }), "only off vetoed");
+			// Moonshot retires K2.7 Code; a current row of the provider carries its level map.
+			const model = { ...catalogModel(provider, "openai-completions"), thinkingLevelMap: { off: null } };
 			expect(getSupportedThinkingLevels(model)).toEqual(["minimal", "low", "medium", "high"]);
 		},
 	);

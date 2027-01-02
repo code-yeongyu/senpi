@@ -745,6 +745,7 @@ export class ExtensionRunner {
 	private noteHeldWakeFn: (source: string) => void = () => {};
 	private pauseActions: Pick<ExtensionContextActions, "getPauseState" | "fenceRun" | "releaseRunFence"> = {};
 	private registerRunBackgroundJobFn: ExtensionContextActions["registerRunBackgroundJob"];
+	private fullStopRequestedFn: ExtensionContextActions["fullStopRequested"];
 	private questionInput: ExtensionContextActions["questionInput"];
 	private personAnswerPending = false;
 	// No bound session means no trust decision, which is untrusted (senpi#8324).
@@ -1059,6 +1060,7 @@ export class ExtensionRunner {
 			releaseRunFence: contextActions.releaseRunFence,
 		};
 		this.registerRunBackgroundJobFn = contextActions.registerRunBackgroundJob;
+		this.fullStopRequestedFn = contextActions.fullStopRequested;
 		this.questionInput = contextActions.questionInput;
 		this.isProjectTrustedFn = contextActions.isProjectTrusted;
 		this.refreshProjectTrustFn = contextActions.refreshProjectTrust;
@@ -2703,6 +2705,8 @@ export class ExtensionRunner {
 	 * handler budget, and one that fails or runs past it is reported under `failed` instead of holding the stop.
 	 */
 	async emitSessionStop(requestedBy: SessionStopEvent["requestedBy"]): Promise<SessionStopReport> {
+		// The model's own stop ends inside a turn that it still answers. A person's has to hold for the next message.
+		if (requestedBy === "user") this.fullStopRequestedFn?.();
 		const calls = this.handlerEntries("session_stop").map(({ path, handler }) => ({
 			extensionPath: path,
 			call: (signal: AbortSignal) =>
