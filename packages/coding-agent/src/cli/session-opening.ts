@@ -83,13 +83,16 @@ async function decideAdmission(
 	if ("lookupFailed" in check) {
 		// Advisory only while no live holder is known (senpi#5756): a start that already lost the claim to a live one
 		// is refused, unless that start ended meanwhile and the claim is free again (senpi#5988).
-		if (admission.heldElsewhere && !(await admission.retake())) return stillHeld(io);
+		if (admission.heldElsewhere && !(await admission.retake()).taken) return stillHeld(io);
 		io.err(chalk.yellow(`Warning: ${SESSION_HOLDER_LOOKUP_FAILED}`));
 		return "open";
 	}
 	const { holders } = check;
 	// No holder but no claim either: the start that held the claim ended between the two reads.
-	if (holders.length === 0) return admission.claimed || (await admission.retake()) ? "open" : stillHeld(io);
+	if (holders.length === 0) {
+		if (admission.claimed) return "open";
+		return (await admission.retake()).taken ? "open" : stillHeld(io);
+	}
 	// #6059: held by this machine's multi-session host (the OmO desktop's engine): a terminal follows that live session
 	// over the host, so what either side does shows on the other, instead of being refused or a second writer.
 	const socket = io.canAsk && io.canAttach === true ? hostAttachSocket(holders) : undefined;
@@ -117,5 +120,5 @@ async function decideAdmission(
 		return "refused";
 	}
 	// A holder that was still only starting held the claim; it is this process's to take now.
-	return stopped && (await admission.retake()) ? "open" : stillHeld(io);
+	return stopped && (await admission.retake()).taken ? "open" : stillHeld(io);
 }

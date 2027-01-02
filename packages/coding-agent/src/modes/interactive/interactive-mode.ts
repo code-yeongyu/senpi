@@ -10112,7 +10112,7 @@ export class InteractiveMode {
 		const stillOpen = "Not resumed: the session is still open in another process; quit it there, then /resume again.";
 		const knownHeld =
 			"holders" in holderCheck ? holderCheck.holders.length === 0 && !admission.claimed : admission.heldElsewhere;
-		if (knownHeld && !(await admission.retake())) {
+		if (knownHeld && !(await admission.retake()).taken) {
 			this.showWarning(stillOpen);
 			return { cancelled: true };
 		}
@@ -10156,7 +10156,7 @@ export class InteractiveMode {
 					return { cancelled: true };
 				}
 				const gone = await waitForHostHoldersGone(sessionPath);
-				if (!gone.gone || !(await admission.retake())) {
+				if (!gone.gone || !(await admission.retake()).taken) {
 					this.showWarning(
 						gone.gone
 							? stillOpen
@@ -10184,7 +10184,7 @@ export class InteractiveMode {
 					);
 					return { cancelled: true };
 				}
-				if (!stopped || !(await admission.retake())) {
+				if (!stopped || !(await admission.retake()).taken) {
 					this.showWarning(stillOpen);
 					return { cancelled: true };
 				}
