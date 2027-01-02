@@ -3,6 +3,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, isAbsolute, join, resolve, sep } from "node:path";
+import { preferAsOomVictim } from "../kernels/js/oom-score.mjs";
 import { EnvironmentError } from "./py-installer.ts";
 
 export type JsInstallerChoice = "auto" | "bun" | "npm";
@@ -174,6 +175,7 @@ export function runJsInstall(input: {
 			},
 			detached: process.platform !== "win32",
 		});
+		preferAsOomVictim(child.pid);
 		let output = "";
 		const record = (stream: "stdout" | "stderr") => (data: string) => {
 			output = (output + data).slice(-STDERR_TAIL_BYTES);

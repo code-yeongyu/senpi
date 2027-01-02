@@ -12424,6 +12424,10 @@
       "class": "per-copy-safe",
       "reason": "kernel-side module evaluated inside the JS kernel worker or child process, not in the engine realm"
     },
+    "packages/senpi-codemode/src/kernels/js/oom-score.mjs#writeFileSync": {
+      "class": "constant",
+      "reason": "a reference to node:fs's own function, taken once and never replaced; it holds no state"
+    },
     "packages/senpi-codemode/src/kernels/js/permission-runtime.js#MessageChannel": {
       "class": "per-copy-safe",
       "reason": "kernel-side module evaluated inside the JS kernel worker or child process, not in the engine realm"

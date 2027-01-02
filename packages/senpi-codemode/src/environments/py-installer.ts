@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { devNull } from "node:os";
 import { join } from "node:path";
+import { preferAsOomVictim } from "../kernels/js/oom-score.mjs";
 import { terminateProcessTrees } from "../kernels/js/process-tree-host.ts";
 
 export type EnvironmentErrorCode =
@@ -222,6 +223,7 @@ export async function runPipInstall(input: {
 				windowsHide: true,
 				env: { ...isolatedPipEnv(input.inheritedEnv?.()), TMPDIR: scratch, TEMP: scratch, TMP: scratch },
 			});
+			preferAsOomVictim(child.pid);
 			let termination: Promise<void> | undefined;
 			let stderrTail = "";
 			child.stdout.setEncoding("utf8").on("data", (data: string) => input.onOutput?.("stdout", data));
