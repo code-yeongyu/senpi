@@ -3,12 +3,17 @@
  * interactive mode (virtual terminal) over a faux-provider session, an extension registering the
  * endpoint at session start as OmO's thread component does, and requests over the live socket.
  */
+import { readFileSync } from "node:fs";
+import { createConnection } from "node:net";
+import { socketSecretPath } from "../../src/modes/rpc/socket-transport.ts";
+import { endpoint } from "./rpc-host-endpoint.ts";
+import { brandEnvNames } from "../../src/core/brand.ts";
 import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { TUI } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
 import { AgentSessionRuntime } from "../../src/core/agent-session-runtime.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
@@ -21,6 +26,8 @@ const cleanups: Array<() => unknown> = [];
 beforeAll(() => initTheme("dark"));
 
 afterEach(async () => {
+	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
@@ -125,6 +132,70 @@ function heldTurn(): HeldTurn {
 }
 
 describe.skipIf(process.platform === "win32")("a terminal session's controls over its control endpoint", () => {
+	it.each([true, false])("runs the interactive startup catalog guard with suppression %s", async (quiet) => {
+		const { mode, harness } = await controlledTerminal();
+		for (const setting of ["OFFLINE", "SKIP_STARTUP_MODEL_CATALOG_REFRESH"]) {
+			for (const key of brandEnvNames(setting)) vi.stubEnv(key, undefined);
+		}
+		if (quiet) vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
+		vi.stubEnv("PI_SKIP_VERSION_CHECK", "1");
+		vi.spyOn(mode, "init").mockResolvedValue(undefined);
+		const refresh = vi
+			.spyOn(harness.session.modelRuntime, "refresh")
+			.mockResolvedValue({ aborted: false, errors: new Map() });
+		// Stop at the next startup task, before entering the terminal input loop.
+		const stop = new Error("past catalog startup");
+		Reflect.set(mode, "checkForPackageUpdates", () => {
+			throw stop;
+		});
+		await expect(mode.run()).rejects.toBe(stop);
+		expect(refresh).toHaveBeenCalledTimes(quiet ? 0 : 1);
+	});
+
+	it("returns saved models over the control socket then reports completion to that caller", async () => {
+		const { socket, harness } = await controlledTerminal();
+		for (const key of brandEnvNames("OFFLINE")) vi.stubEnv(key, undefined);
+		const gate = Promise.withResolvers<void>();
+		const started = Promise.withResolvers<void>();
+		const runtime = harness.session.modelRuntime;
+		const trigger = vi.spyOn(runtime, "requestModelCatalogRefresh");
+		const fullRefresh = vi.spyOn(runtime, "refresh");
+		vi.spyOn(runtime["models"], "refresh").mockImplementation(async (options) => {
+			if (options?.allowNetwork) {
+				started.resolve();
+				await gate.promise;
+			}
+			return { aborted: false, errors: new Map() };
+		});
+		const connection = createConnection(socket);
+		const wire = endpoint(connection, connection, () => "terminal control");
+		cleanups.push(() => {
+			wire.dispose();
+			connection.destroy();
+		});
+		connection.write(readFileSync(socketSecretPath(socket)));
+		const reply = await wire.request({ type: "get_available_models", refresh: true });
+		expect(reply.data?.models).toEqual(expect.arrayContaining([expect.objectContaining({ id: "faux-plain" })]));
+		expect(trigger).toHaveBeenCalledOnce();
+		await started.promise;
+		expect(wire.records.some((r) => r.type === "model_catalog_refresh_finished")).toBe(false);
+		const finished = wire.wait((r) => r.type === "model_catalog_refresh_finished");
+		gate.resolve();
+		expect(await finished).toMatchObject({ requestId: reply.id, refreshed: true });
+		expect(fullRefresh).not.toHaveBeenCalled();
+	});
+
+	it("reuses the availability result of a disk reload", async () => {
+		const { socket, harness } = await controlledTerminal();
+		const runtime = harness.session.modelRuntime;
+		vi.spyOn(runtime, "refreshIfCatalogStoreChanged").mockResolvedValue(true);
+		const available = vi.spyOn(runtime, "getAvailable");
+		expect(await controlData(socket, { type: "get_available_models" })).toMatchObject({
+			models: expect.arrayContaining([expect.objectContaining({ id: "faux-plain" })]),
+		});
+		expect(available).not.toHaveBeenCalled();
+	});
+
 	it("advertises the controls it accepts and lists the models and levels its pane offers", async () => {
 		const { harness, socket } = await controlledTerminal();
 		const info = await controlData(socket, { type: "get_protocol_info" });

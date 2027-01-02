@@ -51,6 +51,16 @@ export class AnswerRefusedError extends Error {
 	}
 }
 
+/** The endpoint refused a request; `message` is its code, `data` what the caller has to act on. */
+export class RequestRefusedError extends Error {
+	readonly data: unknown;
+	constructor(code: string, data: unknown) {
+		super(code);
+		this.name = "RequestRefusedError";
+		this.data = data;
+	}
+}
+
 /** A request crossed its acknowledgement deadline; idempotent reads may retry while late answers are dropped. */
 export class AttachRequestTimeoutError extends Error {
 	readonly commandType: string;
@@ -207,7 +217,7 @@ export class AttachClient {
 			if (record.id) this.pending.delete(record.id);
 			if (record.success) pending.resolve(record);
 			else if (record.command === "extension_ui_response") pending.reject(new AnswerRefusedError(record.error));
-			else pending.reject(new Error(record.error));
+			else pending.reject(new RequestRefusedError(record.error, record.errorData));
 			return;
 		}
 		try {

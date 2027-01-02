@@ -1,29 +1,22 @@
-import { chatgptSubscriptionOAuth } from "./auth/oauth/chatgpt-subscription.ts";
-import { cursorOAuth } from "./auth/oauth/cursor.ts";
-import { devinOAuth } from "./auth/oauth/devin.ts";
-import { githubCopilotOAuth } from "./auth/oauth/github-copilot.ts";
-import { createGooglePerUserQuotaOAuth } from "./auth/oauth/google-per-user-quota.ts";
-import { kimiCodingOAuth } from "./auth/oauth/kimi-coding.ts";
 import { registerBundledOAuthFlowLoaders } from "./auth/oauth/load.ts";
-import { metaOAuth } from "./auth/oauth/meta.ts";
-import { openaiChatGPTOAuth } from "./auth/oauth/openai-chatgpt.ts";
-import { openRouterOAuth } from "./auth/oauth/openrouter.ts";
-import { createRadiusOAuth } from "./auth/oauth/radius.ts";
-import { xaiOAuth } from "./auth/oauth/xai.ts";
 
-/** Register OAuth flows statically embedded in the standalone Bun binary. */
+/**
+ * Register the OAuth flows embedded in the standalone Bun binary. Each import is a literal, so the bundler embeds the
+ * flow, and dynamic, so a flow loads when a sign-in or a token refresh first needs it instead of on every start.
+ */
 export function registerBunOAuthFlows(): void {
 	registerBundledOAuthFlowLoaders({
-		chatgptSubscription: () => chatgptSubscriptionOAuth,
-		openaiChatGPT: () => openaiChatGPTOAuth,
-		githubCopilot: () => githubCopilotOAuth,
-		openrouter: () => openRouterOAuth,
-		kimiCoding: () => kimiCodingOAuth,
-		meta: () => metaOAuth,
-		xai: () => xaiOAuth,
-		cursor: () => cursorOAuth,
-		devin: () => devinOAuth,
-		radius: createRadiusOAuth,
-		googlePerUserQuota: createGooglePerUserQuotaOAuth,
+		chatgptSubscription: async () => (await import("./auth/oauth/chatgpt-subscription.ts")).chatgptSubscriptionOAuth,
+		openaiChatGPT: async () => (await import("./auth/oauth/openai-chatgpt.ts")).openaiChatGPTOAuth,
+		githubCopilot: async () => (await import("./auth/oauth/github-copilot.ts")).githubCopilotOAuth,
+		openrouter: async () => (await import("./auth/oauth/openrouter.ts")).openRouterOAuth,
+		kimiCoding: async () => (await import("./auth/oauth/kimi-coding.ts")).kimiCodingOAuth,
+		meta: async () => (await import("./auth/oauth/meta.ts")).metaOAuth,
+		xai: async () => (await import("./auth/oauth/xai.ts")).xaiOAuth,
+		cursor: async () => (await import("./auth/oauth/cursor.ts")).cursorOAuth,
+		devin: async () => (await import("./auth/oauth/devin.ts")).devinOAuth,
+		radius: async (options) => (await import("./auth/oauth/radius.ts")).createRadiusOAuth(options),
+		googlePerUserQuota: async (options) =>
+			(await import("./auth/oauth/google-per-user-quota.ts")).createGooglePerUserQuotaOAuth(options),
 	});
 }

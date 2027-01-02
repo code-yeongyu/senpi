@@ -149,6 +149,7 @@ const VENDORED_ALLOWED_MODULES = new Set([
 	"node:path",
 	"node:timers/promises",
 	"proper-lockfile",
+	"signal-exit/signals.js",
 ]);
 /** Ways to load a module without an import or require of a literal specifier. */
 const MODULE_LOADER =
@@ -159,6 +160,7 @@ const MODULE_LOADER =
  */
 const OWN_ON_COMPROMISED =
 	/\bonCompromised\s*:\s*(?![(\s]*(?:undefined|null|void)\b)(?:\(|async\b|function\b|[A-Za-z_$][\w$]*\s*[,}\n])/;
+const LAZY_LOCKFILE_IMPORT = /^\s*const (\w+) = \(await import\(["']proper-lockfile["']\)\)\.default;\s*$/m;
 const DEFAULT_LOCKFILE_IMPORT = /^\s*import\s+(\w+)\s+from\s+["']proper-lockfile["'];?\s*$/m;
 
 /**
@@ -171,8 +173,8 @@ function spreadsAfterOnCompromised(args: string): boolean {
 }
 
 /**
- * A file vendored byte-for-byte into another repository may import only node built-ins and proper-lockfile,
- * through exactly one plain default import, and may use that import only as `<binding>.lock(` calls that
+ * A file vendored byte-for-byte into another repository may import only node built-ins, signal-exit signals and proper-lockfile,
+ * with exactly one default import of proper-lockfile, and may use that import only as `<binding>.lock(` calls that
  * each pass their own `onCompromised` (the default one throws from a heartbeat timer).
  */
 export function vendoredSelfContainedViolations(source: string): string[] {
@@ -189,7 +191,7 @@ export function vendoredSelfContainedViolations(source: string): string[] {
 		problems.push("dynamic import or require of a computed module");
 	const loader = code.match(MODULE_LOADER);
 	if (loader) problems.push(`loads modules through ${loader[0].replace(/\s+/g, "")}`);
-	const [importLine, binding] = code.match(DEFAULT_LOCKFILE_IMPORT) ?? [];
+	const [importLine, binding] = code.match(DEFAULT_LOCKFILE_IMPORT) ?? code.match(LAZY_LOCKFILE_IMPORT) ?? [];
 	const references = code.match(/["']proper-lockfile["']/g)?.length ?? 0;
 	if (!importLine || !binding || references !== 1) {
 		problems.push("needs exactly one plain default import of proper-lockfile");

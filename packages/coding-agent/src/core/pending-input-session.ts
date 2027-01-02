@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { AgentMessage, QueuedInputPort } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import { type PreparedInputOrigin, preparedInputText } from "./client-message-identity.ts";
 import type { PromptMedia } from "./tools/media-file.ts";
 import { SessionPendingInputJournal } from "./pending-input-journal.ts";
 import { type PendingInputProjection, projectDelivery, type QueuedDelivery } from "./pending-input-projection.ts";
@@ -21,7 +22,7 @@ import type {
 import { type HistoryReducer, primedHistory } from "./session-history-reduce.ts";
 import type { SessionManager } from "./session-manager.ts";
 
-export interface IdentifiedInput {
+export interface IdentifiedInput extends PreparedInputOrigin {
 	readonly clientMessageId: string;
 	readonly text: string;
 	readonly images?: readonly ImageContent[];
@@ -47,7 +48,7 @@ export function tuiInputId(sessionId: string): string {
 }
 
 /** A still-queued input no client's ledger holds, as the session's queue takes it when its journal opens. */
-export interface RequeuedInput {
+export interface RequeuedInput extends PreparedInputOrigin {
 	readonly clientMessageId: string;
 	readonly text: string;
 	readonly mode: PendingInputMode;
@@ -205,6 +206,9 @@ export class SessionPendingInputs {
 					text: input.text,
 					attachments: [...(input.content ?? []), ...(input.images ?? [])].map(attachmentFingerprint),
 					requestedMode: input.mode,
+					source: input.source,
+					inputAttribution: input.inputAttribution,
+					...preparedInputText(input.inputProof, input),
 				});
 			} catch (error) {
 				if (isUncertainAppend(error))
@@ -526,11 +530,18 @@ async function failUnrestorableInputs(store: PendingInputStore): Promise<void> {
 }
 
 function requeuedInputs(store: PendingInputStore): RequeuedInput[] {
-	return sessionOwnedInputs(store).map(({ clientMessageId, text, requestedMode: mode, handle }) => ({
-		clientMessageId,
-		text,
-		mode,
-		queuedId: handle.queuedId,
+	return sessionOwnedInputs(store).map((input) => ({
+		clientMessageId: input.clientMessageId,
+		text: input.text,
+		mode: input.requestedMode,
+		queuedId: input.handle.queuedId,
+		...(input.hasEdits
+			? {}
+			: {
+					source: input.source,
+					inputAttribution: input.inputAttribution,
+					...preparedInputText(input.inputProof, input),
+				}),
 	}));
 }
 

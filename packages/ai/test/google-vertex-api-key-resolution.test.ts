@@ -50,7 +50,7 @@ import { stream as streamGoogleVertex } from "../src/api/google-vertex.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
 import type { Model } from "../src/types.ts";
 
-const PI_USER_AGENT = `pi (${platform()} ${release()}; ${arch()})`;
+const PI_USER_AGENT = `senpi (${platform()} ${release()}; ${arch()})`;
 // Built from parts so no credential-shaped literal sits in the source for secret scanners (senpi#5308).
 const VERTEX_API_KEY = ["AIza", "SyExampleRealisticLookingApiKey123456"].join("");
 const model = getModel("google-vertex", "gemini-3-flash-preview");

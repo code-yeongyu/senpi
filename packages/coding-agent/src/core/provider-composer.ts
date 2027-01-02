@@ -319,6 +319,8 @@ function setsEveryRate(cost: { input?: number; output?: number; cacheRead?: numb
 	);
 }
 
+const GPT_6_ASTRA_ID = /^gpt-6(?:\.\d+)?-astra(?:-fast)?$/;
+
 function modelFromJson(
 	providerId: string,
 	definition: ModelsJsonModel,
@@ -342,8 +344,12 @@ function modelFromJson(
 	if (definition.maxTokens !== undefined && definition.maxTokens <= 0) {
 		throw new Error(`Provider ${providerId}, model ${definition.id}: invalid maxTokens`);
 	}
+	// senpi sets the prompt budget of GPT-6 Astra itself. What a router's model list says of it neither narrows nor widens
+	// that budget; a route that takes less states its limit when it refuses (`RouteInputLimits`).
+	const ownBudget = GPT_6_ASTRA_ID.test(definition.id) ? exactCatalogWindow?.(definition.id) : undefined;
 	const window =
 		definition.contextWindow ??
+		ownBudget ??
 		definition.discoveredContextWindow ??
 		(catalogModel && isModelType(catalogModel, "chat") ? catalogModel.contextWindow : undefined) ??
 		exactCatalogWindow?.(definition.id);
@@ -699,6 +705,8 @@ export function composeModelProvider(
 				: api.stream(model, context, options);
 		});
 
+	const localOnly = extension?.localOnly ?? base?.localOnly;
+
 	const provider: Provider = {
 		id: providerId,
 		name: extension?.name ?? config?.name ?? base?.name ?? extension?.oauth?.name ?? providerId,
@@ -706,6 +714,7 @@ export function composeModelProvider(
 		headers: base?.headers,
 		// Composed providers must not silently drop provider-declared retry profiles.
 		retryPolicy: extension?.retryPolicy ?? base?.retryPolicy,
+		...(localOnly !== undefined ? { localOnly } : {}),
 		auth: { ...(apiKey ? { apiKey } : {}), ...(oauth ? { oauth } : {}) },
 		getModels: () => getAllModels().filter((model) => isModelType(model, "chat")),
 		getAllModels,

@@ -190,8 +190,13 @@ export interface FileOps {
 export interface ExecShell {
 	readonly path: string;
 	readonly args: readonly string[];
-	/** "stdin" pipes the command to the shell's stdin; "argv" appends it as the last argument. Default "argv". */
-	readonly commandTransport?: "argv" | "stdin";
+	/**
+	 * "stdin" pipes the command to the shell's stdin; "argv" appends it as the last argument; `env` names the variable
+	 * that `args` read it from. Default "argv".
+	 */
+	readonly commandTransport?: "argv" | "stdin" | { readonly env: string };
+	/** What this shell needs in its environment, beside the command's own. */
+	readonly env?: Readonly<Record<string, string>>;
 }
 
 export interface ExecRequest {
@@ -206,7 +211,8 @@ export interface ExecRequest {
 	readonly timeoutMs?: number;
 	/** Every output chunk as it arrives, uncapped. */
 	readonly onOutput?: (chunk: Buffer, stream: "stdout" | "stderr") => void;
-	readonly onSpawn?: (pid: number) => void;
+	/** `endTree` ends the command with everything it started, at once; only a command a Windows job holds has it. */
+	readonly onSpawn?: (pid: number, endTree?: () => void) => void;
 	/** Called once the shell process itself exits (possibly after `exec` settled on an abort). */
 	readonly onExit?: (pid: number) => void;
 }
@@ -219,6 +225,8 @@ export interface ExecResult {
 	readonly stderr: Uint8Array;
 	readonly stdoutTruncated: boolean;
 	readonly stderrTruncated: boolean;
+	/** A program the command left running was still printing at the end; what it prints after that is not kept. */
+	readonly outputCut?: true;
 	readonly timedOut: boolean;
 	readonly aborted: boolean;
 	readonly startedAtMs: number;

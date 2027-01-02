@@ -117,6 +117,33 @@ test("a consumer takes every senpi package from the packed tarballs", (t) => {
 	}
 });
 
+test("bun installs senpi's own packages from the packed files, whether npm has their version or not", (t) => {
+	const root = tempDir(t);
+	const version = "9999.1.1-7";
+	const pack = (name, fields) => {
+		const dir = join(root, name);
+		mkdirSync(join(dir, "package"), { recursive: true });
+		writeFileSync(join(dir, "package/package.json"), JSON.stringify({ name: `@code-yeongyu/${name}`, version, ...fields }));
+		mkdirSync(join(root, "packed"), { recursive: true });
+		assert.equal(spawnSync("tar", ["-czf", `../packed/${name}.tgz`, "package"], { cwd: dir }).status, 0);
+	};
+	pack("senpi-ai", { description: "packed here" });
+	pack("senpi", { dependencies: { "@earendil-works/pi-ai": `npm:@code-yeongyu/senpi-ai@${version}` } });
+	const dir = join(root, "consumer");
+	writeConsumer({ dir, pm: "bun", dependencies: { "@code-yeongyu/senpi": "file:../packed/senpi.tgz" } });
+	const install = (...command) =>
+		spawnSync(command[0], command.slice(1), { cwd: dir, encoding: "utf8", env: { ...process.env, BUN_INSTALL_CACHE_DIR: join(root, "cache") } });
+	const { status, stderr } = install(process.execPath, join(import.meta.dirname, "packed-registry.mjs"), join(root, "packed"), "bun", "install");
+	assert.equal(status, 0, stderr);
+	const installed = JSON.parse(readFileSync(join(dir, "node_modules/@earendil-works/pi-ai/package.json"), "utf8"));
+	assert.deepEqual([installed.version, installed.description], [version, "packed here"]);
+	// What is not packed is not fetched from npm: the row would test another package than it says.
+	writeConsumer({ dir, pm: "bun", dependencies: { "@code-yeongyu/senpi-tui": "latest" } });
+	const missing = install(process.execPath, join(import.meta.dirname, "packed-registry.mjs"), join(root, "packed"), "bun", "install");
+	assert.notEqual(missing.status, 0);
+	assert.match(missing.stderr, /senpi-tui is not among the packed files/);
+});
+
 test("the command measures nothing while the pin publishes nothing, and needs one mode", (t) => {
 	const checkout = writeCheckout(tempDir(t), SCRIPTS, candidatePin);
 	cpSync(join(import.meta.dirname, "..", PROCESS_TREE), join(checkout, PROCESS_TREE));
@@ -127,4 +154,10 @@ test("the command measures nothing while the pin publishes nothing, and needs on
 		assert.match(result.stdout, /publishes no shell yet/);
 	}
 	for (const args of [[], ["--pack", "a", "--packed", "b"]]) assert.match(run(...args).stderr, /usage/);
+	// The packages can come from another commit, which publishes another shell than this checkout.
+	process.env.SHELL_PUBLISHED = '{"version":"1.2.3"}';
+	t.after(() => delete process.env.SHELL_PUBLISHED);
+	const other = run("--packed", join(checkout, "absent"));
+	assert.equal(other.status, 1, other.stdout);
+	assert.match(other.stderr, /run it on Windows|does not exist/);
 });

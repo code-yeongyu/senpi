@@ -29,6 +29,7 @@ import {
 	processMatchesPidFile,
 	readProcessStartTime,
 } from "../../utils/process-identity.ts";
+import { matchesExactStart } from "../../utils/process-start-identity.ts";
 import { generationPaths, type HostDaemonPaths } from "./host-daemon-paths.ts";
 import {
 	isGenerationId,
@@ -37,7 +38,8 @@ import {
 	readHostRegistration,
 } from "./host-daemon-registration.ts";
 import { handoffSupport } from "./host-decision.ts";
-import { provenLegacyOwner } from "./host-legacy.ts";
+import { legacyStderrLog, provenLegacyOwner } from "./host-legacy.ts";
+import { provesHost, signalProven } from "./host-signal-proof.ts";
 import { probeProtocolInfo } from "./host-probe.ts";
 import { isIdentityRefusal, probeOrIdentityRefusal } from "./host-identity-refusal.ts";
 import { readJsonObject } from "./host-state-json.ts";
@@ -45,8 +47,10 @@ import { readDrainWatch, writeDrainRequest } from "./host-stop-intent.ts";
 import { isRecord, requestOnSocket } from "./host-socket-request.ts";
 import type { ConditionalDrainRefusal } from "./host-conditional-drain.ts";
 import type { RpcEndpointAuthErrorCode } from "./rpc-auth-proof.ts";
+import type { StopDiagnostics } from "./host-stop-diagnostics.ts";
 
 export interface DrainHostOptions {
+	readonly diagnostics?: StopDiagnostics;
 	readonly socket: string;
 	/** Drain this generation instead of the one the pointer names. */
 	readonly instanceId?: string;
@@ -76,9 +80,12 @@ const HELD_POLL_MS = 10;
 export async function drainHost(paths: HostDaemonPaths, options: DrainHostOptions): Promise<DrainHostResult> {
 	const named = options.instanceId;
 	if (named !== undefined && !isGenerationId(named)) return { action: "refuse", reason: "unknown_owner" };
+	const report = options.diagnostics?.onRegistration;
 	const registered =
-		named === undefined ? await readHostRegistration(paths) : await readGenerationRegistration(paths, named);
-	const owner = await provenOwner(registered, options.socket);
+		named === undefined
+			? await readHostRegistration(paths, report)
+			: await readGenerationRegistration(paths, named, report);
+	const owner = await provenOwner(registered, options.socket, report);
 	if (options.ifIdle === true) {
 		if (named === undefined || owner === undefined) return { action: "refuse", reason: "unknown_owner" };
 		const reply = await requestOnSocket(
@@ -104,8 +111,9 @@ export async function drainHost(paths: HostDaemonPaths, options: DrainHostOption
 		return drained({ ...owner }, options.waitMs);
 	}
 	if (named !== undefined && owner === undefined) return { action: "refuse", reason: "unknown_owner" };
-	const pid = owner?.pid ?? (await provenLegacyOwner(paths, options.socket))?.pid;
-	if (pid === undefined) return { action: "refuse", reason: "unknown_owner" };
+	const record = owner ?? (await provenLegacyOwner(paths, options.socket));
+	const pid = record?.pid;
+	if (record === undefined || pid === undefined) return { action: "refuse", reason: "unknown_owner" };
 	const host = await probeOrIdentityRefusal(() => probeProtocolInfo(options.socket, options.timeoutMs ?? 10_000));
 	if (isIdentityRefusal(host)) return { action: "refuse", reason: host.refused, detail: host.detail };
 	// A generation only a flat record proves has no registration to name it: the endpoint's own answer does.
@@ -120,7 +128,9 @@ export async function drainHost(paths: HostDaemonPaths, options: DrainHostOption
 	if (!host || handoffSupport(host.capabilities) !== "legacy" || !answersAsTarget || process.platform === "win32") {
 		return { action: "refuse", reason: "drain_unsupported" };
 	}
-	signalDrain(pid);
+	const log = owner === undefined ? legacyStderrLog(paths) : paths.stderrLog;
+	if ((await signalProven(pid, "SIGUSR1", () => provesHost(record, log))) === "unproven")
+		return { action: "refuse", reason: "unknown_owner" };
 	return drained(owner ?? { pid, processStartTime: undefined }, options.waitMs);
 }
 
@@ -176,8 +186,11 @@ async function waitForExit(
 async function exitedNow(owner: {
 	readonly pid: number;
 	readonly processStartTime: string | undefined;
+	readonly exactStart?: string;
 }): Promise<boolean> {
 	if (!processIsLive(owner.pid)) return true;
+	const exact = matchesExactStart(owner);
+	if (exact !== undefined) return !exact;
 	if (owner.processStartTime === undefined) return false;
 	const identity = { pid: owner.pid, processStartTime: owner.processStartTime };
 	return processMatchesPidFile(identity, readProcessStartTime).then(
@@ -187,14 +200,4 @@ async function exitedNow(owner: {
 			throw error;
 		},
 	);
-}
-
-/** A generation that left between the proof and the signal is already drained (ESRCH). */
-function signalDrain(pid: number): void {
-	try {
-		process.kill(pid, "SIGUSR1");
-	} catch (error: unknown) {
-		if (error instanceof Error && "code" in error && error.code === "ESRCH") return;
-		throw error;
-	}
 }

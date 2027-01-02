@@ -22,7 +22,7 @@ beforeEach(() => {
 	Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
 	vi.stubEnv("SENPI_GIT_BASH_PATH", undefined);
 	vi.stubEnv("SENPI_WINDOWS_SHELL", "bundled");
-	vi.spyOn(bundledShell, "locateBundledWindowsShell").mockReturnValue(bundledShellIn("ok"));
+	vi.spyOn(bundledShell, "locateBundledWindowsShell").mockResolvedValue(bundledShellIn("ok"));
 });
 afterEach(() => {
 	if (platform) Object.defineProperty(process, "platform", platform);
@@ -73,16 +73,25 @@ async function sessionOptions(shellPath?: string) {
 
 it("maps nul redirects and launches the bash tool as Git Bash does", async () => {
 	const [own, git] = [await execRequest(), await execRequest(INSTALLED_BASH)];
-	expect(own.shell).toEqual({ path: BUNDLED_BASH, args: ["-c"], commandTransport: "argv" });
+	expect(own.shell).toMatchObject({
+		path: BUNDLED_BASH,
+		commandTransport: { env: "SENPI_SHELL_COMMAND" },
+		env: { SENPI_SHELL_ANSWER: "inherit" },
+	});
 	expect(own.rest).toEqual(git.rest);
 	expect(own.rest).toMatchObject({ command: "echo x >/dev/null 2>/dev/null", timeoutMs: 7000, env: { KEPT: "1" } });
 });
 
-it("starts a terminal session with the arguments Git Bash gets", async () => {
+it("starts a terminal session with the options Git Bash gets", async () => {
 	const [own, git] = [await sessionOptions(), await sessionOptions(INSTALLED_BASH)];
 	expect(own.command).toBe(BUNDLED_BASH);
-	expect(own.rest).toEqual(git.rest);
-	expect(own.rest).toMatchObject({ args: ["-c", "echo x >/dev/null 2>/dev/null"], redactSecretsInOutput: true });
+	const env = {
+		KEPT: "1",
+		SENPI_SHELL_COMMAND: "echo x >/dev/null 2>/dev/null",
+		SENPI_SHELL_ANSWER: "inherit",
+	};
+	expect({ ...own.rest, args: [] }).toEqual({ ...git.rest, args: [], env: expect.objectContaining(env) });
+	expect(own.rest).toMatchObject({ redactSecretsInOutput: true });
 });
 
 it("types the command of a terminal session into the WSL launcher (senpi#9159)", async () => {
@@ -99,7 +108,7 @@ it("types the command of a terminal session into the WSL launcher (senpi#9159)",
 });
 
 it("explains a refused start from the bash tool, a `!` command and a terminal session, and starts nothing", async () => {
-	vi.mocked(bundledShell.locateBundledWindowsShell).mockReturnValue(bundledShellIn("corrupt"));
+	vi.mocked(bundledShell.locateBundledWindowsShell).mockResolvedValue(bundledShellIn("corrupt"));
 	const { exec, machine } = recordingMachine();
 	const operations = createLocalBashOperations({ machine });
 	const { create, context } = terminal();

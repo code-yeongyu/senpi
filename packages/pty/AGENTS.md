@@ -37,6 +37,6 @@ test/fixtures/*.mjs              Native-addon child processes for callback/worke
 ## VALIDATION
 
 - Run `bun run test` from this package.
-- Run `bun run check:prebuild` on a darwin-arm64 machine when native artifacts or ABI loading changes; `crates/senpi-pty/AGENTS.md` covers refreshing the prebuild.
+- Run `bun run check:prebuild` when native artifacts or ABI loading changes; it works on any machine. `crates/senpi-pty/AGENTS.md` covers refreshing the prebuild.
 - Lifecycle changes need focused race tests for exactly-once exit, idempotent kill, and process-tree cleanup.
 - Run root `bun run check` for repository integration.

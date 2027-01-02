@@ -351,6 +351,7 @@ export function createExtensionRuntime(): ExtensionRuntime {
 		executeTool: () => Promise.reject(new Error("Extension runtime not initialized")),
 		getActiveTools: notInitialized,
 		getAllTools: notInitialized,
+		getToolSearchCatalog: () => [],
 		getSettings: notInitialized,
 		getGlobalSettings: notInitialized,
 		setActiveTools: notInitialized,
@@ -968,6 +969,11 @@ function createExtensionAPI(
 		getAllTools() {
 			assertActive();
 			return runtime.getAllTools();
+		},
+
+		getToolSearchCatalog() {
+			assertActive();
+			return runtime.getToolSearchCatalog();
 		},
 
 		getSettings() {

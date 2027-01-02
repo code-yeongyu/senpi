@@ -49,6 +49,12 @@ it(
 
 			expect(answer).toMatchObject({ success: false, command: "move_session" });
 			expect(JSON.stringify(answer)).toContain("move_unsupported");
+			// ...and it doesn't offer what it refuses (senpi#10114).
+			const info = (await host.request({ type: "get_protocol_info" })) as unknown as {
+				data: { capabilities: string[] };
+			};
+			expect(info.data.capabilities).toContain("find_session");
+			expect(info.data.capabilities.filter((name) => name.startsWith("move_session"))).toEqual([]);
 		} finally {
 			await host.dispose();
 		}

@@ -2,8 +2,14 @@ import { APP_NAME } from "../../../../config.ts";
 import type { ExtensionAPI, ExtensionContext, QuestionCancelOrigin } from "../../types.ts";
 import { endEscapeResidueTurn, freshEscapeResidueRetry } from "./escape-residue.ts";
 import { pickVariant, TOOL_NAMES } from "./family.ts";
-import { deliverQueuedQuestionOutcomes, getPendingQuestions } from "./registry.ts";
-import { resumeDanglingQuestion, resumesDanglingQuestions } from "./resume.ts";
+import { awaitRestoredAnswer, deliverQueuedQuestionOutcomes, getPendingQuestions } from "./registry.ts";
+import {
+	findDanglingQuestions,
+	heldTheRun,
+	refuseGatingQuestions,
+	resumeDanglingQuestions,
+	resumesDanglingQuestions,
+} from "./resume.ts";
 import { type AskUserState, createAskUserTool } from "./tool.ts";
 
 export default function askUserExtension(pi: ExtensionAPI): void {
@@ -67,9 +73,24 @@ export default function askUserExtension(pi: ExtensionAPI): void {
 		// senpi#4827: publish a recovered question only after every startup handler returned, so its answer
 		// cannot be admitted while later handlers still prepare the session. Never awaits the answer.
 		// The runner skips it once this session is retired and reports its rejection.
-		if (!resumesDanglingQuestions(event, ctx)) return;
-		const branch = await ctx.sessionManager.getBranch();
-		const recover = () => resumeDanglingQuestion(pi, ctx, branch);
+		if (!resumesDanglingQuestions(event, ctx)) {
+			if (event.reason === "startup" && !event.sizesOnly)
+				refuseGatingQuestions(
+					pi,
+					findDanglingQuestions(await ctx.sessionManager.getBranch(undefined, { withoutImages: true }), sessionId),
+				);
+			return;
+		}
+		const dangling = findDanglingQuestions(
+			await ctx.sessionManager.getBranch(undefined, { withoutImages: true }),
+			sessionId,
+		);
+		const settled = Promise.withResolvers<boolean>();
+		// Known before the start ends: a host restart continues the cut run right behind it.
+		if (dangling.some(heldTheRun)) awaitRestoredAnswer(sessionId, settled.promise);
+		const recover = () => {
+			settled.resolve(resumeDanglingQuestions(pi, ctx, dangling));
+		};
 		if (ctx.afterSessionStart) ctx.afterSessionStart(recover);
 		else recover();
 	});

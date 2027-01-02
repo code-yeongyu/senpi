@@ -96,6 +96,7 @@ async function releaseConnectionHolds(
 	incarnation: string | undefined,
 ): Promise<DeferredDetach[]> {
 	host.releasedConnections.add(connectionId);
+	if (!host.writer.hasConnection(connectionId)) host.parks.releaseOwner(connectionId);
 	host.writer.clearConnectionCapabilities(connectionId);
 	host.connectionRoles.release(connectionId);
 	// senpi#6443: the name follows the incarnation, as the roles do: a detach or a drop ends it, whatever was held.

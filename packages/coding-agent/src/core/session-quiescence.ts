@@ -75,7 +75,8 @@ export function sessionQuiescence(
 	if (waits?.children) blockers.add("children");
 	if (waits?.background.length || waits?.backgroundOmitted) blockers.add("background");
 
-	let retryAtMs = lifecycle.failure?.retryAtMs;
+	// Only a retry that will start by itself. A failure names its time when nothing is armed (senpi#10273): it is a record.
+	let retryAtMs: number | undefined;
 	function retryAt(value: number | undefined): void {
 		if (value !== undefined && Number.isFinite(value)) retryAtMs = Math.min(value, retryAtMs ?? Infinity);
 	}

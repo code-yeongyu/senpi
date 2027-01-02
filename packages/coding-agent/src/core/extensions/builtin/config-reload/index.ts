@@ -35,6 +35,7 @@ import {
 	updateSettingsContentSnapshot,
 } from "./routine-settings.ts";
 import { bindSessionScopedCallback } from "./session-scoped-callback.ts";
+import { isScannableSkillDirectory, isSkillSource } from "./skill-watch-scope.ts";
 import {
 	ConfigReloadWatchEngine,
 	createFsWatchEventSource,
@@ -55,14 +56,18 @@ const VETO_RECHECK_MAX_MS = 30_000;
 // A reload that only ever re-triggers itself from the post-reload comparison stops here (#2878).
 const MAX_HANDOFF_RELOADS = 3;
 
-/**
- * The engine applies one predicate to both file gating and directory descent, so
- * this must admit scannable directories in order to reach their entry files.
- */
-const extensionWatchFilter =
-	(extensionsDir: string) =>
-	(relPath: string): boolean =>
-		isLoadableExtensionEntry(extensionsDir, relPath) || isScannableExtensionDirectory(extensionsDir, relPath);
+/** What a resource loader reads below its directory: the files it loads and the directories it searches for them. */
+type WatchScope = Required<Pick<WatchTarget, "filter" | "directoryFilter">>;
+
+const extensionWatchScope = (extensionsDir: string): WatchScope => ({
+	filter: (relPath) => isLoadableExtensionEntry(extensionsDir, relPath),
+	directoryFilter: (relPath) => isScannableExtensionDirectory(extensionsDir, relPath),
+});
+
+const skillWatchScope = (skillsDir: string): WatchScope => ({
+	filter: (relPath) => isSkillSource(skillsDir, relPath),
+	directoryFilter: (relPath) => isScannableSkillDirectory(skillsDir, relPath),
+});
 
 type ConfigReloadWatchSettings = {
 	readonly settings?: boolean;
@@ -133,6 +138,14 @@ export class ConfigReloadHandoffRegistry<T> {
 
 const reloadHandoffs = new ConfigReloadHandoffRegistry<ReloadHandoff>();
 
+/** Sessions already told that the system has no file watch left. Outlives the extension instance a reload replaces. */
+const watchLimitNoticed = new WeakSet<object>();
+
+function isWatchLimit(error: unknown): boolean {
+	const code = error instanceof Error && "code" in error ? error.code : undefined;
+	return code === "ENOSPC" || code === "EMFILE";
+}
+
 export interface ConfigReloadExtensionOptions {
 	readonly agentDir?: string;
 	readonly subscribe?: WatchEventSource;
@@ -159,7 +172,9 @@ function configReloadExtension(pi: ExtensionAPI, options: ConfigReloadExtensionO
 	})();
 	const handoffKey = (ctx: ExtensionContext): string => (sessionOwned ? ctx.sessionManager.getSessionId() : "classic");
 	const agentDir = resolve(options.agentDir ?? getAgentDir());
-	const subscribe = options.subscribe ?? createFsWatchEventSource();
+	const subscribe =
+		options.subscribe ??
+		createFsWatchEventSource(bindSessionScopedCallback((error, path) => reportWatchLimit(error, path)));
 	const logger = options.logger ?? createConfigReloadLogger(agentDir);
 	const registrations = new Map<string, ConfigWatchRegistration>();
 	const rejectedRegistrations = new Map<string, string>();
@@ -192,6 +207,17 @@ function configReloadExtension(pi: ExtensionAPI, options: ConfigReloadExtensionO
 		watcherClosures.push(Promise.allSettled([engine.close()]));
 		engine = undefined;
 		activeTargets = [];
+	};
+
+	/** The source keeps checking such a directory by itself; the person can only raise the limit. */
+	const reportWatchLimit = (error: unknown, path: string): void => {
+		if (!isWatchLimit(error) || !currentContext || watchLimitNoticed.has(currentContext.sessionManager)) return;
+		watchLimitNoticed.add(currentContext.sessionManager);
+		logger.warn("watch_limit_reached", { path, message: errorMessage(error) });
+		currentContext.ui.notify(
+			"This system has no file watch left, so config files are checked once a second instead. On Linux, raise fs.inotify.max_user_watches and fs.inotify.max_user_instances.",
+			"warning",
+		);
 	};
 
 	const clearCompactionRecheck = (): void => {
@@ -717,15 +743,10 @@ function buildWatchTargets(options: {
 	const addBuiltin = (id: string, target: WatchTargetInput, rearmOnCreation?: string): void => {
 		targets.push({ registrationId: BUILTIN_REGISTRATION_ID, target: { ...target, id }, rearmOnCreation });
 	};
-	const addBuiltinDirectory = (id: string, path: string, filter?: (relPath: string) => boolean): void => {
+	const addBuiltinDirectory = (id: string, path: string, scope?: (directory: string) => WatchScope): void => {
 		const resourcePath = resolve(path);
 		if (isExistingDirectory(resourcePath)) {
-			addBuiltin(
-				id,
-				filter
-					? { kind: "dir-recursive", path: resourcePath, filter }
-					: { kind: "dir-recursive", path: resourcePath },
-			);
+			addBuiltin(id, { kind: "dir-recursive", path: resourcePath, ...scope?.(resourcePath) });
 			return;
 		}
 		const watchPath = nearestExistingDirectory(dirname(resourcePath));
@@ -761,14 +782,13 @@ function buildWatchTargets(options: {
 		addBuiltinDirectory("builtin-global-prompts", resolve(agentDir, "prompts"));
 	}
 	if (settings.watch.extensions) {
-		const globalExtensionsDir = resolve(agentDir, "extensions");
-		addBuiltinDirectory("builtin-global-extensions", globalExtensionsDir, extensionWatchFilter(globalExtensionsDir));
+		addBuiltinDirectory("builtin-global-extensions", resolve(agentDir, "extensions"), extensionWatchScope);
 	}
 	if (settings.watch.skills) {
 		for (const [index, skillPath] of options.skillPaths.entries()) {
 			const target = targetForSkillPath(resolvePath(skillPath, cwd, { trim: true }));
 			if (target.kind === "dir-recursive") {
-				addBuiltinDirectory(`builtin-skill-${index}`, target.path);
+				addBuiltinDirectory(`builtin-skill-${index}`, target.path, skillWatchScope);
 			} else {
 				addBuiltin(`builtin-skill-${index}`, target);
 			}
@@ -797,15 +817,10 @@ function buildWatchTargets(options: {
 				addBuiltinDirectory("builtin-project-prompts", resolve(projectDir, "prompts"));
 			}
 			if (settings.watch.skills) {
-				addBuiltinDirectory("builtin-project-skills", resolve(projectDir, "skills"));
+				addBuiltinDirectory("builtin-project-skills", resolve(projectDir, "skills"), skillWatchScope);
 			}
 			if (settings.watch.extensions) {
-				const projectExtensionsDir = resolve(projectDir, "extensions");
-				addBuiltinDirectory(
-					"builtin-project-extensions",
-					projectExtensionsDir,
-					extensionWatchFilter(projectExtensionsDir),
-				);
+				addBuiltinDirectory("builtin-project-extensions", resolve(projectDir, "extensions"), extensionWatchScope);
 			}
 		}
 	}

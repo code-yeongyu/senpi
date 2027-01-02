@@ -8,7 +8,8 @@ export interface RetryFailureContext {
 
 const MAX_MESSAGE_CHARS = 500;
 
-const QUOTA_WORDING_PATTERN = /exceeded_current_quota_error|insufficient\s+balance|credits?_required|quota|billing/i;
+const QUOTA_WORDING_PATTERN =
+	/exceeded_current_quota_error|insufficient\s+balance|credits?_required|enforced_spend_limit_reached|reached your (?:specified (?:workspace )?)?API usage limits|quota|billing/i;
 const IMAGE_FORMAT_PATTERN =
 	/unsupported image format|unsupported media type for base64 image|invalid data url for image/i;
 
@@ -49,7 +50,7 @@ function headerObject(shaped: ShapedProviderError | undefined): Headers | undefi
 	return shaped?.headers instanceof Headers ? shaped.headers : undefined;
 }
 
-/** Nested `error.type` / `error.code` strings from a parsed provider body, in order. */
+/** Nested `error.type` / `error.code` / `error.details.error_code` strings from a parsed provider body, in order. */
 function nestedProviderCodes(body: unknown): readonly string[] | undefined {
 	if (!isRecord(body)) return undefined;
 	const inner = body.error;
@@ -58,6 +59,9 @@ function nestedProviderCodes(body: unknown): readonly string[] | undefined {
 	for (const key of ["type", "code"] as const) {
 		const value = inner[key];
 		if (typeof value === "string" && value.length > 0) codes.push(value);
+	}
+	if (isRecord(inner.details) && typeof inner.details.error_code === "string" && inner.details.error_code.length > 0) {
+		codes.push(inner.details.error_code);
 	}
 	return codes.length > 0 ? codes : undefined;
 }

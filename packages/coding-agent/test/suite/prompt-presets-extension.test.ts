@@ -353,9 +353,7 @@ describe("prompt preset resolver", () => {
 			.map((model) => `${model.provider}/${model.id}`);
 
 		// then
-		expect(catalogModelIds).toEqual(
-			expect.arrayContaining(["moonshotai/kimi-k2.6", "openrouter/moonshotai/kimi-k2.6"]),
-		);
+		expect(catalogModelIds).toContain("openrouter/moonshotai/kimi-k2.6");
 		expect(misses).toEqual([]);
 	});
 
@@ -371,9 +369,7 @@ describe("prompt preset resolver", () => {
 			.map((model) => `${model.provider}/${model.id}`);
 
 		// then
-		expect(catalogModelIds).toEqual(
-			expect.arrayContaining(["moonshotai/kimi-k2.7-code", "openrouter/moonshotai/kimi-k2.7-code"]),
-		);
+		expect(catalogModelIds).toContain("openrouter/moonshotai/kimi-k2.7-code");
 		expect(misses).toEqual([]);
 	});
 

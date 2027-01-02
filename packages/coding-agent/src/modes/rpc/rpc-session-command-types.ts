@@ -92,7 +92,8 @@ export type RpcSessionCommand =
 			whenIdle?: RpcWhenIdle;
 			/** The turn (`get_state.currentTurnId`) this input is for; any other turn refuses it `turn_conflict` (senpi#5776). */
 			expectedTurnId?: string;
-	  } & ClientMessageIdentity)
+	  } & RpcTextInputFields &
+			ClientMessageIdentity)
 	| ({
 			id?: string;
 			type: "follow_up";
@@ -106,7 +107,8 @@ export type RpcSessionCommand =
 			whenIdle?: RpcWhenIdle;
 			/** The turn (`get_state.currentTurnId`) this input is for; any other turn refuses it `turn_conflict` (senpi#5776). */
 			expectedTurnId?: string;
-	  } & ClientMessageIdentity)
+	  } & RpcTextInputFields &
+			ClientMessageIdentity)
 	/**
 	 * `effectId` (1-256 chars, capability `effect_ledger`) records the abort as a durable effect BEFORE it is
 	 * dispatched and makes a retry with the same id a replay; without it the abort behaves exactly as before.
@@ -221,7 +223,7 @@ export type RpcSessionCommand =
 	| { id?: string; type: "set_favorite_models"; models: RpcSessionModelEntry[] }
 	| { id?: string; type: "set_scoped_models"; models: RpcSessionModelEntry[] }
 	| { id?: string; type: "cycle_model"; direction?: "forward" | "backward" }
-	| { id?: string; type: "get_available_models" }
+	| { id?: string; type: "get_available_models"; refresh?: boolean }
 
 	// Thinking
 	| { id?: string; type: "set_thinking_level"; level: ThinkingLevel; scope?: "turn"; effectId?: string }
@@ -466,11 +468,22 @@ export type RpcSessionCommand =
 			remoteOrigin?: RpcRemoteOrigin;
 	  };
 
+/** How `steer`/`follow_up` read a leading slash, with the meaning the same fields have on `prompt` (capability `steer_as_text`). */
+export type RpcTextInputFields = {
+	/** `false` sends the message as it is: no command, skill or template is looked up, and nothing is refused as one. */
+	expandPromptTemplates?: boolean;
+	/** Templates still expand; a name that no command handles is sent as text instead of being refused. */
+	unknownCommandAsText?: boolean;
+};
+
 /** What `steer`/`follow_up` do on an idle session: queue (default) or start a turn. */
 export type RpcWhenIdle = "queue" | "start";
 
 /** Capability: `steer`/`follow_up` accept `whenIdle: "start"`. */
 export const STEER_WHEN_IDLE_CAPABILITY = "steer_when_idle";
+
+/** Capability: `steer`/`follow_up` honour `expandPromptTemplates` and `unknownCommandAsText` (senpi#9594); a host without it ignores them. */
+export const STEER_AS_TEXT_CAPABILITY = "steer_as_text";
 
 /** Capability: `record_user_activity` reports composer draft activity (senpi#3859). */
 export const USER_ACTIVITY_CAPABILITY = "user_activity";

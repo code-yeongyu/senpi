@@ -2,12 +2,6 @@ name: Shell prebuild
 
 on:
   workflow_dispatch:
-    inputs:
-      windows_runner:
-        description: Windows runner override for x64 (empty uses SENPI_WINDOWS_RUNNER)
-        required: false
-        type: string
-        default: ''
   push:
     branches: [main]
     paths:
@@ -42,7 +36,7 @@ jobs:
             host: win32-arm64
             machine: ARM64
             artifact: senpi-shell-win32-arm64
-    runs-on: ${{ matrix.runner == 'windows-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER || matrix.runner) || matrix.runner }}
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
     defaults:
@@ -78,14 +72,6 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           node scripts/shell-pin.mjs --assert-checkout upstream
           git -C upstream rev-parse HEAD
-      - name: Cache Cargo and upstream target
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            upstream/target
-          key: shell-${{ runner.os }}-${{ matrix.target }}-${{ steps.resolve.outputs.commit }}-${{ hashFiles('native/shell/pin.json', 'native/shell/overlay/**') }}
       - name: Ensure Ninja
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -114,6 +100,8 @@ jobs:
             New-Item -ItemType Directory "upstream/crates/shell/src/bin/$name" | Out-Null
             Copy-Item "native/shell/overlay/$name/main.rs" "upstream/crates/shell/src/bin/$name/main.rs"
           }
+          $PSNativeCommandUseErrorActionPreference = $true
+          git -C upstream apply --verbose --ignore-whitespace ../native/shell/overlay/background-work.patch ../native/shell/overlay/fast-start.patch ../native/shell/overlay/dev-files.patch
       - name: Build and test shell
         working-directory: upstream
         env:
@@ -127,8 +115,11 @@ jobs:
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=$arch -host_arch=x64"
           Add-Content $env:GITHUB_PATH (Split-Path (Get-Command dumpbin.exe).Source)
           rustup show active-toolchain
-          cargo test --locked --profile ci -p omp-shell --bin senpi-timeout --target $env:TARGET
-          cargo build --locked --profile ci -p omp-shell --bin senpi-bash --bin senpi-sh --bin senpi-timeout --target $env:TARGET
+          # Package-scoped features: upstream's workspace feature unification pulls wasmtime/cranelift (omp-ast's wasm
+          # feature, enabled by another workspace member) into a -p omp-shell build, which the shell-only artifact does
+          # not ship and the notices do not credit.
+          cargo --config 'resolver.feature-unification="package"' test --locked --profile ci -p omp-shell --bin senpi-timeout --target $env:TARGET
+          cargo --config 'resolver.feature-unification="package"' build --locked --profile ci -p omp-shell --bin senpi-bash --bin senpi-sh --bin senpi-timeout --target $env:TARGET
       - name: Stage executables
         run: |
           New-Item -ItemType Directory -Force "$env:OUT/tools" | Out-Null
@@ -172,7 +163,7 @@ jobs:
             [IO.File]::AppendAllText($notices, "`n## upstream/$path`n" + [IO.File]::ReadAllText((Resolve-Path $path).Path))
           }
           Copy-Item LICENSE "$outDir/LICENSE"
-          cargo tree --locked -p omp-shell --edges normal,build --target $env:TARGET --format "{p}" --prefix none > $tree
+          cargo --config 'resolver.feature-unification="package"' tree --locked -p omp-shell --edges normal,build --target $env:TARGET --format "{p}" --prefix none > $tree
           node ../scripts/shell-notices-check.mjs --tree $tree --notices $notices
       # The update and the scan are separate facts: a failed update is recorded and the scan runs on the signatures the
       # runner has. MpCmdRun exits 0 for "remediated" and 2 for a scan error too, so clean also needs its own words.

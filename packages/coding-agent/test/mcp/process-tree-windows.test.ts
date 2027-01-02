@@ -1,4 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { makeTempDir } from "../../../../scripts/vitest-temp.ts";
 import { type ProcessTreeDeps, reapProcessTree } from "../../src/core/extensions/builtin/mcp/process-tree.ts";
 
 // D-31 (MCP conformance), platform contract: on Windows a stdio server tree ends with `taskkill /T /F`
@@ -33,8 +37,22 @@ describe("process tree reaping on Windows (D-31)", () => {
 
 		await reapProcessTree(99999999, { termWaitMs: 10, killWaitMs: 10 }, target.deps);
 
-		expect(target.execs).toEqual([{ file: "taskkill", args: ["/pid", "99999999", "/T", "/F"] }]);
+		expect(target.execs).toEqual([{ file: "taskkill.exe", args: ["/pid", "99999999", "/T", "/F"] }]);
 		expect(target.kills.filter((kill) => typeof kill.signal === "string")).toEqual([]);
+	});
+
+	// senpi#9446: PATH may lack System32.
+	it("starts taskkill by its full path when that file exists", async () => {
+		const root = makeTempDir(join(tmpdir(), "senpi-9446-"));
+		const taskkill = join(root, "System32", "taskkill.exe");
+		mkdirSync(join(root, "System32"));
+		writeFileSync(taskkill, "");
+		vi.stubEnv("SystemRoot", root);
+		const target = host("win32", () => true);
+
+		await reapProcessTree(99999999, { termWaitMs: 10, killWaitMs: 0 }, target.deps);
+
+		expect(target.execs.map((exec) => exec.file)).toEqual([taskkill]);
 	});
 
 	it("does nothing for a root that already exited", async () => {

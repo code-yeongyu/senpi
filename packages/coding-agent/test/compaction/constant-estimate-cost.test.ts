@@ -1,10 +1,16 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { UserMessage } from "@earendil-works/pi-ai";
+import {
+	fauxAssistantMessage,
+	fauxToolCall,
+	type JsonObject,
+	type TextContent,
+	type UserMessage,
+} from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { weightedChars } from "../../src/core/string-token-weight.ts";
-import { markTransientMessage } from "../../src/core/compaction/estimate-cache-key.ts";
-import { estimateTokens } from "../../src/core/compaction/index.ts";
+import { estimateTokens, estimateTokensAfresh } from "../../src/core/compaction/index.ts";
 import { estimateTotalTokens } from "../../src/core/compaction/overflow-retry.ts";
+import { messageEdited } from "../../src/core/message-facts.ts";
 
 describe("constant-time base token estimates (senpi#8979)", () => {
 	it("does not serialize an unrelated field to validate a length or a fixed value", () => {
@@ -33,20 +39,20 @@ describe("constant-time base token estimates (senpi#8979)", () => {
 
 	it("re-evaluates the same object across the 512-character boundary in both directions", () => {
 		const message: UserMessage = { role: "user", content: "a".repeat(511), timestamp: 1 };
-		expect(estimateTokens(message)).toBe(128);
+		expect(estimateTokensAfresh(message)).toBe(128);
 		message.content = "a".repeat(512);
-		expect(estimateTokens(message)).toBe(512);
+		expect(estimateTokensAfresh(message)).toBe(512);
 		message.content = "a".repeat(255) + " " + "a".repeat(256);
-		expect(estimateTokens(message)).toBe(128);
+		expect(estimateTokensAfresh(message)).toBe(128);
 		message.content = "tiny";
-		expect(estimateTokens(message)).toBe(1);
+		expect(estimateTokensAfresh(message)).toBe(1);
 		message.content = [
 			{ type: "text", text: "a".repeat(512) },
 			{ type: "image", data: "", mimeType: "image/png" },
 		];
-		expect(estimateTokens(message)).toBe(1712);
+		expect(estimateTokensAfresh(message)).toBe(1712);
 		message.content = "";
-		expect(estimateTokens(message)).toBe(0);
+		expect(estimateTokensAfresh(message)).toBe(0);
 	});
 
 	it("keeps the CJK wire correction for content and ignores non-wire details when the base estimate needs no scan", () => {
@@ -58,22 +64,45 @@ describe("constant-time base token estimates (senpi#8979)", () => {
 		expect(estimateTokens(message)).toBe(1);
 		expect(estimateTotalTokens([message])).toBe(2);
 		message.content = "한글漢字";
+		messageEdited(message);
 		expect(estimateTokens(message)).toBe(1);
 		expect(estimateTotalTokens([message])).toBe(3);
 	});
 
-	it("preserves the UTF-16 length rule and weighted runs on transient and circular messages", () => {
+	it("keeps a circular tool call and circular custom content finite", () => {
+		const args: JsonObject = { text: "한글" };
+		args.self = args;
+		const customBlock: TextContent & { self?: unknown } = { type: "text", text: "메모" };
+		customBlock.self = customBlock;
+		const messages: AgentMessage[] = [
+			fauxAssistantMessage([fauxToolCall("write", args)], { stopReason: "toolUse", timestamp: 2 }),
+			{ role: "custom", customType: "note", content: [customBlock], display: true, timestamp: 3 },
+		];
+		for (const message of messages) {
+			const tokens = estimateTotalTokens([message]);
+			expect(Number.isFinite(tokens)).toBe(true);
+			expect(tokens).toBeGreaterThan(0);
+		}
+	});
+
+	it("gives an unknown extension role a finite estimate", () => {
+		const message = { role: "extensionNote", content: "한글 메모", timestamp: 1 } as unknown as AgentMessage;
+		const tokens = estimateTotalTokens([message]);
+		expect(Number.isFinite(tokens)).toBe(true);
+		expect(tokens).toBeGreaterThan(0);
+	});
+
+	it("preserves the UTF-16 length rule and weighted runs on circular messages", () => {
 		const details: Record<string, unknown> = {};
 		details.self = details;
 		const message: UserMessage = { role: "user", content: "a🙂b\ud800", details, timestamp: 1 };
-		expect(estimateTokens(message)).toBe(2);
+		expect(estimateTokensAfresh(message)).toBe(2);
 		message.content = "a".repeat(512);
-		expect(estimateTokens(message)).toBe(512);
-		markTransientMessage(message);
+		expect(estimateTokensAfresh(message)).toBe(512);
 		message.content = "a".repeat(511);
-		expect(estimateTokens(message)).toBe(128);
+		expect(estimateTokensAfresh(message)).toBe(128);
 		message.content = "/".repeat(512);
-		expect(estimateTokens(message)).toBe(512);
+		expect(estimateTokensAfresh(message)).toBe(512);
 	});
 
 	it("weights a 10 MB unbroken base64 string iteratively without blowing the V8 regex stack", () => {

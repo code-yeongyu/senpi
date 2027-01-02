@@ -40,6 +40,10 @@ export async function statusHost(
 		deadlineMs?: number;
 		/** The faux stream's chunk size in tokens (default 3-5): a large one streams a call's arguments in few deltas. */
 		tokenSize?: { readonly min: number; readonly max: number };
+		/** Runs in every session beside the faux provider: how a test registers a provider of its own. */
+		extension?: (pi: ExtensionAPI) => void;
+		/** Extra per-session extension factories, for tests that need a session's own extension API. */
+		extensionFactories?: ReadonlyArray<(pi: ExtensionAPI) => void>;
 	} = {},
 ) {
 	const scratch = await mkdtemp(join(tmpdir(), "senpi-session-status-"));
@@ -82,10 +86,12 @@ export async function statusHost(
 			extensionFactories: [
 				(pi) => {
 					pi.registerProvider(faux.provider);
+					options.extension?.(pi);
 					pi.on("session_start", (_event, ctx) => {
 						extensionApis.set(ctx.sessionManager.getSessionId(), pi);
 					});
 				},
+				...(options.extensionFactories ?? []),
 			],
 		},
 	);

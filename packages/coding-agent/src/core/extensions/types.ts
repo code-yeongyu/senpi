@@ -8,6 +8,7 @@
  * - Interact with the user via UI primitives
  */
 
+import type { AnthropicPromptCacheRequest } from "@earendil-works/pi-ai";
 import type { PromptSizeReport } from "../prompt-size-report.ts";
 import type { ToolMachine } from "../tools/machine.ts";
 import type { InputOrigin } from "../input-origin.ts";
@@ -89,6 +90,7 @@ import type { EventBus } from "../event-bus.ts";
 import type { ExecOptions, ExecResult } from "../exec.ts";
 import type { ReadonlyFooterDataProvider } from "../footer-data-provider.ts";
 import type { KeybindingsManager } from "../keybindings.ts";
+import type { ConversationForkOptions, ConversationForkQuestion } from "../conversation-fork.ts";
 import type { CustomMessage } from "../messages.ts";
 import type { ModelChangeOrigin } from "../model-change-origin.ts";
 import type { ModelRegistry } from "../model-registry.ts";
@@ -329,6 +331,8 @@ export interface ExtensionUIContext {
 		 * now would wait for nobody; read it at ask time. Absent or `"present"` otherwise.
 		 */
 		readonly answerer?: "present" | "absent";
+		/** This UI shows one dialog: a second one dismisses the first, which then settles without an answer. */
+		readonly singleDialog?: true;
 	};
 	/** Show a selector and return the user's choice. */
 	select(title: string, options: string[], opts?: ExtensionUIDialogOptions): Promise<string | undefined>;
@@ -356,7 +360,7 @@ export interface ExtensionUIContext {
 	): Promise<QuestionResponse>;
 
 	/** Show a notification to the user. */
-	notify(message: string, type?: "info" | "warning" | "error"): void;
+	notify(message: string, type?: "info" | "warning" | "error", code?: string): void;
 
 	/** Listen to raw terminal input (interactive mode only). Returns an unsubscribe function. */
 	onTerminalInput(handler: TerminalInputHandler): () => void;
@@ -562,6 +566,8 @@ export interface CompactOptions {
 
 export interface ApplyCompactionOptions {
 	reason: CompactionReason;
+	/** An idle-only compare-and-swap requiring an exact expectedRevision and a live request signal. */
+	idleSwap?: boolean;
 	expectedRevision?: number;
 	/**
 	 * Content anchor for a warm summary: the compaction applies while this snapshot
@@ -641,6 +647,30 @@ export type FilesystemPolicyChecker = ((
 	) => ((canonicalPath: string, toolName: string) => boolean) | undefined;
 };
 
+/** The two states an extension can set; `blocked` and `complete` belong to the model and the person. */
+export type ExtensionGoalStatus = "active" | "paused";
+
+/** What an extension sees of the session's goal. */
+export interface ExtensionGoal {
+	readonly id: string;
+	readonly objective: string;
+	readonly status: ExtensionGoalStatus | "blocked" | "complete";
+	readonly tokensUsed: number;
+	readonly timeUsedSeconds: number;
+	readonly tokenBudget?: number;
+}
+
+export interface ExtensionGoalControl {
+	/** The current goal, or null when none is set. */
+	read(): Promise<ExtensionGoal | null>;
+	/**
+	 * Pause an active goal or resume a paused one, as `/goal pause` and `/goal resume` do; the same status again changes
+	 * nothing. Rejects without a goal, on a blocked or complete one, and on a resume while the session is stopped or of a
+	 * goal no extension paused.
+	 */
+	setStatus(status: ExtensionGoalStatus, options?: { readonly reason?: string }): Promise<ExtensionGoal>;
+}
+
 /**
  * Context passed to extension event handlers.
  */
@@ -676,6 +706,8 @@ export interface ExtensionContext {
 	sessionManager: ReadonlySessionManager;
 	/** Absolute goal-store path for this session; reading it does not create the file. */
 	readonly goalStoreFile?: string;
+	/** This session's goal: read it, pause it or resume it (oh-my-openagent#17988). Optional for hand-built contexts. */
+	readonly goal?: ExtensionGoalControl;
 	/** Browser engine the opener chose for THIS session (`open_session.browserEngine`); absent when it chose none. */
 	readonly browserEngine?: BrowserEngine;
 	/** Caller env the opener gave THIS session (`open_session.env`, senpi#4381); absent when it gave none. */
@@ -774,6 +806,11 @@ export interface ExtensionContext {
 	readonly resolveSecretForFill?: (request: SecretFillRequest, signal?: AbortSignal) => Promise<SecretFillResolution>;
 	/** Abort the current agent operation */
 	abort(source?: "user" | "system"): void;
+	/**
+	 * From a `message_update` handler: end the response that update belongs to as a completed reply. The run goes on,
+	 * unlike `abort`. False when that response is already over, was aborted or holds a tool call.
+	 */
+	endResponse?(): boolean;
 	/** Whether there are queued messages waiting */
 	hasPendingMessages(): boolean;
 	/**
@@ -810,15 +847,16 @@ export interface ExtensionContext {
 	 * LIVE current model, so callers must not snapshot the value.
 	 */
 	getPromptCacheSafeWaitSeconds?(): number | undefined;
-	/** Maximum Goal monitor continuation backstop configured for prompt-cache waits. */
-	getPromptCacheGoalBackstopMaxSeconds?(): number;
+	/** Goal monitor continuation backstop the user configured for prompt-cache waits; `undefined` when unset. */
+	getPromptCacheGoalBackstopMaxSeconds?(): number | undefined;
 	/** Subscribe to host-authenticated activity; extensions cannot publish it. */
 	onUserActivity?(listener: (kind: UserActivityKind) => void): () => void;
-	/** Resolved opt-in prompt-cache keep-alive policy. */
+	/** Resolved prompt-cache keep-alive policy. */
 	getPromptCacheKeepAliveSettings?(): {
 		enabled: boolean;
-		maxRequestsPerSession: number;
-		maxCostUsdPerSession: number;
+		maxConsecutive: number;
+		/** Draft-time startup prewarm remains explicitly enabled. */
+		startupPrewarmEnabled?: boolean;
 		marginSeconds: number;
 	};
 	/** Get resolved look-at settings from global/project/user overrides. */
@@ -858,7 +896,19 @@ export interface ExtensionContext {
 	 * model is selected, and when `signal` aborts or a user prompt starts composing its turn
 	 * before the prefix is built.
 	 */
+	/** Take the most recent accepted foreground request for idle prompt-cache maintenance. */
+	takeIdlePromptCacheRequest?(): AnthropicPromptCacheRequest | undefined;
 	getPromptCachePrefixRequest?(options?: PromptCachePrefixRequestOptions): Promise<PromptCachePrefixResult>;
+	/**
+	 * Ask a question on top of the conversation, sent exactly as the next turn would send it: same system prompt, tools,
+	 * reasoning level and messages, with `question` last. A function writes the question from the messages as they are sent. The request reads the turn's prompt cache. Neither the question
+	 * nor the answer joins the conversation, and senpi runs no tool the answer calls. It fails, before anything is sent, when
+	 * the provider keeps the conversation in a session of its own that it cannot fork.
+	 */
+	streamConversationFork?(
+		question: ConversationForkQuestion,
+		options?: ConversationForkOptions,
+	): Promise<AssistantMessageEventStream>;
 	/** Start user-visible compaction feedback before an extension has a precomputed summary to apply. */
 	beginCompaction?(options: BeginCompactionOptions): AbortSignal | undefined;
 	/** Stream user-visible compaction content while an extension-generated summary is available. */
@@ -867,6 +917,8 @@ export interface ExtensionContext {
 	endCompaction?(options: EndCompactionOptions): void;
 	/** Get the current monotonic revision for context-affecting message mutations. */
 	getMessageRevision(): number;
+	/** Aborts when the idle message revision changes or compaction is stopped. */
+	getIdleWorkSignal?(): AbortSignal;
 	/** Apply a precomputed compaction result if the optional expected revision is still current. */
 	applyCompaction(precomputed: CompactionResult, options: ApplyCompactionOptions): Promise<ApplyCompactionResult>;
 	/** Record what a model call outside the conversation used, as a session entry the model never sees. */
@@ -1370,6 +1422,13 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	constrainedSampling?: false | ConstrainedSamplingConfig;
 	/** Controls whether ToolExecutionComponent renders the standard colored shell or the tool renders its own framing. */
 	renderShell?: "default" | "self";
+	/**
+	 * Set when `renderResult` reads no image data. The interactive card shows a result's images itself, in rows of its
+	 * own. With this set it keeps them as display-size previews and hands `renderResult` every image part with an empty
+	 * `data` (its type, mime type and place in `content` stay). Without it, a tool that has its own `renderResult` is
+	 * handed the images whole and its card keeps them whole: megabytes per screenshot for as long as the card lives.
+	 */
+	renderResultWithoutImageData?: boolean;
 
 	/** Optional compatibility shim to prepare raw tool call arguments before schema validation. Must return an object conforming to TParams. */
 	prepareArguments?: (args: unknown) => Static<TParams>;
@@ -1670,6 +1729,17 @@ export interface SessionBeforeSwitchEvent {
 	targetSessionFile?: string;
 }
 
+/** Closes an announced switch that did not happen: the session that got `session_before_switch` stays open. */
+export interface SessionSwitchFailedEvent {
+	type: "session_switch_failed";
+	reason: "new" | "resume";
+	targetSessionFile?: string;
+	/** True when an extension or the host refused the switch, false when it failed. */
+	cancelled: boolean;
+	/** Error text when the switch failed. */
+	errorMessage?: string;
+}
+
 /** Fired before forking a session (can be cancelled) */
 export interface SessionBeforeForkEvent {
 	type: "session_before_fork";
@@ -1939,6 +2009,7 @@ export type SessionEvent =
 	| SessionParkedEvent
 	| SessionResumedEvent
 	| SessionBeforeSwitchEvent
+	| SessionSwitchFailedEvent
 	| SessionBeforeForkEvent
 	| SessionBeforeReloadEvent
 	| SessionBeforeCompactEvent
@@ -3085,6 +3156,11 @@ export interface ExtensionAPI {
 		options?: HandlerRegistrationOptions,
 	): () => void;
 	on(
+		event: "session_switch_failed",
+		handler: ExtensionHandler<SessionSwitchFailedEvent>,
+		options?: HandlerRegistrationOptions,
+	): () => void;
+	on(
 		event: "session_before_fork",
 		handler: ExtensionHandler<SessionBeforeForkEvent, SessionBeforeForkResult>,
 		options?: HandlerRegistrationOptions,
@@ -3612,6 +3688,9 @@ export interface ExtensionAPI {
 
 	/** Get all configured tools with parameter schema, prompt guidelines, exposure, and source metadata. */
 	getAllTools(): ToolInfo[];
+
+	/** Get a read-only snapshot of discoverable entries in the session's `tool_search` catalog, or `[]` when inactive. */
+	getToolSearchCatalog(): readonly ToolSearchCatalogEntry[];
 
 	/** Get a copy of the effective settings (global and project settings merged, with overrides). */
 	getSettings(): Settings;
@@ -4173,6 +4252,17 @@ export type ToolInfo = Pick<
 
 export type GetAllToolsHandler = () => ToolInfo[];
 
+/** Read-only snapshot of a discoverable entry in the session's `tool_search` catalog. */
+export interface ToolSearchCatalogEntry {
+	readonly name: string;
+	readonly label: string;
+	readonly source: "mcp" | "extension";
+	readonly group: string;
+	readonly ownerLabel: string;
+	readonly aliases: readonly string[];
+	readonly description?: string;
+}
+
 export type GetSettingsHandler = () => Settings;
 
 export type GetCommandsHandler = () => SlashCommandInfo[];
@@ -4267,6 +4357,8 @@ export interface ExtensionRuntimeState {
 	emitProviderLoginStart: (event: ProviderLoginStartEvent) => Promise<void>;
 	/** The session's eval handle host, set by `pi.provideEvalHandleHost`; cleared when the runtime is invalidated. */
 	evalHandleHost?: EvalHandleHost;
+	/** Read-only `tool_search` catalog reader bound by the built-in `tool-search` extension for this load. */
+	getToolSearchCatalog: () => readonly ToolSearchCatalogEntry[];
 }
 
 /**
@@ -4338,6 +4430,8 @@ export interface ExtensionContextActions {
 	fenceRun?: (runRef: { kind: "dag" | "task" | "workpool" | "team"; id: string }) => void;
 	releaseRunFence?: (runRef: { kind: "dag" | "task" | "workpool" | "team"; id: string }) => void;
 	registerRunBackgroundJob?: (job: RunBackgroundJob) => () => void;
+	/** A person's full stop begins: recorded before anything is stopped, so a message sent meanwhile already stands alone. */
+	fullStopRequested?: () => void;
 	/** Internal delivery for a human-settled builtin question, never exposed on ExtensionAPI. */
 	questionInput?: () => void;
 	isProjectTrusted: () => boolean;
@@ -4345,6 +4439,7 @@ export interface ExtensionContextActions {
 	refreshProjectTrust?: () => Promise<boolean>;
 	getSignal: () => AbortSignal | undefined;
 	abort: (source?: "user" | "system") => void;
+	endResponse?: () => boolean;
 	hasPendingMessages: () => boolean;
 	hasQueuedPersonInput?: () => boolean;
 	isCompacting: () => boolean;
@@ -4354,12 +4449,13 @@ export interface ExtensionContextActions {
 	getCompactionSettings: () => CompactionPreparation["settings"];
 	getCompactionModel?: () => Model<Api> | undefined;
 	getPromptCacheSafeWaitSeconds?: () => number | undefined;
-	getPromptCacheGoalBackstopMaxSeconds?: () => number;
+	getPromptCacheGoalBackstopMaxSeconds?: () => number | undefined;
 	onUserActivity?: (listener: (kind: UserActivityKind) => void) => () => void;
 	getPromptCacheKeepAliveSettings?: () => {
 		enabled: boolean;
-		maxRequestsPerSession: number;
-		maxCostUsdPerSession: number;
+		maxConsecutive: number;
+		/** Draft-time startup prewarm remains explicitly enabled. */
+		startupPrewarmEnabled?: boolean;
 		marginSeconds: number;
 	};
 	getLookAtSettings: () => { enabled: boolean; models: string[] | undefined };
@@ -4376,13 +4472,16 @@ export interface ExtensionContextActions {
 	updateCompaction?: (options: UpdateCompactionOptions) => void;
 	endCompaction?: (options: EndCompactionOptions) => void;
 	getMessageRevision: () => number;
+	getIdleWorkSignal?: () => AbortSignal;
 	applyCompaction: (precomputed: CompactionResult, options: ApplyCompactionOptions) => Promise<ApplyCompactionResult>;
 	recordUsage?: (kind: string, model: Pick<Model<Api>, "provider" | "id">, usage: Usage) => void;
 	getSystemPrompt: () => string;
 	getSystemPromptStablePrefix?: () => string | undefined;
 	getLoadedHookSources: () => LoadedHookSources;
 	getSystemPromptOptions?: () => BuildSystemPromptOptions;
+	takeIdlePromptCacheRequest?: ExtensionContext["takeIdlePromptCacheRequest"];
 	getPromptCachePrefixRequest?: (options?: PromptCachePrefixRequestOptions) => Promise<PromptCachePrefixResult>;
+	streamConversationFork?: ExtensionContext["streamConversationFork"];
 	/** Backs `ExtensionToolContext.executeTool()`. Without it, nested calls fail. */
 	executeTool?: (
 		callerId: string,

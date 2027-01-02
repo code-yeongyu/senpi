@@ -1,14 +1,25 @@
 import { parentPort } from "node:worker_threads";
-import { type ImageResizeOptions, type ResizedImage, resizeImageInProcess } from "./image-resize-core.ts";
+import {
+	type ImagePreview,
+	type ImagePreviewBox,
+	type ImageResizeOptions,
+	type ResizedImage,
+	renderImagePreviewInProcess,
+	resizeImageInProcess,
+} from "./image-resize-core.ts";
+import { downscalePng } from "./png-downscale.ts";
 
 interface ResizeImageWorkerRequest {
 	inputBytes: Uint8Array;
 	mimeType: string;
 	options?: ImageResizeOptions;
+	/** Asks for a preview no larger than this box instead of a resize. */
+	previewBox?: ImagePreviewBox;
 }
 
 interface ResizeImageWorkerResponse {
 	result?: ResizedImage | null;
+	preview?: ImagePreview | null;
 	error?: string;
 }
 
@@ -23,14 +34,20 @@ if (!port) {
 	throw new Error("image resize worker requires parentPort");
 }
 
-port.once("message", (message: unknown) => {
+// A resize ends its worker after one answer; a run of previews keeps asking the same one.
+port.on("message", (message: unknown) => {
 	void (async () => {
 		try {
 			if (!isResizeImageWorkerRequest(message)) {
 				throw new Error("Invalid image resize worker request");
 			}
-			const result = await resizeImageInProcess(message.inputBytes, message.mimeType, message.options);
-			const response: ResizeImageWorkerResponse = { result };
+			const response: ResizeImageWorkerResponse = message.previewBox
+				? {
+						preview:
+							(await downscalePng(message.inputBytes, message.previewBox)) ??
+							(await renderImagePreviewInProcess(message.inputBytes, message.previewBox)),
+					}
+				: { result: await resizeImageInProcess(message.inputBytes, message.mimeType, message.options) };
 			port.postMessage(response);
 		} catch (error) {
 			const response: ResizeImageWorkerResponse = {

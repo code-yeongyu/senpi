@@ -37,6 +37,11 @@ export interface HostLaunchSpecCore {
 	 * the host's `--no-extensions`. Absent or `false` keeps discovery on.
 	 */
 	readonly no_extensions?: true;
+	/**
+	 * Skip the automatic model catalog request at host and session start (`--no-startup-model-catalog-refresh`).
+	 * Absent or `false` keeps the startup request on; explicit refresh requests still run.
+	 */
+	readonly no_startup_model_catalog_refresh?: true;
 }
 
 /** The document itself, as a client writes it. */
@@ -102,6 +107,7 @@ export async function loadHostLaunchSpec(
 			spec.core.session_runtime,
 			...extensions.flatMap((path) => ["--extension", path]),
 			...(spec.core.no_extensions === true ? ["--no-extensions"] : []),
+			...(spec.core.no_startup_model_catalog_refresh === true ? ["--no-startup-model-catalog-refresh"] : []),
 		],
 		policy: {
 			...(spec.tunables?.idleExitMs !== undefined && { idleExitMs: spec.tunables.idleExitMs }),
@@ -139,6 +145,12 @@ export function parseHostLaunchSpec(text: string): HostLaunchSpec {
 	if (core.no_extensions !== undefined && typeof core.no_extensions !== "boolean") {
 		throw new HostLaunchSpecError("launch_spec_invalid", "core.no_extensions must be a boolean");
 	}
+	if (
+		core.no_startup_model_catalog_refresh !== undefined &&
+		typeof core.no_startup_model_catalog_refresh !== "boolean"
+	) {
+		throw new HostLaunchSpecError("launch_spec_invalid", "core.no_startup_model_catalog_refresh must be a boolean");
+	}
 	const tunables = parsedTunables(parsed.tunables);
 	return {
 		spec_version: 1,
@@ -147,6 +159,7 @@ export function parseHostLaunchSpec(text: string): HostLaunchSpec {
 			multi_session: true,
 			extensions: core.extensions,
 			...(core.no_extensions === true && { no_extensions: true }),
+			...(core.no_startup_model_catalog_refresh === true && { no_startup_model_catalog_refresh: true }),
 		},
 		...(tunables && { tunables }),
 		...(isRecord(parsed.env) && { env: parsedEnv(parsed.env) }),

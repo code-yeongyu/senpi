@@ -23,6 +23,11 @@ const repoRoot = new URL("../../..", import.meta.url).pathname;
 
 // Probed while the file is collected: the assertions read the recorded graph, never the probe's duration (senpi#4880).
 const startupGraph = await probeImportGraph(repoRoot, `${repoRoot}/packages/coding-agent/dist/main.js`);
+// What the compiled binary evaluates before it: this module registers the bundled providers and sign-in flows (senpi#9712).
+const binarySetupGraph = await probeImportGraph(
+	repoRoot,
+	`${repoRoot}/packages/coding-agent/dist/bun/runtime-setup.js`,
+);
 
 /**
  * Packages whose cost is paid on every start today and is wasted unless the
@@ -52,7 +57,31 @@ const DEFERRED_STARTUP_PACKAGES = [
 	},
 ] as const;
 
+/** Registered at startup, evaluated by the first request to the provider, the first sign-in or a token refresh (senpi#9712). */
+const DEFERRED_PROVIDER_MODULES = [
+	{ what: "the AWS SDK", pattern: /\/node_modules\/@aws-sdk\//u },
+	{ what: "the Bedrock transport", pattern: /\/ai\/dist\/api\/bedrock-converse-stream\.js$/u },
+	{ what: "the Cursor transport", pattern: /\/ai\/dist\/api\/cursor-agent\.js$/u },
+	{ what: "the Devin transport", pattern: /\/ai\/dist\/api\/devin-agent\.js$/u },
+	{
+		what: "a sign-in flow",
+		pattern:
+			/\/ai\/dist\/auth\/oauth\/(?:chatgpt-subscription|cursor|devin|github-copilot|google-per-user-quota|kimi-coding|meta|openai-chatgpt|openrouter|radius|xai)\.js$/u,
+	},
+] as const;
+
 describe("CLI startup import graph", () => {
+	it.each(DEFERRED_PROVIDER_MODULES)("registers bundled providers without evaluating $what (#9712)", ({ pattern }) => {
+		// The registration ran: its loader modules are in the graph.
+		expect(
+			binarySetupGraph.entries.some((entry) => /\/api\/bedrock-converse-stream\.lazy\.js$/u.test(entry.url)),
+		).toBe(true);
+		for (const graph of [binarySetupGraph, startupGraph]) {
+			const reached = graph.entries.filter((entry) => pattern.test(entry.url));
+			expect([...new Set(reached.map((entry) => entry.url))]).toEqual([]);
+		}
+	});
+
 	it("keeps dist/modes/rpc/session-router-errors.js decoupled from session-registry.js (#9215)", async () => {
 		const routerErrorsGraph = await probeImportGraph(
 			repoRoot,

@@ -196,6 +196,11 @@ export interface Provider<TApi extends Api = Api> {
 	readonly headers?: ProviderHeaders;
 	/** Omitting it means the shipped senpi default profile applies. */
 	readonly retryPolicy?: RetryPolicyProfile;
+	/**
+	 * Capability flag: every request runs through a binary on this machine, under a login stored on this
+	 * machine (for example a CLI driven as a subprocess). Metadata only: selection and resolution ignore it.
+	 */
+	readonly localOnly?: boolean;
 
 	/**
 	 * Required: at least one of `apiKey`/`oauth`. Every provider has auth
@@ -1118,6 +1123,8 @@ export interface CreateProviderOptions<TApi extends Api = Api> {
 	headers?: ProviderHeaders;
 	/** Omitting it means the shipped senpi default profile applies. */
 	retryPolicy?: RetryPolicyProfile;
+	/** Capability flag (see `Provider.localOnly`). Metadata only. */
+	localOnly?: boolean;
 	/** Required — every provider has auth semantics, even ambient/keyless ones. */
 	auth: ProviderAuth;
 	/**
@@ -1214,6 +1221,7 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 		baseUrl: input.baseUrl,
 		headers: input.headers,
 		retryPolicy: input.retryPolicy,
+		...(input.localOnly !== undefined ? { localOnly: input.localOnly } : {}),
 		auth: input.auth,
 		getModels: () => currentModels().filter((model): model is Model<TApi> => isModelType(model, "chat")),
 		getAllModels: currentModels,
@@ -1398,7 +1406,10 @@ const GPT_6_NO_NONE_EFFORT_MODEL_IDS = ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-a
 /** Infer documented OpenAI reasoning controls only when generated metadata is absent. */
 export function inferOpenAIThinkingLevelMap<TApi extends Api>(model: Model<TApi>): ThinkingLevelMap | undefined {
 	if (model.api === "openai-responses" && (model.id === "gpt-6.3-astra" || model.id === "gpt-6.3-astra-fast")) {
-		return { persistent: "disabled", ...(model.thinkingLevelMap ?? GPT_6_ASTRA_THINKING_LEVEL_MAP) };
+		// OpenAI's persistent mode is not an effort: it takes a deadline and the clock tool. Until that is built, the level
+		// runs as max (senpi#9837).
+		const map: ThinkingLevelMap = model.thinkingLevelMap ?? GPT_6_ASTRA_THINKING_LEVEL_MAP;
+		return { persistent: map.max === undefined ? "max" : map.max, ...map };
 	}
 	if (model.thinkingLevelMap !== undefined) return model.thinkingLevelMap;
 	if (
@@ -1421,7 +1432,7 @@ export function getSupportedThinkingLevels<TApi extends Api>(model: Model<TApi>)
 	const map = inferThinkingLevelMap(model);
 	return EXTENDED_THINKING_LEVELS.filter((level) => {
 		const mapped = map?.[level];
-		if (level === "persistent") return model.api === "openai-responses" && mapped === "disabled";
+		if (level === "persistent") return model.api === "openai-responses" && typeof mapped === "string";
 		if (mapped === null) return false;
 		if (level === "xhigh") return supportsXhigh(model);
 		if (level === "max") return supportsMax(model);

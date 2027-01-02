@@ -225,7 +225,7 @@ describe.runIf(process.platform !== "win32")("terminal restore session: lease, k
 				acquiredAtMs: Date.now(),
 				bootAtMs: await processBootAtMs(),
 				processStartedAtMs: options.forgeStart ? realStart - 3_600_000 : realStart,
-			} satisfies Required<LeaseRecord>),
+			} satisfies Omit<Required<LeaseRecord>, "exactStart">),
 		);
 		return child;
 	}

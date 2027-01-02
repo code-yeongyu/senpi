@@ -9,7 +9,8 @@ import { readFileOrUndefined } from "../../src/modes/rpc/host-daemon-state.ts";
 import { runHostRequest } from "../../src/modes/rpc/host-runner.ts";
 import { stopHost } from "../../src/modes/rpc/host-stop.ts";
 import { parseHostStopGeneration } from "../../src/modes/rpc/host-stop-generation.ts";
-import { readProcessStartTime } from "../../src/utils/process-identity.ts";
+import { recordExactStart } from "../../src/utils/process-start-identity.ts";
+import { type DaemonPidFile, readProcessStartTime } from "../../src/utils/process-identity.ts";
 
 const probes = vi.hoisted(() => ({
 	protocol: vi.fn(),
@@ -83,7 +84,7 @@ async function fixture(recorded: string | null) {
 			socket,
 			instanceId: "confirmed",
 			generation: 7,
-			record: { pid: process.pid, processStartTime: recorded },
+			record: { pid: process.pid, processStartTime: recorded, ...recordExactStart(process.pid) },
 			launchProfileId: "test",
 			...change,
 		});
@@ -286,14 +287,14 @@ describe("generation-bound stop requests", () => {
 });
 
 /** A live second process whose start time is provable, so a registration naming it passes the owner proof. */
-async function provableStranger(): Promise<{ readonly pid: number; readonly processStartTime: string }> {
+async function provableStranger(): Promise<DaemonPidFile> {
 	const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
 	children.push(child);
 	const pid = child.pid;
 	if (pid === undefined) throw new Error("stranger did not start");
 	const processStartTime = await readProcessStartTime(pid);
 	if (processStartTime === undefined) throw new Error("stranger start time unreadable");
-	return { pid, processStartTime };
+	return { pid, processStartTime, ...recordExactStart(pid) };
 }
 
 // #3805 review LOW: the signal target must be the RECHECKED confirmed generation, never a registration read in between.

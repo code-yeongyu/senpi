@@ -6,7 +6,10 @@ import { createCacheKeepAliveExtension } from "../../src/core/extensions/builtin
 import goalExtension from "../../src/core/extensions/builtin/goal/index.ts";
 import { writeGoal } from "../../src/core/extensions/builtin/goal/store.ts";
 import type { Goal } from "../../src/core/extensions/builtin/goal/types.ts";
-import { WAKE_SOURCE_STATE_EVENT } from "../../src/core/extensions/builtin/monitor-state-event.ts";
+import {
+	type StalledWakeSourceItem,
+	WAKE_SOURCE_STATE_EVENT,
+} from "../../src/core/extensions/builtin/monitor-state-event.ts";
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "../../src/core/extensions/types.ts";
 import type { SessionEntry } from "../../src/core/session-manager.ts";
 import type { HistoryReducer } from "../../src/core/session-history-reduce.ts";
@@ -31,8 +34,6 @@ export interface GoalWakeStatusUpdate {
 
 export interface GoalWakeCacheKeepAliveSettings {
 	readonly enabled: boolean;
-	readonly maxRequestsPerSession?: number;
-	readonly maxCostUsdPerSession?: number;
 	readonly marginSeconds?: number;
 }
 
@@ -176,8 +177,7 @@ export async function makeGoalWakeContext(options: GoalWakeContextOptions): Prom
 		getPromptCacheGoalBackstopMaxSeconds: () => options.goalBackstopMaxSeconds,
 		getPromptCacheKeepAliveSettings: () => ({
 			enabled: keepAlive.enabled,
-			maxRequestsPerSession: keepAlive.maxRequestsPerSession ?? 10,
-			maxCostUsdPerSession: keepAlive.maxCostUsdPerSession ?? 10,
+			maxConsecutive: 3,
 			marginSeconds: keepAlive.marginSeconds ?? 60,
 		}),
 		getSystemPrompt: () => "system prompt",
@@ -255,7 +255,11 @@ export function emitWakeSource(
 	harness: GoalWakeHarness,
 	source: string,
 	activeCount: number,
-	extra: { readonly kind?: "children" | "background"; readonly items?: readonly unknown[] } = {},
+	extra: {
+		readonly kind?: "children" | "background";
+		readonly stalled?: readonly StalledWakeSourceItem[];
+		readonly items?: readonly unknown[];
+	} = {},
 ): void {
 	harness.events.emit(WAKE_SOURCE_STATE_EVENT, { source, activeCount, ...extra });
 }

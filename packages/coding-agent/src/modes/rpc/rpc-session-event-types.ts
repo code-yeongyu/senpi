@@ -80,6 +80,11 @@ export interface RpcModelChangedEvent {
 	thinkingSelection?: ThinkingSelection;
 }
 
+/** Emitted after an on-request model catalog refresh changed the models a session can list; re-read `get_available_models`. */
+export interface RpcAvailableModelsChangedEvent {
+	type: "available_models_changed";
+}
+
 /** Emitted when the effective service tier or fast-mode state of the session changes. */
 export interface RpcServiceTierChangedEvent {
 	type: "service_tier_changed";

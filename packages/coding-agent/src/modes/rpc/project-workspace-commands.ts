@@ -7,15 +7,15 @@
  * that flag outranks every saved decision. Then, in the order `resolveProjectTrusted` decides a session's trust, a folder
  * with nothing trust gates stays trusted, and a `project_trust` handler of the extensions loaded before trust (never a
  * project extension) decides before any saved choice: a choice it decides against is refused, with nothing saved and
- * nothing applied. Otherwise the session takes the decision the way a Full access change does
- * (`applyProjectTrustChange`), in line with the runtime's own trust changes: project settings, skills, prompts,
- * extensions and MCP servers load or unload at once.
+ * nothing applied. Otherwise the session takes the decision at once
+ * (`applyProjectTrustChange`), one decision after another: project settings, skills, prompts,
+ * extensions and MCP servers load or unload.
  *
  * `no_inherit` is the one choice `set_project_trust` takes that `get_project_trust` never lists, because it is for
  * clients, not people (a desktop pull-request worktree of another repository): it saves an explicit no-decision entry,
  * so the folder inherits no decision from above it or from its main checkout and is decided as if nothing were saved.
- * It never adds trust to the session it is set in: a trust that came only from Full access stays (and leaving Full
- * access still withdraws it), any other trust goes unless a `project_trust` handler decides the folder is trusted.
+ * It never adds trust to the session it is set in: the session's trust goes, unless a `project_trust` handler decides
+ * the folder is trusted.
  *
  * Settings: the project settings file is read as stored (reading runs nothing, so trust does not gate it) and written
  * one top-level key at a time through `SettingsManager`'s own project write path, which refuses an untrusted project.
@@ -26,6 +26,7 @@ import { createHeadlessProjectTrustContext } from "../../cli/project-trust-headl
 import type { AgentSession } from "../../core/agent-session.ts";
 import { emitProjectTrustEvent } from "../../core/extensions/runner.ts";
 import { getSettingsPath, type ProjectSettingsFile, type ProjectTrustBasis } from "../../core/settings-manager.ts";
+import { clearPersonTrustedFolder, markPersonTrustedFolder } from "../../core/session-project-trust.ts";
 import { listTrustGatedProjectContentAsync } from "../../core/trust-gated-content.ts";
 import {
 	getProjectTrustNoInheritOption,
@@ -44,7 +45,7 @@ import {
 	RPC_ERROR_PROJECT_TRUST_LOCKED,
 } from "./rpc-error-types.ts";
 
-/** Runs a trust change after every trust change the session's runtime already started (Full access syncs). */
+/** Runs a trust change after every trust change the session's runtime already started. */
 export type InTrustChangeOrder = <T>(task: () => Promise<T>) => Promise<T>;
 
 export type ProjectTrustChoice = "trust" | "trust_parent" | "do_not_trust" | "no_inherit";
@@ -172,8 +173,10 @@ export async function writeProjectTrust(
 		const wasTrusted = settings.isProjectTrusted();
 		await new ProjectTrustStore(session.agentDir).setMany(selected.option.updates);
 		// The saved choice decides, gated content or not: a clean folder trusted here reads its content once it has some.
-		const trusted = decided ?? (noInherit ? settings.isTrustFromFullAccess() : selected.option.trusted);
+		const trusted = decided ?? (!noInherit && selected.option.trusted);
 		const changed = wasTrusted !== trusted || settings.isProjectTrusted() !== trusted;
+		if (trusted && selected.option.trusted && !noInherit) markPersonTrustedFolder(cwd, session.agentDir);
+		else clearPersonTrustedFolder(cwd, session.agentDir);
 		settings.setProjectTrusted(trusted);
 		if (changed) await session.applyProjectTrustChange();
 		return { ok: true, data: await readProjectTrust(session) };

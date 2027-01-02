@@ -190,7 +190,16 @@ export class ClientAdmissions {
 	editQueuedText(clientMessageId: string, text: string): void {
 		const record = this.records.get(clientMessageId);
 		if (record?.state !== "queued") return;
-		this.save({ ...record, prepared: { ...record.prepared, text } });
+		// The replacement never ran the original input hook. Match the live replacement on reopen.
+		const {
+			source: _source,
+			inputAttribution: _attribution,
+			inputProof: _proof,
+			inputText: _text,
+			inputUnchanged: _unchanged,
+			...prepared
+		} = record.prepared;
+		this.save({ ...record, prepared: { ...prepared, text } });
 	}
 
 	/** Remember who aborted the running turn; the turn's receipts name them once it ends. */

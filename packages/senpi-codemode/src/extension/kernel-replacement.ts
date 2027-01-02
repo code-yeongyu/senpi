@@ -17,6 +17,7 @@ import type {
 	EvalLanguage,
 	KernelInterruptHandle,
 	PendingCell,
+	RetireOptions,
 } from "../tool/types.ts";
 import { KernelGlobalsLedger } from "./kernel-globals-ledger.ts";
 import { hasKernelTools, type KernelToolsMethods } from "./kernel-tools-probe.ts";
@@ -75,7 +76,7 @@ export class ReplaceableKernel implements EvalKernel {
 	// Present only when the instance has kernel tools, so a probe sees what it would see on the instance itself.
 	declare readonly describeKernelTools?: KernelToolsMethods["describeKernelTools"];
 	declare readonly invokeKernelTool?: KernelToolsMethods["invokeKernelTool"];
-	declare readonly retireIfIdle?: () => Promise<boolean>;
+	declare readonly retireIfIdle?: EvalKernel["retireIfIdle"];
 
 	private constructor(
 		language: EvalLanguage,
@@ -99,17 +100,17 @@ export class ReplaceableKernel implements EvalKernel {
 			Object.assign(this, tools);
 		}
 		if (first.retireIfIdle !== undefined) {
-			this.retireIfIdle = () => this.#retireIfIdle();
+			this.retireIfIdle = (options) => this.#retireIfIdle(options);
 		}
 	}
 
-	async #retireIfIdle(): Promise<boolean> {
+	async #retireIfIdle(options?: RetireOptions): Promise<boolean> {
 		if (this.#closed || this.#replacing !== null || this.#held.length > 0 || this.#kernel.isAlive?.() === false) {
 			return false;
 		}
 		const offer = this.#kernel.retireIfIdle;
 		if (offer === undefined) return false;
-		const retired = await offer.call(this.#kernel);
+		const retired = await offer.call(this.#kernel, options);
 		if (!retired) return false;
 		this.#closed = true;
 		await this.#ledger.flush();

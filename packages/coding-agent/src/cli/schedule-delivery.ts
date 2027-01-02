@@ -14,6 +14,7 @@ import type {
 import type { ScheduledJob } from "../core/extensions/builtin/schedule/types.ts";
 import { liveSessionHolders } from "../core/session-holders.ts";
 import { SESSION_HELD_EXIT_CODE } from "./session-opening.ts";
+import { startInOwnFolder } from "../start-folder.ts";
 import { killWindowsProcessTree } from "../utils/shell.ts";
 import { takeUsageLimitResetMarker } from "../core/usage-limit-reset-marker.ts";
 
@@ -178,12 +179,17 @@ export function sessionResumeDelivery(
 		if (event.sessionFile !== null && !existsSync(event.sessionFile)) {
 			return { ok: false, error: `session file no longer exists: ${event.sessionFile}` };
 		}
+		const start = startInOwnFolder(
+			senpi.command,
+			[...senpi.args, "-p", "--session", event.sessionFile ?? event.sessionId, event.message],
+			{ cwd: event.cwd, env: eventEnv(event) },
+		);
 		return runDeliveryProcess(
 			{
 				command: senpi.command,
-				args: [...senpi.args, "-p", "--session", event.sessionFile ?? event.sessionId, event.message],
-				cwd: event.cwd,
-				env: eventEnv(event),
+				args: start.args,
+				cwd: start.options.cwd ?? event.cwd,
+				env: start.options.env,
 				sessionHeldExitCode: SESSION_HELD_EXIT_CODE,
 			},
 			timeoutMs,

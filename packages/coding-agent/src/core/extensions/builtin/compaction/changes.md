@@ -1,3 +1,116 @@
+## 2027-01-01 - Use one branch snapshot for summarization (senpi#10102)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative.ts` prepares summaries from the preview and skips conversation reuse while removals are pending. It shares the revision requirement for these previews with `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-job.ts`. `packages/coding-agent/src/core/extensions/builtin/compaction/extension-wiring.ts` passes the same branch to remote compaction.
+
+### Why
+
+The live request and raw branch can still contain the unfinished turn until the summary is accepted.
+
+### Why an extension could not handle it
+
+The built-in extension selects the snapshot and the provider conversation.
+
+### Expected merge conflict zones
+
+Snapshot preparation and the blocking remote compaction event.
+
+## 2026-12-31 - Echoed context tags are cleaned before reduction (senpi#10148)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/context-reduction-lifecycle.ts`: replies stored before the rule existed are trimmed in the request copy; the session file is untouched.
+
+### Why
+
+- A polluted reply in history was shrunk, sent back and imitated, marker included.
+
+### Why an extension could not handle it
+
+- Later `context` handlers run after reduction already measured and shrank the message.
+
+### Expected merge conflict zones
+
+- LOW: the first line of `reduceContext`.
+
+## 2026-12-31 - The echoed-tag rule of #10151 is taken back
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/context-reduction-lifecycle.ts`: as before #10151.
+
+### Why
+
+- It counted equal blocks in a code block as a loop and cut text after engine tags (senpi#10148).
+
+### Why an extension could not handle it
+
+- The change it takes back was in the core.
+
+### Expected merge conflict zones
+
+- LOW.
+
+## 2026-12-31 - Echoed context tags are cleaned before reduction (senpi#10148)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/context-reduction-lifecycle.ts`: replies stored before the rule existed are trimmed in the request copy; the session file is untouched.
+
+### Why
+
+- A polluted reply in history was shrunk, sent back and imitated, marker included.
+
+### Why an extension could not handle it
+
+- Later `context` handlers run after reduction already measured and shrank the message.
+
+### Expected merge conflict zones
+
+- LOW: the first line of `reduceContext`.
+
+## 2026-12-25 - Remote Codex compaction headers follow configured wire identity (senpi#3720)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-model.ts`: `createOpenAiRemoteCompactionHeaders()` now uses `getWireIdentity()` for `originator` and `user-agent` instead of hardcoding `senpi`.
+
+### Why
+
+- Keeps remote Codex compaction requests consistent with `openai-codex-responses.ts` and branded wire identity.
+
+### Why an extension could not handle it
+
+- Builtin compaction constructs its own Codex request headers directly.
+
+### Expected merge conflict zones
+
+- LOW: two header lines in `openai-remote-model.ts`.
+
+## 2026-12-25 - The summary request reads the conversation's prompt cache (senpi#9600)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/conversation-summary.ts`: on the Claude subscription, `anthropic-messages` and `openai-completions`, the first attempt sends the conversation as the next turn would, with the summary instruction after it and a note that says where the part to summarize ends. The note names a kept message by its first line, which is found exactly once in the conversation and in the messages as they are sent. When those messages no longer hold every message of the range whole and before that kept message, as after a context reduction, nothing is sent and the separate request follows. The same holds on the Claude subscription when an answer was edited since the last compaction, because Claude Code still holds its first wording.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative.ts`: tries it first. The separate request of before follows when the fork is refused, fails, is empty or calls a tool. An empty answer, a tool call, or two paid failures in a row end the first attempts for that model in the session. It may use at most half of the compaction's time, so the separate request still has the rest. senpi runs no called tool, and an answer that used a tool the provider runs itself is dropped, too. A model that answered without a usable summary is not asked that way again in the session. A configured summary model, append-only compaction and a context without room for the answer go straight to the separate request.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts`: exports the output headroom.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/index.ts`, `packages/coding-agent/src/core/extensions/builtin/compaction/log.ts`: `fork_summary_unused` in the compaction log says why the first attempt gave no summary. The progress preview starts again when it is dropped.
+- Sending the turn's request again with a note on the range, and most of that note's wording, come from the extension that @vibewriter-hand shared in the issue.
+
+### Why
+
+- The separate request leaves out all or most of the tools, lowers the reasoning level, drops the previous summary's message and the notices between messages. Each of these breaks the cached prefix, so the whole conversation was written to the cache again for one summary.
+
+### Why an extension could not handle it
+
+- This is the builtin compaction extension's own request.
+
+### Expected merge conflict zones
+
+- MEDIUM: the start of the attempt loop and the end of `runExtensionCompaction` in `speculative.ts`.
+- LOW: `generateCompaction` in `index.ts`.
+
 ## 2026-12-26 - A slice without a summary keeps the largest part that fits (senpi#9737)
 
 ### What changed

@@ -12,10 +12,12 @@ import { AuthStorage } from "../auth-storage.ts";
 import { readClaudeCliKeychainToken } from "../extensions/builtin/anthropic-subscription/claude-cli-keychain.ts";
 import { type SubscriptionLimitStore, subscriptionLimits, TOKEN_EXPIRED } from "./limit-store.ts";
 import {
+	ENV_TOKEN_REFUSED,
 	listPollAccounts,
 	listUnaskableAccounts,
 	type PollAccount,
 	SIGN_IN_NEEDED,
+	SIGN_IN_WITHOUT_LIMITS,
 	type UnaskableAccount,
 	type UnreadReason,
 } from "./usage-accounts.ts";
@@ -260,7 +262,7 @@ export class UsagePoller {
 			const reading = await readUsage(account.provider, credential.access, this.#deps.fetch);
 			return { ...reading, updatedAt: now, nextAt: now + interval };
 		} catch (error) {
-			const failure = describeFailure(error, interval);
+			const failure = describeFailure(error, interval, account);
 			return {
 				windows: [],
 				error: failure.error,
@@ -300,10 +302,15 @@ function keyOf(account: PollAccount): string {
 }
 
 /** A 429 with `retry-after: 0` means the window is about to roll, so only a positive header earns a long wait. */
-function describeFailure(error: unknown, interval: number): { error: string; waitMs: number } {
+function describeFailure(error: unknown, interval: number, account: PollAccount): { error: string; waitMs: number } {
 	if (error instanceof UsageHttpError) {
+		if (error.status === 401 && error.code === "no_matching_rule")
+			return { error: SIGN_IN_WITHOUT_LIMITS, waitMs: MAX_BACKOFF_MS };
 		if (error.status === 401 || error.status === 403)
-			return { error: SIGN_IN_NEEDED, waitMs: SIGNED_OUT_INTERVALS * interval };
+			return {
+				error: account.fromEnv === true ? ENV_TOKEN_REFUSED : SIGN_IN_NEEDED,
+				waitMs: SIGNED_OUT_INTERVALS * interval,
+			};
 		if (error.status === 429) return { error: "rate limited", waitMs: error.retryAfterMs ?? interval };
 		return { error: `HTTP ${error.status}`, waitMs: error.retryAfterMs ?? 2 * interval };
 	}

@@ -13,7 +13,7 @@ import { createHostDaemonPaths, generationPaths } from "../../../src/modes/rpc/h
 import { ensureHost } from "../../../src/modes/rpc/host-ensure.ts";
 import { handoffHost } from "../../../src/modes/rpc/host-handoff.ts";
 import { writeDrainRequest } from "../../../src/modes/rpc/host-stop-intent.ts";
-import { signalGeneration, stopHost } from "../../../src/modes/rpc/host-stop.ts";
+import { stopHost } from "../../../src/modes/rpc/host-stop.ts";
 import { startSuccessor } from "../../../src/modes/rpc/host-successor.ts";
 import {
 	generationEnv,
@@ -21,6 +21,7 @@ import {
 	type JsonlPeer,
 	openedSessionId,
 	processAlive,
+	reapGenerations,
 	reapProcessesUnder,
 	supervisorLaunch,
 	waitForPidGone,
@@ -46,7 +47,7 @@ afterEach(async () => {
 		await model.close();
 	}
 	for (const peer of peers.splice(0)) peer.destroy();
-	for (const pid of pids.splice(0)) if (signalGeneration(pid, "SIGKILL")) await waitForPidGone(pid, 20_000);
+	await reapGenerations(pids.splice(0));
 	for (const rig of rigs.splice(0)) {
 		await reapProcessesUnder(rig.qa.root);
 		await rm(rig.qa.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
@@ -130,8 +131,8 @@ describe.skipIf(skipWithoutSupervisedHost("7044-refused-requester-cannot-drain")
 			const before = await logMatches(log, IGNORED_SIGUSR1);
 
 			// The requester ignores the refusal and signals both processes of the incumbent generation.
-			expect(signalGeneration(host.firstPid, "SIGUSR1")).toBe(true);
-			expect(signalGeneration(hostChildOf(host.firstPid), "SIGUSR1")).toBe(true);
+			expect(process.kill(host.firstPid, "SIGUSR1")).toBe(true);
+			expect(process.kill(hostChildOf(host.firstPid), "SIGUSR1")).toBe(true);
 			await waitForLog(log, IGNORED_SIGUSR1, before + 2);
 
 			await expectIncumbentServing(host, holder, sessionId);

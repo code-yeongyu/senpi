@@ -53,7 +53,7 @@ describe("the paths and programs of a command line, judged by this system's shel
 	afterAll(() => rmSync(root, { force: true, recursive: true }));
 
 	it.each(COMMANDS)("%j", async (command) => {
-		const { shell, args, commandTransport } = getShellConfig();
+		const { shell, args, commandTransport } = await getShellConfig();
 		const result = spawnSync(shell, commandTransport === "stdin" ? args : [...args, command], {
 			cwd,
 			encoding: "utf8",

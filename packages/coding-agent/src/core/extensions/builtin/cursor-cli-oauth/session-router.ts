@@ -1,4 +1,5 @@
 import { type CursorCliErrorClassification, type CursorCliErrorInput, classifyCursorCliError } from "./errors.ts";
+import { type CursorCliGuardrailSession, createCursorCliGuardrailSession } from "./guardrails.ts";
 import type { CursorCliOauthResumeMode } from "./settings.ts";
 import { CursorCliAbortError, CursorCliPromptTooLargeError, MAX_CURSOR_CLI_PROMPT_BYTES } from "./transport.ts";
 
@@ -240,8 +241,13 @@ class CursorCliNoAssistantOutputError extends Error {
  * The turn decision itself is pure; records change only when an init event is
  * observed, so cancelled or failed turns leave prior routing intact.
  */
+type CursorCliSessionEntry = {
+	record?: CursorCliSessionRecord;
+	guardrails?: CursorCliGuardrailSession;
+};
+
 export class CursorCliSessionRouter {
-	private readonly records = new Map<string, CursorCliSessionRecord>();
+	private readonly entries = new Map<string, CursorCliSessionEntry>();
 	private readonly nowFn: () => number;
 
 	constructor(deps: CursorCliSessionRouterDeps = {}) {
@@ -249,12 +255,22 @@ export class CursorCliSessionRouter {
 	}
 
 	getRecord(senpiSessionId: string): Readonly<CursorCliSessionRecord> | undefined {
-		const entry = this.records.get(senpiSessionId);
-		return entry === undefined ? undefined : Object.freeze({ ...entry });
+		const record = this.entries.get(senpiSessionId)?.record;
+		return record === undefined ? undefined : Object.freeze({ ...record });
+	}
+
+	/** Per-session guardrail warning gates, owned beside the session's chat record. */
+	guardrails(senpiSessionId: string): CursorCliGuardrailSession {
+		const entry = this.entries.get(senpiSessionId) ?? {};
+		if (entry.guardrails === undefined) {
+			entry.guardrails = createCursorCliGuardrailSession();
+			this.entries.set(senpiSessionId, entry);
+		}
+		return entry.guardrails;
 	}
 
 	clear(senpiSessionId: string): void {
-		this.records.delete(senpiSessionId);
+		this.entries.delete(senpiSessionId);
 	}
 
 	planTurn(
@@ -264,7 +280,7 @@ export class CursorCliSessionRouter {
 	): CursorCliTurnPlan {
 		const ceilingBytes = policy.promptCeilingBytes ?? MAX_CURSOR_CLI_PROMPT_BYTES;
 		const resumeEnabled = (policy.resumeMode ?? "auto") === "auto";
-		const bound = this.records.get(context.senpiSessionId);
+		const bound = this.entries.get(context.senpiSessionId)?.record;
 		// Chats live inside each account's HOME, so a record bound to another
 		// account can never be resumed here.
 		const resumable = bound !== undefined && bound.accountName === context.accountName && resumeEnabled;
@@ -290,12 +306,14 @@ export class CursorCliSessionRouter {
 		init: CursorCliSessionInitObservation,
 		at: number = this.nowFn(),
 	): void {
-		this.records.set(context.senpiSessionId, {
+		const entry = this.entries.get(context.senpiSessionId) ?? {};
+		entry.record = {
 			accountName: context.accountName,
 			chatId: init.chatId,
 			lastModel: init.model,
 			lastUsedAt: at,
-		});
+		};
+		this.entries.set(context.senpiSessionId, entry);
 	}
 
 	async *runTurn<TEvent>(

@@ -41,6 +41,8 @@ const apitopiaToolSchemaRejectionMessage =
 const moonshotToolSchemaRejectionMessage =
 	"500 server_error: Invalid request: tools.0.function.parameters: invalid tool schema";
 const gatewayModelRequestRejectedMessage = "Error: The model request was rejected. Check the request and try again.";
+const devinCatchAllInvalidArgumentMessage =
+	"Devin stream error invalid_argument: There is an issue with this request, please try a different model.";
 const nonCanonicalModelRequestRejectionMessages = [
 	"Error: The model request was rejected because this API key does not have permission to use it.",
 	"Error: The model request was rejected because max_tokens must be greater than or equal to 1.",
@@ -471,6 +473,25 @@ describe("provider retry classification", () => {
 		).toBe(true);
 	});
 
+	it("retries Devin's catch-all invalid_argument without widening validation failures", () => {
+		// Devin collapses transient server-side incidents and genuine request-shape
+		// rejections into the same invalid_argument envelope. Only the exact catch-all
+		// sentence is retryable; validation text with a concrete cause must fail fast.
+		expect(
+			isRetryableAssistantError(
+				fauxAssistantMessage("", { stopReason: "error", errorMessage: devinCatchAllInvalidArgumentMessage }),
+			),
+		).toBe(true);
+		expect(
+			isRetryableAssistantError(
+				fauxAssistantMessage("", {
+					stopReason: "error",
+					errorMessage: "Devin stream error invalid_argument: max_tokens must be greater than or equal to 1",
+				}),
+			),
+		).toBe(false);
+	});
+
 	it("matches the canonical gateway model-request rejection as transient", () => {
 		// Gateways/proxies answer with "The model request was rejected. Check the
 		// request and try again." when the upstream lane is momentarily unable to
@@ -548,6 +569,23 @@ describe("provider retry classification", () => {
 		expect(
 			isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage: creditsRequired })),
 		).toBe(false);
+	});
+
+	it.each([
+		[
+			"account spend limit (400)",
+			'400 {"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits. You will regain access on 2026-11-01 at 00:00 UTC."}}',
+		],
+		[
+			"workspace spend limit (400)",
+			'400 {"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified workspace API usage limits. You will regain access on 2026-11-01 at 00:00 UTC."}}',
+		],
+		[
+			"tier spend cap (429 enforced_spend_limit_reached)",
+			'429 {"type":"error","error":{"type":"rate_limit_error","message":"You have reached your API usage limits: your organization has crossed its monthly API usage threshold.","details":{"error_code":"enforced_spend_limit_reached"}}}',
+		],
+	])("keeps anthropic spend-limit errors non-retryable: %s", (_label, errorMessage) => {
+		expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(false);
 	});
 
 	it("keeps the ChatGPT subscription usage limit non-retryable", () => {

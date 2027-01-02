@@ -1,4 +1,7 @@
+import type { IdlePrecompactRequest } from "../cache-keepalive/policy.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { reusableAnchor } from "./speculative-job.ts";
+import { readModelPath } from "../../../policy-refusal-exchange.ts";
 import { observeSummaryRetries } from "../../../delivery-timing.ts";
 import {
 	type AssistantMessage,
@@ -26,11 +29,7 @@ import {
 	summarizationMaxDurationMs,
 	summarizationTotalBudgetMs,
 } from "../../../compaction/stream-watchdog.ts";
-import {
-	createWarmAnchorSnapshot,
-	isWarmSummaryAnchorValid,
-	type WarmAnchorSnapshot,
-} from "../../../compaction/warm-anchor.ts";
+import { isWarmSummaryAnchorValid, type WarmAnchorSnapshot } from "../../../compaction/warm-anchor.ts";
 import { CredentialFailoverError, TURN_RETRY_SUPPRESSION_PREFIX } from "../../../credential-pool/failover.ts";
 import { convertToLlm } from "../../../messages.ts";
 import { appendChunkLog, renderLog } from "../../../compaction/chunks/chunk-log.ts";
@@ -49,6 +48,7 @@ import {
 	SummarizationOverflowExhaustedError,
 	shrinkSummarizationInputForOverflowRetry,
 } from "../../../compaction/overflow-retry.ts";
+import { type ConversationSummaryState, summarizeOnConversation } from "./conversation-summary.ts";
 import { computeEffectiveKeepRecentTokens, computeEffectiveThreshold } from "./policy.ts";
 import { buildPrompt, type MergedCompactionPromptVariant } from "./prompts.ts";
 import {
@@ -90,6 +90,7 @@ export interface SpeculativeCompactionContext {
 	getSystemPrompt?(): string;
 	getSystemPromptStablePrefix?(): string | undefined;
 	prepareProviderRequest?(messages: AgentMessage[]): Promise<ProviderRequestPreparation>;
+	streamConversationFork?: ExtensionContext["streamConversationFork"];
 	isIdle?(): boolean;
 	recordUsage?: ExtensionContext["recordUsage"];
 	applyCompaction(
@@ -105,6 +106,8 @@ export interface SpeculativeCompactionContext {
 
 export interface SpeculativeCompactionSnapshot {
 	generation: number;
+	/** Idle cache warming permits one bounded conversation fork without a paid fallback. */
+	cacheIdle?: IdlePrecompactRequest;
 	expectedRevision: number;
 	model: Model<any>;
 	contextWindow: number;
@@ -248,11 +251,15 @@ export async function createSpeculativeCompactionSnapshot(
 	if (!model) return undefined;
 
 	const expectedRevision = context.getMessageRevision();
-	const branchEntries = await context.sessionManager.getBranch();
+	const view = await readModelPath(
+		context.sessionManager,
+		"summary",
+		new Set(options.tools?.map((tool) => tool.name)),
+	);
 	const contextWindow = context.getContextUsage()?.contextWindow ?? model.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
 	const settings = context.getCompactionSettings?.() ?? DEFAULT_COMPACTION_SETTINGS;
 	const thresholdRatio = computeEffectiveThreshold(contextWindow);
-	const preparation = prepareCompaction(branchEntries, {
+	const preparation = prepareCompaction(view, {
 		...settings,
 		keepRecentTokens: computeEffectiveKeepRecentTokens(settings.keepRecentTokens, contextWindow, thresholdRatio),
 	});
@@ -264,7 +271,7 @@ export async function createSpeculativeCompactionSnapshot(
 		model,
 		contextWindow,
 		preparation,
-		branchEntries,
+		branchEntries: view.entries,
 		promptVariant: getPromptVariant({ reason: "extension", preparation }),
 		systemPrompt: context.getSystemPrompt?.(),
 		systemPromptStablePrefix: context.getSystemPromptStablePrefix?.(),
@@ -296,6 +303,7 @@ export async function runExtensionCompaction(
 	snapshot: SpeculativeCompactionSnapshot,
 	signal?: AbortSignal,
 	onProgress?: CompactionProgressCallback,
+	conversationSummaries: ConversationSummaryState = { wastedAttempts: new Map() },
 ): Promise<CompactionResult | undefined> {
 	if (signal?.aborted) return undefined;
 	// A provider is authenticated for summarization by a resolved key, a credential
@@ -308,6 +316,26 @@ export async function runExtensionCompaction(
 		Boolean(
 			resolved.apiKey || hasCredentialHeaders(resolved.headers) || resolved.ambient || resolved.requestTimeAuth,
 		);
+	if (snapshot.cacheIdle) {
+		const { preparation } = snapshot;
+		if (preparation.requiresSeparateRequest) return undefined;
+		const prompt = buildPrompt({
+			variant: snapshot.promptVariant,
+			previousSummary: preparation.previousSummary,
+			taskIntent: resolveInheritedTaskIntent(snapshot.branchEntries ?? []),
+			customInstructions: snapshot.customInstructions,
+		});
+		const summary = await summarizeOnConversation({
+			context,
+			snapshot,
+			instruction: prompt.user,
+			maxDurationMs: 60_000,
+			state: conversationSummaries,
+			signal,
+		});
+		return summary ? createCompactionResult(snapshot, preparation.messagesToSummarize, summary) : undefined;
+	}
+
 	const session = { sessionId: context.sessionManager.getSessionId() };
 	let selectedModel = context.getCompactionModel?.() ?? snapshot.model;
 	let auth = await context.modelRegistry?.getApiKeyAndHeaders(selectedModel, session);
@@ -357,6 +385,24 @@ export async function runExtensionCompaction(
 	const deadline = createSummarizationDeadline(
 		summarizationTotalBudgetMs(requestSnapshot.preparation.settings.summarizationMaxDurationMs),
 	);
+	if (selectedModel === snapshot.model && !snapshot.preparation.requiresSeparateRequest) {
+		const forkBudgetMs = summarizationMaxDurationMs(
+			context.getContextUsage()?.tokens ?? 0,
+			snapshot.preparation.settings.summarizationMaxDurationMs,
+		);
+		const summary = await summarizeOnConversation({
+			context,
+			snapshot: requestSnapshot,
+			instruction: prompt.user,
+			// At most half of what is left: the separate request must still have its time after a slow one.
+			maxDurationMs: Math.min(forkBudgetMs, deadline.remainingMs() / 2),
+			onProgress,
+			state: conversationSummaries,
+			signal,
+		});
+		if (signal?.aborted) return undefined;
+		if (summary) return createCompactionResult(snapshot, messages, summary);
+	}
 	const overflowRetryStartMs = Date.now();
 	let overflowAttempts = 0;
 	const reasoningOverrideOffered = hasSummarizationReasoningOverride(requestSnapshot.model);
@@ -600,30 +646,38 @@ export async function runExtensionCompaction(
 			};
 		}
 
-		const tokenEstimate = estimateContextTokens(convertToLlm(messages)).tokens + approxTokens(summary);
-		const parsedSummary = extractTaskIntent(summary);
-		const taskIntent = parsedSummary.taskIntent ?? resolveInheritedTaskIntent(snapshot.branchEntries ?? []);
-
-		return {
-			summary: parsedSummary.summaryText,
-			firstKeptEntryId: snapshot.preparation.firstKeptEntryId,
-			tokensBefore: snapshot.preparation.tokensBefore,
-			details: {
-				schema: SUMMARY_SCHEMA,
-				promptVariant: snapshot.promptVariant,
-				tokenEstimate,
-				structuralYield: computeStructuralYield({
-					previousSummary: snapshot.preparation.previousSummary ?? "",
-					messagesToSummarize: snapshot.preparation.messagesToSummarize,
-					turnPrefixMessages: snapshot.preparation.turnPrefixMessages,
-					summary: parsedSummary.summaryText,
-					tokensBefore: snapshot.preparation.tokensBefore,
-				}),
-				...(snapshot.origin ? { origin: snapshot.origin } : {}),
-				...(taskIntent ? { taskIntent } : {}),
-			},
-		};
+		return createCompactionResult(snapshot, messages, summary);
 	}
+}
+
+function createCompactionResult(
+	snapshot: SpeculativeCompactionSnapshot,
+	messages: AgentMessage[],
+	summary: string,
+): CompactionResult {
+	const tokenEstimate = estimateContextTokens(convertToLlm(messages)).tokens + approxTokens(summary);
+	const parsedSummary = extractTaskIntent(summary);
+	const taskIntent = parsedSummary.taskIntent ?? resolveInheritedTaskIntent(snapshot.branchEntries ?? []);
+
+	return {
+		summary: parsedSummary.summaryText,
+		firstKeptEntryId: snapshot.preparation.firstKeptEntryId,
+		tokensBefore: snapshot.preparation.tokensBefore,
+		details: {
+			schema: SUMMARY_SCHEMA,
+			promptVariant: snapshot.promptVariant,
+			tokenEstimate,
+			structuralYield: computeStructuralYield({
+				previousSummary: snapshot.preparation.previousSummary ?? "",
+				messagesToSummarize: snapshot.preparation.messagesToSummarize,
+				turnPrefixMessages: snapshot.preparation.turnPrefixMessages,
+				summary: parsedSummary.summaryText,
+				tokensBefore: snapshot.preparation.tokensBefore,
+			}),
+			...(snapshot.origin ? { origin: snapshot.origin } : {}),
+			...(taskIntent ? { taskIntent } : {}),
+		},
+	};
 }
 
 export async function applyGeneratedCompaction(
@@ -640,7 +694,7 @@ export async function applyGeneratedCompaction(
 	if (!snapshot || !compaction) return { applied: false, reason: "unavailable" };
 
 	const revisionUnchanged = snapshot.expectedRevision === context.getMessageRevision();
-	const warmAnchor = createWarmAnchorSnapshot(snapshot.preparation.firstKeptEntryId, snapshot.branchEntries ?? []);
+	const warmAnchor = reusableAnchor(snapshot);
 	if (
 		!revisionUnchanged &&
 		(!warmAnchor || !isWarmSummaryAnchorValid(warmAnchor, await context.sessionManager.getBranch()))

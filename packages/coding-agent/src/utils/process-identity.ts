@@ -1,5 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { access } from "node:fs/promises";
+import { join } from "node:path";
 
 const WINDOWS_FILETIME_EPOCH = 116444736000000000n;
 export const PROCESS_START_TOLERANCE_MS = 3_000;
@@ -60,6 +62,8 @@ export interface DaemonPidFile {
 	 * may signal it on that record.
 	 */
 	readonly processStartTime: string | null;
+	/** The start as the kernel stamps it (`process-start-identity.ts`); absent on Windows and in records of older builds. */
+	readonly exactStart?: string;
 }
 
 export function parseDaemonPidFile(text: string): DaemonPidFile | undefined {
@@ -81,7 +85,11 @@ export function parseDaemonPidFile(text: string): DaemonPidFile | undefined {
 	if (!Number.isInteger(parsed.pid) || parsed.pid <= 0) return undefined;
 	if (unguarded) return { pid: parsed.pid, processStartTime: null };
 	if (typeof parsed.processStartTime !== "string" || parsed.processStartTime.trim() === "") return undefined;
-	return { pid: parsed.pid, processStartTime: parsed.processStartTime };
+	return {
+		pid: parsed.pid,
+		processStartTime: parsed.processStartTime,
+		...(typeof parsed.exactStart === "string" && { exactStart: parsed.exactStart }),
+	};
 }
 
 export type ProcessIdentityResult =
@@ -162,6 +170,48 @@ export async function processMatchesPidFile(
  */
 export const POSIX_IDENTITY_READ_TIMEOUT_MS = 5_000;
 
+// The Windows look-ups ask PowerShell without a cmdlet from any module (senpi#3070): inside a daemon host its search for a
+// cmdlet's module did not come back, so even `Write-Output 1` ran into its timeout. .NET classes, `[wmi]` and the core's
+// own `ForEach-Object` need no such search.
+export const WINDOWS_PROCESS_ABSENT = "__SENPI_ABSENT__";
+const PRINT = "[Console]::Out.WriteLine";
+const CREATED = "[Management.ManagementDateTimeConverter]::ToDateTime";
+
+/**
+ * PowerShell by its full path, because PATH may lack its directory (senpi#9446); its bare name when that file does not
+ * exist. The engine's `windowsSystemTool` is out of reach here: the host supervisor loads this file and stays small.
+ */
+export async function windowsPowerShell(): Promise<string> {
+	for (const root of [process.env.SystemRoot, process.env.SYSTEMROOT, process.env.windir]) {
+		if (!root) continue;
+		const file = join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+		const found = await access(file).then(
+			() => true,
+			() => false,
+		);
+		if (found) return file;
+	}
+	return "powershell.exe";
+}
+
+/**
+ * Prints the start of `pid` as a FILETIME, or the absent marker. WMI answers where Windows refuses .NET the process.
+ * Cut to WMI's microseconds, so both answers and the records of an older build are the same text.
+ */
+export function windowsProcessStartCommand(pid: number): string {
+	return `$ErrorActionPreference = 'Stop'; try { $process = [Diagnostics.Process]::GetProcessById(${pid}) } catch [ArgumentException] { ${PRINT}('${WINDOWS_PROCESS_ABSENT}'); exit 0 }; try { $start = $process.StartTime } catch { $start = ${CREATED}(([wmi]'Win32_Process.Handle=${pid}').CreationDate) }; $ticks = $start.ToFileTimeUtc(); ${PRINT}(($ticks - $ticks % 10).ToString([Globalization.CultureInfo]::InvariantCulture))`;
+}
+
+/** Prints `<FILETIME>|<command line>` of `pid`; it fails when there is no such process. */
+export function windowsProcessCommandLineCommand(pid: number): string {
+	return `$ErrorActionPreference = 'Stop'; $process = [wmi]'Win32_Process.Handle=${pid}'; ${PRINT}(${CREATED}($process.CreationDate).ToFileTimeUtc().ToString([Globalization.CultureInfo]::InvariantCulture) + '|' + $process.CommandLine)`;
+}
+
+/** Prints `<pid> <FILETIME>` for every process whose start Windows names. */
+export function windowsProcessStartsCommand(): string {
+	return `$ErrorActionPreference = 'Stop'; ([wmisearcher]'SELECT ProcessId, CreationDate FROM Win32_Process').Get() | ForEach-Object { if ($null -ne $_.CreationDate) { ${PRINT}(('{0} {1}' -f $_.ProcessId, ${CREATED}($_.CreationDate).ToFileTimeUtc())) } }`;
+}
+
 export async function readProcessIdentity(
 	pid: number,
 	platform: NodeJS.Platform = process.platform,
@@ -185,13 +235,8 @@ export async function readProcessIdentity(
 	const command =
 		platform === "win32"
 			? {
-					executable: "powershell.exe",
-					args: [
-						"-NoProfile",
-						"-NonInteractive",
-						"-Command",
-						`$process = Get-CimInstance Win32_Process -Filter "ProcessId=${String(pid)}" -ErrorAction Stop; if ($null -eq $process) { Write-Output '__SENPI_ABSENT__'; exit 0 }; $process.CreationDate.ToFileTimeUtc().ToString("D", [Globalization.CultureInfo]::InvariantCulture)`,
-					],
+					executable: await windowsPowerShell(),
+					args: ["-NoProfile", "-NonInteractive", "-Command", windowsProcessStartCommand(pid)],
 				}
 			: // State and start time from ONE snapshot: an exited, unreaped process (state Z) keeps its start
 				// time but runs nothing, so it has no identity to match (senpi#4119).
@@ -220,7 +265,7 @@ export async function readProcessIdentity(
 					return;
 				}
 				const snapshot = stdout.trim();
-				if (snapshot === "__SENPI_ABSENT__") return resolve({ kind: "absent" });
+				if (snapshot === WINDOWS_PROCESS_ABSENT) return resolve({ kind: "absent" });
 				const state = platform === "win32" ? "" : (snapshot.split(/\s+/, 1)[0] ?? "");
 				if (state.startsWith("Z")) return resolve({ kind: "absent" });
 				const output = platform === "win32" ? snapshot : snapshot.slice(state.length).trim();
@@ -317,7 +362,10 @@ function kernelZombieState(pid: number): boolean | undefined {
 	if (process.platform === "linux") {
 		try {
 			const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-			return stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
+			const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+			// A killed process whose main thread has ended reads Z at once. Its other threads (field 20 counts them all)
+			// can hold its sockets some milliseconds longer, so it has ended only with the last of them.
+			return fields[0] === "Z" && Number(fields[17]) <= 1;
 		} catch {
 			return undefined;
 		}
@@ -376,9 +424,10 @@ function loadDarwinReader(): DarwinReader | null {
 	}
 }
 
-/** `struct kinfo_proc` (darwin, 64-bit): its size, `p_starttime.tv_sec`, `p_stat` and `e_ppid`. */
+/** `struct kinfo_proc` (darwin, 64-bit): its size, `p_starttime` (`tv_sec`, `tv_usec`), `p_stat` and `e_ppid`. */
 const KINFO_PROC_BYTES = 648;
 const KINFO_STARTTIME_SEC_OFFSET = 0;
+const KINFO_STARTTIME_USEC_OFFSET = 8;
 const KINFO_STAT_OFFSET = 36;
 const KINFO_PID_OFFSET = 40;
 const KINFO_PPID_OFFSET = 560;
@@ -387,6 +436,8 @@ type SysctlReader = (pid: number) =>
 	| {
 			readonly ppid: number;
 			readonly startedAtMs: number;
+			/** The kernel's start stamp with its microseconds, `<seconds>.<microseconds>`. */
+			readonly startStamp: string;
 			readonly bootId: undefined;
 			readonly zombie: boolean;
 	  }
@@ -429,6 +480,7 @@ function darwinSysctlReader({ dlopen, FFIType, ptr }: BunFfi): SysctlReader {
 		return {
 			ppid: view.getInt32(KINFO_PPID_OFFSET, true),
 			startedAtMs,
+			startStamp: `${startedAtMs / 1000}.${String(view.getInt32(KINFO_STARTTIME_USEC_OFFSET, true)).padStart(6, "0")}`,
 			bootId: undefined,
 			zombie: row[KINFO_STAT_OFFSET] === SZOMB,
 		};

@@ -1,5 +1,48 @@
 # config-reload Extension Changes
 
+## 2026-12-29 - A replaced folder is watched again, and a folder without a watch is checked by stat (senpi#9975)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/watch-engine.ts`: each scan keeps the identity of the directories it visits (device, inode, birth time). A directory with another identity than the watched one is subscribed again, the target itself included. An event that names the watched directory itself leads to a new look at that directory. A subscription made after the start, or for a target that is missing, asks for one event once it is in place. The target itself is read through a link.
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/watch-event-source.ts`: when `fs.watch` fails with `ENOSPC` or `EMFILE`, or when a watched target is gone, the worker compares that directory by stat once a second. A subscriber asks for that with `statFallback`; the terminal's control inbox does not, and keeps its own check.
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/config-file-links.ts`: `watches` and `drop` let the engine renew the watch on a link's target folder that was moved away.
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/index.ts` and `log.ts`: a session is told once that the watch limit is reached (`watch_limit_reached`).
+
+### Why
+
+- An inotify watch stays on the directory it was given, not on the path. After an installer had swapped a skill or extension folder, every later edit in it went unseen until a restart.
+- With the user's watches used up, the folders without a watch were never looked at again, and nobody was told.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the watches.
+
+### Expected merge conflict zones
+
+- LOW: `#attach` and `#onEvent` in `watch-engine.ts`, and the worker source.
+
+## 2026-12-27 - Skill folders are watched for what discovery reads (senpi#9835)
+
+### What changed
+
+- `skill-watch-scope.ts` (new): which files decide the skills, and which folders discovery searches.
+- `watch-engine.ts`: `WatchTarget.directoryFilter` answers for folders, `filter` for files. A path that is already tracked passes either way, so its removal is seen.
+- `index.ts`: the extension and skill targets use both filters.
+- `change-groups.ts`: a skills folder that appears only rearms its watches, like an extensions folder. So does a folder on the way to a missing one.
+
+### Why
+
+- A skill's own log line reloaded every open session.
+
+### Why an extension could not handle it
+
+- This is the extension.
+
+### Expected merge conflict zones
+
+- LOW: `#scanPath` and `#onEvent` in `watch-engine.ts`, `buildWatchTargets` in `index.ts`.
+
 ## 2026-12-25 - File watches stay open when a quit ends the process (senpi#9646)
 
 ### What changed

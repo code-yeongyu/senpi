@@ -113,6 +113,8 @@ describe("hotfixToolingPaths", () => {
 		const files = {
 			".github/workflows/publish-npm.yml": "run: node scripts/release.mjs && node scripts/publish.mjs",
 			".github/workflows/build-binaries.yml": "run: bash scripts/release-draft-cleanup.sh",
+			".github/workflows/release-pool.yml": "run: node scripts/release-pool.mjs",
+			"scripts/release-pool.mjs": "",
 			"scripts/release.mjs": 'import { a } from "./release-a.mjs";\nimport "./release.test.mjs";',
 			"scripts/release-a.mjs": 'const b = await import("./lib/b.mjs");',
 			"scripts/lib/b.mjs": 'export { c } from "../release-c.mjs";',
@@ -125,11 +127,13 @@ describe("hotfixToolingPaths", () => {
 		assert.deepEqual(paths, [
 			".github/workflows/build-binaries.yml",
 			".github/workflows/publish-npm.yml",
+			".github/workflows/release-pool.yml",
 			"scripts/lib/b.mjs",
 			"scripts/publish.mjs",
 			"scripts/release-a.mjs",
 			"scripts/release-c.mjs",
 			"scripts/release-draft-cleanup.sh",
+			"scripts/release-pool.mjs",
 			"scripts/release.mjs",
 		]);
 	});

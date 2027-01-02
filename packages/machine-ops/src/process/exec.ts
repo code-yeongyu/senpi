@@ -1,10 +1,9 @@
-import { spawn } from "node:child_process";
 import { MachineOpError } from "../errors.ts";
 import type { ExecRequest, ExecResult, ExecShell, OpContext } from "../types.ts";
+import { type ExecChildExit, runExecChild } from "./exec-child.ts";
 import { IdentityOutputStream } from "./identity-output.ts";
 import { preferExecChildAsOomVictim } from "./oom-score.ts";
 import { newScopeToken, RUNTIME_ENV, SCOPE_ENV, type ScopeRegistry } from "./scopes.ts";
-import { waitForChildProcess } from "./wait-child.ts";
 
 /** Variables the machine path passes through to a child; everything else is dropped. */
 const CURATED_ENV_KEYS = [
@@ -102,46 +101,18 @@ export async function runExec(req: ExecRequest, ctx: OpContext, deps: ExecDepend
 		// A child of the runtime is a sweep target, never runtime itself.
 		delete env[RUNTIME_ENV];
 	}
-	const viaStdin = shell.commandTransport === "stdin";
+	const { commandTransport = "argv" } = shell;
+	Object.assign(env, shell.env);
+	if (typeof commandTransport === "object") env[commandTransport.env] = req.command;
 	const startedAtMs = Date.now();
 	const started = performance.now();
-	let child: ReturnType<typeof spawn>;
-	try {
-		child = spawn(shell.path, viaStdin ? [...shell.args] : [...shell.args, req.command], {
-			cwd: req.cwd,
-			detached: process.platform !== "win32",
-			env,
-			stdio: [viaStdin ? "pipe" : "ignore", "pipe", "pipe"],
-			windowsHide: true,
-		});
-	} catch (error) {
-		if (token !== undefined) await scopes?.release(token);
-		throw error;
-	}
-	if (viaStdin) {
-		child.stdin?.on("error", () => {});
-		child.stdin?.end(req.command);
-	}
-	const pid = child.pid;
-	if (pid !== undefined) {
-		preferExecChildAsOomVictim(pid);
-		if (token !== undefined) scopes?.attach(token, pid);
-		req.onSpawn?.(pid);
-		const onExit = req.onExit;
-		if (onExit !== undefined) child.once("exit", () => onExit(pid));
-	}
-
 	const stdout = new CappedBuffer(ctx.limits.execStdoutMaxBytes);
 	const stderr = new CappedBuffer(ctx.limits.execStderrMaxBytes);
+	const spawned: { pid?: number } = {};
 	let timedOut = false;
 	let aborted = false;
 	let callbackError: { error: unknown } | undefined;
-	// Fires once the group is killed so the wait stops preserving stdio tails held by survivors.
 	const killed = new AbortController();
-	const kill = () => {
-		if (pid !== undefined) deps.killTree(pid);
-		killed.abort();
-	};
 	const onData = (chunk: Buffer, stream: "stdout" | "stderr") => {
 		(stream === "stdout" ? stdout : stderr).push(chunk);
 		if (req.onOutput === undefined || callbackError !== undefined) return;
@@ -149,48 +120,60 @@ export async function runExec(req: ExecRequest, ctx: OpContext, deps: ExecDepend
 			req.onOutput(chunk, stream);
 		} catch (error) {
 			callbackError = { error };
-			kill();
+			killed.abort();
 		}
 	};
-	for (const stream of ["stdout", "stderr"] as const) {
-		const redactor = new IdentityOutputStream();
-		child[stream]?.on("data", (raw: Buffer) => {
-			const clean = redactor.pushBytes(raw);
-			if (clean.length) onData(clean, stream);
-		});
-		child[stream]?.once("end", () => {
-			const tail = redactor.finishBytes();
-			if (tail.length) onData(tail, stream);
-		});
-	}
+	const redactors = { stdout: new IdentityOutputStream(), stderr: new IdentityOutputStream() };
 	const onAbort = () => {
 		aborted = true;
-		kill();
+		killed.abort();
 	};
 	const timer = Number.isFinite(timeoutMs)
 		? setTimeout(() => {
 				timedOut = true;
-				kill();
+				killed.abort();
 			}, timeoutMs)
 		: undefined;
 	if (ctx.signal.aborted) onAbort();
 	else ctx.signal.addEventListener("abort", onAbort, { once: true });
 
-	let exitCode: number | null;
+	let exit: ExecChildExit;
 	try {
-		exitCode = await waitForChildProcess(child, { signal: killed.signal });
+		exit = await runExecChild({
+			command: shell.path,
+			args: commandTransport === "argv" ? [...shell.args, req.command] : shell.args,
+			cwd: req.cwd,
+			env,
+			input: commandTransport === "stdin" ? req.command : undefined,
+			killed: killed.signal,
+			killTree: deps.killTree,
+			onSpawn: (childPid, endTree) => {
+				spawned.pid = childPid;
+				preferExecChildAsOomVictim(childPid);
+				if (token !== undefined) scopes?.attach(token, childPid);
+				req.onSpawn?.(childPid, endTree);
+			},
+			onExit: (childPid) => req.onExit?.(childPid),
+			onData: (raw, stream) => {
+				const clean = redactors[stream].pushBytes(raw);
+				if (clean.length) onData(clean, stream);
+			},
+			onEnd: (stream) => {
+				const tail = redactors[stream].finishBytes();
+				if (tail.length) onData(tail, stream);
+			},
+		});
 	} finally {
 		if (timer !== undefined) clearTimeout(timer);
 		ctx.signal.removeEventListener("abort", onAbort);
-		// The kill grace released the wait while the child is still alive: it must not pin the event loop.
-		if (child.exitCode === null && child.signalCode === null) child.unref();
 		if (token !== undefined) await scopes?.release(token);
 	}
 	if (callbackError !== undefined) throw callbackError.error;
 	return {
-		pid,
-		exitCode,
-		signal: child.signalCode,
+		pid: spawned.pid,
+		exitCode: exit.exitCode,
+		signal: exit.signal,
+		...(exit.outputCut ? { outputCut: true } : {}),
 		stdout: stdout.bytes(),
 		stderr: stderr.bytes(),
 		stdoutTruncated: stdout.truncated,

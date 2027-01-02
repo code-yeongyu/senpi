@@ -10,8 +10,18 @@ import { catalogModel } from "./catalog-model.ts";
 // Generated-catalog models are picked by the compat and thinking-level metadata each case exercises,
 // not by id, so the daily catalog refresh can retire ids without breaking the suite (senpi#2584).
 type ThinkingLevelMap = NonNullable<Model<"openai-completions">["thinkingLevelMap"]>;
-const levelMapIs = (expected: ThinkingLevelMap) => (model: Model<"openai-completions">) =>
-	JSON.stringify(model.thinkingLevelMap) === JSON.stringify(expected);
+
+// Moonshot retires its K2 models (K2.6, K2.7 Code), but their level maps are still served elsewhere: a current row of the
+// provider with the same thinking format carries them.
+const moonshotK2Model = (
+	provider: "moonshotai" | "moonshotai-cn",
+	id: string,
+	thinkingLevelMap: ThinkingLevelMap,
+): Model<"openai-completions"> => ({
+	...catalogModel(provider, "openai-completions", (m) => m.compat?.thinkingFormat === "deepseek", "deepseek thinking"),
+	id,
+	thinkingLevelMap,
+});
 
 const openAIChatModel = catalogModel("openai", "openai-responses", (m) => !m.reasoning, "non-reasoning model");
 const openAIReasoningModel = catalogModel("openai", "openai-responses", (m) => m.reasoning, "reasoning model");
@@ -2020,7 +2030,7 @@ describe("openai-completions tool_choice", () => {
 
 	it("omits disabled thinking for Moonshot Kimi K2.7 Code models", async () => {
 		const cases = (["moonshotai", "moonshotai-cn"] as const).map((provider) =>
-			catalogModel(provider, "openai-completions", levelMapIs({ off: null }), "only off vetoed (Kimi K2.7 Code)"),
+			moonshotK2Model(provider, "kimi-k2.7-code", { off: null }),
 		);
 
 		for (const model of cases) {
@@ -2046,15 +2056,13 @@ describe("openai-completions tool_choice", () => {
 	});
 
 	it("keeps disabled thinking for Moonshot Kimi K2.6 when thinking is off", async () => {
-		const model = catalogModel(
-			"moonshotai-cn",
-			"openai-completions",
-			(m) =>
-				m.compat?.thinkingFormat === "deepseek" &&
-				m.thinkingLevelMap !== undefined &&
-				!("off" in m.thinkingLevelMap),
-			"deepseek thinking format with off left open (Kimi K2.6)",
-		);
+		const model = moonshotK2Model("moonshotai-cn", "kimi-k2.6", {
+			minimal: null,
+			low: null,
+			medium: null,
+			xhigh: null,
+			max: null,
+		});
 		let payload: unknown;
 
 		await streamSimple(

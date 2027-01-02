@@ -137,7 +137,7 @@ describe("goal cache-warm wait across reloads (#2051)", () => {
 		await vi.advanceTimersByTimeAsync((parked?.dueAtMs ?? 0) - Date.now());
 		await resumed;
 		expect(warmupEntries(third)).toEqual([
-			expect.objectContaining({ phase: "resumed", iteration: 2, waitedMs: BACKSTOP_DELAY_MS }),
+			expect.objectContaining({ phase: "resumed", iteration: 2, waitedMs: parked?.delayMs }),
 		]);
 	});
 

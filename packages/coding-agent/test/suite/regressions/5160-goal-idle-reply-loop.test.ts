@@ -349,7 +349,10 @@ describe("issue #5160: reworded idle replies and live wake sources", () => {
 	it("does not pause a goal whose idle replies answered monitor wakes once the source drains", async () => {
 		vi.useFakeTimers();
 		const notices: string[] = [];
-		const ctx = await makeGoalContext(notices, "issue-5160-monitor-wait");
+		const ctx = await makeGoalContext(notices, "issue-5160-monitor-wait", {
+			pendingMessages: false,
+			goalBackstopMaxSeconds: 240,
+		});
 		const { monitor, harness, events } = createHarness();
 		const ref = goalStoreRef(ctx);
 		const goal = activeGoal("goal-issue-5160-monitor-wait");

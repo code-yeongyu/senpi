@@ -4,12 +4,13 @@ import { access, chmod, realpath, symlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "../../src/harness/context.ts";
 import { NodeExecutionEnv } from "../../src/harness/env/nodejs.ts";
 import { FileError, getOrThrow, type ShellExecOptions, type ShellOutputView } from "../../src/harness/types.ts";
 import { applyShellOutputUpdate } from "../../src/harness/utils/output-capture.ts";
 import { executeShellWithCapture } from "../../src/harness/utils/shell-output.ts";
+import { bundledShellIn } from "./shell-resolve-model.ts";
 import { createTempDir } from "./session-test-utils.ts";
 import { windowsTreeKillArgs } from "../../../../scripts/windows-process-tree.mjs";
 
@@ -52,6 +53,49 @@ async function collectShellOutput(
 		context,
 	);
 	return { result, output };
+}
+
+async function withFakeWslLauncher(
+	script: string,
+	mode: number,
+	run: (env: NodeExecutionEnv, root: string) => Promise<void>,
+): Promise<void> {
+	if (process.platform === "win32") return;
+	const root = createTempDir();
+	const shellPath = "C:\\Windows\\System32\\bash.exe";
+	const bin = join(root, "bin");
+	const env = new NodeExecutionEnv({ cwd: root, locateBundled: () => bundledShellIn("ok") });
+	getOrThrow(
+		await env.writeFile(
+			"bin/where",
+			"#!/bin/sh\nprintf 'C:\\\\Windows\\\\System32\\\\bash.exe\\r\\n'\n",
+			BACKGROUND_CONTEXT,
+		),
+	);
+	await chmod(join(bin, "where"), 0o755);
+	getOrThrow(await env.writeFile(shellPath, script, BACKGROUND_CONTEXT));
+	await chmod(join(root, shellPath), mode);
+	const originalCwd = process.cwd();
+	const originalPath = process.env.PATH;
+	const originalShellMode = process.env.SENPI_WINDOWS_SHELL;
+	const originalGitBash = process.env.SENPI_GIT_BASH_PATH;
+	const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+	try {
+		process.chdir(root);
+		process.env.PATH = `${bin}${delimiter}${root}${delimiter}${originalPath ?? ""}`;
+		process.env.SENPI_WINDOWS_SHELL = "installed";
+		delete process.env.SENPI_GIT_BASH_PATH;
+		Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
+		await run(env, root);
+	} finally {
+		process.chdir(originalCwd);
+		process.env.PATH = originalPath;
+		if (originalShellMode === undefined) delete process.env.SENPI_WINDOWS_SHELL;
+		else process.env.SENPI_WINDOWS_SHELL = originalShellMode;
+		if (originalGitBash === undefined) delete process.env.SENPI_GIT_BASH_PATH;
+		else process.env.SENPI_GIT_BASH_PATH = originalGitBash;
+		if (platformDescriptor) Object.defineProperty(process, "platform", platformDescriptor);
+	}
 }
 
 function toBashSingleQuotedArg(value: string): string {
@@ -150,6 +194,59 @@ describe("NodeExecutionEnv", () => {
 		expect(getOrThrow(await env.exists("nested/child/file.txt", BACKGROUND_CONTEXT))).toBe(true);
 		getOrThrow(await env.remove("nested/child/file.txt", undefined, BACKGROUND_CONTEXT));
 		expect(getOrThrow(await env.exists("nested/child/file.txt", BACKGROUND_CONTEXT))).toBe(false);
+	});
+
+	describe.skipIf(process.platform === "win32")("a program left running (senpi#10202)", () => {
+		const isRunning = (pid: number | undefined) => {
+			if (pid === undefined) return false;
+			try {
+				return process.kill(pid, 0);
+			} catch {
+				return false;
+			}
+		};
+		const pidsIn = (path: string) =>
+			existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean).map(Number) : [];
+		const PRINTS = "while :; do echo tick; printf x >>beat; sleep 0.05; done";
+		let root: string;
+		let env: NodeExecutionEnv;
+		beforeEach(() => {
+			root = createTempDir();
+			env = new NodeExecutionEnv({ cwd: root });
+		});
+		afterEach(async () => {
+			for (const pid of pidsIn(join(root, "pids")).filter(isRunning)) process.kill(pid, "SIGKILL");
+			await vi.waitFor(() => expect(pidsIn(join(root, "pids")).filter(isRunning)).toEqual([]), 5_000);
+		});
+
+		it("prints on after the answer", async () => {
+			getOrThrow(await env.exec(`${PRINTS} &\necho $! >>pids`, { timeout: 20 }, BACKGROUND_CONTEXT));
+			const beats = () => (existsSync(join(root, "beat")) ? readFileSync(join(root, "beat"), "utf8").length : 0);
+			const atTheAnswer = beats();
+			await vi.waitFor(() => expect(beats()).toBeGreaterThan(atTheAnswer + 3), 5_000);
+		});
+
+		it("loses its pipe once 128 newer ones are open", async () => {
+			getOrThrow(await env.exec(`${PRINTS} &\necho $! >>pids`, { timeout: 20 }, BACKGROUND_CONTEXT));
+			const [oldest] = pidsIn(join(root, "pids"));
+			const leave = async () =>
+				getOrThrow(await env.exec("sleep 60 &\necho $! >>pids", { timeout: 20 }, BACKGROUND_CONTEXT));
+			await Promise.all(Array.from({ length: 63 }, leave));
+			expect(isRunning(oldest)).toBe(true);
+			await leave();
+			await vi.waitFor(() => expect(isRunning(oldest)).toBe(false), 5_000);
+			expect(pidsIn(join(root, "pids")).filter(isRunning)).toHaveLength(64);
+		});
+
+		it.skipIf(process.platform !== "linux")("loses its pipe when its command is stopped", async () => {
+			const command = `setsid sh -c 'echo $$ >>pids; ${PRINTS}' &\nsleep 60`;
+			expect(await env.exec(command, { timeout: 1 }, BACKGROUND_CONTEXT)).toMatchObject({
+				error: { message: "timeout:1" },
+			});
+			const [survivor] = pidsIn(join(root, "pids"));
+			expect(survivor).toBeDefined();
+			await vi.waitFor(() => expect(isRunning(survivor)).toBe(false), 5_000);
+		});
 	});
 
 	it("expands home-relative paths and file URLs", async () => {
@@ -451,6 +548,39 @@ describe("NodeExecutionEnv", () => {
 				Object.defineProperty(process, "platform", platformDescriptor);
 			}
 		}
+	});
+
+	it("names the bundled shell when the WSL launcher itself fails", async () => {
+		await withFakeWslLauncher(
+			'#!/bin/sh\nprintf "Error code: Wsl/Service/WSL_E_DISTRO_NOT_FOUND\\n" >&2\nexit 1\n',
+			0o755,
+			async (env) => {
+				const collected = await collectShellOutput(env, "echo hi", undefined, BACKGROUND_CONTEXT);
+				expect(getOrThrow(collected.result).exitCode).toBe(1);
+				expect(collected.output?.text).toContain("Error code: Wsl/Service/WSL_E_DISTRO_NOT_FOUND");
+				expect(collected.output?.text).toContain("SENPI_WINDOWS_SHELL=bundled");
+			},
+		);
+	});
+
+	it("leaves the hint off a normal failing WSL command", async () => {
+		await withFakeWslLauncher('#!/bin/sh\nprintf "no match\\n" >&2\nexit 1\n', 0o755, async (env) => {
+			const collected = await collectShellOutput(env, "echo hi", undefined, BACKGROUND_CONTEXT);
+			expect(getOrThrow(collected.result).exitCode).toBe(1);
+			expect(collected.output?.text).toContain("no match");
+			expect(collected.output?.text).not.toContain("SENPI_WINDOWS_SHELL=bundled");
+		});
+	});
+
+	it("names the bundled shell when the WSL launcher cannot start", async () => {
+		await withFakeWslLauncher("#!/bin/sh\nexit 0\n", 0o644, async (env) => {
+			const collected = await collectShellOutput(env, "echo hi", undefined, BACKGROUND_CONTEXT);
+			expect(collected.result.ok).toBe(false);
+			if (!collected.result.ok) {
+				expect(collected.result.error).toMatchObject({ code: "spawn_error" });
+				expect(collected.result.error.message).toContain("SENPI_WINDOWS_SHELL=bundled");
+			}
+		});
 	});
 
 	it.skipIf(process.platform !== "win32")(

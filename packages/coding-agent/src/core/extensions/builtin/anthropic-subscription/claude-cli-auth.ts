@@ -1,7 +1,13 @@
 import type { ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { createClaudeCliBrowserCapture } from "./claude-cli-browser-capture.ts";
-import { type ClaudeCliRun, spawnClaudeCli, stopClaudeCli } from "./claude-cli-process.ts";
+import {
+	type ClaudeCliLaunch,
+	type ClaudeCliRun,
+	prepareClaudeCli,
+	spawnClaudeCli,
+	stopClaudeCli,
+} from "./claude-cli-process.ts";
 
 /** The method select's two answers: the one-click browser flow, or a URL plus a pasted code. */
 export type ClaudeCliLoginMethod = "browser" | "copy-code";
@@ -127,54 +133,57 @@ export function startClaudeCliLogin(options: ClaudeCliLoginOptions): ClaudeCliLo
 	};
 	const onAbort = () => end("cancelled");
 
-	const result = new Promise<ClaudeCliLoginResult>((resolve) => {
-		const settle = (value: ClaudeCliLoginResult) => {
-			clearTimeout(idleTimer);
-			options.signal?.removeEventListener("abort", onAbort);
-			capture.dispose();
-			resolve(value);
-		};
-		if (options.signal?.aborted) {
-			settle({ outcome: "cancelled" });
-			return;
-		}
-		try {
-			mkdirSync(options.configDir, { recursive: true, mode: 0o700 });
-			child = spawnClaudeCli(options, ["auth", "login", "--claudeai"], capture.helperPath);
-		} catch {
-			settle({ outcome: "failed", reason: "spawn_failed" });
-			return;
-		}
-		let stdout = "";
-		let stderr = "";
-		let manualSeen = false;
-		child.stdout?.setEncoding("utf8");
-		child.stdout?.on("data", (chunk: string) => {
-			stdout += chunk;
-			capture.flush();
-			const manual = manualSeen ? null : MANUAL_URL_LINE.exec(visibleText(stdout));
-			if (manual?.[1] !== undefined) {
-				manualSeen = true;
-				if (isClaudeSignInUrl(manual[1])) options.onManualUrl?.(manual[1]);
+	const launching = prepareClaudeCli(options, ["auth", "login", "--claudeai"], capture.helperPath);
+	const run = (launch: ClaudeCliLaunch) =>
+		new Promise<ClaudeCliLoginResult>((resolve) => {
+			const settle = (value: ClaudeCliLoginResult) => {
+				clearTimeout(idleTimer);
+				options.signal?.removeEventListener("abort", onAbort);
+				capture.dispose();
+				resolve(value);
+			};
+			if (options.signal?.aborted) {
+				settle({ outcome: "cancelled" });
+				return;
 			}
+			try {
+				mkdirSync(options.configDir, { recursive: true, mode: 0o700 });
+				child = spawnClaudeCli(options, launch);
+			} catch {
+				settle({ outcome: "failed", reason: "spawn_failed" });
+				return;
+			}
+			let stdout = "";
+			let stderr = "";
+			let manualSeen = false;
+			child.stdout?.setEncoding("utf8");
+			child.stdout?.on("data", (chunk: string) => {
+				stdout += chunk;
+				capture.flush();
+				const manual = manualSeen ? null : MANUAL_URL_LINE.exec(visibleText(stdout));
+				if (manual?.[1] !== undefined) {
+					manualSeen = true;
+					if (isClaudeSignInUrl(manual[1])) options.onManualUrl?.(manual[1]);
+				}
+			});
+			child.stderr?.setEncoding("utf8");
+			child.stderr?.on("data", (chunk: string) => {
+				stderr += chunk;
+			});
+			child.stdin?.on("error", () => {}); // a CLI that exited before reading the paste closes the pipe
+			child.once("error", () => {
+				if (child?.pid === undefined) settle({ outcome: "failed", reason: "spawn_failed" });
+			});
+			child.once("close", (exitCode: number | null) => {
+				capture.flush();
+				if (ending !== undefined) settle({ outcome: ending });
+				else if (exitCode === 0 && SUCCESS_LINE.test(visibleText(stdout))) settle({ outcome: "success" });
+				else settle({ outcome: "failed", reason: exitCode === 0 ? "unexpected_exit" : failureReason(stderr) });
+			});
+			options.signal?.addEventListener("abort", onAbort, { once: true });
+			armIdle();
 		});
-		child.stderr?.setEncoding("utf8");
-		child.stderr?.on("data", (chunk: string) => {
-			stderr += chunk;
-		});
-		child.stdin?.on("error", () => {}); // a CLI that exited before reading the paste closes the pipe
-		child.once("error", () => {
-			if (child?.pid === undefined) settle({ outcome: "failed", reason: "spawn_failed" });
-		});
-		child.once("close", (exitCode: number | null) => {
-			capture.flush();
-			if (ending !== undefined) settle({ outcome: ending });
-			else if (exitCode === 0 && SUCCESS_LINE.test(visibleText(stdout))) settle({ outcome: "success" });
-			else settle({ outcome: "failed", reason: exitCode === 0 ? "unexpected_exit" : failureReason(stderr) });
-		});
-		options.signal?.addEventListener("abort", onAbort, { once: true });
-		armIdle();
-	});
+	const result = launching.then(run);
 
 	return {
 		result,

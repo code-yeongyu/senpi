@@ -104,3 +104,13 @@ describe("senpi#3811 RpcClient run controls", () => {
 		).rejects.toThrow("wrong_parent");
 	});
 });
+
+it("requests a catalog refresh only when asked by the client", async () => {
+	const { client, requests } = await fakeHost(() => ({ success: true, data: { models: [] } }));
+	await client.getAvailableModels();
+	await client.getAvailableModels({ refresh: true });
+	const lists = requests.filter(({ type }) => type === "get_available_models");
+	expect(lists).toHaveLength(2);
+	expect(lists[0]).not.toHaveProperty("refresh");
+	expect(lists[1]).toMatchObject({ refresh: true });
+});

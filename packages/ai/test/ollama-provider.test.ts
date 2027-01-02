@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ModelsPublication, RefreshModelsContext } from "../src/models.ts";
+import { getSupportedThinkingLevels, type ModelsPublication, type RefreshModelsContext } from "../src/models.ts";
 import { InMemoryModelsStore } from "../src/models-store.ts";
 import { ollamaProvider } from "../src/providers/ollama.ts";
 
@@ -169,5 +169,38 @@ describe("Ollama Cloud provider discovery", () => {
 
 		expect(provider.getModels().map((model) => model.id)).toEqual(["usable"]);
 		expect((await store.read("ollama"))?.models.map((model) => model.id)).toEqual(["usable"]);
+	});
+
+	it("offers max for a tagged model whose /api/show thinking values list max (senpi#8847)", async () => {
+		vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+			const url = String(input);
+			if (url === "https://ollama.example.test/api/tags") {
+				return Response.json({ models: [{ name: "deepseek-v4.1-flash:1214" }, { name: "plain-thinker" }] });
+			}
+			if (url === "https://ollama.example.test/api/show") {
+				const body = JSON.parse(String(init?.body)) as { model: string };
+				return Response.json({
+					model_info: {},
+					capabilities: ["completion", "tools", "thinking"],
+					...(body.model === "plain-thinker"
+						? { thinking: { values: [false, "low", "high"], default: "high" } }
+						: { thinking: { values: [false, "low", "high", "max"], default: "high" } }),
+				});
+			}
+			return new Response("not found", { status: 404 });
+		});
+		const provider = ollamaProvider({ baseUrl: "https://ollama.example.test" });
+		await provider.refreshModels?.({
+			credential: { type: "api_key", key: "test-key" },
+			...(await refreshContext(new InMemoryModelsStore())),
+		});
+
+		const levelsOf = (id: string) => {
+			const model = provider.getModels().find((entry) => entry.id === id);
+			if (!model) throw new Error(`missing ${id}`);
+			return getSupportedThinkingLevels(model);
+		};
+		expect(levelsOf("deepseek-v4.1-flash:1214")).toEqual(["off", "minimal", "low", "medium", "high", "max"]);
+		expect(levelsOf("plain-thinker")).toEqual(["off", "minimal", "low", "medium", "high"]);
 	});
 });

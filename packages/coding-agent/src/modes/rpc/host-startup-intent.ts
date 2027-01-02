@@ -17,9 +17,8 @@ import { HostEnsureRefusedError } from "./host-decision.ts";
 import { childStalledStopMaxMs } from "./host-stalled-evidence.ts";
 import { startupEnvelope } from "./host-startup-policy.ts";
 import { readJsonObject, writeJsonAtomic } from "./host-state-json.ts";
-import { STARTUP_ATTEMPT_FILE } from "./host-startup-wire.ts";
+import { STARTUP_ATTEMPT_FILE, STARTUP_INTENT_FILE } from "./host-startup-wire.ts";
 
-const STARTUP_INTENT_FILE = "startup-intent.json";
 const STARTUP_INTENT_VERSION = 1;
 
 export interface StartupIntent {

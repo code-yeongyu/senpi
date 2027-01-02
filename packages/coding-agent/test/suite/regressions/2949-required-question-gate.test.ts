@@ -13,6 +13,7 @@ import {
 	type QuestionRequest,
 	type QuestionResponse,
 	toCanonical,
+	withPresentNames,
 } from "../../../src/core/extensions/builtin/ask-user/schema.ts";
 
 const QUESTIONS: QuestionRequest["questions"] = [
@@ -124,17 +125,33 @@ describe("senpi#2949 a question that gates an action", () => {
 		);
 	});
 
-	it("accepts an optional required flag in both tool variants and carries it on the request", () => {
-		// given calls that mark the question as required
-		const codex = toCanonical("codex", { ...CODEX_ARGS, required: true });
-		const claude = toCanonical("claude", { ...CLAUDE_ARGS, required: true });
+	// senpi#9850 renamed the parameter; a call under its old name still has to pass the schema and gate the action.
+	it.each(["present", "old"])(
+		"accepts the optional required flag under its %s name and carries it on the request",
+		(age) => {
+			// given calls that mark the question as required
+			const codex = { ...CODEX_ARGS, [age === "old" ? "required" : "answer_required"]: true };
+			const claude = { ...CLAUDE_ARGS, [age === "old" ? "required" : "answerRequired"]: true };
 
-		// then the schemas accept it and the canonical request carries it
-		expect(Value.Check(CODEX_PARAMS, { ...CODEX_ARGS, required: true })).toBe(true);
-		expect(Value.Check(CLAUDE_PARAMS, { ...CLAUDE_ARGS, required: true })).toBe(true);
-		expect(codex.required).toBe(true);
-		expect(claude.required).toBe(true);
+			// then the prepared arguments pass the schemas and the canonical request carries the flag
+			expect(Value.Check(CODEX_PARAMS, withPresentNames("codex", codex))).toBe(true);
+			expect(Value.Check(CLAUDE_PARAMS, withPresentNames("claude", claude))).toBe(true);
+			expect(toCanonical("codex", codex).required).toBe(true);
+			expect(toCanonical("claude", claude).required).toBe(true);
+		},
+	);
+
+	it("gates the action when either name says so", () => {
+		for (const flags of [
+			{ required: true, answerRequired: false },
+			{ required: false, answerRequired: true },
+		])
+			expect(toCanonical("claude", { ...CLAUDE_ARGS, ...flags }).required).toBe(true);
+	});
+
+	it("leaves the flag out of a request that does not set it, and refuses one that is not a boolean", () => {
 		expect("required" in toCanonical("codex", CODEX_ARGS)).toBe(false);
-		expect(() => toCanonical("claude", { ...CLAUDE_ARGS, required: "yes" })).toThrow(AskUserSchemaError);
+		for (const name of ["required", "answerRequired"])
+			expect(() => toCanonical("claude", { ...CLAUDE_ARGS, [name]: "yes" })).toThrow(AskUserSchemaError);
 	});
 });
