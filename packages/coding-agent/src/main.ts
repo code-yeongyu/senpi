@@ -80,6 +80,7 @@ import {
 import { formatNoModelsAvailableMessage } from "./core/auth-guidance.ts";
 import { AuthStorage } from "./core/auth-storage.ts";
 import { envValue } from "./core/brand.ts";
+import { builtinOffSwitches } from "./core/extensions/builtin/index.ts";
 import { ModelUsabilityBudgetError } from "./core/extensions/builtin/compaction/model-usability-budget.ts";
 import { resolveMovedPath } from "./core/extensions/builtin/moved-path-guard/resolve.ts";
 import type { InlineExtension } from "./core/extensions/types.ts";
@@ -1791,9 +1792,11 @@ export async function main(args: string[], options?: MainOptions) {
 	const extensionFlags = loadedExtensions.flatMap((extension) => Array.from(extension.flags.values()));
 	// Before extensions load, a bare option can consume the next positional as a string value.
 	const booleanExtensionFlags = new Set<string>();
+	const offSwitches = new Set(builtinOffSwitches());
 	for (const name of parsed.unknownFlags.keys()) {
 		// applyExtensionFlagValues uses the first declaration when extensions share a name.
-		if (extensionFlags.find((flag) => flag.name === name)?.type === "boolean") {
+		const declared = extensionFlags.find((flag) => flag.name === name);
+		if (declared ? declared.type === "boolean" : offSwitches.has(name)) {
 			booleanExtensionFlags.add(name);
 			parsed.unknownFlags.set(name, true);
 		}

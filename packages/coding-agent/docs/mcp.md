@@ -909,3 +909,7 @@ needed:
 ```json
 { "disabledBuiltinExtensions": ["mcp"] }
 ```
+
+For one run, pass `--no-mcp`: no server is started or contacted, the ones a skill
+carries included, and `/mcp` says so. `--no-extensions` does not do this. A senpi
+process that such a run starts does not inherit it and needs the option itself.

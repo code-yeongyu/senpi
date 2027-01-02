@@ -44,7 +44,13 @@ export function createMcpExtension(service: McpService, sessionOwned = true): Ex
 			},
 		};
 
-		registerMcpCommands(pi, service, () => attachPromise);
+		pi.registerFlag("no-mcp", {
+			description: "Start and contact no MCP server in this run.",
+			type: "boolean",
+			default: false,
+		});
+		const isOff = (): boolean => pi.getFlag("no-mcp") === true;
+		registerMcpCommands(pi, service, () => attachPromise, isOff);
 		// Prompts that arrive in a later catalog generation (startup race, list_changed) register too (senpi#7249).
 		const promptCommands = createMcpPromptCommandSync(service, pi);
 
@@ -60,6 +66,7 @@ export function createMcpExtension(service: McpService, sessionOwned = true): Ex
 			activate: (targets) => service.activateSkillMcpTools(targets, pi),
 		});
 		pi.on("input", async (event, ctx) => {
+			if (isOff()) return undefined;
 			service.bindMcpMrtrPresentation(pi, ctx.ui, ctx.sessionManager);
 			const match = /^\s*\/skill:([A-Za-z0-9._-]+)/.exec(event.text);
 			if (match) skillReveal.reveal(contextKey(ctx), match[1]);
@@ -126,6 +133,7 @@ export function createMcpExtension(service: McpService, sessionOwned = true): Ex
 		);
 		// A session drops this hook at session_start, so its tool calls emit no tool_hook_status for it (senpi#5320).
 		const dropFirstUseAttach = pi.on("tool_call", (_event, ctx) => {
+			if (isOff()) return undefined;
 			const key = contextKey(ctx);
 			if (attachedContexts.has(key)) return undefined;
 			attachedContexts.add(key);
@@ -141,7 +149,7 @@ export function createMcpExtension(service: McpService, sessionOwned = true): Ex
 		});
 		pi.on("session_start", (event, ctx) => {
 			dropFirstUseAttach();
-			if (event.sizesOnly) return;
+			if (event.sizesOnly || isOff()) return;
 			attachedSessionIds.clear();
 			attachedContexts.add(contextKey(ctx));
 			const work = onSessionStart(event, ctx);
@@ -154,6 +162,7 @@ export function createMcpExtension(service: McpService, sessionOwned = true): Ex
 			event,
 			ctx,
 		) => {
+			if (isOff()) return undefined;
 			try {
 				// A preview (senpi#2115) composes from the attach session_start already started:
 				// it binds no elicitation UI, starts no attach, and attaches no skill-declared servers.

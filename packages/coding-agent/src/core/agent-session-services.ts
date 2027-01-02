@@ -4,6 +4,7 @@ import type { Model, ThinkingSelection } from "@earendil-works/pi-ai";
 import { getAgentDir } from "../config.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { AuthStorage } from "./auth-storage.ts";
+import { builtinOffSwitches } from "./extensions/builtin/index.ts";
 import type { HostMcpRegistry } from "./extensions/builtin/mcp/host-registry.ts";
 import type { ServiceTier } from "./extensions/builtin/service-tier.ts";
 import type { SessionStartEvent, ToolDefinition } from "./extensions/index.ts";
@@ -143,10 +144,12 @@ function applyExtensionFlagValues(
 		}
 	}
 
+	const offSwitches = new Set(builtinOffSwitches());
 	const unknownFlags: string[] = [];
 	for (const [name, value] of extensionFlagValues) {
 		const flag = registeredFlags.get(name);
 		if (!flag) {
+			if (offSwitches.has(name)) continue;
 			unknownFlags.push(name);
 			continue;
 		}
