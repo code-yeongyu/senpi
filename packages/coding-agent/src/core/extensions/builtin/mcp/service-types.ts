@@ -83,6 +83,8 @@ export type McpSessionContext = Pick<ExtensionContext, "cwd" | "isProjectTrusted
 	/** False on a context whose host offers no UI: its `ui` never collects a form (print mode, headless hosts). */
 	hasUI?: boolean;
 	mode?: ExtensionContext["mode"];
+	/** Active model, used for model-specific schema transforms at registration time (senpi#9859). */
+	model?: ExtensionContext["model"];
 	/**
 	 * Session history access, present on the real ExtensionContext. Only
 	 * getEntries is required; the real session's reduceHistory lets promotion replay reuse its marker index instead

@@ -16,6 +16,7 @@ import { applyMcpOutputGuard } from "../guard/output-guard.ts";
 import type { McpInvocation, McpInvocationError } from "../invocation.ts";
 import { McpToolSchemaError } from "../modern/tool-schema.ts";
 import { callMcpTool } from "./call.ts";
+import { kimiSafeSchema, translateRequiredArgs } from "./kimi-safe-schema.ts";
 import { assertMcpToolNames, buildMcpToolNameAliases } from "./naming.ts";
 import {
 	buildMcpToolNames,
@@ -40,6 +41,8 @@ type WarnFn = (message: string) => void;
 
 export interface McpCatalogRegistrationOptions {
 	readonly refreshActiveSetWhenEmpty?: boolean;
+	/** Apply the Kimi K3 `required`-property rename (senpi#9859). Pass true only for Kimi K3 sessions. */
+	readonly isKimiK3?: boolean;
 }
 
 export interface McpNamedCatalogEntry {
@@ -86,17 +89,29 @@ export function buildMcpToolDefinitions(entries: readonly McpToolCatalogEntry[],
 	return mapMcpCatalogNames(entries, warn).map(({ entry, name }) => createMcpToolDefinition(entry, name));
 }
 
-export function createMcpToolDefinition(entry: McpToolCatalogEntry, name: string): McpToolDefinition {
+export function createMcpToolDefinition(
+	entry: McpToolCatalogEntry,
+	name: string,
+	{ isKimiK3 = false }: { isKimiK3?: boolean } = {},
+): McpToolDefinition {
 	const converted = convertJsonSchemaToTypeBox(entry.schema, entry.modern, (error) =>
 		entry.connection.reportSkippedTool(entry.tool, error),
 	);
+	// Kimi K3 misinterprets a property named `required` as the JSON Schema keyword and calls
+	// the tool with no arguments (senpi#9855). Rename `required` properties to collision-free
+	// aliases throughout the schema so Kimi fills them correctly. `prepareArguments` translates
+	// alias names back to `required` before the MCP server receives the call.
+	// Other models receive the schema as the server published it.
+	const safeSchema = isKimiK3 ? kimiSafeSchema(converted.schema) : converted.schema;
+	const needsTranslation = safeSchema !== converted.schema;
 	const label = `${entry.server}/${entry.tool}`;
-	registerDispatchIdentity(converted.schema, () => entry.invocation?.identity(entry));
-	return {
+	registerDispatchIdentity(safeSchema, () => entry.invocation?.identity(entry));
+	const originalSchema = entry.schema;
+	const definition: McpToolDefinition = {
 		name,
 		label,
 		description: entry.description ?? `MCP tool ${label}`,
-		parameters: converted.schema,
+		parameters: safeSchema,
 		executionMode: "parallel",
 		async execute(
 			toolCallId,
@@ -124,6 +139,12 @@ export function createMcpToolDefinition(entry: McpToolCatalogEntry, name: string
 		},
 		renderResultWithoutImageData: true,
 	};
+	if (needsTranslation) {
+		// Translate alias names the model used back to the original `required` before schema
+		// validation and execution (senpi#9855).
+		definition.prepareArguments = (rawArgs: unknown) => translateRequiredArgs(rawArgs, originalSchema);
+	}
+	return definition;
 }
 
 /** Full guarded call path for one catalog entry (lifecycle + retry + output

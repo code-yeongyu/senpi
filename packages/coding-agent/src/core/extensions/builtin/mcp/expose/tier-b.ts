@@ -40,6 +40,8 @@ export interface McpTierBRegistrationInput {
 	/** Always-active utility tools (todo 39: mcp_list_resources/mcp_read_resource). */
 	readonly utilityTools?: readonly McpToolDefinition[];
 	readonly settings: McpSettings;
+	/** Apply the Kimi K3 `required`-property rename (senpi#9859). Pass true only for Kimi K3 sessions. */
+	readonly isKimiK3?: boolean;
 }
 
 export interface SearchableMcpTool {
@@ -85,9 +87,10 @@ export function registerMcpTierBTools(
 	const tools = new Map<string, RegisteredTool>();
 	const searchable: SearchableMcpTool[] = [];
 	const documents: ToolSearchDocument[] = [];
+	const { isKimiK3 } = input;
 	for (const { entry, name } of named) {
 		const prior = input.previous?.tools.get(name);
-		const tool = prior?.entry === entry ? prior : prepareTool(entry, name);
+		const tool = prior?.entry === entry ? prior : prepareTool(entry, name, isKimiK3);
 		tools.set(name, tool);
 		searchable.push(tool.searchable);
 		if (input.searchMode) documents.push(tool.document);
@@ -175,10 +178,10 @@ export function registerMcpTierBTools(
 	return { activate, searchable, tools, gateways, stubbed };
 }
 
-function prepareTool(entry: McpToolCatalogEntry, name: string): RegisteredTool {
+function prepareTool(entry: McpToolCatalogEntry, name: string, isKimiK3?: boolean): RegisteredTool {
 	return {
 		entry,
-		full: createMcpToolDefinition(entry, name),
+		full: createMcpToolDefinition(entry, name, { isKimiK3 }),
 		searchable: { name, toolName: entry.tool, description: entry.description, server: entry.server },
 		document: {
 			name,

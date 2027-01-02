@@ -173,6 +173,7 @@ export async function registerDirectMcpTools(
 			settings: config.settings,
 			utilityTools,
 			previous,
+			isKimiK3: options.isKimiK3,
 		},
 		toolSearchService,
 		(message) => createMcpLogger("service").warn(message),
