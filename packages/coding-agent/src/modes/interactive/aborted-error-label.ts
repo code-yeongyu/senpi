@@ -26,6 +26,8 @@ export function isCompactionPause(message: AssistantMessage): boolean {
 /** Result text for a tool call the model emitted but that never ran because the turn ended (senpi#5064). */
 export const UNRUN_AFTER_ERROR = "Not run: the request failed.";
 const UNRUN_AFTER_COMPACTION_PAUSE = "Not run: paused to compact the conversation.";
+/** Result text for a tool call whose run is over without a result for it (senpi#10277). */
+export const INTERRUPTED_WITHOUT_RESULT = "Interrupted: no result was recorded.";
 
 /**
  * `rendered` has been through `abortedMessageForRendering`. An abort keeps its label: when the turn ends in a

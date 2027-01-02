@@ -60,6 +60,11 @@ const faults = {
 		["  cloneText = held()\n  cloneKnown = nothing\n", "  cloneText = held()\n", "totalUsesTheTextItPrices", "totalOfClone"],
 		["  cloneBusy = false\n  cloneKnown = nothing\n", "  cloneBusy = false\n", "totalUsesTheTextItPrices", "totalOfClone"],
 	],
+	"idle-picture-rows": [
+		["if (!hasResult) interrupted = true;", "", "idleSessionAsksForNoFrames", "processEndsAndSessionIsResumed"],
+		["if (rowsOf === picture) return;", "", "unchangedPictureIsReadOnce", "frame"],
+		["if (rowsOf === picture) return;", "if (rowsOf !== 0) { stale = rowsOf !== picture; return; }", "shownPictureIsCurrent", "frame"],
+	],
 	"prune-prefix": [["cut < 3", "cut < 4", "keepRequest", "advance"]],
 	"responses-stream-parse": [["parsed = raw", "parsed = raw.slice(0, -1)", "parsedMatchesPrefix", "append"]],
 	"queue-admission": [

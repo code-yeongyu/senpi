@@ -4,6 +4,7 @@ import {
 	type Component,
 	Container,
 	getCapabilities,
+	getCellDimensions,
 	getImageDimensions,
 	IMAGE_LOADING_LABEL,
 	Image,
@@ -20,6 +21,7 @@ import { withoutImageDataKeepingSize } from "../../../core/tools/render-utils.ts
 import { getExifOrientation } from "../../../utils/exif-orientation.ts";
 import { type ImagePreviewBox, imagePreviewSize } from "../../../utils/image-resize.ts";
 import { theme } from "../theme/theme.ts";
+import { HeldRows } from "./held-rows.ts";
 import {
 	imagePreviewBox,
 	keepImageAsPreview,
@@ -86,6 +88,7 @@ export function withoutImageData(result: ToolExecutionResult): ToolExecutionResu
  * The images of a tool result. Each is kept as a preview no larger than the cells it is drawn in
  * (`image-preview-store.ts`), and the components that hold its data exist only while `render` runs: what stays in
  * memory is the lines the card and the transcript cache, which are bounded and released, and never a copy per card.
+ * While the card's spinner runs, the card is drawn again for every step and the rows of its pictures are held.
  * A card that is not painted (released by the transcript, or folded into an exploration group) keeps no picture.
  */
 export class ToolExecutionImages extends Container {
@@ -97,6 +100,8 @@ export class ToolExecutionImages extends Container {
 		maxWidthCells: 60,
 		showRendererFallback: false,
 	};
+	private readonly held = new HeldRows();
+	private holding = false;
 
 	/** `holdFrames` keeps the screen from painting the card until a preview is there (`TUI.holdFrames`). */
 	constructor(onAsyncChange: () => void, holdFrames: () => () => void = () => () => {}) {
@@ -124,6 +129,7 @@ export class ToolExecutionImages extends Container {
 			return;
 		}
 		this.options = normalizedOptions;
+		this.held.release();
 	}
 
 	updateResult(result: ToolExecutionResult): void {
@@ -140,18 +146,38 @@ export class ToolExecutionImages extends Container {
 		});
 		for (const dropped of this.slots.slice(slots.length)) dropped.cancel?.();
 		this.slots = slots;
+		this.held.release();
+	}
+
+	/** While on, the pictures' rows are drawn once and reused until a picture, the options or the terminal change. */
+	holdRows(on: boolean): void {
+		this.holding = on;
+		if (!on) this.held.release();
+	}
+
+	override invalidate(): void {
+		this.held.release();
+		super.invalidate();
 	}
 
 	override render(width: number): string[] {
+		if (this.slots.length === 0) return [];
+		const cell = getCellDimensions();
+		const key = `${getCapabilities().images}:${cell.widthPx}x${cell.heightPx}`;
+		const held = this.held.read(width, key);
+		if (held) return [...held];
 		this.build();
 		try {
-			return super.render(width);
+			const lines = super.render(width);
+			if (this.holding) this.held.hold(width, key, lines);
+			return lines;
 		} finally {
 			this.release();
 		}
 	}
 
 	override dispose(): void {
+		this.holdRows(false);
 		for (const slot of this.slots) slot.cancel?.();
 		this.slots = [];
 		super.dispose();
@@ -202,6 +228,7 @@ export class ToolExecutionImages extends Container {
 				slot.size ??= { widthPx: preview.widthPx, heightPx: preview.heightPx };
 				slot.source = undefined;
 			} else slot.failed = true;
+			this.held.release();
 			this.onAsyncChange();
 			release();
 		});

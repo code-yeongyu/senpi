@@ -636,6 +636,15 @@
       "description": "One todo argument resolver: repair and inference rules keep today's effects, note every guess, keep refusals inert and runnable, and hold one in-progress task"
     },
     {
+      "id": "idle-picture-rows",
+      "spec": "specs/tla/idle-picture-rows.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/interactive/components/exploration-group.ts",
+        "packages/coding-agent/src/modes/interactive/components/held-rows.ts"
+      ],
+      "description": "A call without a result asks for no frames once no run is active, and an unchanged picture beside a running call is read once (senpi#10277)"
+    },
+    {
       "id": "eval-binding-lifecycle",
       "spec": "specs/tla/eval-binding-lifecycle.tla.ts",
       "watch": [

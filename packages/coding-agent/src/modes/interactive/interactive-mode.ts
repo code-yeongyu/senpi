@@ -244,7 +244,12 @@ import { getPiUserAgent } from "../../utils/pi-user-agent.ts";
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
 import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
 import { checkForNewPiVersion, getReleaseChangelogUrl } from "../../utils/version-check.ts";
-import { abortedMessageForRendering, isCompactionPause, unrunToolCallText } from "./aborted-error-label.ts";
+import {
+	abortedMessageForRendering,
+	INTERRUPTED_WITHOUT_RESULT,
+	isCompactionPause,
+	unrunToolCallText,
+} from "./aborted-error-label.ts";
 import { createChatViewport } from "./chat-viewport.ts";
 import {
 	type CompactionQueuedMessage,
@@ -3729,9 +3734,11 @@ export class InteractiveMode {
 		}
 	}
 
-	private clearPendingTools(): void {
+	/** `interrupt` when the run is over: a card still waiting for its result would animate for good (senpi#10277). */
+	private clearPendingTools(end: "stop" | "interrupt" = "stop"): void {
 		this.toolArgsReveal.flushAll();
 		for (const component of this.pendingTools.values()) {
+			if (end === "interrupt") component.interrupt(INTERRUPTED_WITHOUT_RESULT);
 			component.stopAnimation();
 		}
 		this.pendingTools.clear();
@@ -6141,7 +6148,7 @@ export class InteractiveMode {
 					this.streamingMessage = undefined;
 				}
 				this.detachAssistantTextSegments();
-				this.clearPendingTools();
+				this.clearPendingTools("interrupt");
 				// A failure the quiet episode owns gets its one final notice when the episode finishes (senpi#6012).
 				if (
 					event.failure !== undefined &&
@@ -6157,6 +6164,8 @@ export class InteractiveMode {
 
 			case "agent_idle":
 				this.agentIdle = true;
+				// A transcript rebuilt between agent_end and here still took the run for active.
+				if (this.pendingTools?.size) this.clearPendingTools("interrupt");
 				this.providerErrors?.finish();
 				if (this.pendingUserInputs.length === 0) {
 					this.clearStatusIndicator("working");
@@ -7249,6 +7258,8 @@ export class InteractiveMode {
 			for (const [toolCallId, component] of renderedPendingTools) {
 				this.pendingTools.set(toolCallId, component);
 			}
+			// Only a run that is still going can bring these results.
+			if (renderedPendingTools.size > 0 && !this.session.isStreaming) this.clearPendingTools("interrupt");
 		}
 		this.ui.requestRender();
 	}
