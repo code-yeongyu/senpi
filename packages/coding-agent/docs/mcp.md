@@ -844,7 +844,7 @@ in the file: `--oauth-client-secret-env <NAME>` writes
 | Symptom (`/mcp status`) | Meaning | Fix |
 |---|---|---|
 | `needs_auth` | 401 and no usable token | `/mcp auth <name>` |
-| `suspended` | reconnect circuit breaker opened (5 failures/30s) | fix the server, then `/mcp reconnect <name>` |
+| `suspended` | reconnect circuit breaker opened (5 failed starts in a row of a server senpi starts itself, or 5 reconnects in 30 s) | fix the server, then `/mcp reconnect <name>` |
 | `degraded` | transient failure; auto-reconnect with backoff is running | wait, or `/mcp reconnect <name>` |
 | tools missing | server filtered/disabled, or hidden behind search | check `includeTools`/`excludeTools`, ask the model to `tool_search` |
 | child exits at spawn (EOF) | bad `command`/`args`/`env` | `/mcp logs <name>` shows the captured stderr |
