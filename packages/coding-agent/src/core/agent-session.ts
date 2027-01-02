@@ -10299,7 +10299,7 @@ export class AgentSession {
 	/** Before a human input releases a Stop: the hidden directive and held human input ride ahead of the wakes. */
 	private _captureReleaseExtras(): void {
 		const hold = this._engineTurnHold;
-		if (hold.releasing || this._releaseExtras.length > 0 || (!hold.held && hold.noticeCount === 0)) return;
+		if (hold.releasing || this._releaseExtras.length > 0 || (!hold.held && !hold.hasFreeNotices)) return;
 		this._releaseExtrasGeneration = this._userAbortGeneration;
 		if (this._stopHoldLive()) {
 			const cause = this._afterFullStop() ? "full_stop" : this._resumeCause();

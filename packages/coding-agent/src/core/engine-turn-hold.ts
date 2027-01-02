@@ -165,6 +165,11 @@ export class EngineTurnHold {
 		return this.notices.noticeCount;
 	}
 
+	/** Notices left over from a released hold. A run fence keeps its own run's wakes in the same ledger, so none are free then. */
+	get hasFreeNotices(): boolean {
+		return this.noticeCount > 0 && !this.isHeld() && this.fences.length === 0;
+	}
+
 	get peerDeliveryIds(): string[] {
 		return this.notices.peerDeliveryIds;
 	}

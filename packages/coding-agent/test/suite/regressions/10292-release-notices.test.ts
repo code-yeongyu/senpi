@@ -6,6 +6,7 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
+import type { ExtensionAPI, ExtensionContext } from "../../../src/core/extensions/types.ts";
 import { getMessageText, type HarnessOptions } from "../harness.ts";
 import { createIdentityHarness } from "../rpc-client-identity-harness.ts";
 
@@ -258,6 +259,42 @@ describe("senpi#10292 release mode delivers kept notices on the next message", (
 		await settle(fixture);
 		expect(fixture.harness.faux.state.callCount).toBe(2);
 		expect(await send(human, { type: "get_state" })).toMatchObject(released);
+	});
+
+	it("leaves the wakes of a paused run alone while the run's fence stands", async () => {
+		const runRef = { kind: "dag", id: "r1" } as const;
+		let api: ExtensionAPI | undefined;
+		let context: ExtensionContext | undefined;
+		const { fixture, human } = await stopFixture(fixtures, [
+			(pi) => {
+				api = pi;
+				pi.on("session_start", (_event, ctx) => void (context = ctx));
+			},
+		]);
+		context?.fenceRun?.(runRef);
+		const details = { runRef };
+		api?.sendMessage(
+			{ customType: "senpi-task.completion", content: NOTICE, display: false, details },
+			{ triggerTurn: true },
+		);
+		await settle(fixture);
+		const fenced = { data: { paused: false, pausedNoticeCount: 1 } };
+		expect(await send(human, { type: "get_state" })).toMatchObject(fenced);
+
+		let request: string[] = [];
+		fixture.harness.setResponses([
+			(context) => {
+				request = newestUserMessages(context);
+				return fauxAssistantMessage("answer to the person");
+			},
+		]);
+		await send(human, { type: "prompt", message: "Something else" });
+		await finishPrompts(human);
+		await settle(fixture);
+
+		expect(countIn(request, "Something else")).toBe(1);
+		expect(countIn(request, NOTICE)).toBe(0);
+		expect(await send(human, { type: "get_state" })).toMatchObject(fenced);
 	});
 
 	it("without kept notices leaves a session that never had a hold unchanged", async () => {

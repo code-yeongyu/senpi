@@ -34,7 +34,7 @@ export class EngineTurnInput {
 		this.hold.attend();
 		if (this.hold.releasing || this.pending) return;
 		const held = this.hold.held;
-		if (!held && this.hold.noticeCount === 0) return;
+		if (!held && !this.hold.hasFreeNotices) return;
 		const wakes = this.hold.messages();
 		const sources = held ? this.hold.releaseAll("input") : this.hold.sources;
 		this.pending = {
