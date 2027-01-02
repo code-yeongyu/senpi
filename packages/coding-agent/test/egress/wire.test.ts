@@ -22,10 +22,12 @@ const HAND_LOCAL = [
 	"env",
 	"fetch",
 	"headers",
+	"onAnthropicPromptCacheRequest",
 	"onPayload",
 	"onProviderStreamEvent",
 	"onResponse",
 	"onTransportActivity",
+	"requireAnthropicPromptCache",
 	"signal",
 	"telemetryContext",
 ] as const;

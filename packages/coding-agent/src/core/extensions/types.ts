@@ -8,6 +8,7 @@
  * - Interact with the user via UI primitives
  */
 
+import type { AnthropicPromptCacheRequest } from "@earendil-works/pi-ai";
 import type { PromptSizeReport } from "../prompt-size-report.ts";
 import type { ToolMachine } from "../tools/machine.ts";
 import type { InputOrigin } from "../input-origin.ts";
@@ -89,7 +90,7 @@ import type { EventBus } from "../event-bus.ts";
 import type { ExecOptions, ExecResult } from "../exec.ts";
 import type { ReadonlyFooterDataProvider } from "../footer-data-provider.ts";
 import type { KeybindingsManager } from "../keybindings.ts";
-import type { ConversationForkQuestion } from "../conversation-fork.ts";
+import type { ConversationForkOptions, ConversationForkQuestion } from "../conversation-fork.ts";
 import type { CustomMessage } from "../messages.ts";
 import type { ModelChangeOrigin } from "../model-change-origin.ts";
 import type { ModelRegistry } from "../model-registry.ts";
@@ -565,6 +566,8 @@ export interface CompactOptions {
 
 export interface ApplyCompactionOptions {
 	reason: CompactionReason;
+	/** An idle-only compare-and-swap requiring an exact expectedRevision and a live request signal. */
+	idleSwap?: boolean;
 	expectedRevision?: number;
 	/**
 	 * Content anchor for a warm summary: the compaction applies while this snapshot
@@ -848,11 +851,12 @@ export interface ExtensionContext {
 	getPromptCacheGoalBackstopMaxSeconds?(): number | undefined;
 	/** Subscribe to host-authenticated activity; extensions cannot publish it. */
 	onUserActivity?(listener: (kind: UserActivityKind) => void): () => void;
-	/** Resolved opt-in prompt-cache keep-alive policy. */
+	/** Resolved prompt-cache keep-alive policy. */
 	getPromptCacheKeepAliveSettings?(): {
 		enabled: boolean;
-		maxRequestsPerSession: number;
-		maxCostUsdPerSession: number;
+		maxConsecutive: number;
+		/** Draft-time startup prewarm remains explicitly enabled. */
+		startupPrewarmEnabled?: boolean;
 		marginSeconds: number;
 	};
 	/** Get resolved look-at settings from global/project/user overrides. */
@@ -892,6 +896,8 @@ export interface ExtensionContext {
 	 * model is selected, and when `signal` aborts or a user prompt starts composing its turn
 	 * before the prefix is built.
 	 */
+	/** Take the most recent accepted foreground request for idle prompt-cache maintenance. */
+	takeIdlePromptCacheRequest?(): AnthropicPromptCacheRequest | undefined;
 	getPromptCachePrefixRequest?(options?: PromptCachePrefixRequestOptions): Promise<PromptCachePrefixResult>;
 	/**
 	 * Ask a question on top of the conversation, sent exactly as the next turn would send it: same system prompt, tools,
@@ -901,7 +907,7 @@ export interface ExtensionContext {
 	 */
 	streamConversationFork?(
 		question: ConversationForkQuestion,
-		options?: { signal?: AbortSignal },
+		options?: ConversationForkOptions,
 	): Promise<AssistantMessageEventStream>;
 	/** Start user-visible compaction feedback before an extension has a precomputed summary to apply. */
 	beginCompaction?(options: BeginCompactionOptions): AbortSignal | undefined;
@@ -911,6 +917,8 @@ export interface ExtensionContext {
 	endCompaction?(options: EndCompactionOptions): void;
 	/** Get the current monotonic revision for context-affecting message mutations. */
 	getMessageRevision(): number;
+	/** Aborts when the idle message revision changes or compaction is stopped. */
+	getIdleWorkSignal?(): AbortSignal;
 	/** Apply a precomputed compaction result if the optional expected revision is still current. */
 	applyCompaction(precomputed: CompactionResult, options: ApplyCompactionOptions): Promise<ApplyCompactionResult>;
 	/** Record what a model call outside the conversation used, as a session entry the model never sees. */
@@ -4440,8 +4448,9 @@ export interface ExtensionContextActions {
 	onUserActivity?: (listener: (kind: UserActivityKind) => void) => () => void;
 	getPromptCacheKeepAliveSettings?: () => {
 		enabled: boolean;
-		maxRequestsPerSession: number;
-		maxCostUsdPerSession: number;
+		maxConsecutive: number;
+		/** Draft-time startup prewarm remains explicitly enabled. */
+		startupPrewarmEnabled?: boolean;
 		marginSeconds: number;
 	};
 	getLookAtSettings: () => { enabled: boolean; models: string[] | undefined };
@@ -4458,12 +4467,14 @@ export interface ExtensionContextActions {
 	updateCompaction?: (options: UpdateCompactionOptions) => void;
 	endCompaction?: (options: EndCompactionOptions) => void;
 	getMessageRevision: () => number;
+	getIdleWorkSignal?: () => AbortSignal;
 	applyCompaction: (precomputed: CompactionResult, options: ApplyCompactionOptions) => Promise<ApplyCompactionResult>;
 	recordUsage?: (kind: string, model: Pick<Model<Api>, "provider" | "id">, usage: Usage) => void;
 	getSystemPrompt: () => string;
 	getSystemPromptStablePrefix?: () => string | undefined;
 	getLoadedHookSources: () => LoadedHookSources;
 	getSystemPromptOptions?: () => BuildSystemPromptOptions;
+	takeIdlePromptCacheRequest?: ExtensionContext["takeIdlePromptCacheRequest"];
 	getPromptCachePrefixRequest?: (options?: PromptCachePrefixRequestOptions) => Promise<PromptCachePrefixResult>;
 	streamConversationFork?: ExtensionContext["streamConversationFork"];
 	/** Backs `ExtensionToolContext.executeTool()`. Without it, nested calls fail. */
