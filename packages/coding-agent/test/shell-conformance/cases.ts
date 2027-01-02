@@ -166,6 +166,7 @@ a=$(head -c 16 /dev/urandom | od -An -tx1); b=$(head -c 16 /dev/urandom | od -An
 		"echo b >f; tail -n 1 /dev/null f | tail -n 1; sort -o /dev/null f && timeout 1 tail -f /dev/null; echo $?; timeout 1 grep -c zzz /dev/zero; echo $?",
 		"b\n124\n124\n",
 	),
+	row("D06", "echo x 2>/dev/null >/dev/full; echo $?; yes 2>/dev/null >/dev/full; echo $?", "1\n1\n"),
 	// No oracle: in Git Bash this command did not end within 15 s, on x64 and arm64.
 	row(
 		"D04",
