@@ -145,6 +145,39 @@ describe("pictures next to a call without a result (senpi#10277)", () => {
 		expect(surface.text()).toContain("Explored · 1 failed");
 	});
 
+	it("takes a result still queued when the transcript is rebuilt as the run ends", async () => {
+		await surface.event({ type: "agent_start" });
+		await surface.event({ type: "tool_execution_start", ...call("slow") });
+		// The session has ended the run; the screen has not applied the run's last events yet.
+		expect(surface.harness.session.isStreaming).toBe(false);
+		surface.chat.clear();
+		invoke(surface.mode, "renderSessionItems", [unfinished("slow")]);
+		await surface.event({
+			type: "tool_execution_end",
+			...call("slow"),
+			result: { content: [{ type: "text", text: "QUEUED RESULT" }] },
+			isError: false,
+		});
+		await surface.event({ type: "agent_end", messages: [], willRetry: false });
+		await surface.event({ type: "agent_idle" });
+
+		expect(surface.text()).toContain("QUEUED RESULT");
+		expect(surface.text()).not.toContain(INTERRUPTED_WITHOUT_RESULT);
+		expect(surface.chat.children.filter((child) => child instanceof ToolExecutionComponent)).toHaveLength(1);
+	});
+
+	it("ends a call that a rebuild during the wait for a retry left open", async () => {
+		await surface.event({ type: "agent_start" });
+		await surface.event({ type: "agent_end", messages: [], willRetry: true });
+		surface.chat.clear();
+		invoke(surface.mode, "renderSessionItems", [unfinished("slow")]);
+
+		await surface.event({ type: "agent_start" });
+
+		expect(surface.text()).toContain(INTERRUPTED_WITHOUT_RESULT);
+		expect(watch(surface)).toEqual({ frames: 0, readsOfFirstFrame: 0, reads: 0 });
+	});
+
 	it("reads no picture again while a call is really running", async () => {
 		await openGroup(surface);
 
