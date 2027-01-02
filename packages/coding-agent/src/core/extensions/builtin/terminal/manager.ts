@@ -178,10 +178,16 @@ export class TerminalManager {
 	 * Tree-kill every session and dispose all runtime wrappers. Spawns already in flight are joined first: one still
 	 * starting is refused, and one that registers is torn down with the rest, so none outlives the teardown.
 	 */
-	async teardown(): Promise<void> {
+	async teardown(options: { readonly fullStop?: boolean } = {}): Promise<void> {
+		// Twice: for what runs now, and for a spawn in flight that this waits for.
+		const markEnded = () => {
+			if (options.fullStop === true) for (const runtime of this.runtimes.values()) runtime.endedByFullStop = true;
+		};
 		this.closing += 1;
 		try {
+			markEnded();
 			await Promise.allSettled([...this.creations]);
+			markEnded();
 			const registry = this.registry;
 			if (registry) await registry.teardown();
 			this.registry = undefined;

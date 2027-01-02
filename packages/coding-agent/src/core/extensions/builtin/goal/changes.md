@@ -1,3 +1,22 @@
+## 2027-01-02 - A full stop ends the planned work too (senpi#10251)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/index.ts`: on `session_stop`, with or without a goal, the `todo-waiting` status is cleared and the reminder chain starts over.
+- `packages/coding-agent/src/core/extensions/builtin/goal/todo-owed-backstop.ts`: no reminder goes out when the list was closed while it was prepared.
+
+### Why
+
+- The waiting line and the reminder belong to the list that the stop closes.
+
+### Why an extension could not handle it
+
+- This is the builtin goal extension, which owns the reminder.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/extensions/builtin/goal/index.ts`, the `session_stop` handler; `packages/coding-agent/src/core/extensions/builtin/goal/todo-owed-backstop.ts`, `afterAgentEnd()`.
+
 ## 2026-12-31 - The goal's stale check sees new tool effects (senpi#10156)
 
 ### What changed

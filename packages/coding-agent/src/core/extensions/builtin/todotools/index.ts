@@ -13,13 +13,14 @@ import {
 	clonePhases,
 	getLatestTodoStateFromBranchEntries,
 	getTodoStateFromToolResult,
+	isIncompleteTodo,
 	nextActionableTask,
 	type TodoAsk,
 	type TodoCompletionTransition,
 	type TodoPhase,
 	type TodoState,
 } from "./state.ts";
-import { TODO_STATE_ENTRY_TYPE } from "./todo-types.ts";
+import { TODO_STATE_ENTRY_TYPE, type TodoItem } from "./todo-types.ts";
 import { getTodoWidgetModel } from "./todo-widget.ts";
 import { TodoWidgetComponent } from "./todo-widget-component.ts";
 import { registerTodoTool } from "./tools/todo.ts";
@@ -39,6 +40,8 @@ const sameState = (a: TodoState, b: TodoState): boolean => JSON.stringify(a) ===
 export default function todotoolsExtension(pi: ExtensionAPI): void {
 	let currentState: TodoState = { phases: [], ask: undefined };
 	const executedHere = new Set<string>();
+	// The last saved todo result of this batch shows an older list than the one in force.
+	let savedResultIsOlder = false;
 	// Armed by the first-turn opener; cleared once that run's first assistant message lands.
 	let pendingForce: { forceNamed: boolean; logged: boolean; offeredTools?: number } | undefined;
 	let logger: SessionLogger | undefined;
@@ -100,6 +103,43 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 	pi.on("session_abort", clearPendingForce, LOOP);
 	pi.on("session_shutdown", clearPendingForce, LOOP);
 
+	// A full stop ends the planned work too (senpi#10251): a list left open makes the turn-end reminder start it again.
+	// The tasks keep their text, so a person can still ask to go on with them.
+	pi.on(
+		"session_stop",
+		(_event, ctx) => {
+			clearPendingForce();
+			const open = currentState.phases.flatMap((phase) => phase.tasks.filter(isIncompleteTodo));
+			if (open.length === 0) return undefined;
+			const phases = currentState.phases.map((phase) => ({
+				...phase,
+				tasks: phase.tasks.map((task): TodoItem =>
+					isIncompleteTodo(task) ? { ...task, status: "abandoned" } : task,
+				),
+			}));
+			// Saved first: if that fails the list stays open here too, and the next stop tries again.
+			pi.appendEntry(TODO_STATE_ENTRY_TYPE, { schema: "v2", ...currentState, phases });
+			setCurrentPhases(phases);
+			syncWidget(ctx);
+			return {
+				stopped: open.map(({ content }) => ({ kind: "todo", id: content, label: content })),
+				failed: [],
+			};
+		},
+		LOOP,
+	);
+
+	// Results are saved after their whole batch: a list that changed in between (a full stop in the same batch) goes last.
+	pi.on(
+		"turn_end",
+		() => {
+			if (!savedResultIsOlder) return;
+			savedResultIsOlder = false;
+			pi.appendEntry(TODO_STATE_ENTRY_TYPE, { schema: "v2", ...currentState });
+		},
+		LOOP,
+	);
+
 	pi.on(
 		"message_end",
 		async (event, ctx) => {
@@ -119,8 +159,11 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 			// the widget, /todo and the next call see it. A call this instance ran already set its list, and its result
 			// arrives only after the whole batch, so adopting it would bring back an older list.
 			if (message?.role === "toolResult" && message.toolName === "todo") {
-				if (executedHere.delete(message.toolCallId)) return;
 				const ranElsewhere = getTodoStateFromToolResult(message);
+				if (executedHere.delete(message.toolCallId)) {
+					savedResultIsOlder = ranElsewhere !== undefined && !sameState(ranElsewhere, currentState);
+					return;
+				}
 				if (ranElsewhere !== undefined && !sameState(ranElsewhere, currentState)) {
 					currentState = ranElsewhere;
 					syncWidget(ctx);

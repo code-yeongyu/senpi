@@ -1,3 +1,22 @@
+## 2027-01-02 - A full stop ends the planned work too (senpi#10251)
+
+### What changed
+
+- `packages/coding-agent/src/core/stop-resume-directive.ts`: a `full_stop` cause with its own text, `FULL_STOP_ENTRY`, `FULL_STOP_OVER_ENTRY`, and `endedByFullStop()`.
+- `packages/coding-agent/src/core/agent-session.ts`: a person's full stop is saved before anything is stopped, and the next run to start ends it. In between, `_captureReleaseExtras()` uses the `full_stop` cause.
+
+### Why
+
+- The next message after a full stop is a new request. The Resume text asks the model to continue, which fits a pause only.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/agent-session.ts` puts the text in front of the message that releases a Stop; no extension event replaces it.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/agent-session.ts`, `_captureReleaseExtras()` and the `agent_start` line.
+
 ## 2027-01-01 - Match queued input by message identity (senpi#10217)
 
 ### What changed
