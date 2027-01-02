@@ -47,14 +47,9 @@ function defaultTtyRdev(ttyPath: string): number | bigint | undefined {
 	}
 }
 
-function hasInnerMultiplexer(env: NodeJS.ProcessEnv): boolean {
-	return Boolean(env.HERDR_PANE_ID || env.HC_TERMINAL_ID || env.HERDR_ENV === "1" || env.ZELLIJ || env.STY);
-}
-
-/** Reads the pane of tmux; undefined outside tmux or when another multiplexer owns this terminal. */
+/** Reads the pane of tmux; undefined outside tmux, and latched off if TMUX_PANE's tty does not match stdout. */
 export function tmuxPaneReader(deps: TmuxPaneReaderDeps = {}): (() => Promise<PaneText | undefined>) | undefined {
 	const env = deps.env ?? process.env;
-	if (hasInnerMultiplexer(env)) return undefined;
 	const pane = env.TMUX_PANE;
 	if (!pane || !/^%\d+$/.test(pane)) return undefined;
 	const size = ["display-message", "-p", "-t", pane, "#{pane_width} #{pane_height} #{pane_tty}"];

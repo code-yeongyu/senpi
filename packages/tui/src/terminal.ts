@@ -250,6 +250,7 @@ export interface Terminal {
 	// Get terminal dimensions
 	get columns(): number;
 	get rows(): number;
+	getWindowSize?(): { readonly columns: number; readonly rows: number };
 
 	// Whether Kitty keyboard protocol is active
 	get kittyProtocolActive(): boolean;
@@ -1115,12 +1116,20 @@ export class ProcessTerminal implements Terminal {
 		return undefined;
 	}
 
+	getWindowSize(): { readonly columns: number; readonly rows: number } {
+		const live = this.liveWindowSize();
+		return {
+			columns: live?.[0] || process.stdout.columns || Number(process.env.COLUMNS) || 80,
+			rows: live?.[1] || process.stdout.rows || Number(process.env.LINES) || 24,
+		};
+	}
+
 	get columns(): number {
-		return this.liveWindowSize()?.[0] || process.stdout.columns || Number(process.env.COLUMNS) || 80;
+		return this.getWindowSize().columns;
 	}
 
 	get rows(): number {
-		return this.liveWindowSize()?.[1] || process.stdout.rows || Number(process.env.LINES) || 24;
+		return this.getWindowSize().rows;
 	}
 
 	moveBy(lines: number): void {

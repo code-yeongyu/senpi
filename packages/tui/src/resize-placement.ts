@@ -107,12 +107,14 @@ export function placeAfterResize(
 		nextEnds.set(nextText.length, i + 1);
 	}
 	const contents = rows.slice(left).map(rowContent);
-	const findWindowDivergence = (boundary: number): number | undefined => {
+	const findWindowInsertion = (boundary: number, targetRow: number): number | undefined => {
+		const targetOffset = next.slice(0, targetRow).map(rowContent).join("").length;
 		const windowStart = Math.max(0, boundary - Math.max(height, 16));
 		for (let anchorRow = windowStart; anchorRow < boundary; anchorRow++) {
 			const anchor = rowContent(rows[anchorRow]);
 			if (anchor.length < 4) continue;
-			const oldTail = rows.slice(anchorRow, boundary).map(rowContent).join("");
+			const oldTailParts = rows.slice(anchorRow, boundary).map(rowContent);
+			const oldTail = oldTailParts.join("");
 			const restAfterBoundary = rows.slice(boundary).map(rowContent).join("");
 			const following = occurrences(oldTail + restAfterBoundary, anchor).length;
 			const startInNext = occurrences(nextText, anchor).at(-following);
@@ -120,18 +122,21 @@ export function placeAfterResize(
 			let matched = 0;
 			const limit = Math.min(oldTail.length, nextText.length - startInNext);
 			while (matched < limit && oldTail[matched] === nextText[startInNext + matched]) matched++;
-			if (matched === oldTail.length) {
-				const endOffset = startInNext + matched;
-				let after = nextEnds.get(endOffset);
-				if (after === undefined) {
-					for (const [startOffset, rowIndex] of nextStarts) {
-						if (startOffset <= endOffset) after = rowIndex;
-						else break;
-					}
+			if (matched === oldTail.length) return undefined;
+			let consumed = 0;
+			let divergePart = "";
+			for (const part of oldTailParts) {
+				if (consumed + part.length > matched) {
+					divergePart = part.slice(matched - consumed);
+					break;
 				}
-				return after;
+				consumed += part.length;
 			}
+			if (divergePart.length < 4) return undefined;
 			const divergeOffset = startInNext + matched;
+			if (!nextStarts.has(divergeOffset)) return undefined;
+			const shifted = nextText.indexOf(divergePart, divergeOffset);
+			if (shifted <= divergeOffset || shifted > targetOffset || !nextStarts.has(shifted)) return undefined;
 			let divergeRow: number | undefined;
 			for (const [startOffset, rowIndex] of nextStarts) {
 				if (startOffset <= divergeOffset) divergeRow = rowIndex;
@@ -179,17 +184,17 @@ export function placeAfterResize(
 			}
 			const keptEnd = keptEndBefore(own);
 			if (keptEnd !== undefined && keptEnd < target) target = keptEnd;
-			const diverged = findWindowDivergence(own);
-			if (diverged !== undefined && diverged < target) target = diverged;
+			const inserted = findWindowInsertion(own, target);
+			if (inserted !== undefined && inserted < target) target = inserted;
 			for (let row = left; row < own; row++) screenRow += heightOf(row);
 			return screenRow < height ? { next: target, screenRow, left: own } : undefined;
 		}
 	}
 	// Nothing left on the screen can be recognised: go on after the last row that was left to the terminal.
 	let fallbackTarget = keptEndBefore(left);
-	const fallbackDiverged = findWindowDivergence(left);
-	if (fallbackDiverged !== undefined && (fallbackTarget === undefined || fallbackDiverged < fallbackTarget)) {
-		fallbackTarget = fallbackDiverged;
+	if (fallbackTarget !== undefined) {
+		const inserted = findWindowInsertion(left, fallbackTarget);
+		if (inserted !== undefined && inserted < fallbackTarget) fallbackTarget = inserted;
 	}
 	if (fallbackTarget !== undefined && fallbackTarget < next.length && screenRow < height) {
 		return { next: fallbackTarget, screenRow, left };

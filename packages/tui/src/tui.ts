@@ -44,7 +44,13 @@ import {
 } from "./terminal-image.ts";
 import { consumeTmuxFocusEvent, DISABLE_FOCUS_REPORTING, ENABLE_FOCUS_REPORTING } from "./tmux-focus.ts";
 import { type FrameMark, markFrame, type PaneText, placeAfterPaneText } from "./pane-text.ts";
-import { type PaintedFrame, placeAfterResize, type ScreenPosition, withoutTrailingBlanks } from "./resize-placement.ts";
+import {
+	type PaintedFrame,
+	placeAfterResize,
+	rowContent,
+	type ScreenPosition,
+	withoutTrailingBlanks,
+} from "./resize-placement.ts";
 import { extractSegments, normalizeTerminalOutput, sliceByColumn, sliceWithWidth, visibleWidth } from "./utils.ts";
 import { planViewportInsertScroll, type ViewportInsertScrollPlan } from "./viewport-insert-scroll.ts";
 import { insertedAboveViewport, movedAboveViewport } from "./viewport-shift.ts";
@@ -1210,6 +1216,7 @@ export abstract class TuiBase extends Container {
 	#muxViewportRepaintAll = false;
 	#resizedPending?: Promise<ResizedPane>;
 	#resized?: ResizedPane;
+	#frameSize?: { readonly columns: number; readonly rows: number };
 	/** Marks of the last frames, kept where the pane can be read. */
 	#frameMarks: FrameMark[] = [];
 	/** Rows before this one are left to the multiplexer, on the screen or in its history: they are not painted again. */
@@ -2198,10 +2205,16 @@ export abstract class TuiBase extends Container {
 		};
 	}
 
+	#readTerminalSize(): { readonly columns: number; readonly rows: number } {
+		if (this.terminal.getWindowSize) return this.terminal.getWindowSize();
+		return { columns: this.terminal.columns, rows: this.terminal.rows };
+	}
+
 	/** One render: the frame, then a pending title the frame did not carry. */
 	#render(): void {
 		if (this.#resizedPending) return;
-		const { columns, rows } = this.terminal;
+		const size = this.#readTerminalSize();
+		const { columns, rows } = size;
 		if (
 			this.mode === "regular" &&
 			this.previousWidth > 0 &&
@@ -2217,14 +2230,15 @@ export abstract class TuiBase extends Container {
 				void pending.then((resized) => {
 					if (this.#resizedPending !== pending || this.stopped) return;
 					this.#resizedPending = undefined;
-					if (this.#resizedSinceFrame || columns !== this.terminal.columns || rows !== this.terminal.rows) {
+					const latest = this.#readTerminalSize();
+					if (this.#resizedSinceFrame || columns !== latest.columns || rows !== latest.rows) {
 						this.requestRender();
 						return;
 					}
 					if (sameSize && !resized.cursor) this.#muxViewportRepaintPending = true;
 					this.#resized = resized;
 					try {
-						this.#paint();
+						this.#paint(latest);
 					} finally {
 						this.#resized = undefined;
 					}
@@ -2233,13 +2247,18 @@ export abstract class TuiBase extends Container {
 			}
 			if (sameSize) this.#muxViewportRepaintPending = true;
 		}
-		this.#paint();
+		this.#paint(size);
 	}
 
 	/** Paints a frame and notes where it is, in case the pane is resized meanwhile. */
-	#paint(): void {
+	#paint(size: { readonly columns: number; readonly rows: number }): void {
 		const before = this.previousLines;
-		this.doRender();
+		this.#frameSize = size;
+		try {
+			this.doRender();
+		} finally {
+			this.#frameSize = undefined;
+		}
 		this.#writePendingTitle();
 		if (!this.terminal.readPane || this.mode !== "regular" || this.previousLines === before) return;
 		this.#frameMarks = markFrame(this.#frameMarks, this.previousLines, this.previousViewportTop, performance.now());
@@ -3479,8 +3498,7 @@ export abstract class TuiBase extends Container {
 
 	protected doRender(appendAfterExternalWrite = false): void {
 		if (this.stopped) return;
-		const width = this.terminal.columns;
-		const height = this.terminal.rows;
+		const { columns: width, rows: height } = this.#frameSize ?? this.#readTerminalSize();
 		const widthChanged = this.previousWidth !== 0 && this.previousWidth !== width;
 		const heightChanged = this.previousHeight !== 0 && this.previousHeight !== height;
 		// Taken before the resize below forgets the column.
@@ -3911,6 +3929,52 @@ export abstract class TuiBase extends Container {
 
 		// Differential rendering can only touch what was actually visible.
 		if (firstChanged < prevViewportTop) {
+			if (hasMuxFreeRows && lineCountDelta > 0 && prevViewportTop - firstChanged <= Math.max(height, 16)) {
+				const maxCheck = Math.min(this.previousLines.length, prevViewportTop + 4);
+				let directShift = false;
+				let grownBeforeShift = false;
+				let firstNonEmpty = firstChanged;
+				while (firstNonEmpty < maxCheck && rowContent(this.previousLines[firstNonEmpty]) === "") firstNonEmpty++;
+				if (
+					firstNonEmpty < maxCheck &&
+					firstNonEmpty + lineCountDelta < newLines.length &&
+					this.previousLines[firstNonEmpty] === newLines[firstNonEmpty + lineCountDelta]
+				) {
+					directShift = true;
+				}
+				if (!directShift && firstNonEmpty < maxCheck) {
+					const oldPrefix = rowContent(this.previousLines[firstNonEmpty]);
+					const newJoined = rowContent(
+						newLines.slice(firstNonEmpty, Math.min(newLines.length, firstNonEmpty + 4)).join(""),
+					);
+					if (oldPrefix.length > 0 && newJoined.startsWith(oldPrefix)) {
+						for (let k = firstNonEmpty + 1; k < maxCheck; k++) {
+							const row = this.previousLines[k];
+							if (rowContent(row) === "") continue;
+							if (k + lineCountDelta < newLines.length && newLines[k + lineCountDelta] === row) {
+								grownBeforeShift = true;
+							}
+							break;
+						}
+					}
+				}
+				if (directShift || grownBeforeShift) {
+					const startRow = firstChanged;
+					const end = Math.max(newLines.length, startRow + height);
+					const textEnd = Math.max(newLines.length, startRow + 1);
+					const currentScreenRow = Math.max(0, Math.min(height - 1, hardwareCursorRow - prevViewportTop));
+					let buffer = TUI.FRAME_BEGIN;
+					if (currentScreenRow > 0) buffer += `\x1b[${currentScreenRow}A`;
+					buffer += this.#frameRows(newLines, startRow, textEnd, height, 0);
+					if (textEnd < end) buffer += "\x1b[J";
+					buffer = this.finishFrame(buffer, cursorPos, newLines.length, textEnd - 1);
+					writeBounded(this.terminal, buffer);
+					this.#muxLiveStart = Math.min(this.#muxLiveStart, startRow);
+					this.#noteMuxRepaint(newLines, rawLines, Math.max(0, end - height), width, height);
+					return;
+				}
+			}
+
 			if (newLines.length < this.previousLines.length) {
 				viewportTop = preserveMuxScrollback ? muxFloorTop() : Math.max(0, newLines.length - height);
 			}
