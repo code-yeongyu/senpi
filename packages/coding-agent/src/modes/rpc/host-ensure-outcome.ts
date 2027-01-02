@@ -25,12 +25,18 @@ import {
 	refusal,
 } from "./host-outcome.ts";
 import { probeProtocolInfo } from "./host-probe.ts";
+import type { ProbeOutcome } from "./host-socket-request.ts";
 import { StepTimer, startupMarkLine, startupPhaseSpans } from "./host-startup-timeline.ts";
 import { hostUnitPayload } from "./host-unit-placement.ts";
 
 interface EnsureTarget {
 	readonly socket: string;
 	readonly agentDir: string;
+}
+
+/** A host that was there a moment ago is gone only if its socket refuses or is missing; a busy one can fail otherwise. */
+function isProvenGone(outcome: ProbeOutcome | undefined): boolean {
+	return outcome?.failure === "connection_refused" || outcome?.failure === "absent";
 }
 
 /** Test seams: shorten the compatibility probe and forward the launch seams `ensureHost` already takes. */
@@ -50,31 +56,28 @@ export async function ensureOutcome(
 	const write = (line: string): void => void process.stderr.write(`${line}\n`);
 	const timer = new StepTimer(undefined, write);
 	const probeTimeoutMs = _test?.probeTimeoutMs ?? HOST_PROBE_TIMEOUT_MS;
-	let unansweredAfterTimeout = false;
+	/** Set when a host that took the connection gave no usable answer twice: nothing is known about its version. */
+	let unanswered: "probe_timeout" | "probe_unanswered" | undefined;
 	const before = await timer.step("probe_before", async () => {
-		let connected = false;
-		let timedOut = false;
+		let last: ProbeOutcome | undefined;
 		const probe = () =>
-			probeProtocolInfo(target.socket, probeTimeoutMs, {
-				onProbe: (_probe, outcome) => {
-					connected = outcome.connected;
-					timedOut = outcome.timedOut === true;
-				},
-			});
+			probeProtocolInfo(target.socket, probeTimeoutMs, { onProbe: (_probe, outcome) => void (last = outcome) });
 		const first = await probe();
-		if (policy !== "fallback" || !timedOut) return first;
+		// It took the connection, so somebody is there. Without one this stays an ordinary start, as on a first run.
+		if (policy !== "fallback" || first !== undefined || last?.connected !== true) return first;
 		write(
-			`senpi host ensure: probe_before timed out after ${probeTimeoutMs} ms: the host did not answer the compatibility check; policy fallback keeps it unless it answers`,
+			last?.timedOut === true
+				? `senpi host ensure: probe_before timed out after ${probeTimeoutMs} ms: the host did not answer the compatibility check; asking once more`
+				: "senpi host ensure: probe_before got no usable answer to the compatibility check; asking once more",
 		);
-		connected = false;
-		timedOut = false;
 		const later = await probe();
-		unansweredAfterTimeout = later === undefined && connected;
+		if (later === undefined && !isProvenGone(last))
+			unanswered = last?.timedOut === true ? "probe_timeout" : "probe_unanswered";
 		return later;
 	});
 	if (policy === "fallback") {
-		if (unansweredAfterTimeout) {
-			return refusal("fallback", undefined, { reason: "probe_timeout", socket: target.socket });
+		if (unanswered !== undefined) {
+			return refusal("fallback", undefined, { reason: unanswered, socket: target.socket });
 		}
 		// `fallback` is the caller saying it can live without a host. The decision is made HERE
 		// because an ensure always produces a host or fails: it has no fallback answer of its own.

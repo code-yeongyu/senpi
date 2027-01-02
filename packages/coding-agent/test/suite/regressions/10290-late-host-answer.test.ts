@@ -52,6 +52,7 @@ async function startLateAnswerHost(
 	socketPath: string,
 	protocol: Readonly<Record<string, unknown>>,
 	answerFrom = 2,
+	earlier: (ordinal: number) => "hang up" | "unusable" | ((id: unknown) => object) | undefined = () => undefined,
 ): Promise<{ readonly server: Server; readonly connections: () => number; readonly answered: () => number }> {
 	let connectionCount = 0;
 	let answered = 0;
@@ -66,10 +67,16 @@ async function startLateAnswerHost(
 			for (let newline = buffer.indexOf("\n"); newline !== -1; newline = buffer.indexOf("\n")) {
 				const line = buffer.slice(0, newline);
 				buffer = buffer.slice(newline + 1);
-				// Earlier asks are held silent past the limit; the host is alive and answers later asks.
-				if (ordinal < answerFrom) continue;
 				const request: unknown = JSON.parse(line);
 				const id = typeof request === "object" && request !== null && "id" in request ? request.id : undefined;
+				if (ordinal < answerFrom) {
+					// Without a reply named here, earlier asks are held silent past the limit; the host is alive.
+					const reply = earlier(ordinal);
+					if (reply === "hang up") connection.destroy();
+					else if (reply === "unusable") connection.end("not a record\n");
+					else if (reply !== undefined) connection.write(`${JSON.stringify(reply(id))}\n`);
+					continue;
+				}
 				answered++;
 				connection.write(
 					`${JSON.stringify({
@@ -197,6 +204,69 @@ describe.skipIf(process.platform === "win32")(
 			expect(outcome.exitCode).toBe(HOST_EXIT_OK);
 			expect(outcome.payload).toMatchObject({ action: "reuse", reused: true, socket: qa.socket });
 			expect(late.server.listening).toBe(true);
+		});
+
+		const overloaded = (id: unknown) => ({
+			id,
+			type: "response",
+			command: "get_protocol_info",
+			success: false,
+			error: "host overloaded",
+			errorCode: "host_overloaded",
+			errorData: { retry_after_ms: 1000 },
+		});
+
+		it.each([
+			["says it is overloaded each time", [overloaded, overloaded], "probe_unanswered"],
+			["says it is overloaded, then names another version", [overloaded], "engine_mismatch"],
+			["hangs up without an answer, then names another version", ["hang up"], "engine_mismatch"],
+			["sends an unusable answer, then names another version", ["unusable"], "engine_mismatch"],
+		] as const)("keeps a live host that %s", async (_name, first, reason) => {
+			const qa = await scratch("busy");
+			const otherVersion = `other-${engineBuildIdentity().text}`;
+			const host = await startLateAnswerHost(
+				qa.socket,
+				protocolOf(otherVersion, [1999, 1, 1, 0, 0]),
+				reason === "probe_unanswered" ? Number.POSITIVE_INFINITY : first.length + 1,
+				(ordinal) => first[Math.min(ordinal, first.length) - 1],
+			);
+
+			const outcome = await runHostRequest({
+				action: "ensure",
+				target: { socket: qa.socket, agentDir: qa.agentDir },
+				spec: DEFAULT_HOST_LAUNCH_SPEC,
+				policy: "fallback",
+				_test: { probeTimeoutMs: PROBE_TIMEOUT_MS, ensureHost: { launch: refuseToSpawn } },
+			});
+
+			expect(outcome.payload).toMatchObject({ action: "fallback", reason, socket: qa.socket });
+			expect(outcome.exitCode).toBe(HOST_EXIT_FALLBACK);
+			expect(host.server.listening).toBe(true);
+		});
+
+		it("starts a host where none has been, without asking twice", async () => {
+			const qa = await scratch("first-run");
+			const stderr = captureTimeoutLog();
+
+			const outcome = await runHostRequest({
+				action: "ensure",
+				target: { socket: qa.socket, agentDir: qa.agentDir },
+				spec: DEFAULT_HOST_LAUNCH_SPEC,
+				policy: "fallback",
+				_test: {
+					probeTimeoutMs: PROBE_TIMEOUT_MS,
+					ensureHost: {
+						spawn: {
+							command: process.execPath,
+							args: [fixture, qa.socket, VERSION, CAPABILITIES.join(","), "answer"],
+						},
+					},
+				},
+			});
+
+			expect(outcome.payload).toMatchObject({ action: "start", reused: false, socket: qa.socket });
+			expect(outcome.exitCode).toBe(HOST_EXIT_OK);
+			expect(stderr.join("")).not.toContain("asking once more");
 		});
 
 		it("replaces a host that is really gone, even with its dead socket entry still on disk", async () => {
