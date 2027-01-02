@@ -838,8 +838,14 @@ export class McpService {
 		return { aliases, activate: (names) => registration.activate(names) };
 	}
 
+	/**
+	 * A session's own service ends with it for every reason: a replacement loads a service of its own, so an old one
+	 * left in the connection registry would keep its whole session (senpi#9878). The shared one outlives a replacement.
+	 */
 	async handleSessionShutdown(event: SessionShutdownEvent): Promise<void> {
-		if (shouldDisposeMcpService(event.reason)) await this.dispose(event.reason);
+		const replaced = event.reason !== "quit" && event.reason !== "reload";
+		if (this.#servesManySessions && replaced) return;
+		await this.dispose(event.reason);
 	}
 
 	async dispose(reason: McpDisposeReason): Promise<void> {
@@ -1951,10 +1957,6 @@ export function getMcpService(): McpService {
 		service = new McpService({ servesManySessions: true });
 	}
 	return service;
-}
-
-function shouldDisposeMcpService(reason: SessionShutdownEvent["reason"]): reason is McpDisposeReason {
-	return reason === "quit" || reason === "reload";
 }
 
 export function resetMcpServiceForTests(): void {

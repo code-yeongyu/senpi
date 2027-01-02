@@ -15,6 +15,7 @@ import { beginDeliveryOperation } from "../../../delivery-timing.ts";
 import { convertToLlm, IMAGE_ELISION_PLACEHOLDER } from "../../../messages.ts";
 import { buildSessionProjection, type SessionEntry } from "../../../session-manager.ts";
 import { CLAUDE_SDK_OAUTH_API_ID } from "../anthropic-subscription/api-id.ts";
+import { IDLE_SUMMARY_MAX_TOKENS } from "../cache-keepalive/policy.ts";
 import { admitContextToolResults } from "./orchestration.ts";
 import type { SpeculativeCompactionContext, SpeculativeCompactionSnapshot } from "./speculative.ts";
 import { getSummaryText, SUMMARY_TOKEN_HEADROOM } from "./speculative-summary.ts";
@@ -234,14 +235,26 @@ export async function summarizeOnConversation(options: {
 			throw new Error("the model changed");
 		return questionFor(snapshot, options.instruction, sent);
 	};
-	const opened = context.streamConversationFork(question, { signal: requestSignal }).then((started) => {
-		stream = started;
-		void started.result().then(
-			(message) => recordSummaryUsage(context, model, message.usage),
-			() => {},
-		);
-		return started;
-	});
+	const opened = context
+		.streamConversationFork(question, {
+			signal: requestSignal,
+			...(snapshot.cacheIdle
+				? {
+						maxTokens: IDLE_SUMMARY_MAX_TOKENS,
+						requireAnthropicPromptCache: snapshot.cacheIdle.prefix,
+					}
+				: {}),
+		})
+		.then((started) => {
+			stream = started;
+			void started.result().then(
+				(message) => {
+					recordSummaryUsage(context, model, message.usage);
+				},
+				() => {},
+			);
+			return started;
+		});
 	const finishTiming = beginDeliveryOperation("summary_extension");
 	let answer: AssistantMessage | undefined;
 	try {

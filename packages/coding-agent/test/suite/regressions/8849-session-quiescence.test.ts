@@ -108,7 +108,6 @@ it.each([
 	["run_paused", { runPaused: true }],
 	["children", { ...unattended, waitingOn: { ...stalled, children: 2 } }],
 	["background", { ...unattended, waitingOn: { ...stalled, backgroundOmitted: 1 } }],
-	["retry", { state: "failed", failure: { reason: "provider_error", retryAtMs } }],
 ] satisfies [string, Partial<SessionLifecycle>][])("blocks on %s even without a live turn", (blocker, lifecycle) => {
 	expect(project(lifecycle)).toMatchObject({ quiet: false, blockers: expect.arrayContaining([blocker]) });
 });

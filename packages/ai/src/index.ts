@@ -58,6 +58,7 @@ export { isOpenAIResponsesPromptCacheModel } from "./api/openai-responses-prompt
 export { convertResponsesMessages, ULTRAFAST_DOCUMENTED_MODEL_IDS } from "./api/openai-responses-shared.ts";
 export type { PiMessagesEvent, PiMessagesOptions, PiMessagesRewriteImpact } from "./api/pi-messages.ts";
 export {
+	type AnthropicPromptCacheRequest,
 	type WarmPromptCacheOptions,
 	type WarmPromptCacheResult,
 	type WarmPromptCacheUsage,
