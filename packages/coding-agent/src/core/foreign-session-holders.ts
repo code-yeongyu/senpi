@@ -78,6 +78,14 @@ export async function checkSessionHolders(
 	}
 }
 
+/** The answer to taking the start claim again: the claim is ours only together with a fresh holder read under it. */
+export interface SessionRetake {
+	/** The claim is this process's and the holders read again under it named no other live process. */
+	readonly taken: boolean;
+	/** The live foreign holders the fresh read named when it refused; empty when another process held the claim. */
+	readonly holders: readonly SessionHolder[];
+}
+
 /** A claim-and-check of a session this process is about to open (senpi#5988). */
 export interface SessionAdmission {
 	readonly check: Awaited<ReturnType<typeof checkSessionHolders>>;
@@ -88,8 +96,11 @@ export interface SessionAdmission {
 	 * then does not stay advisory, since a live holder is already known.
 	 */
 	readonly heldElsewhere: boolean;
-	/** Claims again, after a take-over stopped the holders; false while another live process holds the claim. */
-	retake(): Promise<boolean>;
+	/**
+	 * Claims again, after a take-over stopped the holders, and reads the holders again under that claim: refused while
+	 * another live process holds the claim or a live holder is found under it, releasing the retaken claim.
+	 */
+	retake(): Promise<SessionRetake>;
 	/** Lets the claim go when the session is not opened here; a hold taken for the session has dropped it already. */
 	release(): Promise<void>;
 }
@@ -116,7 +127,7 @@ export async function admitSessionHolders(
 			check: { lookupFailed: true },
 			claimed: false,
 			heldElsewhere: false,
-			retake: async () => false,
+			retake: async () => ({ taken: false, holders: [] }),
 			release: async () => {},
 		};
 	}
@@ -125,7 +136,21 @@ export async function admitSessionHolders(
 		check: await lookup(sessionFile),
 		claimed,
 		heldElsewhere: !claimed,
-		retake: async () => id === undefined || (await claimSessionStart(path, id)),
+		retake: async (): Promise<SessionRetake> => {
+			if (id === undefined) return { taken: true, holders: [] };
+			if (!(await claimSessionStart(path, id))) return { taken: false, holders: [] };
+			// The holder records and the claim were read at different times: read the holders again under the claim
+			// just taken, where a start that published its record and dropped its claim in between is found (senpi#10304).
+			let fresh: Awaited<ReturnType<typeof checkSessionHolders>>;
+			try {
+				fresh = await lookup(sessionFile);
+			} catch {
+				return { taken: true, holders: [] };
+			}
+			if ("lookupFailed" in fresh || fresh.holders.length === 0) return { taken: true, holders: [] };
+			await dropStartClaim(id);
+			return { taken: false, holders: fresh.holders };
+		},
 		release: async () => {
 			if (id !== undefined) await dropStartClaim(id);
 		},
@@ -152,9 +177,12 @@ export async function switchToUnheldSession<T>(sessionFile: string, switchTo: ()
 	const admission = await admitSessionHolders(sessionFile);
 	try {
 		const holders = "holders" in admission.check ? admission.check.holders : [];
+		if (holders.length > 0) throw new SessionHeldError(holders);
 		// Neither a holder nor the claim: the other start may have ended between the two reads.
-		if (holders.length > 0 || (!admission.claimed && admission.heldElsewhere && !(await admission.retake())))
-			throw new SessionHeldError(holders);
+		if (!admission.claimed && admission.heldElsewhere) {
+			const retaken = await admission.retake();
+			if (!retaken.taken) throw new SessionHeldError(retaken.holders);
+		}
 		return await switchTo();
 	} finally {
 		await admission.release();
