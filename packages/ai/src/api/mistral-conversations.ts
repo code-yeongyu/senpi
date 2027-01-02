@@ -406,7 +406,11 @@ function toMistralWirePayload(payload: MistralChatPayload): Record<string, unkno
 	] as const) {
 		remapMistralProperty(wirePayload, source, target);
 	}
-	wirePayload.messages = payload.messages.map((message) => toMistralWireMessage(message));
+	const wireMessages = payload.messages.map((message) => toMistralWireMessage(message));
+	// Mistral answers HTTP 400 to a request that ends with an assistant message unless that message is a prefix.
+	const lastMessage = wireMessages.at(-1);
+	if (lastMessage?.role === "assistant") lastMessage.prefix = true;
+	wirePayload.messages = wireMessages;
 
 	const responseFormat = wirePayload.response_format;
 	if (isMistralRecord(responseFormat)) {
