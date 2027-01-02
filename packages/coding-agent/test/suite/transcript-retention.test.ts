@@ -733,10 +733,8 @@ describe("pictures in the fullscreen transcript", () => {
 		const requestRender = vi.fn();
 		const { tui } = showPictures(true, { requestRender, sideColumn: true });
 		try {
-			tui.renderNow();
-			// Releasing a picture asks for one more frame, which lets its lines go.
+			// The first frame, painted by `start`, releases the far pictures and asks for one more to let their lines go.
 			expect(requestRender).toHaveBeenCalled();
-			tui.renderNow();
 			requestRender.mockClear();
 			tui.renderNow();
 			expect(requestRender).not.toHaveBeenCalled();
