@@ -35,6 +35,7 @@ import type {
 	Api,
 	AssistantMessageEvent,
 	AssistantMessageEventStream,
+	AuthCheck,
 	AuthContext,
 	AuthResult,
 	ClassifierApi,
@@ -47,6 +48,7 @@ import type {
 	JsonValue,
 	Message,
 	Model,
+	OAuthCredential,
 	OAuthCredentials,
 	OAuthLoginCallbacks,
 	Provider,
@@ -3949,6 +3951,24 @@ export interface ProviderConfig {
 		isSubscription?: boolean;
 		/** @deprecated Retained for source compatibility; canonical auth flows ignore it. */
 		usesCallbackServer?: boolean;
+		/** Optional side-effect-free availability check mirroring `OAuthAuth.check`. */
+		check?(input: {
+			ctx: AuthContext;
+			credential?: OAuthCredential;
+			signal?: AbortSignal;
+		}): Promise<AuthCheck | undefined>;
+		/**
+		 * Request auth for providers whose credentials live outside auth.json —
+		 * an environment token, or a CLI the provider shells out to. Supplying this
+		 * gives the provider api-key auth it would otherwise be denied for having
+		 * `oauth`, so ambient users resolve instead of hitting
+		 * "Provider is not configured". Never consulted once a credential is stored.
+		 */
+		resolveAmbient?(input: {
+			ctx: AuthContext;
+			env?: Record<string, string>;
+			signal?: AbortSignal;
+		}): Promise<AuthResult | undefined>;
 		/** Run the login flow, return credentials to persist. */
 		login(callbacks: OAuthLoginCallbacks): Promise<OAuthCredentials>;
 		/** Refresh expired credentials, return updated credentials to persist. */
