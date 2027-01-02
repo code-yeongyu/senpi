@@ -59,8 +59,8 @@ function jobWidgetOf(ctx: TerminalToolContext, id: string): JobWidgetEntry | und
 	return entry?.view && (entry.state === "live" || entry.state === "done") ? entry : undefined;
 }
 
-function screenView(runtime: TerminalRuntimeSession): string {
-	const snapshot = runtime.snapshot();
+async function screenView(runtime: TerminalRuntimeSession): Promise<string> {
+	const snapshot = await runtime.settledSnapshot();
 	return snapshot.visibleGrid.join("\n").replace(/\s+$/, "");
 }
 
@@ -97,7 +97,7 @@ export function createBashOutputTool(ctx: TerminalToolContext) {
 			const prefix = mutedNote.length > 0 ? `${mutedNote}\n` : "";
 
 			if (input.view === "screen") {
-				return textResult(`${prefix}${statusLine(runtime)}\n${screenView(runtime)}`, extra);
+				return textResult(`${prefix}${statusLine(runtime)}\n${await screenView(runtime)}`, extra);
 			}
 
 			const delta = runtime.readDelta();

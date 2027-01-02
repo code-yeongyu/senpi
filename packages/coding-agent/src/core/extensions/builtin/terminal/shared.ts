@@ -17,10 +17,13 @@ export const TERMINAL_COMPANION_TOOLS = [TERMINAL_OUTPUT_TOOL, TERMINAL_KILL_TOO
 
 export const DEFAULT_COLS = 120;
 export const DEFAULT_ROWS = 40;
-export const DEFAULT_SCROLLBACK = 10_000;
+/** xterm scrollback lines each session's screen model keeps (`view:"screen"`); output reads use the buffer below. */
+export const DEFAULT_SCROLLBACK = 300;
 export const DEFAULT_MAX_SESSIONS = 32;
 /** Upper bound on decoded output retained per session for delta reads and `view:"log"`. */
 export const MAX_SESSION_OUTPUT_CHARS = 1_000_000;
+/** Upper bound on decoded output kept per exited session once its output was delivered: twice what one read shows. */
+export const MAX_DELIVERED_OUTPUT_CHARS = 100_000;
 /** Grace window used to capture a background command's early output before returning its id. */
 export const BACKGROUND_START_GRACE_MS = 250;
 

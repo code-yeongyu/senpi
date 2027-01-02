@@ -3,6 +3,7 @@
  * retained offset: a bash job's own output, or a subagent's finished tool results.
  * Ported from oh-my-pi 9df0457b31 (MIT, Copyright Can Boluk et al.).
  */
+import { detachedCopy } from "../../../tools/encoding.ts";
 import type { JobTextChunk, JobTextSource } from "./source-types.ts";
 
 const DEFAULT_CAPACITY = 256 * 1024;
@@ -28,7 +29,7 @@ export class TextTap implements JobTextSource {
 		// Trimmed in batches so a stream of small appends does not copy the retained text every chunk.
 		const excess = this.#text.length - this.#capacity;
 		if (excess > this.#capacity / 4) {
-			this.#text = this.#text.slice(excess);
+			this.#text = detachedCopy(this.#text.slice(excess));
 			this.#start += excess;
 		}
 	}

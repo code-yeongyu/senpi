@@ -17,7 +17,7 @@ class FakeRuntime {
 		return { text, droppedChars: 0 };
 	}
 
-	snapshot(): { visibleGrid: string[] } {
+	async settledSnapshot(): Promise<{ visibleGrid: string[] }> {
 		return { visibleGrid: ["screen-row-1", "screen-row-2"] };
 	}
 

@@ -255,7 +255,7 @@ Configure the suite under `terminal` in `settings.json` (global
   "terminal": {
     "defaultCols": 120,
     "defaultRows": 40,
-    "scrollback": 10000,
+    "scrollback": 300,
     "maxSessions": 32,
     "timeoutAction": "background",
     "notify": "wake",
@@ -265,7 +265,7 @@ Configure the suite under `terminal` in `settings.json` (global
 ```
 
 - `defaultCols` / `defaultRows` — PTY size for new sessions (default 120 x 40).
-- `scrollback` — xterm scrollback lines per session (default 10000).
+- `scrollback` — xterm scrollback lines kept by each session's screen model, used when a taller resize or `view: "screen"` replay rebuilds the rendered grid, not by `bash_output` output reads (default 300).
 - `maxSessions` — concurrent sessions before least-recently-used exited sessions are pruned (default 32).
 - `timeoutAction` — fate of a foreground timeout (default `background`).
 - `backgroundAutoReapMinutes` — stop a background session once it has run this many minutes (default unset: never). A whole number of minutes of at least 1 turns it on; `0` or any other value leaves it off. The `bash` parameter `auto_reap_minutes` overrides it per call.
