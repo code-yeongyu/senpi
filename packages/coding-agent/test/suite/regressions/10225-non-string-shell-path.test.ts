@@ -176,6 +176,24 @@ describe("issue #10225 non-string shellPath", () => {
 	});
 
 	describe("4. reload, repeated reads, runtime overrides, and broken files", () => {
+		it("records the reselected project settings path on a shellPath notice after reload", async () => {
+			const jsonPath = writeSettings("project", { shellPath: "/bin/bash" });
+			const manager = await start(true);
+			expect(manager.getShellPath()).toBe("/bin/bash");
+			expect(manager.drainErrors()).toEqual([]);
+
+			const jsoncPath = join(dirname(jsonPath), "settings.jsonc");
+			writeFileSync(jsoncPath, JSON.stringify({ shellPath: 5 }));
+			await manager.reload();
+
+			const notices = manager.drainErrors().filter((entry) => entry.error.message.includes("must be a string"));
+			expect(notices).toHaveLength(1);
+			expect(notices[0]?.path).toBe(jsoncPath);
+			expect(notices[0]?.error.message).toBe(noticeFor(jsoncPath, "number"));
+			expect(notices[0]?.error.message).toContain(jsoncPath);
+			expect(manager.getShellPath()).toBeUndefined();
+		});
+
 		it("recovers after reload once the file is fixed", async () => {
 			const path = writeSettings("global", { shellPath: 5 });
 			const manager = await start(true);

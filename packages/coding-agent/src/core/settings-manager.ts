@@ -1744,7 +1744,7 @@ export class SettingsManager {
 
 	private recordError(scope: SettingsScope, error: unknown, kind: SettingsErrorKind = "load"): void {
 		const normalizedError = error instanceof Error ? error : new Error(String(error));
-		const entry = toSettingsError(scope, normalizedError, this.settingsPaths[scope], kind);
+		const entry = toSettingsError(scope, normalizedError, this.selectedPath(scope), kind);
 		this.errors.push(entry);
 		if (entry.kind !== "notice") this.loadFailures.push(entry);
 	}
