@@ -177,7 +177,11 @@ export function claudeCodeVersionFloorGuidance(text: string, ran?: ClaudeCodeRun
 			floor[1] === undefined ? "a newer Claude Code" : `Claude Code ${floor[1].replace(/[.,;:]+$/, "")} or newer`;
 		return versionFloorRemedy(target, ran);
 	}
-	if (/\bmodel_not_found\b|unrecognized_model|not found for provider/i.test(text)) {
+	// The API answered, so the binary did send the id: either the account has no access or the id is wrong.
+	if (/\bmodel_not_found\b/i.test(text)) {
+		return "If the model id is right, the selected Claude account has no access to it. Switch models with /model, or pick another account with /claude-account pin <name>.";
+	}
+	if (/unrecognized_model|not found for provider/i.test(text)) {
 		return "The bundled Claude Code binary does not know this model id; update senpi/omo or set CLAUDE_CODE_EXECUTABLE to a newer Claude Code binary.";
 	}
 	return undefined;
