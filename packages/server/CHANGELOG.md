@@ -8,6 +8,14 @@
 
 ### Fixed
 
+## [2027.1.2-2] - 2027-01-02
+
+### Breaking Changes
+
+### Changed
+
+### Fixed
+
 ## [2027.1.2] - 2027-01-02
 
 ### Breaking Changes

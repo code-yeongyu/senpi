@@ -971,8 +971,11 @@ export class RpcClient {
 	/**
 	 * Get list of available models.
 	 */
-	async getAvailableModels(): Promise<ModelInfo[]> {
-		const response = await this.send({ type: "get_available_models" });
+	async getAvailableModels(options: { refresh?: boolean } = {}): Promise<ModelInfo[]> {
+		const response = await this.send({
+			type: "get_available_models",
+			...(options.refresh !== undefined && { refresh: options.refresh }),
+		});
 		return this.getData<{ models: ModelInfo[] }>(response).models;
 	}
 
@@ -1507,6 +1510,7 @@ export class RpcClient {
 					event.type === "session_archived_changed" ||
 					event.type === "session_settled_changed" ||
 					event.type === "session_spawn" ||
+					event.type === "available_models_changed" ||
 					event.type === "queued" ||
 					event.type === "socket_closing" ||
 					event.type === "message_tool_arguments_reset"

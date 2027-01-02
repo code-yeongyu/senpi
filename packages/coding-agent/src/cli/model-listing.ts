@@ -27,6 +27,7 @@ export function createModelListingServices(
 		cwd: scope.cwd,
 		agentDir: scope.agentDir,
 		...(scope.settingsManager === undefined ? {} : { settingsManager: scope.settingsManager }),
+		skipStartupModelCatalogRefresh: parsed.noStartupModelCatalogRefresh,
 		extensionFlagValues: parsed.unknownFlags,
 		resourceLoaderOptions: {
 			additionalExtensionPaths: resolveCliPaths(scope.cwd, parsed.extensions),
