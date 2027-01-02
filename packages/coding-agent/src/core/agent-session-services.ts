@@ -118,7 +118,8 @@ export interface AgentSessionServices {
 	diagnostics: AgentSessionRuntimeDiagnostic[];
 	/**
 	 * Settles once the background network catalog refresh of a runtime built for this session has
-	 * published. Absent for a shared runtime, which its host refreshes.
+	 * published. Absent for a shared runtime, which its host refreshes, and when
+	 * `skipStartupModelCatalogRefresh` leaves the startup refresh out.
 	 */
 	catalogRefresh?: Promise<void>;
 }

@@ -388,9 +388,15 @@ describe("remote catalog provider", () => {
 	);
 
 	// omo-desktop-app#9335: a picker that reads a forced result must not spend a second request.
-	it.each(["success", "HTTP 400", "HTTP 500", "invalid body", "disconnect"])(
-		"honors a forced refresh on the next unforced read after %s",
-		async (outcome) => {
+	it.each([
+		["success", 1],
+		["HTTP 400", 1],
+		["HTTP 500", 3],
+		["invalid body", 1],
+		["disconnect", 3],
+	] as const)(
+		"honors a forced refresh on the next unforced read after %s (%i attempts)",
+		async (outcome, attempts) => {
 			vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
 			const store = new InMemoryModelsStore();
 			const network = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
@@ -403,11 +409,23 @@ describe("remote catalog provider", () => {
 			const forced = refreshProvider(testProvider(), store, { force: true });
 			if (outcome === "success") await forced;
 			else await expect(forced).rejects.toThrow();
-			expect(network).toHaveBeenCalledOnce();
+			expect(network).toHaveBeenCalledTimes(attempts);
 			await refreshProvider(testProvider(), store);
-			expect(network).toHaveBeenCalledOnce();
+			expect(network).toHaveBeenCalledTimes(attempts);
 		},
 	);
+
+	it("keeps the retries of a forced refresh with the switch on", async () => {
+		vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
+		const network = vi
+			.spyOn(globalThis, "fetch")
+			.mockRejectedValueOnce(new TypeError("disconnected"))
+			.mockImplementation(async () => Response.json([model("forced")]));
+		const provider = testProvider();
+		await refreshProvider(provider, new InMemoryModelsStore(), { force: true });
+		expect(network).toHaveBeenCalledTimes(2);
+		expect(provider.getModels().map(({ id }) => id)).toContain("forced");
+	});
 
 	it("pauses later unforced requests after a transport failure without lastModified, while force retries at once", async () => {
 		vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");

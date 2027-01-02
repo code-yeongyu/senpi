@@ -1,12 +1,11 @@
 // omo-desktop-app#9335. Use the actual host and a second process sharing only its agent directory.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { lockOwnerRecord, reclaimDeadDirectoryLock } from "../../src/core/lock-owner.ts";
 import { endpoint } from "./rpc-host-endpoint.ts";
 
 const providers = ["anthropic", "openai"];
@@ -50,7 +49,10 @@ if (process.env.SENPI_TEST_CRASH_AFTER_SAVE) {
 	const rename = fs.renameSync;
 	fs.renameSync = (from, to) => {
 		rename(from, to);
-		if (to === process.env.SENPI_TEST_CRASH_AFTER_SAVE) process.kill(process.pid, "SIGKILL");
+		if (to !== process.env.SENPI_TEST_CRASH_AFTER_SAVE) return;
+		// The store frees a dead writer's lock once it is 30 seconds old. Age it instead of waiting.
+		fs.utimesSync(to + ".lock", 1, 1);
+		process.kill(process.pid, "SIGKILL");
 	};
 	require("node:module").syncBuiltinESMExports();
 }
@@ -328,17 +330,22 @@ test("a second host joins neither the network request nor its retries and reads 
 	expect(rig.counts).toEqual(oneEach);
 });
 
-test("catalog recovery leaves both unidentified and live store writers alone", async () => {
+test("a refresh never touches the store's lock, even when its writer is dead", async () => {
 	const rig = await fixture();
+	const host = await rig.open();
 	const lock = rig.store + ".lock";
+	writeFileSync(rig.store, "{}");
 	mkdirSync(lock);
-	await reclaimDeadDirectoryLock(lock);
-	expect(existsSync(lock)).toBe(true);
-	const owner = lockOwnerRecord();
-	writeFileSync(lock + ".owner", owner);
-	await reclaimDeadDirectoryLock(lock);
-	expect(existsSync(lock)).toBe(true);
-	expect(readFileSync(lock + ".owner", "utf8")).toBe(owner);
+	writeFileSync(lock + ".owner", JSON.stringify({ token: "dead", pid: 2 ** 22 - 3, processStartedAtMs: 1 }));
+	const held = statSync(lock).ino;
+	const finished = rig.finished();
+	rig.reply();
+	await host.list(true);
+	await finished;
+	// Another process could take the lock at any moment: only the store's own stale takeover may remove it.
+	expect(statSync(lock, { throwIfNoEntry: false })?.ino).toBe(held);
+	expect(existsSync(lock + ".owner")).toBe(true);
+	expect(rig.counts).toEqual({});
 });
 
 test.each(["hold-fetch", "hold-openai"] as const)(

@@ -158,7 +158,7 @@ export function withRemoteCatalog(
 			if (!context.allowNetwork || context.signal.aborted) return;
 			// An HTTP answer starts the four-hour pause. No answer costs only a minute.
 			// Ordinary startup still requires a completed catalog (lastModified) to skip a check.
-			// Force bypasses a previous pause but still records this attempt for the next reader.
+			// Force bypasses a previous pause and keeps its retries, but still records the outcome for the next reader.
 			const quietStartup = startupModelCatalogRefreshDisabled();
 			if (
 				!context.force &&
@@ -195,7 +195,10 @@ export function withRemoteCatalog(
 						},
 						signal: context.signal,
 					},
-					{ attemptTimeoutMs: REMOTE_CATALOG_ATTEMPT_TIMEOUT_MS, maxRetries: quietStartup ? 0 : undefined },
+					{
+						attemptTimeoutMs: REMOTE_CATALOG_ATTEMPT_TIMEOUT_MS,
+						maxRetries: quietStartup && !context.force ? 0 : undefined,
+					},
 				);
 			} catch (error) {
 				if (quietStartup && !context.signal.aborted) {

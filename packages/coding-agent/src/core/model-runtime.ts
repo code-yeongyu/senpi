@@ -87,7 +87,7 @@ import { apiKeyReferenceRefusal, type KeyReferenceProblem, type ReadStoredForSta
 import { AuthStorage as DefaultAuthStorage } from "./auth-storage.ts";
 import { envValue } from "./brand.ts";
 import { signOutClaudeCliSlotsForLogout } from "./credential-accounts-logout.lazy.ts";
-import { reclaimDeadDirectoryLock, releaseLock, takeLock } from "./lock-owner.ts";
+import { releaseLock, takeLock } from "./lock-owner.ts";
 import { FILE_STORAGE_LOCK_RETRY_MIN_DELAY_MS, isLockError } from "./lockfile-policy.ts";
 import { startupModelCatalogRefreshDisabled } from "./model-catalog-refresh-policy.ts";
 import { discoverEnvSlots } from "./credential-pool/env-slots.ts";
@@ -1783,8 +1783,6 @@ export class ModelRuntime implements Models {
 					}
 				}
 				try {
-					// A crash during a save also strands the store's shorter-lived write lock.
-					await reclaimDeadDirectoryLock(this.catalogStorePath + ".lock");
 					// A dead owner may have saved only some providers. Each provider reads its own
 					// persisted cooldown under the lock before deciding whether to make a request.
 					await this.refreshCatalog({ allowNetwork: true, signal });
