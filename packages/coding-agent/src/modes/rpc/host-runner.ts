@@ -23,7 +23,7 @@ import { daemonEnvOverrides } from "./host-daemon-env.ts";
 import { type ShardKind, shardKey, shardSocketPathForKey } from "./host-daemon-paths.ts";
 import type { HostDecisionPolicy } from "./host-decision.ts";
 import { endpointKindOfSocket } from "./host-endpoints.ts";
-import { ensureOutcome, recordEnvScope } from "./host-ensure-outcome.ts";
+import { type EnsureOutcomeTestOptions, ensureOutcome, recordEnvScope } from "./host-ensure-outcome.ts";
 import { gcHostEndpoints } from "./host-gc.ts";
 import { type HandoffRefusal, handoffHost } from "./host-handoff.ts";
 import { type IdleHandoverTerms, idleHandoverOutcome } from "./host-handover-request.ts";
@@ -69,6 +69,8 @@ export type HostRequest =
 			readonly target: HostTarget;
 			readonly spec: ResolvedHostLaunchSpec;
 			readonly policy: HostDecisionPolicy;
+			/** Test seams; production requests never set this. */
+			readonly _test?: EnsureOutcomeTestOptions;
 	  }
 	| {
 			readonly action: "status";
@@ -138,6 +140,7 @@ async function runHostRequestInKeyRoot(
 				request.policy,
 				presenterBootstrap,
 				mcpPresenterEnforcement,
+				request._test,
 			);
 		case "status":
 			return request.all === true

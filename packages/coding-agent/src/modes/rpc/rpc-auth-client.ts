@@ -191,8 +191,10 @@ async function authenticate(
 			// net.Socket queues this write until connect, preserving the caller's own first frame.
 			socket.write(serializeJsonLine(request));
 		});
+	const timedOut = () =>
+		Object.assign(new Error(`RPC authentication timed out on ${path}`), { rpcProbeTimedOut: true });
 	const timer = setTimeout(() => {
-		reject(new Error(`RPC authentication timed out on ${path}`));
+		reject(timedOut());
 		socket.destroy();
 	}, timeoutMs);
 	try {
@@ -216,7 +218,7 @@ async function authenticate(
 		)
 			throw new RpcEndpointAuthError("host_identity_unproven", path);
 		const record = await readRpcKeyRecord(root, auth.launch_id);
-		if (socket.destroyed) throw new Error(`RPC authentication timed out on ${path}`);
+		if (socket.destroyed) throw timedOut();
 		// A host that challenges proves itself only through its launch's key record; without one it stays unproven (omo#15197).
 		if (record === undefined)
 			throw new RpcEndpointAuthError(

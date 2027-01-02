@@ -42,17 +42,18 @@ export type ProtocolProbe = "answered" | NonNullable<ProbeOutcome["failure"]>;
 export async function probeProtocolInfo(
 	socketPath: string,
 	timeoutMs: number,
-	options: RpcKeyOptions & { readonly onProbe?: (probe: ProtocolProbe) => void } = {},
+	options: RpcKeyOptions & { readonly onProbe?: (probe: ProtocolProbe, outcome: ProbeOutcome) => void } = {},
 ): Promise<HostProtocolInfo | undefined> {
-	const { answer, failure } = await connectAndAsk(
+	const outcome = await connectAndAsk(
 		socketPath,
 		{ id: PROBE_REQUEST_ID, type: "get_protocol_info" },
 		timeoutMs,
 		false,
 		options,
 	);
+	const { answer, failure } = outcome;
 	const host = answer === undefined ? undefined : parseHostProtocolInfo(answer);
-	options.onProbe?.(host ? "answered" : answer !== undefined ? "unusable" : (failure ?? "unknown"));
+	options.onProbe?.(host ? "answered" : answer !== undefined ? "unusable" : (failure ?? "unknown"), outcome);
 	return host;
 }
 
