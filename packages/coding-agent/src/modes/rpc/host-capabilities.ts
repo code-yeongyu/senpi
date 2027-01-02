@@ -120,6 +120,9 @@ const REMEMBERED_PERMISSIONS_CAPABILITY = "remembered_permissions";
 /** `set_permission_preset`: a live session's approval mode can be set and is echoed back (classic and multi-session). */
 export const SET_PERMISSION_PRESET_CAPABILITY = "set_permission_preset_v1";
 
+/** `get_available_models { refresh: true }` starts a background catalog refresh and emits `available_models_changed` (classic and multi-session). */
+export const MODEL_CATALOG_REFRESH_CAPABILITY = "model_catalog_refresh_v1";
+
 /**
  * The capabilities a multi-session host advertises in `get_protocol_info`, in their wire order. `warm` is added only
  * when the runtime is in-process, `tool_runtime:<kind>` names where heavy tool work runs, and `negotiated` carries
@@ -179,6 +182,7 @@ export function multiSessionHostCapabilities(options: {
 			USER_ACTIVITY_CAPABILITY,
 			SESSION_MODEL_SCOPE_CAPABILITY,
 			SESSION_MODEL_APPLY_CAPABILITY,
+			MODEL_CATALOG_REFRESH_CAPABILITY,
 			// Both shared runtimes dispatch through the active session-writing holder guard.
 			SESSION_HELD_CAPABILITY,
 			"session_row_hold",

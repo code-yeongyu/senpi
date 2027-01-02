@@ -1,5 +1,5 @@
 import { type Api, InMemoryCredentialStore, type Model, type Provider } from "@earendil-works/pi-ai";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
 import { allowNetwork } from "./test-network-env.ts";
 
@@ -48,6 +48,8 @@ function createDynamicProvider(id: string) {
 }
 
 describe("ModelRuntime post-startup provider registration", () => {
+	afterEach(() => vi.unstubAllEnvs());
+
 	it("loads a registered native provider's catalog under the runtime network policy without a manual refresh", async () => {
 		allowNetwork();
 		const runtime = await ModelRuntime.create({
@@ -65,6 +67,25 @@ describe("ModelRuntime post-startup provider registration", () => {
 		expect(refreshPolicies).toContain(true);
 		expect(runtime.getModel("test-dynamic", "test-dynamic-model")).toBeDefined();
 		expect(runtime.getAvailableSnapshot().some((model) => model.provider === "test-dynamic")).toBe(true);
+	});
+
+	it("keeps an explicit registration refresh networked while the startup switch is set", async () => {
+		vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
+		allowNetwork();
+		const runtime = await ModelRuntime.create({
+			credentials: new InMemoryCredentialStore(),
+			modelsPath: null,
+			allowModelNetwork: true,
+			refreshOnCreate: false,
+			catalogBaseUrl: UNREACHABLE_CATALOG_BASE_URL,
+			modelRefreshTimeoutMs: 5_000,
+		});
+		const { provider, refreshPolicies } = createDynamicProvider("test-dynamic");
+
+		await runtime.registerNativeProvider(provider);
+
+		expect(refreshPolicies).toContain(true);
+		expect(runtime.getModel("test-dynamic", "test-dynamic-model")).toBeDefined();
 	});
 
 	it("keeps the registration refresh offline when the runtime disallows model network", async () => {

@@ -91,6 +91,7 @@ import {
 	resolveModelScope,
 	type ScopedModel,
 } from "./core/model-resolver.ts";
+import { startupModelCatalogRefreshDisabled } from "./core/model-catalog-refresh-policy.ts";
 import { ModelRuntime } from "./core/model-runtime.ts";
 import { recordOpenerRefusal, refusesApprovals } from "./core/opener-approvals.ts";
 import { markMovedSessions, movedHereSessionToContinue, withMovedSessions } from "./core/moved-sessions.ts";
@@ -1036,6 +1037,7 @@ export function createCliRuntimeFactory(
 			...(local.modelRuntime === undefined ? {} : { modelRuntime: local.modelRuntime }),
 			mcpRegistry,
 			modelRuntimeSignal: AbortSignal.timeout(15_000),
+			skipStartupModelCatalogRefresh: parsed.noStartupModelCatalogRefresh,
 			extensionFlagValues: sessionExtensionFlagValues(parsed.unknownFlags, launchProfile),
 			resourceLoaderReloadOptions: shouldResolveProjectTrust
 				? {
@@ -1452,6 +1454,9 @@ export async function main(args: string[], options?: MainOptions) {
 	}
 
 	const parsed = parseArgs(args);
+	if (parsed.noStartupModelCatalogRefresh === true) {
+		process.env.SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH = "1";
+	}
 	setLaunchProjectTrustOverride(parsed.projectTrustOverride, cwd);
 	if (parsed.diagnostics.length > 0) {
 		for (const d of parsed.diagnostics) {
@@ -1893,7 +1898,7 @@ export async function main(args: string[], options?: MainOptions) {
 	}
 
 	// RPC refreshes catalogs here in the background; interactive mode starts its refresh after TUI initialization.
-	if (!offlineMode && appMode === "rpc") {
+	if (!offlineMode && !startupModelCatalogRefreshDisabled() && appMode === "rpc") {
 		const controller = new AbortController();
 		const timeout = setTimeout(() => controller.abort(), 15_000);
 		void modelRuntime

@@ -158,7 +158,7 @@ import { runAbort, runGetEffectStatus, runQueuedInputChange, runSetThinkingLevel
 import { EffectLedger } from "./effect-ledger.ts";
 import { EFFECT_LEDGER_CAPABILITY } from "./effect-record.ts";
 import { handleModelCommand } from "./handlers-model.ts";
-import { SET_PERMISSION_PRESET_CAPABILITY } from "./host-capabilities.ts";
+import { MODEL_CATALOG_REFRESH_CAPABILITY, SET_PERMISSION_PRESET_CAPABILITY } from "./host-capabilities.ts";
 import { runSetPermissionPreset } from "./permission-preset-command.ts";
 import { createRpcEventOutputBuffer, type RpcEventOutputBuffer } from "./event-output-buffer.ts";
 import { answeredUiRequestId, extensionUiProgressReply, refusedExtensionUiResponse } from "./extension-ui-response.ts";
@@ -517,6 +517,7 @@ export function createRpcConnectionHandler(
 	let unsubscribeStructured: (() => void) | undefined;
 	let unsubscribeBackpressure: (() => void) | undefined;
 	let unsubscribeLoadedSurfaces: (() => void) | undefined;
+	let unsubscribeModelCatalogChanged: (() => void) | undefined;
 	let unsubscribeExtensionEvents: (() => void) | undefined;
 	let unsubscribeBackgroundSet: (() => void) | undefined;
 	let mcpWireStatus: McpWireStatusSnapshot = { servers: [] };
@@ -1292,7 +1293,11 @@ export function createRpcConnectionHandler(
 			unsubscribe?.();
 			unsubscribeBackpressure?.();
 			unsubscribeStructured?.();
+			unsubscribeModelCatalogChanged?.();
 			unsubscribe = unsubscribeBackpressure = undefined;
+			unsubscribeModelCatalogChanged = session.modelRuntime.onModelCatalogChanged(() => {
+				outputEvent({ type: "available_models_changed" });
+			});
 			// Structured first: an Agent built outside the session layer refuses it before anything is installed.
 			unsubscribeStructured = sink.writeStructured
 				? subscribeStructuredSessionRecords(
@@ -1542,6 +1547,7 @@ export function createRpcConnectionHandler(
 								USER_ACTIVITY_CAPABILITY,
 								SESSION_MODEL_SCOPE_CAPABILITY,
 								SESSION_MODEL_APPLY_CAPABILITY,
+								MODEL_CATALOG_REFRESH_CAPABILITY,
 								RESUME_SESSION_CAPABILITY,
 								GUARDED_RESUME_CAPABILITY,
 								STREAM_START_TIMEOUT_STATE_CAPABILITY,
@@ -3039,6 +3045,8 @@ export function createRpcConnectionHandler(
 		unsubscribeStructured?.();
 		unsubscribeBackpressure?.();
 		unsubscribeLoadedSurfaces?.();
+		unsubscribeModelCatalogChanged?.();
+		unsubscribeModelCatalogChanged = undefined;
 		unsubscribeEventStreams();
 		unsubscribe = undefined;
 		unsubscribeStructured = undefined;

@@ -92,6 +92,7 @@ describe("interactive model catalog refresh", () => {
 
 		expect(runtime.refresh).toHaveBeenCalledOnce();
 		expect(runtime.refresh.mock.calls[0]?.[0]?.allowNetwork).toBe(true);
+		expect(runtime.refresh.mock.calls[0]?.[0]?.force).not.toBe(true);
 	});
 
 	it("keeps a user-requested refresh offline when OFFLINE is set", async () => {
