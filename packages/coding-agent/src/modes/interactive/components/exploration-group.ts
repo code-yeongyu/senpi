@@ -78,6 +78,10 @@ export class ExplorationGroup extends Container {
 		return keys.length === 0 ? undefined : keys.join();
 	}
 
+	holdPictures(on: boolean): void {
+		for (const { component } of this.calls) component.holdPictures(on);
+	}
+
 	override render(width: number): string[] {
 		const pending = this.calls.some(({ call }) => call.pending);
 		if (pending) this.animation.schedule();

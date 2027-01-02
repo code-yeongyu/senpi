@@ -168,6 +168,12 @@ function sameKey(left: RenderKey, right: RenderKey): boolean {
 	);
 }
 
+/** A child that draws pictures of tool results (`ToolExecutionComponent`, `ExplorationGroup`). */
+type PictureCard = Component & {
+	pictureKey?(): string | undefined;
+	holdPictures?(on: boolean): void;
+};
+
 function inRange([first, last]: ChildRange, index: number): boolean {
 	return index >= first && index < last;
 }
@@ -1204,29 +1210,49 @@ export class ProgressiveTranscriptContainer extends Container {
 	 * paints, so cards with new pictures come one per interval. A card that was painted, or whose pictures were, is never
 	 * held back, nor is one above the rows on the screen (the head of a history that is still being filled in): those rows
 	 * stay there (senpi#10147).
+	 *
+	 * With Kitty placeholder cells only the pictures wait: every card is painted at once, and the data of its pictures
+	 * fills its cells later, in the scrollback too. The newest come first, they are on the screen. Without them a picture
+	 * cannot be added to a row that scrolled away, so the frame ends at the first card that waits (senpi#10187).
 	 */
 	private pacedEnd(floor: number, total: number): number {
-		if (!process.env.HC_TERMINAL_ID || this.exiting?.()) return total;
+		if (!process.env.HC_TERMINAL_ID) return total;
+		const exiting = this.exiting?.() === true;
+		const holdsCells = getCapabilities().kittyUnicodePlaceholders === true;
 		const shownFrom = this.visibleFrom === PENDING_FIRST_PAINT ? floor : this.visibleFrom;
+		let newest: { readonly card: PictureCard; readonly key: string } | undefined;
 		for (let index = floor; index < total; index++) {
-			const child = this.children[index] as Component & { pictureKey?(): string | undefined };
-			if (child.pictureKey === undefined || this.paintedCards.has(child)) continue;
-			if (index < shownFrom) {
-				this.paintedCards.add(child);
-				continue;
+			const card = this.children[index] as PictureCard;
+			if (card.pictureKey === undefined || this.paintedCards.has(card)) continue;
+			const key = exiting || index < shownFrom ? undefined : card.pictureKey();
+			if (key === undefined || this.paintedPictures.has(key)) {
+				this.paintPictures(card);
+			} else if (holdsCells) {
+				card.holdPictures?.(true);
+				newest = { card, key };
+			} else if (this.pictureTimer !== undefined) {
+				return index;
+			} else {
+				this.paintPictures(card, key);
 			}
-			const key = child.pictureKey();
-			if (key !== undefined && !this.paintedPictures.has(key)) {
-				if (this.pictureTimer !== undefined) return index;
-				this.pictureTimer = setTimeout(() => {
-					this.pictureTimer = undefined;
-					this.requestRender();
-				}, PICTURE_INTERVAL_MS);
-				this.paintedPictures.add(key);
-			}
-			this.paintedCards.add(child);
 		}
+		if (newest !== undefined && this.pictureTimer === undefined) this.paintPictures(newest.card, newest.key);
 		return total;
+	}
+
+	/** Paints the card's pictures from this frame on; new ones (`key`) keep the next new ones waiting for an interval. */
+	private paintPictures(card: PictureCard, key?: string): void {
+		if (key !== undefined) {
+			this.pictureTimer = setTimeout(() => {
+				this.pictureTimer = undefined;
+				this.requestRender();
+			}, PICTURE_INTERVAL_MS);
+			this.paintedPictures.add(key);
+		}
+		card.holdPictures?.(false);
+		// The card may be in the prefix this paint already found unchanged, to measure the kept history.
+		if (this.stablePrefix !== undefined) this.keptCounts.delete(this.stablePrefix);
+		this.paintedCards.add(card);
 	}
 
 	private cancelHydration(): void {

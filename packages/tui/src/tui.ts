@@ -41,6 +41,7 @@ import {
 	resetCapabilitiesCache,
 	setCellDimensions,
 	setProbedImageProtocol,
+	splitKittyVirtualUpload,
 } from "./terminal-image.ts";
 import { consumeTmuxFocusEvent, DISABLE_FOCUS_REPORTING, ENABLE_FOCUS_REPORTING } from "./tmux-focus.ts";
 import { type FrameMark, markFrame, type PaneText, placeAfterPaneText } from "./pane-text.ts";
@@ -3477,6 +3478,26 @@ export abstract class TuiBase extends Container {
 		return null;
 	}
 
+	/**
+	 * A multiplexer pane keeps its scrollback, so a row that left the screen is never written again. The data of a
+	 * picture whose placeholder cells are up there is still sent: the terminal shows it in them (#10187).
+	 */
+	#sendLateKittyUploads(newLines: readonly string[], from: number, height: number): void {
+		const end = Math.min(newLines.length, Math.max(this.previousViewportTop, newLines.length - height));
+		let painted: Set<string> | undefined;
+		let uploads = "";
+		for (let i = from; i < end; i++) {
+			const line = newLines[i] ?? "";
+			if (line === this.previousLines[i]) continue;
+			const late = splitKittyVirtualUpload(line);
+			if (late === undefined) continue;
+			// Looked up by content: rows above it may have moved it in the same frame.
+			painted ??= new Set(this.previousLines);
+			if (painted.has(this.normalizeRow(late.cells))) uploads += late.upload;
+		}
+		if (uploads !== "") writeBounded(this.terminal, uploads);
+	}
+
 	protected doRender(appendAfterExternalWrite = false): void {
 		if (this.stopped) return;
 		const width = this.terminal.columns;
@@ -3553,6 +3574,9 @@ export abstract class TuiBase extends Container {
 		);
 		newLines = normalizedLines.lines;
 		const preserveMuxScrollback = this.shouldPreserveMuxScrollback();
+		if (preserveMuxScrollback && normalizedLines.firstRawChanged !== -1) {
+			this.#sendLateKittyUploads(newLines, normalizedLines.firstRawChanged, height);
+		}
 
 		if (appendAfterExternalWrite) {
 			// The fresh frame supersedes the displaced one. Replaying it would erase the diagnostic.

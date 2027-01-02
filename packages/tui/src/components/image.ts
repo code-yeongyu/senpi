@@ -1,6 +1,7 @@
 import { BoundedCache } from "../bounded-cache.ts";
 import {
 	allocateImageId,
+	buildKittyPlaceholderRows,
 	getCapabilities,
 	getCellDimensions,
 	getImageDimensions,
@@ -53,6 +54,19 @@ function imageBox(width: number, options: ImageOptions): { maxWidthCells: number
 /** Rows an `Image` of these dimensions takes at `width`: what holds its place while its data is not there yet. */
 export function imageRows(dimensions: ImageDimensions, width: number, options: ImageOptions = {}): number {
 	return getCapabilities().images ? renderedImageCellSize(dimensions, imageBox(width, options)).rows : 1;
+}
+
+/**
+ * The rows an `Image` of these dimensions takes at `width`, without its data: Kitty placeholder cells, which show the
+ * picture once an `Image` with the same id is painted. Only where `kittyUnicodePlaceholders` is on.
+ */
+export function imagePlaceholderRows(
+	dimensions: ImageDimensions,
+	width: number,
+	imageId: number,
+	options: ImageOptions = {},
+): string[] {
+	return buildKittyPlaceholderRows(imageId, renderedImageCellSize(dimensions, imageBox(width, options)));
 }
 
 export class Image implements Component {
