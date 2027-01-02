@@ -8,7 +8,7 @@
  * Never returns partial lines (except bash tail truncation edge case).
  */
 
-import { decodeUtf8, encodeUtf8, utf8ByteLength } from "./encoding.ts";
+import { decodeUtf8, detachedCopy, encodeUtf8, utf8ByteLength } from "./encoding.ts";
 
 export const DEFAULT_MAX_LINES = 2000;
 export const DEFAULT_MAX_BYTES = 50 * 1024; // 50KB
@@ -258,7 +258,7 @@ export function truncateTail(content: string, options: TruncationOptions = {}): 
 
 	return {
 		// Detach the suffix from the discarded input without replacing lone UTF-16 surrogates.
-		content: partial ?? structuredClone(content.slice(start, end)),
+		content: partial ?? detachedCopy(content.slice(start, end)),
 		truncated: true,
 		truncatedBy,
 		totalLines,

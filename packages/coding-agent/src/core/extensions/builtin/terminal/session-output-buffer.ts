@@ -1,4 +1,4 @@
-import { Buffer } from "node:buffer";
+import { detachedCopy } from "../../../tools/encoding.ts";
 
 /**
  * The decoded output a terminal session keeps for delta reads and `view:"log"`: the last `limit` chars, and a
@@ -49,13 +49,4 @@ export class SessionOutputBuffer {
 		this.#limit = limit;
 		this.trim();
 	}
-}
-
-/**
- * A slice keeps the whole string it was cut from alive. Both round trips are lossless, lone surrogates included;
- * latin1 keeps text that fits it at one byte per char.
- */
-function detachedCopy(slice: string): string {
-	const encoding = /[\u0100-\uffff]/.test(slice) ? "utf16le" : "latin1";
-	return Buffer.from(slice, encoding).toString(encoding);
 }

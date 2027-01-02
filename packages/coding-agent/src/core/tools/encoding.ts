@@ -29,6 +29,14 @@ export function decodeUtf8(bytes: Uint8Array): string {
 	return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
 }
 
+/**
+ * A slice keeps the whole string it was cut from alive, and on Node `structuredClone` returns a string as it is. The
+ * JSON round trip makes a string of its own and is lossless, lone surrogates included.
+ */
+export function detachedCopy(slice: string): string {
+	return JSON.parse(JSON.stringify(slice));
+}
+
 export function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
 	const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
 	const joined = new Uint8Array(total);
