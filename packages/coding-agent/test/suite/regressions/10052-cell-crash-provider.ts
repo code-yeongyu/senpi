@@ -36,9 +36,9 @@ export default function (pi: ExtensionAPI) {
 			const resumed = requests === 0 && existsSync("detached");
 			requests++;
 			if (requests === 2) {
-				const messages = JSON.stringify(context.messages);
-				publish("detached", messages);
-				if (!messages.includes("answer me")) return stream;
+				publish("detached", JSON.stringify(context.messages));
+				// Only what the person wrote last: the words also occur in the prompt's own text ("no answer means").
+				if (!JSON.stringify(context.messages.at(-1)).includes("answer me")) return stream;
 			}
 			if (resumed) publish("request", JSON.stringify(context.messages));
 			const cell = {
