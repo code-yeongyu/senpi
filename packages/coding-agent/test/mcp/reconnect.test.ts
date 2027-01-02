@@ -152,6 +152,33 @@ describe("MCP auto reconnect", () => {
 		]);
 	});
 
+	it("opens the circuit after five reconnects in a row that each fail only at the connect timeout", async () => {
+		vi.useFakeTimers();
+		const root = mcpRoot("slow-breaker");
+		const logger = createMcpLogger("slow", { logDir: root.agentDir });
+		const connection = new ServerConnection({ config: serverConfig(), logger, serverName: "slow" });
+		let attempts = 0;
+		configureMcpReconnect({
+			connection,
+			logger,
+			reconnect: async () => {
+				attempts += 1;
+				await new Promise((resolve) => setTimeout(resolve, 15_000));
+				throw new Error("timed out during connect after 15000ms");
+			},
+		});
+		cleanupTasks.push(async () => disposeMcpReconnect(connection));
+		connection.markDegraded(new Error("timed out during connect after 15000ms"));
+
+		await vi.advanceTimersByTimeAsync(10 * 60_000);
+
+		expect(attempts).toBe(5);
+		expect(connection.state).toBe("suspended");
+		expect(connection.lastError?.message).toContain(
+			"circuit breaker opened after 5 attempts; run /mcp reconnect slow",
+		);
+	});
+
 	it("manual reconnect resets the circuit breaker and reconnects immediately", async () => {
 		const root = mcpRoot("manual");
 		const counterFile = join(root.agentDir, "spawn-count.txt");
