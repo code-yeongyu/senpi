@@ -49,7 +49,7 @@ describe("transport-silence stall (senpi#4608)", () => {
 			}
 		});
 
-		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
 		let silentFrom = 0;
 		let steering: Promise<unknown> | undefined;
 		try {

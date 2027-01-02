@@ -5,7 +5,7 @@ import {
 	type Message,
 	type Model,
 } from "@earendil-works/pi-ai";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { agentLoop } from "../src/index.ts";
 import type { AgentContext, AgentEvent, AgentLoopConfig, AgentMessage } from "../src/types.ts";
 
@@ -115,6 +115,37 @@ describe("the start bound covers the work before the provider stream (senpi#3471
 		expect(assistant?.errorMessage).toContain("Provider stream start timed out after 30ms");
 		expect(streamCalled).toBe(false);
 	});
+
+	it.each([3_600_000, -3_600_000])(
+		"counts elapsed time when the wall clock is set by %i ms before the stream",
+		async (step) => {
+			vi.useFakeTimers();
+			try {
+				const config: AgentLoopConfig = {
+					model: createModel(),
+					convertToLlm: identityConverter,
+					streamStartTimeoutMs: 1_000,
+					getApiKey: () => {
+						vi.setSystemTime(Date.now() + step);
+						return "test-key";
+					},
+				};
+				let ended = false;
+				const turn = settledTurn(
+					agentLoop([userMessage("Hello")], context(), config, undefined, () => new NeverStartingStream()),
+				).finally(() => {
+					ended = true;
+				});
+				await vi.advanceTimersByTimeAsync(999);
+				expect(ended).toBe(false);
+				await vi.advanceTimersByTimeAsync(1);
+				expect(ended).toBe(true);
+				expect(assistantOf(await turn)?.errorMessage).toContain("Provider stream start timed out after 1000ms");
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
 
 	it("ends the turn when transformContext never resolves, and aborts the signal it was given", async () => {
 		// given

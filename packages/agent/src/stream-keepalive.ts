@@ -31,16 +31,16 @@ export interface TransportLiveness {
 
 export function createTransportLiveness(keepAliveTimeoutMs: number | undefined): TransportLiveness {
 	let lastActivityAt: number | undefined;
-	let contentSilenceSince = Date.now();
+	let contentSilenceSince = performance.now();
 	return {
 		noteActivity: () => {
-			lastActivityAt = Date.now();
+			lastActivityAt = performance.now();
 		},
 		contentArrived: () => {
-			contentSilenceSince = Date.now();
+			contentSilenceSince = performance.now();
 		},
 		onSilenceDeadline: (windowMs) => {
-			const now = Date.now();
+			const now = performance.now();
 			if (lastActivityAt === undefined || now - lastActivityAt >= windowMs) return { kind: "expire" };
 			const delayMs = windowMs - (now - lastActivityAt);
 			if (keepAliveTimeoutMs === undefined) return { kind: "extend", delayMs };
