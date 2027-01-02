@@ -190,7 +190,7 @@ const WINDOWS_PARTS = {
 	},
 	"windows-combined-build": {
 		"tool-child-windows": { suites: [
-			{ id: "tool_child", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs bun --bun ../../node_modules/vitest/vitest.mjs run src/modes/rpc/tool-child/windows-job.win32.test.ts src/modes/rpc/tool-child/launch-barrier.win32.test.ts src/modes/rpc/tool-child/child-containment.test.ts src/modes/rpc/tool-child/windows-breakaway.test.ts src/modes/rpc/tool-child/windows-command-line.test.ts src/core/windows-power-throttling.test.ts src/core/windows-power-throttling.win32.test.ts --reporter=verbose --reporter=json --outputFile=vitest-tool-child-win32.json" },
+			{ id: "tool_child", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs bun --bun ../../node_modules/vitest/vitest.mjs run src/modes/rpc/tool-child/windows-job.win32.test.ts src/modes/rpc/tool-child/launch-barrier.win32.test.ts src/modes/rpc/tool-child/child-containment.test.ts src/modes/rpc/tool-child/windows-breakaway.test.ts src/modes/rpc/tool-child/windows-command-line.test.ts src/core/windows-power-throttling.test.ts src/core/windows-power-throttling.win32.test.ts test/mcp/windows-server-tree.win32.test.ts --reporter=verbose --reporter=json --outputFile=vitest-tool-child-win32.json" },
 		] },
 		"schedule-windows": { suites: [
 			{ id: "schedule", cap: 2, dir: "packages/coding-agent", run: "node ../../scripts/run-tests.mjs vitest run test/suite/schedule-runner.test.ts test/suite/schedule-extension.test.ts test/suite/schedule-cli.test.ts" },
@@ -212,7 +212,7 @@ const WINDOWS_PARTS = {
 			{ id: "rpc_pipe_host_identity", cap: 4, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/regressions/7571-win32-pipe-host-identity.test.ts --reporter=verbose --reporter=json --outputFile=vitest-pipe-host-identity.json" },
 			{ id: "rpc_process_identity", cap: 2, dir: "packages/coding-agent", run: "node ../../scripts/run-tests.mjs vitest run test/suite/process-identity.test.ts --reporter=verbose" },
 			// senpi#3070: the look-ups against real Windows processes. New and unmeasured, so its cap is the floor.
-			{ id: "rpc_process_lookups", cap: 2, dir: "packages/coding-agent", run: "node ../../scripts/run-tests.mjs vitest run test/windows-process-query.win32.test.ts --reporter=verbose" },
+			{ id: "rpc_process_lookups", cap: 2, dir: "packages/coding-agent", run: "node ../../scripts/run-tests.mjs vitest run test/windows-process-query.win32.test.ts test/mcp/windows-server-tree.win32.test.ts --reporter=verbose" },
 			{ id: "rpc_endpoint_registry", cap: 2, dir: "packages/coding-agent", run: "node ../../scripts/run-tests.mjs vitest run test/suite/rpc-endpoint-registry.test.ts --reporter=verbose" },
 			{ id: "rpc_tui_control", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/interactive-session-control-win32.test.ts src/modes/rpc/tui-socket.observer.test.ts src/modes/interactive/attach.test.ts --reporter=verbose --reporter=json --outputFile=vitest-tui-control-win32.json" },
 		] },
@@ -225,6 +225,8 @@ const WINDOWS_SUITE_JOBS = {
 		// senpi#9101: new and unmeasured, so its cap is 5 until ten main runs exist.
 		"bundled-shell-windows": { suites: [
 			{ id: "bundled_shell", cap: 5, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/regressions/9094-bundled-shell-windows.test.ts --reporter=default --reporter=json --outputFile=vitest-bundled-shell.json\nnode ../../scripts/vitest-executed-count.mjs --report vitest-bundled-shell.json --file test/suite/regressions/9094-bundled-shell-windows.test.ts --expect 7\n" },
+			// senpi#10269: new and unmeasured as well.
+			{ id: "mcp_server_trees", cap: 4, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs bun --bun ../../node_modules/vitest/vitest.mjs run test/mcp/windows-server-tree.win32.test.ts --reporter=default --reporter=json --outputFile=vitest-mcp-trees-bun.json\nnode ../../scripts/vitest-executed-count.mjs --report vitest-mcp-trees-bun.json --file test/mcp/windows-server-tree.win32.test.ts --expect 5\nnode ../../scripts/run-tests.mjs vitest run test/mcp/windows-server-tree.win32.test.ts --reporter=default --reporter=json --outputFile=vitest-mcp-trees-node.json\nnode ../../scripts/vitest-executed-count.mjs --report vitest-mcp-trees-node.json --file test/mcp/windows-server-tree.win32.test.ts --expect 4\n" },
 		] },
 	},
 };
