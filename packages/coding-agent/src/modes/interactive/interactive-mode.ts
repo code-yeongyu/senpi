@@ -192,6 +192,7 @@ import {
 	resolveModelScopeWithDiagnostics,
 	type ScopedModel,
 } from "../../core/model-resolver.ts";
+import { startupModelCatalogRefreshDisabled } from "../../core/model-catalog-refresh-policy.ts";
 import { CredentialSynchronizationError } from "../../core/model-runtime.ts";
 import { customModelCommand } from "./custom-model-command.ts";
 import { isDeliveryProjection } from "../../core/pending-input-projection.ts";
@@ -2237,7 +2238,7 @@ export class InteractiveMode {
 	async run(): Promise<void> {
 		await this.init();
 
-		if (!envValue("OFFLINE")) {
+		if (!envValue("OFFLINE") && !startupModelCatalogRefreshDisabled()) {
 			const controller = new AbortController();
 			const timeout = setTimeout(() => controller.abort(), 15_000);
 			void refreshModelCatalogs(this.session.modelRuntime, controller.signal)

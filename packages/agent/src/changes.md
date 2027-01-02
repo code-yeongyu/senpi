@@ -1,3 +1,40 @@
+## 2027-01-01 - At most 128 pipes of programs left running stay open (senpi#10202)
+
+### What changed
+
+- `packages/agent/src/harness/env/nodejs.ts`: reads on from the pipe of a program that was left running instead of closing it, for 128 pipes at most. A command that was stopped still has its pipes closed.
+
+### Why
+
+- A closed pipe ends the program at its next line.
+
+### Why an extension could not handle it
+
+- The wait is inside the execution environment.
+
+### Expected merge conflict zones
+
+- LOW: `waitForChildProcess` in this file.
+
+## 2026-12-31 - Stopping a Windows command does not hold the sessions (senpi#9483)
+
+### What changed
+
+- `packages/agent/src/harness/env/nodejs.ts`: an abort, a timeout and a failed callback of a command read the process list beside the thread. A teardown still lists synchronously, because it cannot wait.
+- `packages/agent/src/harness/env/windows-process-tree.ts`: `endWindowsProcessTree`.
+
+### Why
+
+- The synchronous PowerShell listing held every session of the process for up to 5 s.
+
+### Why an extension could not handle it
+
+- The harness owns the process.
+
+### Expected merge conflict zones
+
+- LOW: `onAbort` in `NodeExecutionEnv.exec`.
+
 ## 2027-01-01 - Select the opening batch of a queued continuation (senpi#10102)
 
 ### What changed

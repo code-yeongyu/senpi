@@ -12,8 +12,12 @@ import {
 import { VERSION } from "../config.ts";
 import { fetchWithRetry } from "../utils/management-http.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
+import { startupModelCatalogRefreshDisabled } from "./model-catalog-refresh-policy.ts";
 import { mergeRemoteCatalogModels, parseRemoteCatalog, type RemoteCatalogConflict } from "./remote-catalog-merge.ts";
 
+// A transport failure leaves the timestamp of the last HTTP answer and its validator intact.
+type RemoteCatalogEntry = ModelsStoreEntry & { transportFailedAt?: number };
+const TRANSPORT_RETRY_MS = 60_000;
 const DEFAULT_CATALOG_BASE_URL = "https://pi.dev";
 const REMOTE_CATALOG_ATTEMPT_TIMEOUT_MS = 4_000;
 export const REMOTE_CATALOG_REFRESH_INTERVAL_MS = 4 * 60 * 60 * 1000;
@@ -139,7 +143,7 @@ export function withRemoteCatalog(
 			...mergeModels(nonChatModels(provider.getAllModels?.() ?? []), nonChatModels(dynamicModels)),
 		],
 		refreshModels: async (context) => {
-			const stored = context.stored;
+			const stored: RemoteCatalogEntry | undefined = context.stored;
 			const restored = overlay(stored).filter((model) => model.provider === provider.id);
 			if (
 				!(await context.publish({
@@ -152,10 +156,21 @@ export function withRemoteCatalog(
 				return;
 			}
 			if (!context.allowNetwork || context.signal.aborted) return;
+			// An HTTP answer starts the four-hour pause. No answer costs only a minute.
+			// Ordinary startup still requires a completed catalog (lastModified) to skip a check.
+			// Force bypasses a previous pause and keeps its retries, but still records the outcome for the next reader.
+			const quietStartup = startupModelCatalogRefreshDisabled();
+			if (
+				!context.force &&
+				quietStartup &&
+				stored?.transportFailedAt !== undefined &&
+				Date.now() - stored.transportFailedAt < TRANSPORT_RETRY_MS
+			)
+				return;
 			if (
 				!context.force &&
 				stored?.checkedAt !== undefined &&
-				stored.lastModified !== undefined &&
+				(quietStartup || stored.lastModified !== undefined) &&
 				Date.now() - stored.checkedAt < REMOTE_CATALOG_REFRESH_INTERVAL_MS
 			) {
 				return;
@@ -168,18 +183,30 @@ export function withRemoteCatalog(
 			const catalogProviderId = upstreamProviderIdFor(provider.id);
 			const url = new URL(`/api/models/providers/${encodeURIComponent(catalogProviderId)}`, catalogBaseUrl);
 			url.searchParams.set("types", REMOTE_CATALOG_MODEL_TYPES.join(","));
-			const response = await fetchWithRetry(
-				url,
-				{
-					headers: {
-						accept: "application/json",
-						"User-Agent": getPiUserAgent(VERSION),
-						...(validator ? { "if-none-match": validator } : {}),
+			let response: Response;
+			try {
+				response = await fetchWithRetry(
+					url,
+					{
+						headers: {
+							accept: "application/json",
+							"User-Agent": getPiUserAgent(VERSION),
+							...(validator ? { "if-none-match": validator } : {}),
+						},
+						signal: context.signal,
 					},
-					signal: context.signal,
-				},
-				{ attemptTimeoutMs: REMOTE_CATALOG_ATTEMPT_TIMEOUT_MS },
-			);
+					{
+						attemptTimeoutMs: REMOTE_CATALOG_ATTEMPT_TIMEOUT_MS,
+						maxRetries: quietStartup && !context.force ? 0 : undefined,
+					},
+				);
+			} catch (error) {
+				if (quietStartup && !context.signal.aborted) {
+					const failed: RemoteCatalogEntry = { ...(stored ?? { models: [] }), transportFailedAt: Date.now() };
+					await context.publish({ persist: failed });
+				}
+				throw error;
+			}
 			if (context.signal.aborted) return;
 			const checkedAt = Date.now();
 			// Unchanged: dynamicModels already holds the stored overlay, so only the
@@ -205,7 +232,15 @@ export function withRemoteCatalog(
 				await context.publish({ persist: { ...(stored ?? { models: [] }), checkedAt } });
 				throw new Error(`Model catalog request failed for ${provider.id}: ${response.status}`);
 			}
-			const refreshed = parseCatalog(provider.id, await response.json());
+			let refreshed: AnyModel[];
+			try {
+				refreshed = parseCatalog(provider.id, await response.json());
+			} catch (error) {
+				if (quietStartup && !context.signal.aborted) {
+					await context.publish({ persist: { ...(stored ?? { models: [] }), checkedAt } });
+				}
+				throw error;
+			}
 			const lastModified = Date.parse(response.headers.get("last-modified") ?? "");
 			if (context.signal.aborted) return;
 			const entry: ModelsStoreEntry = {

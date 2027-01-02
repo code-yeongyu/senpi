@@ -1,5 +1,41 @@
 # changes — senpi-monorepo root
 
+## 2027-01-01 - At most 128 pipes of programs left running stay open (senpi#10202)
+
+### What changed
+
+- `packages/machine-ops/src/process/wait-child.ts`: beyond 128 pipes the oldest is closed.
+
+### Why
+
+- Each program left with `&` keeps two handles of senpi until it ends. A long session could collect them without a limit.
+
+### Why an extension could not handle it
+
+- The pipes belong to the process helper.
+
+### Expected merge conflict zones
+
+- LOW: this file exists only in this fork.
+
+## 2026-12-31 - Stopping a Windows command does not hold the sessions (senpi#9483)
+
+### What changed
+
+- `packages/machine-ops/src/process/exec-child.ts`: a Windows command without a job is ended by its session, which looks its programs up beside the thread. The command answers once that is done, or after 5 s. The session gets SIGTERM first, so that it can look the programs up, and SIGKILL after 5 s.
+
+### Why
+
+- Same as in `packages/agent/src/changes.md`; it concerns machines without Bun.
+
+### Why an extension could not handle it
+
+- The operation layer stops the process.
+
+### Expected merge conflict zones
+
+- LOW: `packages/machine-ops` exists only in this fork.
+
 ## 2027-01-01 - A command comes back while its background program keeps printing (senpi#10202)
 
 ### What changed

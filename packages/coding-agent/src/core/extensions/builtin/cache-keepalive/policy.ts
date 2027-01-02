@@ -25,11 +25,15 @@ export interface IdlePrecompactRequest {
 }
 
 export function usesIdleCacheWarming(ctx: ExtensionContext): boolean {
+	const safeWait = ctx.getPromptCacheSafeWaitSeconds?.();
 	return (
 		ctx.mode === "tui" &&
 		ctx.getPromptCacheKeepAliveSettings?.()?.enabled === true &&
 		ctx.model?.api === "anthropic-messages" &&
-		supportsAnthropicCacheWarming(ctx.model)
+		supportsAnthropicCacheWarming(ctx.model) &&
+		resolvePromptCacheTtlSeconds(ctx.model) !== undefined &&
+		safeWait !== undefined &&
+		Number.isFinite(safeWait)
 	);
 }
 
