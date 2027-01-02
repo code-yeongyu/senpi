@@ -9,6 +9,7 @@ import type { UsageLimitScope } from "./usage-limit.ts";
 export interface ActiveFallbackState {
 	chainKey: string;
 	originalSelector: string;
+	reason?: FallbackReason | "unavailable";
 	/** The episode left a `-fast` model whose chain names its base model too, so each rung runs at its own model's tier. */
 	rungsNameTiers: boolean;
 	originalThinkingLevel?: ThinkingLevel;
@@ -19,6 +20,8 @@ export interface ActiveFallbackState {
 	pinned: boolean;
 	/** The original provider's login id when the episode began; a sign-in moves it and releases a billing pin (senpi#4099). */
 	recoveryRevision?: string;
+	/** A stated quota reset restored from session history. */
+	restoredResetAt?: number;
 	/** Wall-clock reset the usage limit behind a billing pin stated; the pin releases once it passes (senpi#4085). */
 	pinnedUntil?: number;
 }
@@ -62,7 +65,12 @@ export interface RetryFallbackControllerDeps {
 	/** Chain-entry circuits shared with every session in the process on the same agent dir. */
 	circuits?: FallbackCircuitAccess;
 	logger: FallbackLogger;
-	switchModel(model: Model<Api>, thinking: ThinkingLevel, reason: "fallback" | "fallback-revert"): Promise<void>;
+	switchModel(
+		model: Model<Api>,
+		thinking: ThinkingLevel,
+		reason: "fallback" | "fallback-revert",
+		resetAt?: number,
+	): Promise<void>;
 	/** True when `switchModel` refused this candidate itself (e.g. its window cannot hold the session), so the next rung may still fit. */
 	isCandidateRefusal?(error: unknown): boolean;
 	emit(

@@ -50,6 +50,7 @@ export function buildRpcSessionState(session: AgentSession, lastAbortSource?: Ag
 		pendingDialogs: sessionDialogRequests.get(session)?.snapshot() ?? [],
 		...permissionModeOf(session),
 		model: session.model,
+		modelRouting: session.modelRouting,
 		pendingModelSwitch: session.pendingModelSwitch
 			? {
 					provider: session.pendingModelSwitch.model.provider,

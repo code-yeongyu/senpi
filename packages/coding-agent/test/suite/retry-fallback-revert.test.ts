@@ -13,6 +13,149 @@ describe("retry fallback revert-to-primary", () => {
 		while (harnesses.length) harnesses.pop()?.cleanup();
 	});
 
+	it.each(["recover", "manual"] as const)(
+		"retains the profile through both fallback rungs (%s, #10262)",
+		async (next) => {
+			let now = 0;
+			const harness = await createHarness({
+				models: ["faux-1", "faux-2", "faux-3"].map((id) => ({ id, reasoning: true })),
+				fallbackNow: () => now,
+				settings: { retry: { enabled: true, maxRetries: 0 } },
+			});
+			harnesses.push(harness);
+			const route = {
+				profileId: "work",
+				models: [
+					{ provider: "faux", id: "faux-1", thinkingLevel: "high" },
+					{ provider: "faux", id: "faux-2", thinkingLevel: "medium" },
+					{ provider: "faux", id: "faux-3", thinkingLevel: "low" },
+				],
+			};
+			expect(await harness.session.applyModelRoute(route)).toBe(true);
+			harness.setResponses([
+				overloaded(),
+				overloaded(),
+				fauxAssistantMessage("last resort answers"),
+				fauxAssistantMessage("cooldown still in force"),
+				fauxAssistantMessage("answer after cooldown"),
+			]);
+
+			await harness.session.prompt("first");
+			expect(harness.faux.getCallLog().map((call) => call.modelId)).toEqual(["faux-1", "faux-2", "faux-3"]);
+			expect(harness.session.modelRouting).toMatchObject({
+				configured: route.models[0],
+				route,
+				activeFallback: true,
+				revertPolicy: "cooldown-expiry",
+			});
+			expect(harness.session.thinkingLevel).toBe("low");
+
+			await harness.session.prompt("during cooldown");
+			expect(harness.faux.getCallLog().at(-1)?.modelId).toBe("faux-3");
+			if (next === "manual") {
+				const serving = harness.session.model;
+				if (!serving) throw new Error("Expected the last resort to be serving");
+				await harness.session.setSessionModel(serving);
+				expect(harness.session.modelRouting).toMatchObject({ activeFallback: false, route: null });
+				expect(await harness.session.applyModelRoute({ ...route, inherited: true })).toBe(false);
+			}
+
+			now += 10 * 60_000;
+			await harness.session.prompt("after cooldown");
+			expect(harness.session.modelRouting.activeFallback).toBe(false);
+			expect(harness.faux.getCallLog().at(-1)?.modelId).toBe(next === "recover" ? "faux-1" : "faux-3");
+			if (next === "recover") expect(harness.session.thinkingLevel).toBe("high");
+			expect(harness.eventsOfType("retry_fallback_reverted")).toHaveLength(next === "recover" ? 1 : 0);
+		},
+	);
+
+	it.each(["cooldown-expiry", "turn", "manual"] as const)(
+		"honors a provider's weekly reset past the ordinary cooldown (%s, #10249)",
+		async (policy) => {
+			let now = Date.UTC(2026, 11, 27);
+			const resetAt = now + 6 * 24 * 60 * 60_000;
+			const harness = await createHarness({
+				models: [{ id: "claude-fable-5-1" }, { id: "claude-opus-5-5" }],
+				fallbackNow: () => now,
+				settings: { retry: { enabled: true, maxRetries: 0 } },
+			});
+			harnesses.push(harness);
+			const head = { provider: "faux", id: "claude-fable-5-1" };
+			const backup = { provider: "faux", id: "claude-opus-5-5" };
+			expect(
+				await harness.session.applyModelRoute({
+					profileId: "work",
+					models: [head, backup],
+					revertPolicy: policy === "manual" ? undefined : policy,
+				}),
+			).toBe(true);
+			harness.setResponses([
+				fauxAssistantMessage("", {
+					stopReason: "error",
+					errorMessage: `You've hit your Fable weekly limit. Your limit will reset at ${new Date(resetAt).toISOString()}`,
+				}),
+				fauxAssistantMessage("fallback answers"),
+				fauxAssistantMessage("fallback after circuit cooldown"),
+				fauxAssistantMessage("fallback until reset"),
+				fauxAssistantMessage("answer after reset"),
+			]);
+
+			await harness.session.prompt("first");
+			expect(harness.session.modelRouting).toMatchObject({
+				configured: head,
+				activeFallback: true,
+				nextResetAt: resetAt,
+			});
+			now = resetAt - 24 * 60 * 60_000;
+			await harness.session.prompt("past the cooldown and two-day cap");
+			now = resetAt - 1;
+			await harness.session.prompt("just before the reset");
+			expect(harness.faux.getCallLog().map((call) => call.modelId)).toEqual([
+				head.id,
+				backup.id,
+				backup.id,
+				backup.id,
+			]);
+			expect(harness.eventsOfType("retry_fallback_reverted")).toHaveLength(0);
+			if (policy === "manual") {
+				const serving = harness.session.model;
+				if (!serving) throw new Error("Expected the backup to be serving");
+				await harness.session.setSessionModel(serving);
+				expect(harness.session.modelRouting.route).toBeNull();
+			}
+
+			now = resetAt;
+			await harness.session.prompt("first turn after the reset");
+			expect(harness.faux.getCallLog().at(-1)?.modelId).toBe(policy === "manual" ? backup.id : head.id);
+			expect(harness.eventsOfType("retry_fallback_reverted")).toHaveLength(policy === "manual" ? 0 : 1);
+		},
+	);
+
+	it("keeps a configured head when the profile starts on a lower rung (#10262)", async () => {
+		const harness = await createHarness({
+			models: [
+				{ id: "faux-1", reasoning: true },
+				{ id: "faux-2", reasoning: true },
+			],
+		});
+		harnesses.push(harness);
+		const head = { provider: "faux", id: "faux-1", thinkingLevel: "high" };
+		const start = { provider: "faux", id: "faux-2", thinkingLevel: "low" };
+		expect(await harness.session.applyModelRoute({ profileId: "work", models: [head, start] }, start)).toBe(true);
+		expect(harness.session.model?.id).toBe("faux-2");
+		expect(harness.session.modelRouting).toMatchObject({
+			configured: head,
+			activeFallback: true,
+			reason: "unavailable",
+		});
+
+		harness.setResponses([fauxAssistantMessage("primary available")]);
+		await harness.session.prompt("first eligible turn");
+		expect(harness.faux.getCallLog().map((call) => call.modelId)).toEqual(["faux-1"]);
+		expect(harness.session.thinkingLevel).toBe("high");
+		expect(harness.session.modelRouting.activeFallback).toBe(false);
+	});
+
 	it("(a) reverts at the next prompt after the primary cooldown expires", async () => {
 		let now = 0;
 		const harness = await createHarness({

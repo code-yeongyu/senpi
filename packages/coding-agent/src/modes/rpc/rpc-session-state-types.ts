@@ -175,6 +175,7 @@ export interface RpcSessionState extends Partial<PermissionMode> {
 	/** Engine verdict for this state snapshot. Absent on older hosts. */
 	quiescence?: SessionQuiescence;
 	model?: Model<any>;
+	modelRouting?: import("../../core/agent-session.ts").AgentSession["modelRouting"];
 	/**
 	 * Model switch held until the next compaction, or `null` when no switch is held.
 	 * This key is always present so clients can distinguish no hold from an older host.

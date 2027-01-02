@@ -58,6 +58,7 @@ import { LIFECYCLE_ENTRY_TYPES } from "./lifecycle-bookkeeping.ts";
 import { SessionFileCallKeys } from "./session-file-call-keys.ts";
 import type { RecoveryCarrier } from "./session-recovery-identity.ts";
 import type { ModelChangeOrigin, ModelChangeSource } from "./model-change-origin.ts";
+import type { SessionModelRoute } from "./retry-fallback/model-route.ts";
 import { sessionCwdMatcher } from "./moved-session-cwd.ts";
 import {
 	isSharedSessionStoreDir,
@@ -355,6 +356,9 @@ export interface ModelChangeEntry extends SessionEntryBase {
 	/** The model active before a fallback window, retained for restart restoration. */
 	originalProvider?: string;
 	originalModelId?: string;
+	/** The selected route, or null for a deliberate specific-model choice. */
+	modelRoute?: SessionModelRoute | null;
+	profileFallback?: { thinking: string; resetAt?: number };
 	/** What made the switch (senpi#2870); omitted by entries written before it was recorded. */
 	source?: ModelChangeSource;
 	/** Who issued it, where known: an extension path, an RPC client, the picker used. */
@@ -870,7 +874,13 @@ function getSessionContextSettings(
 		} else if (entry.type === "configuration_update") {
 			configurationUpdate = { effort: entry.reasoning.effort };
 		} else if (entry.type === "model_change") {
-			if (entry.reason === "fallback") {
+			if (entry.profileFallback && entry.provider && entry.modelId) {
+				model = { provider: normalizeProviderId(entry.provider), modelId: entry.modelId };
+				isModelSelectionExplicit = true;
+				isInFallbackWindow = false;
+				thinkingLevel = entry.profileFallback.thinking;
+				thinkingSelection = undefined;
+			} else if (entry.reason === "fallback") {
 				if (!isInFallbackWindow) {
 					preFallbackThinkingLevel = thinkingLevel;
 					preFallbackThinkingSelection = thinkingSelection;
@@ -887,6 +897,10 @@ function getSessionContextSettings(
 				if (isInFallbackWindow) {
 					thinkingLevel = preFallbackThinkingLevel;
 					thinkingSelection = preFallbackThinkingSelection;
+				}
+				if (entry.provider && entry.modelId) {
+					model = { provider: normalizeProviderId(entry.provider), modelId: entry.modelId };
+					isModelSelectionExplicit = true;
 				}
 				isInFallbackWindow = false;
 			} else {
@@ -3099,7 +3113,7 @@ export class SessionManager {
 		reason?: "fallback" | "fallback-revert",
 		originalProvider?: string,
 		originalModelId?: string,
-		attribution?: { readonly origin: ModelChangeOrigin; readonly duringTurn: boolean },
+		attribution?: { readonly origin: ModelChangeOrigin; readonly duringTurn: boolean; readonly modelRoute?: SessionModelRoute | null; readonly profileFallback?: ModelChangeEntry["profileFallback"] },
 	): string {
 		const entry: ModelChangeEntry = {
 			type: "model_change",
@@ -3114,6 +3128,8 @@ export class SessionManager {
 			...(attribution === undefined ? {} : { source: attribution.origin.source }),
 			...(attribution?.origin.actor === undefined ? {} : { actor: attribution.origin.actor }),
 			...(attribution?.duringTurn ? { duringTurn: true } : {}),
+			...(attribution?.modelRoute === undefined ? {} : { modelRoute: attribution.modelRoute }),
+			...(attribution?.profileFallback === undefined ? {} : { profileFallback: attribution.profileFallback }),
 			...(attribution?.origin.effectId === undefined ? {} : { effectId: attribution.origin.effectId }),
 		};
 		this._appendEntry(entry);

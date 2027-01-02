@@ -97,8 +97,9 @@ export class SelectorCooldowns {
 		const resetMs = errorMessage === undefined ? undefined : usageLimitResetMs(errorMessage, this.wallNow());
 		const retryMs =
 			retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs > 0 ? retryAfterMs : undefined;
-		const hintedMs = Math.max(resetMs ?? 0, retryMs ?? 0);
-		return hintedMs > 0 ? Math.min(MAX_SLOT_BLOCK_MS, hintedMs) : undefined;
+		// A quota reset can be several days away. The backoff cap applies to Retry-After.
+		const hintedMs = Math.max(resetMs ?? 0, Math.min(MAX_SLOT_BLOCK_MS, retryMs ?? 0));
+		return hintedMs > 0 ? hintedMs : undefined;
 	}
 
 	private defaultDurationMs(errorMessage: string | undefined): number {

@@ -83,6 +83,51 @@ export class RetryFallbackController {
 		return this.state;
 	}
 
+	/** Seed recovery when a profile starts on an eligible rung below its configured head. */
+	startOnFallback(
+		head: { provider: string; id: string; thinkingLevel?: ThinkingLevel },
+		restoredResetAt?: number,
+	): void {
+		const current = this.deps.getCurrentSelector();
+		if (!current || formatSelector(current.model) === baseSelector(head)) return;
+		const chainKey = formatSelector(current.model);
+		this.state = {
+			chainKey,
+			originalSelector: baseSelector(head),
+			originalThinkingLevel: head.thinkingLevel,
+			lastAppliedThinkingLevel: current.thinkingLevel,
+			reason: "unavailable",
+			restoredResetAt,
+			rungsNameTiers: false,
+			pinned: false,
+			pinnedByBilling: false,
+		};
+	}
+
+	get primaryResetAt(): number | undefined {
+		const state = this.state;
+		if (!state) return undefined;
+		const selector = parseFallbackSelector(state.originalSelector, this.deps.registry);
+		const restored = state.restoredResetAt;
+		return (
+			Math.max(
+				state.pinnedUntil ?? 0,
+				restored !== undefined && restored > this.deps.cooldowns.wallClock() ? restored : 0,
+				selector ? (this.statedResetAt(selector, state.originalThinkingLevel) ?? 0) : 0,
+			) || undefined
+		);
+	}
+
+	private statedResetAt(selector: Pick<FallbackSelector, "provider" | "id">, thinkingLevel?: ThinkingLevel) {
+		return (
+			Math.max(
+				this.unusable.statedResetAt(selector) ?? 0,
+				this.deps.cooldowns.statedResetAt(baseSelector(selector)) ?? 0,
+				this.deps.cooldowns.statedResetAt(rungSelector({ ...selector, thinkingLevel })) ?? 0,
+			) || undefined
+		);
+	}
+
 	get exhaustedChainKey(): string | undefined {
 		return this.lastExhaustedChainKey;
 	}
@@ -261,12 +306,13 @@ export class RetryFallbackController {
 		const model = selector && this.deps.registry.find(selector.provider, selector.id);
 		if (!model) return false;
 		if (revertPolicy === "turn") {
-			if (boundary !== "turn" || !this.deps.isAuthAvailable(model.provider)) return false;
+			if (boundary !== "turn" || this.primaryResetAt !== undefined || !this.deps.isAuthAvailable(model.provider))
+				return false;
 			return await this.revertTo(model, state, current, false);
 		}
 		if (boundary === "turn") await releaseOnCredentialChange(state, model, this.deps, this.unusable);
 		releaseOnLimitReset(state, model, this.deps, this.unusable);
-		if (state.pinned || !this.deps.isAuthAvailable(model.provider)) return false;
+		if (state.pinned || this.primaryResetAt !== undefined || !this.deps.isAuthAvailable(model.provider)) return false;
 		const stranded = this.unusable.isUnusable(current.model) && !this.unusable.isUnusable(model);
 		if (
 			!stranded &&
@@ -346,6 +392,8 @@ export class RetryFallbackController {
 	 */
 	noteProviderAccountsChanged(provider: string): void {
 		this.unusable.clearProvider(provider, this.deps.registry.getAll());
+		const state = this.state;
+		if (state?.originalSelector.startsWith(`${provider}/`)) state.restoredResetAt = undefined;
 	}
 
 	/**
@@ -529,6 +577,7 @@ export class RetryFallbackController {
 		if (
 			prior &&
 			!holdPrimary &&
+			this.primaryResetAt === undefined &&
 			baseSelector(candidate.selector) === prior.originalSelector &&
 			(candidate.selector.thinkingLevel === undefined ||
 				candidate.selector.thinkingLevel === prior.originalThinkingLevel)
@@ -545,7 +594,8 @@ export class RetryFallbackController {
 		}
 		const thinking = this.selectThinking(candidate.selector, candidate.model, current.thinkingLevel);
 		this.probes.admit(baseSelector(candidate.selector));
-		await this.switchOrRelease(candidate.model, thinking, "fallback");
+		const resetAt = prior ? this.primaryResetAt : this.statedResetAt(current.model, current.thinkingLevel);
+		await this.switchOrRelease(candidate.model, thinking, "fallback", resetAt);
 		this.triedSelectors.add(rungSelector(candidate.selector));
 		const from = formatSelector(current.model);
 		const to = formatSelector(candidate.model);
@@ -560,8 +610,10 @@ export class RetryFallbackController {
 				? (this.deps.cooldowns.statedResetAt(from) ?? this.unusable.accountResetAt(current.model.provider))
 				: prior?.pinnedUntil;
 		this.state = {
+			reason,
 			...(recoveryRevision === undefined ? {} : { recoveryRevision }),
 			chainKey: candidate.chainKey,
+			restoredResetAt: prior?.restoredResetAt,
 			originalThinkingLevel: prior?.originalThinkingLevel ?? current.thinkingLevel,
 			lastAppliedThinkingLevel: thinking,
 			...pin,
@@ -656,13 +708,16 @@ export class RetryFallbackController {
 			return undefined;
 		}
 		const state = this.state;
-		const holdPrimary = state?.pinned === true || this.deps.getSettings().revertPolicy === "never";
+		const resetPending = this.primaryResetAt !== undefined;
+		const holdPrimary = state?.pinned === true || resetPending || this.deps.getSettings().revertPolicy === "never";
 		const original = state && parseFallbackSelector(state.originalSelector, this.deps.registry);
 		const originalRung = original && rungSelector({ ...original, thinkingLevel: state?.originalThinkingLevel });
 		const filters: CandidateFilters = {
 			registry: this.deps.registry,
 			tried: this.triedSelectors,
-			isSuppressed: (base) => this.deps.cooldowns.isSuppressed(base),
+			isSuppressed: (base) =>
+				(resetPending && (base === state?.originalSelector || base === originalRung)) ||
+				this.deps.cooldowns.isSuppressed(base),
 			isAuthAvailable: (provider) => this.deps.isAuthAvailable(provider),
 			isCircuitOpen: (base) => this.deps.circuits?.isOpen(base) ?? false,
 			isSpent: (selector) => this.unusable.skipCandidate(selector) || previewLimit?.(selector) === true,
@@ -706,9 +761,10 @@ export class RetryFallbackController {
 		model: Model<Api>,
 		thinking: ThinkingLevel,
 		reason: "fallback" | "fallback-revert",
+		resetAt?: number,
 	): Promise<void> {
 		try {
-			await this.deps.switchModel(model, thinking, reason);
+			await this.deps.switchModel(model, thinking, reason, resetAt);
 		} catch (error) {
 			this.probes.release();
 			throw error;
