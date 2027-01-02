@@ -70,4 +70,42 @@ describe("the execution ledger", () => {
 			outcome: { reason: "cancelled", hooksRan: true, uncertain: true },
 		});
 	});
+
+	it("keeps a result that finished after the wall clock was set back, and nothing it would refuse otherwise", async () => {
+		const { ledger } = await fixture();
+		await ledger.admit(admission);
+		const command = { key: admission, generation: 1, actor: { id: "hand" }, now: 101 };
+		await ledger.apply({ ...command, event: { kind: "prepare" } });
+		await ledger.apply({ ...command, event: { kind: "effect" } });
+		const call = { name: "read", args: { path: "a" }, digest: "frozen" };
+		await ledger.apply({ ...command, event: { kind: "freeze", call, awaitingConsent: false } });
+		await ledger.apply({ ...command, actor: { id: "brain" }, event: { kind: "release" } });
+		await ledger.apply({ ...command, event: { kind: "dispatch" } });
+
+		const late = { ...command, now: -3_600_000, event: { kind: "result", value: "read" } } as const;
+		expect(await ledger.apply({ ...late, actor: { id: "another" } })).toEqual({
+			status: "refused",
+			reason: "unauthorized",
+		});
+		expect(await ledger.apply({ ...late, generation: 2 })).toEqual({ status: "refused", reason: "stale_generation" });
+		expect(await ledger.apply({ ...late, now: Number.NaN })).toEqual({ status: "refused", reason: "invalid_time" });
+		expect((await ledger.apply(late)).status).toBe("applied");
+		expect((await ledger.apply({ ...late, event: { kind: "result", value: "again" } })).status).toBe("replayed");
+		expect((await ledger.read(admission))?.progress).toEqual({
+			state: "settled",
+			outcome: { reason: "result", value: "read", hooksRan: true, uncertain: false },
+		});
+	});
+
+	it("ends the lease at its own time after the clock was set back", async () => {
+		const { ledger } = await fixture();
+		await ledger.admit(admission);
+		const command = { key: admission, generation: 1, actor: { id: "hand" } };
+		expect((await ledger.apply({ ...command, now: 5, event: { kind: "prepare" } })).status).toBe("applied");
+		await ledger.apply({ ...command, now: admission.leaseUntil, event: { kind: "effect" } });
+		expect((await ledger.read(admission))?.progress).toEqual({
+			state: "settled",
+			outcome: { reason: "lease_expired", hooksRan: false, uncertain: false },
+		});
+	});
 });

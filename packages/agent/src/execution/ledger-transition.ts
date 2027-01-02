@@ -69,10 +69,13 @@ function recover(entry: ExecutionEntry, now: number): LedgerReply {
 
 /** A body may run only for an applied reply in state `dispatched`, never for an expiry settlement or replay. */
 export function transitionExecution(entry: ExecutionEntry, command: ExecutionCommand): LedgerReply {
-	const { event, now } = command;
+	const { event } = command;
 	if (command.generation !== entry.generation) return refused("stale_generation");
 	if (!authorized(entry, command)) return refused("unauthorized");
-	if (!Number.isFinite(now) || now < entry.admittedAt) return refused("invalid_time");
+	if (!Number.isFinite(command.now)) return refused("invalid_time");
+	// The wall clock can be set back while a tool runs. That says nothing about who sends the step, which the checks above
+	// settle, so its time is read as the admission's: the lease has not run out, and a finished result is kept.
+	const now = Math.max(command.now, entry.admittedAt);
 	const progress = entry.progress;
 	if (progress.state === "acked")
 		return event.kind === "ack" ? { status: "replayed", entry } : { status: "result_expired" };
