@@ -7,8 +7,11 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
+import { createEventBus } from "../../src/core/event-bus.ts";
+import { builtinExtensions } from "../../src/core/extensions/builtin/index.ts";
 import { createMcpExtension } from "../../src/core/extensions/builtin/mcp/index.ts";
 import { McpService } from "../../src/core/extensions/builtin/mcp/service.ts";
+import { createExtensionRuntime, loadExtensionFromFactory } from "../../src/core/extensions/loader.ts";
 import type { ExtensionAPI } from "../../src/core/extensions/types.ts";
 import {
 	attach,
@@ -37,10 +40,12 @@ async function listen(server: Server): Promise<string> {
 }
 
 /** Answers every chat request with one word, once the MCP servers had time to start. */
-function modelServer(): Server {
+function modelServer(received: string[]): Server {
 	return createServer((request, response) => {
-		request.resume();
+		let body = "";
+		request.on("data", (chunk: Buffer) => (body += chunk.toString()));
 		request.on("end", () => {
+			received.push(body);
 			const chunk = (delta: object, finish: string | null) =>
 				`data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
 			response.writeHead(200, { "content-type": "text/event-stream" });
@@ -50,10 +55,12 @@ function modelServer(): Server {
 }
 
 /** One real print-mode run with a stdio server, an HTTP server and a skill that carries a server. */
-async function run(slug: string, flags: string[]) {
+async function run(slug: string, flags: string[], settings: object = {}) {
 	const root = makeRoot(slug, cleanupTasks);
+	writeFileSync(join(root.agentDir, "settings.json"), JSON.stringify(settings));
 	const starts = join(root.agentDir, "starts.txt");
 	let requests = 0;
+	const received: string[] = [];
 	const http = await listen(
 		createServer((_request, response) => {
 			requests += 1;
@@ -77,13 +84,13 @@ async function run(slug: string, flags: string[]) {
 		maxTokens: 1_000,
 	};
 	const plain = {
-		baseUrl: `${await listen(modelServer())}/v1`,
+		baseUrl: `${await listen(modelServer(received))}/v1`,
 		apiKey: "none",
 		api: "openai-completions",
 		models: [model],
 	};
 	writeFileSync(join(root.agentDir, "models.json"), JSON.stringify({ providers: { plain } }));
-	const child = spawn(process.execPath, ["--import", resolver, cli, ...flags, "-p", "--model", "plain/m", "hi"], {
+	const child = spawn(process.execPath, ["--import", resolver, cli, "-p", "--model", "plain/m", ...flags, "hi"], {
 		cwd: root.cwd,
 		env: {
 			PATH: process.env.PATH,
@@ -100,7 +107,13 @@ async function run(slug: string, flags: string[]) {
 	for (const stream of [child.stdout, child.stderr])
 		stream.on("data", (chunk: Buffer) => (output += chunk.toString()));
 	const [code] = (await once(child, "close")) as [number | null];
-	return { code, output, requests, starts: existsSync(starts) ? await readCounter(starts) : 0 };
+	return {
+		code,
+		output,
+		received: received.join("\n"),
+		requests,
+		starts: existsSync(starts) ? await readCounter(starts) : 0,
+	};
 }
 
 it("starts no server process and sends no request, and the model still answers", async () => {
@@ -110,7 +123,34 @@ it("starts no server process and sends no request, and the model still answers",
 	expect(without.starts).toBeGreaterThan(0);
 	expect(without.requests).toBeGreaterThan(0);
 	expect(off).toMatchObject({ code: 0, starts: 0, requests: 0, output: expect.stringContaining("answered") });
-}, 60_000);
+});
+
+it("is accepted, like every builtin's off switch, when the settings switched that builtin off already", async () => {
+	const switched = builtinExtensions.filter((builtin) => builtin.offSwitch !== undefined);
+	const flags = switched.map((builtin) => `--${builtin.offSwitch}`);
+
+	const off = await run("flag-and-setting", flags, {
+		disabledBuiltinExtensions: switched.map((builtin) => builtin.id),
+	});
+
+	expect(flags).toContain("--no-mcp");
+	expect(off).toMatchObject({ code: 0, starts: 0, requests: 0, output: expect.stringContaining("answered") });
+	expect(off.output).not.toContain("Unknown option");
+	expect(off.received).toContain('"hi"');
+});
+
+it("names as an off switch only an option its builtin registers as a boolean", async () => {
+	for (const builtin of builtinExtensions.filter((candidate) => candidate.offSwitch !== undefined)) {
+		const extension = await loadExtensionFromFactory(
+			builtin.factory,
+			process.cwd(),
+			createEventBus(),
+			createExtensionRuntime(),
+			`<builtin:${builtin.id}>`,
+		);
+		expect(extension.flags.get(builtin.offSwitch ?? "")?.type).toBe("boolean");
+	}
+});
 
 it("tells /mcp that it is off, and its end leaves another session's server running", async () => {
 	const root = makeRoot("flag-shared", cleanupTasks);

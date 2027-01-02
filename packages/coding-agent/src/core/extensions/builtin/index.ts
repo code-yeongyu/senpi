@@ -72,6 +72,11 @@ export interface BuiltinExtensionFactory {
 	 * selected builtin `requires` it, at its own position in this list.
 	 */
 	internal?: true;
+	/**
+	 * The option that only switches this one off for a run. Its settings can have switched it off already; the option is
+	 * then accepted and has nothing to do.
+	 */
+	offSwitch?: string;
 }
 
 export { globalDefaultExtensionIds };
@@ -99,7 +104,7 @@ export const builtinExtensions: BuiltinExtensionFactory[] = [
 	// first), so its session_start fold is listening before any owner re-publishes its state there, whichever of
 	// its consumers is selected; behind the guards and policy above, which keep the first veto.
 	{ id: "session-liveness", factory: sessionLivenessExtension, internal: true },
-	{ id: "ask-user", factory: askUserExtension },
+	{ id: "ask-user", factory: askUserExtension, offSwitch: "no-ask-user" },
 	{ id: "herdr", factory: herdrExtension, requires: ["session-liveness"] },
 	{ id: "imagegen", factory: imageGenExtension },
 	// Follows imagegen so the native injector's bypass wiring observes the registered client tool.
@@ -116,8 +121,8 @@ export const builtinExtensions: BuiltinExtensionFactory[] = [
 	// Sits beside service-tier: both are capability-aware model-control commands that only read
 	// the active model and notify; neither mutates payloads, so relative order is not load-bearing.
 	{ id: "reasoning", factory: reasoningExtension },
-	{ id: "model-fallback", factory: modelFallbackExtension },
-	{ id: "recommended-models", factory: recommendedModelsExtension },
+	{ id: "model-fallback", factory: modelFallbackExtension, offSwitch: "no-model-fallback" },
+	{ id: "recommended-models", factory: recommendedModelsExtension, offSwitch: "no-recommended-models" },
 	{ id: "bash-timeout", factory: bashTimeoutExtension },
 	// Terminal follows bash-timeout so its injected default reaches the PTY bash, and follows
 	// anthropic-bash so mutual-exclusion (companion step-aside) is evaluated after it registers.
@@ -136,8 +141,8 @@ export const builtinExtensions: BuiltinExtensionFactory[] = [
 	{ id: "webfetch", factory: webfetchExtension },
 	{ id: "video-in", factory: videoInExtension },
 	{ id: "look-at", factory: lookAtExtension },
-	{ id: "nested-agents-md", factory: nestedAgentsMdExtension },
-	{ id: "rules", factory: piRulesExtension },
+	{ id: "nested-agents-md", factory: nestedAgentsMdExtension, offSwitch: "no-nested-agents" },
+	{ id: "rules", factory: piRulesExtension, offSwitch: "pi-rules-disabled" },
 	{ id: "goal", factory: goalExtension },
 	// One stop for everything the session owns (oh-my-openagent#14390); owners answer `session_stop`, so order is not load-bearing.
 	{ id: "stop", factory: stopExtension },
@@ -149,7 +154,7 @@ export const builtinExtensions: BuiltinExtensionFactory[] = [
 	{ id: "handoff-hint", factory: handoffHintExtension },
 	// Asks the session's host to continue it on another computer; without a host it only answers "stay here".
 	{ id: "relocate-session", factory: relocateSessionExtension },
-	{ id: "ttsr", factory: ttsrExtension },
+	{ id: "ttsr", factory: ttsrExtension, offSwitch: "ttsr-disabled" },
 	{ id: "btw", factory: btwExtension },
 	// Provider-neutral account listing; sits before the provider lanes so their
 	// dedicated commands (claude-account, cursor accounts) keep their own names.
@@ -166,5 +171,10 @@ export const builtinExtensions: BuiltinExtensionFactory[] = [
 	// Shared catalog wiring loads before MCP, which feeds its tools into the shared catalog as the final builtin.
 	{ id: "tool-search", factory: toolSearchExtension },
 	// Keep MCP last so its eventual provider-payload tap observes all co-resident builtin mutations.
-	{ id: "mcp", factory: mcpExtension },
+	{ id: "mcp", factory: mcpExtension, offSwitch: "no-mcp" },
 ];
+
+/** Every builtin's `offSwitch`: known options, and booleans, whether or not their builtin is loaded. */
+export function builtinOffSwitches(): string[] {
+	return builtinExtensions.flatMap((builtin) => builtin.offSwitch ?? []);
+}
