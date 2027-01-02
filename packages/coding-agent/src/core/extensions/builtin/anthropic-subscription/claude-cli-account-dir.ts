@@ -177,8 +177,8 @@ export type EnsureAccountDirOptions = {
 };
 
 /**
- * Creates the account dir (0700) and creates or repairs its links to the shared root. A link pointing
- * elsewhere is replaced; a real file or dir in a link's place is account data and is left alone.
+ * Creates the account dir (0700) and creates or repairs its links to the shared root, with the shared folders
+ * they lead to. A link pointing elsewhere is replaced; a real file or dir in a link's place is account data and is left alone.
  */
 export function ensureAccountDir(options: EnsureAccountDirOptions): string {
 	const accountDir = accountDirFor(options.agentDir, options.dirId);
@@ -188,7 +188,11 @@ export function ensureAccountDir(options: EnsureAccountDirOptions): string {
 		const path = join(accountDir, entry);
 		const target = join(options.sharedRoot, entry);
 		if (isLink(path)) {
-			if (resolve(accountDir, readlinkSync(path)) === resolve(target)) continue;
+			if (resolve(accountDir, readlinkSync(path)) === resolve(target)) {
+				// The CLI cannot create a folder behind a link that leads nowhere, and every turn would fail on it.
+				if (!SHARED_FILES.has(entry) && !exists(target)) mkdirSync(target, { recursive: true });
+				continue;
+			}
 			unlinkSync(path);
 		} else if (exists(path)) {
 			continue;
