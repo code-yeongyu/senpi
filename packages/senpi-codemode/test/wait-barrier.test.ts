@@ -129,6 +129,24 @@ describe("wait() barrier over the handle registry", () => {
 		});
 	});
 
+	it.each([3_600_000, -3_600_000])(
+		"times out after its own time when the wall clock is set by %i ms",
+		async (step) => {
+			vi.useFakeTimers();
+			const { host, wait } = fixture();
+			const outcome = vi.fn();
+			// Longer than one platform timer, so the time that is left is worked out again on the way.
+			const seconds = 2_200_000;
+			void wait([host.spawn("agent")], { timeout: seconds }).catch(outcome);
+			await vi.advanceTimersByTimeAsync(1_000);
+			vi.setSystemTime(Date.now() + step);
+			await vi.advanceTimersByTimeAsync(seconds * 1_000 - 1_001);
+			expect(outcome).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(outcome.mock.calls[0]?.[0]).toMatchObject({ code: "eval_wait_timeout" });
+		},
+	);
+
 	it("Given a timeout longer than the platform timer limit, when time passes, then wait() keeps waiting past one timer span and still returns the settled value", async () => {
 		vi.useFakeTimers();
 		const { host, wait } = fixture();

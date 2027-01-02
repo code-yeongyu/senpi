@@ -12444,6 +12444,10 @@
       "class": "constant",
       "reason": "stateless helper instance; holds no mutable state"
     },
+    "packages/senpi-codemode/src/kernels/js/permission-slots.mjs#elapsedMs": {
+      "class": "constant",
+      "reason": "value computed or aliased at load; never written after load"
+    },
     "packages/senpi-codemode/src/kernels/js/permission-slots.mjs#encoder": {
       "class": "constant",
       "reason": "stateless helper instance; holds no mutable state"
@@ -12501,6 +12505,10 @@
       "reason": "kernel-side module evaluated inside the JS kernel worker or child process, not in the engine realm"
     },
     "packages/senpi-codemode/src/kernels/js/process-entry.js#duplicatedFd": {
+      "class": "per-copy-safe",
+      "reason": "kernel-side module evaluated inside the JS kernel worker or child process, not in the engine realm"
+    },
+    "packages/senpi-codemode/src/kernels/js/process-entry.js#elapsedMs": {
       "class": "per-copy-safe",
       "reason": "kernel-side module evaluated inside the JS kernel worker or child process, not in the engine realm"
     },
@@ -12593,6 +12601,10 @@
       "reason": "kernel-side module evaluated inside the JS kernel worker or child process, not in the engine realm"
     },
     "packages/senpi-codemode/src/kernels/js/process-tree.js#cleanupExecFile": {
+      "class": "per-copy-safe",
+      "reason": "kernel-side module evaluated inside the JS kernel worker or child process, not in the engine realm"
+    },
+    "packages/senpi-codemode/src/kernels/js/process-tree.js#elapsedMs": {
       "class": "per-copy-safe",
       "reason": "kernel-side module evaluated inside the JS kernel worker or child process, not in the engine realm"
     },

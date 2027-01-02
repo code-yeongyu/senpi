@@ -23,7 +23,8 @@ function runBudgetError(cellId: string, budgetSeconds: number): Error {
 /**
  * Bounds a cell's own execution time. Unlike the idle watchdog it accumulates across host tool
  * calls instead of restarting after each one, and time spent parked on a bridge call is never
- * charged, so a long `agent()` wait survives while a runaway loop or child process does not.
+ * charged, so a long `agent()` wait survives while a runaway loop or child process does not. It counts elapsed time,
+ * so setting the wall clock neither spends the budget nor adds to it.
  */
 export class RunBudget implements TimeoutPauseHandle {
 	readonly budgetMs: number;
@@ -43,7 +44,7 @@ export class RunBudget implements TimeoutPauseHandle {
 	}
 
 	get consumedMs(): number {
-		const running = this.#runningSinceMs === undefined ? 0 : Date.now() - this.#runningSinceMs;
+		const running = this.#runningSinceMs === undefined ? 0 : performance.now() - this.#runningSinceMs;
 		return this.#chargedMs + running;
 	}
 
@@ -70,7 +71,7 @@ export class RunBudget implements TimeoutPauseHandle {
 	}
 
 	#start(): void {
-		this.#runningSinceMs = Date.now();
+		this.#runningSinceMs = performance.now();
 		this.#arm(this.budgetMs - this.#chargedMs);
 	}
 
