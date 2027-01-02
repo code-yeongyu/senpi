@@ -187,10 +187,14 @@ describe("TUI idle cache swap (#10263)", () => {
 	it("discards the prepared summary on the first draft edit", async () => {
 		vi.useFakeTimers();
 		const fixture = await setup();
-		const { h, manager } = fixture;
+		const { h, manager, notify } = fixture;
 		await warmAndOffer(fixture);
 		h.session.recordUserActivity("draft");
 		await vi.advanceTimersByTimeAsync(60_000);
+		expect(notify.mock.calls).toEqual([
+			[OFFER, "info"],
+			["Kept as it is.", "info"],
+		]);
 		expect(h.eventsOfType("compaction_end")).toEqual([]);
 		expect((await manager.getEntries()).filter((entry) => entry.type === "compaction")).toHaveLength(0);
 		expect(JSON.stringify((await manager.buildSessionContext()).messages)).toContain(originalUserText(0));

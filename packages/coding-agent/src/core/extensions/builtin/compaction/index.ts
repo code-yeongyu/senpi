@@ -1431,7 +1431,12 @@ export default function compactionExtension(
 				if (controller.signal.aborted) done();
 				else controller.signal.addEventListener("abort", done, { once: true });
 			});
-			if (controller.signal.aborted || speculativeJob !== job || !eligible()) return "attempted";
+			// The offer stays on the screen, so its end is said as well.
+			const kept = (): "attempted" => {
+				if (!isContextRetired(ctx)) ctx.ui.notify("Kept as it is.", "info");
+				return "attempted";
+			};
+			if (controller.signal.aborted || speculativeJob !== job || !eligible()) return kept();
 			const result = await ctx.applyCompaction(
 				{
 					...compaction,
@@ -1444,7 +1449,7 @@ export default function compactionExtension(
 					signal: controller.signal,
 				},
 			);
-			return result.applied ? "applied" : "attempted";
+			return result.applied ? "applied" : kept();
 		} finally {
 			unlink();
 			controller.signal.removeEventListener("abort", release);
