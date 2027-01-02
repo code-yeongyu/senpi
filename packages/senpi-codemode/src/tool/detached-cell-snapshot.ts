@@ -2,6 +2,7 @@ import type { AgentToolResult } from "@code-yeongyu/senpi";
 import type { EvalDetachedCellSnapshot, EvalDetachedCellState } from "./detached-cell-manager.ts";
 import { resultForDetachedState } from "./detached-eval-result.ts";
 import { EvalKernelResetRefusedError } from "./eval-kernel-reset-refused-error.ts";
+import type { LiveResult, LiveResultProvider } from "./managed-cell.ts";
 import type { QueuedWait } from "./queued-wait.ts";
 import type { EvalKernel, EvalToolDetails, EvalToolInput } from "./types.ts";
 
@@ -18,7 +19,7 @@ export interface DetachedCellResultSource {
 	stateRetained: boolean | undefined;
 	interruptNote?: string | undefined;
 	waitingFor?: QueuedWait | undefined;
-	liveResult: (() => AgentToolResult<EvalToolDetails>) | undefined;
+	liveResult: LiveResultProvider | undefined;
 	terminalResult: AgentToolResult<EvalToolDetails> | undefined;
 	hardLimited?: boolean;
 	hardLimitSeconds?: number;
@@ -31,7 +32,8 @@ export function snapshotDetachedCell(cell: DetachedCellResultSource, nowMs: numb
 	const state = cell.detached && (cell.state === "queued" || cell.state === "running") ? "detached" : cell.state;
 	const queuedBehind = queuedBehindCell(cell);
 	const waitingFor = queuedBehind?.length === 0 ? cell.waitingFor : undefined;
-	const result = resultForDetachedState(currentDetachedResult(cell), state, durationMs, queuedBehind, waitingFor);
+	const current = currentDetachedResult(cell);
+	const result = resultForDetachedState(current, state, durationMs, queuedBehind, waitingFor);
 	return {
 		cellId: cell.cellId,
 		language: cell.input.language,
@@ -40,7 +42,7 @@ export function snapshotDetachedCell(cell: DetachedCellResultSource, nowMs: numb
 		state,
 		...(queuedBehind === undefined ? {} : { queuedBehind }),
 		...(waitingFor === undefined ? {} : { waitingFor }),
-		outputTail: detachedOutputTail(result),
+		outputTail: detachedOutputTail(current),
 		result,
 		stateRetained: cell.stateRetained,
 		...(cell.interruptNote === undefined ? {} : { interruptNote: cell.interruptNote }),
@@ -66,7 +68,7 @@ export function queuedBehindCell(
 	];
 }
 
-function currentDetachedResult(cell: DetachedCellResultSource): AgentToolResult<EvalToolDetails> {
+function currentDetachedResult(cell: DetachedCellResultSource): LiveResult {
 	return cell.terminalResult ?? cell.liveResult?.() ?? fallbackResult(cell.input);
 }
 
@@ -131,7 +133,8 @@ function fallbackResult(input: EvalToolInput): AgentToolResult<EvalToolDetails> 
 	};
 }
 
-function detachedOutputTail(result: AgentToolResult<EvalToolDetails>): string {
+function detachedOutputTail(result: LiveResult): string {
+	if (result.liveOutput !== undefined) return result.liveOutput;
 	const cellOutput = result.details.cells?.[0]?.output;
 	if (cellOutput !== undefined) return cellOutput;
 	return result.content

@@ -272,7 +272,7 @@ async function executeCell(
 			cellManager.bindKernel(
 				cell,
 				kernel,
-				() => activeHandler.liveResult(),
+				() => activeHandler.liveResult("stored"),
 				(error) => execution.cancel(error),
 			);
 			if (invocation.input.reset) {

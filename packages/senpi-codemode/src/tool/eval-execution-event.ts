@@ -94,7 +94,7 @@ export function buildEvalExecutionEventPayload(
 		detached,
 		toolCallCount: state.toolCallMetrics.length,
 		pendingToolCallCount: aggregateState.pendingCount,
-		toolCalls: state.toolCalls.slice(0, MAX_ENRICHED_TOOL_CALLS),
+		toolCalls: state.toolCalls.slice(0, MAX_ENRICHED_TOOL_CALLS).map((call) => call.live),
 		distinctToolsCalled: [...aggregateState.aggregates.keys()],
 		toolAggregates: Object.fromEntries(aggregateState.aggregates),
 		toolAggregatesTruncated: aggregateState.overflow !== undefined,

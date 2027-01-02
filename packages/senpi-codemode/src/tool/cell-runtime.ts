@@ -1,4 +1,5 @@
 import type { AgentToolResult, AgentToolUpdateCallback, ExtensionContext } from "@code-yeongyu/senpi";
+import { redactSecrets } from "@earendil-works/pi-ai";
 import type { KernelMemoryReport } from "../bridge/memory-protocol.ts";
 import type { KernelToHostMessage } from "../bridge/protocol.ts";
 import { formatModelTruncationNotice, type TruncationMeta } from "../output/output-meta.ts";
@@ -9,8 +10,9 @@ import {
 	truncateHeadBytes,
 	truncateTailBytes,
 } from "../output/streaming-output.ts";
-import type { EvalToolCallMetric } from "./call-capture.ts";
+import type { CapturedToolCall, EvalToolCallMetric } from "./call-capture.ts";
 import { type EvalImageResizer, EvalOutputCollector, type EvalOutputResult } from "./image.ts";
+import type { LiveResult } from "./managed-cell.ts";
 import { type CellToolUpdateSink, NestedToolOutput } from "./nested-tool-output.ts";
 import { type QueuedWait, queuedWaitPhrase } from "./queued-wait.ts";
 import type {
@@ -28,7 +30,6 @@ const LIVE_OUTPUT_UPDATE_THROTTLE_MS = 100;
 
 type KernelResult = Extract<KernelToHostMessage, { type: "result" }>;
 type DisplayMessage = Extract<KernelToHostMessage, { type: "display" }>;
-type ToolCall = EvalToolDetails["toolCalls"] extends readonly (infer Item)[] ? Item : never;
 
 export interface CellState {
 	readonly input: EvalToolInput;
@@ -39,7 +40,7 @@ export interface CellState {
 	waitingFor?: QueuedWait | undefined;
 	readonly signal: AbortSignal;
 	readonly onUpdate: AgentToolUpdateCallback<EvalToolDetails> | undefined;
-	readonly toolCalls: ToolCall[];
+	readonly toolCalls: CapturedToolCall[];
 	readonly toolCallMetrics: EvalToolCallMetric[];
 	readonly pendingBridgeCalls: Promise<void>[];
 	readonly statusEvents: EvalStatusEvent[];
@@ -158,11 +159,16 @@ export class CellResultBuilder implements CellToolUpdateSink {
 		return true;
 	}
 
-	liveResult(): AgentToolResult<EvalToolDetails> {
+	liveResult(view: keyof CapturedToolCall = "live"): LiveResult {
 		this.#state.output = this.#liveCellOutput();
+		const output =
+			view === "stored"
+				? this.#nestedTools.appendTo(this.#output.cellTailText(), redactSecrets)
+				: this.#state.output;
 		return {
+			...(view === "stored" ? { liveOutput: this.#state.output } : {}),
 			content: [{ type: "text", text: this.#liveUpdateText() }],
-			details: this.#details(undefined, this.#state.status === "error"),
+			details: this.#details(undefined, this.#state.status === "error", view, output),
 		};
 	}
 
@@ -170,7 +176,7 @@ export class CellResultBuilder implements CellToolUpdateSink {
 		if (!this.#state.active) return;
 		this.#state.onUpdate?.({
 			content: [{ type: "text", text: this.#liveUpdateText() }],
-			details: this.#details(undefined, isError),
+			details: this.#details(undefined, isError, "live"),
 		});
 	}
 
@@ -215,7 +221,7 @@ export class CellResultBuilder implements CellToolUpdateSink {
 		}
 		const { output, text } = fitInlineResult(rawOutput, this.#inlineCapBytes);
 		this.#state.output = output.output;
-		const details = this.#details(output, effectiveError);
+		const details = this.#details(output, effectiveError, "stored");
 		this.emitUpdate(effectiveError);
 		const noticeParts = [this.#restartNotice, this.#memory?.notice].flatMap((notice) =>
 			notice === undefined ? [] : [{ type: "text" as const, text: notice }],
@@ -223,7 +229,12 @@ export class CellResultBuilder implements CellToolUpdateSink {
 		return { content: [{ type: "text", text }, ...noticeParts, ...output.images], details };
 	}
 
-	#details(output: EvalOutputResult | undefined, isError: boolean): EvalToolDetails {
+	#details(
+		output: EvalOutputResult | undefined,
+		isError: boolean,
+		view: keyof CapturedToolCall,
+		cellOutput = this.#state.output,
+	): EvalToolDetails {
 		const statusEvents = this.#state.statusEvents.length > 0 ? [...this.#state.statusEvents] : undefined;
 		return {
 			language: this.#state.input.language,
@@ -233,7 +244,7 @@ export class CellResultBuilder implements CellToolUpdateSink {
 			durationMs: this.#state.durationMs,
 			wallDurationMs: Math.max(0, Date.now() - this.#state.startedAt),
 			toolCallCount: this.#state.toolCallMetrics.length,
-			toolCalls: [...this.#state.toolCalls],
+			toolCalls: this.#state.toolCalls.map((call) => call[view]),
 			truncated: output?.truncated ?? false,
 			...(isError ? { isError: true } : {}),
 			...(this.#state.phase === undefined ? {} : { phase: this.#state.phase }),
@@ -244,7 +255,7 @@ export class CellResultBuilder implements CellToolUpdateSink {
 					code: this.#state.input.code,
 					language: this.#state.input.language,
 					...(this.#state.runtime === undefined ? {} : { runtime: this.#state.runtime }),
-					output: this.#state.output,
+					output: cellOutput,
 					status: this.#state.status,
 					durationMs: this.#state.durationMs,
 					...(this.#state.status === "queued"

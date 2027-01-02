@@ -24,6 +24,7 @@ import type {
 	Usage,
 } from "@earendil-works/pi-ai";
 import type { ExtensionToolHookLifecycleEvent } from "./extensions/runner.ts";
+import { redactSecrets } from "./sensitive-output.ts";
 import { combineUsage } from "./usage-totals.ts";
 
 /**
@@ -72,17 +73,26 @@ export class NestedCallRecorder {
 			status: "unfinished",
 			slowestHandlers: [],
 		};
-		const json = JSON.stringify(toolCall.arguments ?? {});
-		const bytes = encoder.encode(json).length;
+		const raw = JSON.stringify(toolCall.arguments ?? {});
+		const rawBytes = encoder.encode(raw).length;
 		if (
-			bytes > NESTED_CALL_LIMITS.maxArgumentBytesPerCall ||
-			this.argumentBytes + bytes > NESTED_CALL_LIMITS.maxArgumentBytesTotal
+			rawBytes > NESTED_CALL_LIMITS.maxArgumentBytesPerCall ||
+			this.argumentBytes + rawBytes > NESTED_CALL_LIMITS.maxArgumentBytesTotal
 		) {
-			record.argumentsBytes = bytes;
+			record.argumentsBytes = rawBytes;
 			this.complete = false;
 		} else {
-			record.arguments = JSON.parse(json) as JsonObject;
-			this.argumentBytes += bytes;
+			try {
+				const json = redactSecrets(
+					JSON.stringify(toolCall.arguments ?? {}, (_key, value: unknown) =>
+						typeof value === "string" ? redactSecrets(value) : value,
+					),
+				);
+				record.arguments = JSON.parse(json) as JsonObject;
+				this.argumentBytes += rawBytes;
+			} catch {
+				this.complete = false;
+			}
 		}
 		this.calls.push(record);
 		this.active.set(record, { start: performance.now() });
@@ -108,7 +118,8 @@ export class NestedCallRecorder {
 		record.status = isError ? "error" : "ok";
 		Object.assign(record, this.durations(record, performance.now()));
 		this.active.delete(record);
-		if (isError && errorText) record.error = errorText.slice(0, NESTED_CALL_LIMITS.maxErrorChars);
+		if (isError && errorText)
+			record.error = redactSecrets(errorText.slice(0, 16_384)).slice(0, NESTED_CALL_LIMITS.maxErrorChars);
 	}
 
 	addUsage(usage: Usage): void {

@@ -5,7 +5,8 @@ import type { EvalDetachedCellSnapshot, EvalDetachedCellState } from "./detached
 import type { QueuedWait } from "./queued-wait.ts";
 import type { EvalKernel, EvalToolDetails, EvalToolInput } from "./types.ts";
 
-export type LiveResultProvider = () => AgentToolResult<EvalToolDetails>;
+export type LiveResult = AgentToolResult<EvalToolDetails> & { readonly liveOutput?: string };
+export type LiveResultProvider = () => LiveResult;
 
 export type ManagedCell = {
 	readonly cellId: string;

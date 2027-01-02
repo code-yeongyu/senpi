@@ -1,4 +1,5 @@
 import { type AgentToolResult, sanitizeTerminalLabel } from "@code-yeongyu/senpi";
+import { redactSecrets } from "@earendil-works/pi-ai";
 import type { EvalToolCallSummary } from "./types.ts";
 
 export const MAX_ENRICHED_TOOL_CALLS = 30;
@@ -12,6 +13,8 @@ const MAX_ARGUMENT_ENTRIES = 32;
 const MAX_ARGUMENT_DEPTH = 6;
 const MAX_SERIALIZED_ARGUMENT_LENGTH = 4096;
 const MAX_RESULT_PREVIEW_CODE_POINTS = 160;
+// Redaction sees enough to cover any value the kept text can show, not a whole large output.
+const MAX_REDACTED_CHARACTERS = 16_384;
 /** The serialized size above which a nested result's details are not kept for its renderer (the eval result persists them). */
 const MAX_CAPTURED_DETAILS_CHARACTERS = 16_384;
 
@@ -27,13 +30,22 @@ export interface EvalToolCallMetric {
 	durationMs: number | undefined;
 }
 
+export interface CapturedToolCall {
+	readonly live: EvalToolCallSummary;
+	readonly stored: EvalToolCallSummary;
+}
+
 export interface ToolCallCapture {
 	readonly callId: string;
-	readonly args: unknown;
+	readonly args: ReturnType<typeof boundToolCallArgs>;
+	readonly storedArgs: ReturnType<typeof boundToolCallArgs>;
 	readonly startedAt: number;
 	readonly metric: EvalToolCallMetric;
 	readonly includeDetails: boolean;
-	readonly argsTruncated?: true;
+}
+
+function redactHead(text: string): string {
+	return redactSecrets(text.slice(0, MAX_REDACTED_CHARACTERS));
 }
 
 export function capCodePoints(text: string, max: number): string {
@@ -50,10 +62,11 @@ export function capCodePoints(text: string, max: number): string {
 	return end === text.length ? text : `${text.slice(0, end)}…`;
 }
 
-function boundValue(value: unknown, depth: number, ancestors: WeakSet<object>): BoundedValue {
+function boundValue(value: unknown, depth: number, ancestors: WeakSet<object>, stored: boolean): BoundedValue {
 	if (typeof value === "string") {
-		const capped = capCodePoints(value, MAX_ARGUMENT_STRING_CODE_POINTS);
-		return { value: capped, truncated: capped !== value };
+		const text = stored ? redactHead(value) : value;
+		const capped = capCodePoints(text, MAX_ARGUMENT_STRING_CODE_POINTS);
+		return { value: capped, truncated: capped !== text || (stored && value.length > MAX_REDACTED_CHARACTERS) };
 	}
 
 	if (value === null || typeof value !== "object") return { value, truncated: false };
@@ -67,7 +80,7 @@ function boundValue(value: unknown, depth: number, ancestors: WeakSet<object>): 
 			const clone: unknown[] = [];
 			let truncated = value.length > MAX_ARGUMENT_ENTRIES;
 			for (let index = 0; index < retainedLength; index += 1) {
-				const bounded = boundValue(value[index], depth + 1, ancestors);
+				const bounded = boundValue(value[index], depth + 1, ancestors, stored);
 				clone.push(bounded.value);
 				truncated ||= bounded.truncated;
 			}
@@ -82,7 +95,7 @@ function boundValue(value: unknown, depth: number, ancestors: WeakSet<object>): 
 				truncated = true;
 				break;
 			}
-			const bounded = boundValue(nestedValue, depth + 1, ancestors);
+			const bounded = boundValue(nestedValue, depth + 1, ancestors, stored);
 			entries.push([key, bounded.value]);
 			truncated ||= bounded.truncated;
 			count += 1;
@@ -93,14 +106,16 @@ function boundValue(value: unknown, depth: number, ancestors: WeakSet<object>): 
 	}
 }
 
-export function boundToolCallArgs(args: unknown): { args: unknown; truncated: boolean } {
+export function boundToolCallArgs(args: unknown, stored = false): { args: unknown; truncated: boolean } {
 	try {
-		const bounded = boundValue(args, 0, new WeakSet<object>());
+		const bounded = boundValue(args, 0, new WeakSet<object>(), stored);
 		const serialized = JSON.stringify(bounded.value);
 		if (typeof serialized !== "string" || serialized.length > MAX_SERIALIZED_ARGUMENT_LENGTH) {
 			return { args: undefined, truncated: true };
 		}
-		return { args: bounded.value, truncated: bounded.truncated };
+		const json = stored ? redactSecrets(serialized) : serialized;
+		if (json.length > MAX_SERIALIZED_ARGUMENT_LENGTH) return { args: undefined, truncated: true };
+		return { args: json === serialized ? bounded.value : JSON.parse(json), truncated: bounded.truncated };
 	} catch {
 		return { args: undefined, truncated: true };
 	}
@@ -121,7 +136,7 @@ function settleToolCallMetric(metric: EvalToolCallMetric, ok: boolean, completed
 }
 
 export function recordToolCall(
-	toolCalls: EvalToolCallSummary[],
+	toolCalls: CapturedToolCall[],
 	ok: boolean,
 	capture: ToolCallCapture,
 	resultPreview: string | undefined,
@@ -130,25 +145,41 @@ export function recordToolCall(
 ): void {
 	const completedAt = Date.now();
 	settleToolCallMetric(capture.metric, ok, completedAt);
-	const summary = {
-		name: capture.metric.name,
-		ok,
-		...(error === undefined ? {} : { error: capCodePoints(error, 512) }),
-		...(capture.includeDetails ? { durationMs: completedAt - capture.startedAt } : {}),
-	};
-	const enrichedCount = toolCalls.filter((toolCall) => toolCall.callId !== undefined).length;
-	if (!capture.includeDetails || enrichedCount >= MAX_ENRICHED_TOOL_CALLS) {
-		toolCalls.push(summary);
-		return;
+	const enriched =
+		capture.includeDetails &&
+		toolCalls.filter((call) => call.live.callId !== undefined).length < MAX_ENRICHED_TOOL_CALLS;
+	function summary(stored: boolean): EvalToolCallSummary {
+		const { args, truncated } = stored ? capture.storedArgs : capture.args;
+		const common = {
+			name: capture.metric.name,
+			ok,
+			...(error === undefined ? {} : { error: capCodePoints(stored ? redactHead(error) : error, 512) }),
+			...(capture.includeDetails ? { durationMs: completedAt - capture.startedAt } : {}),
+		};
+		if (!enriched) return common;
+		const preview = stored && resultPreview !== undefined ? redactHead(resultPreview) : resultPreview;
+		const kept = stored && details !== undefined ? storedDetails(details) : details;
+		return {
+			...common,
+			callId: capture.callId,
+			args,
+			...(truncated ? { argsTruncated: true } : {}),
+			...(preview === undefined ? {} : { resultPreview: capCodePoints(preview, MAX_RESULT_PREVIEW_CODE_POINTS) }),
+			...(kept === undefined ? {} : { details: kept }),
+		};
 	}
-	toolCalls.push({
-		...summary,
-		callId: capture.callId,
-		args: capture.args,
-		...(capture.argsTruncated === true ? { argsTruncated: true } : {}),
-		...(resultPreview === undefined ? {} : { resultPreview }),
-		...(details === undefined ? {} : { details }),
-	});
+	toolCalls.push({ live: summary(false), stored: summary(true) });
+}
+
+function storedDetails(details: unknown): unknown {
+	try {
+		const json = redactSecrets(
+			JSON.stringify(details, (_key, value: unknown) => (typeof value === "string" ? redactSecrets(value) : value)),
+		);
+		return json.length > MAX_CAPTURED_DETAILS_CHARACTERS ? undefined : JSON.parse(json);
+	} catch {
+		return undefined;
+	}
 }
 
 /**
@@ -173,7 +204,7 @@ export function toolCallResultPreview(result: AgentToolResult<unknown>): string 
 		// A preview is a UI line: model-only parts (placeholders, notices, injected context) stay out of it.
 		if (part.type !== "text" || part.audience === "model") continue;
 		const preview = sanitizeTerminalLabel(part.text).replace(/\s+/gu, " ").trim();
-		return preview.length === 0 ? undefined : capCodePoints(preview, MAX_RESULT_PREVIEW_CODE_POINTS);
+		return preview.length === 0 ? undefined : preview;
 	}
 	return undefined;
 }
