@@ -106,6 +106,7 @@ export interface CommandMonitorSpec {
 
 export interface FileMonitorSpec {
 	readonly kind: "file";
+	readonly initialCheckpoint?: TerminalManifestCheckpoint;
 	readonly description: string;
 	readonly path: string;
 	readonly event: "create" | "modify";

@@ -38,8 +38,8 @@ type LiveCheckpoint = NonNullable<ReturnType<MonitorRegistry["fileCheckpoint"]>>
  * The single comparison, run once per restore. `created` and `replaced` outrank `modified`:
  * an absent→present transition or a new dev/ino is a stronger statement about the same file.
  */
-function classifyDetachedChange(saved: TerminalManifestCheckpoint, live: LiveCheckpoint): DetachedChange {
-	if (!saved.present) return live.present ? "created" : null;
+function classifyDetachedChange(saved: TerminalManifestCheckpoint | null, live: LiveCheckpoint): DetachedChange {
+	if (!saved?.present) return live.present ? "created" : null;
 	if (!live.present) return "gone";
 	if (live.dev !== saved.dev || live.ino !== saved.ino) return "replaced";
 	if (live.mtimeMs !== saved.mtimeMs || live.size !== saved.size || live.digest !== saved.digest) return "modified";
@@ -74,10 +74,13 @@ export function createCheckpointedFileRestoreHandler(deps: CheckpointedFileResto
 			return lost(`monitor ${monitor.monitorId} has no time left on its deadline`);
 		}
 		const saved = monitor.lastCheckpoint;
-		if (saved === null) return lost(`monitor ${monitor.monitorId} has no checkpoint to compare against`);
+		// Older create registrations could reach disk before their baseline. Only modify needs a prior identity.
+		if (saved === null && monitor.event === "modify") {
+			return lost(`monitor ${monitor.monitorId} has no checkpoint to compare against`);
+		}
 		// A watch whose file existed at checkpoint time but is gone or unreadable now cannot be
 		// resumed; probe BEFORE re-registering so a lost restore never leaves a live watch behind.
-		if (saved.present) {
+		if (saved?.present) {
 			try {
 				const target = await stat(resolve(monitor.cwd, monitor.path));
 				if (!target.isFile()) return lost(`watched path is no longer a regular file: ${monitor.path}`);

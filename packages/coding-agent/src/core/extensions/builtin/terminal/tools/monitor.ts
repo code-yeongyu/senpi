@@ -17,12 +17,7 @@ import {
 	type TerminalToolResult,
 	textResult,
 } from "./context.ts";
-import {
-	durableAdmissionError,
-	handFileCheckpoint,
-	handMonitorSpec,
-	manifestSessionKey,
-} from "./monitor-manifest-binding.ts";
+import { durableAdmissionError, handMonitorSpec, manifestSessionKey } from "./monitor-manifest-binding.ts";
 import { createRpcMonitor, monitorSourceOf } from "./monitor-rpc.ts";
 import {
 	compileFilter,
@@ -226,11 +221,11 @@ export function createMonitorTool(ctx: TerminalToolContext) {
 					});
 					ctx.manager.bindMonitorId(monitorId, id);
 					// Same spec capture as the command branch: durability inputs live only here.
-					const sessionKey = manifestSessionKey(ctx);
-					await handMonitorSpec(sessionKey, {
+					await handMonitorSpec(manifestSessionKey(ctx), {
 						monitorId,
 						spec: {
 							kind: "file",
+							initialCheckpoint: input.persistent ? ctx.monitorRegistry.fileCheckpoint(id) : undefined,
 							description: input.description,
 							path: input.path,
 							event: input.event ?? "create",
@@ -240,9 +235,6 @@ export function createMonitorTool(ctx: TerminalToolContext) {
 							...(approvedParent !== undefined ? { approvedParent } : {}),
 						},
 					});
-					// A durable watch checkpoints the registry's own identity tuple straight away, so a
-					// restart before the first change still has a baseline (digest included) to compare to.
-					if (input.persistent === true) handFileCheckpoint(sessionKey, monitorId, ctx.monitorRegistry, id);
 					return textResult(`Monitor started with ID: ${monitorId}`, {
 						details: { monitor_id: monitorId, bash_id: id, monitor: true },
 					});
