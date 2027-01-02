@@ -3416,8 +3416,12 @@ export abstract class TuiBase extends Container {
 		const repaintAll = this.#muxViewportRepaintAll;
 		if (repaintAll) this.#muxLiveStart = Math.min(this.#muxLiveStart, viewportTop);
 
-		// A replacement document does not inherit the rows left to the multiplexer.
-		for (let i = 0; i < this.#muxLiveStart; i++) {
+		// A replacement document does not inherit the rows left to the multiplexer,
+		// but edits strictly above firstRow stay in scrollback and must not rewind #muxLiveStart.
+		if (newLines.length < this.#muxLiveStart) {
+			this.#muxLiveStart = Math.min(this.#muxLiveStart, firstRow);
+		}
+		for (let i = Math.max(0, firstRow); i < this.#muxLiveStart; i++) {
 			if (this.previousLines[i] !== newLines[i]) {
 				this.#muxLiveStart = i;
 				break;
@@ -3935,12 +3939,14 @@ export abstract class TuiBase extends Container {
 				let grownBeforeShift = false;
 				let firstNonEmpty = firstChanged;
 				while (firstNonEmpty < maxCheck && rowContent(this.previousLines[firstNonEmpty]) === "") firstNonEmpty++;
-				if (
-					firstNonEmpty < maxCheck &&
-					firstNonEmpty + lineCountDelta < newLines.length &&
-					this.previousLines[firstNonEmpty] === newLines[firstNonEmpty + lineCountDelta]
-				) {
-					directShift = true;
+				const shiftLimit = firstNonEmpty >= prevViewportTop ? maxCheck : Math.min(maxCheck, firstNonEmpty + 1);
+				for (let k = firstNonEmpty; k < shiftLimit; k++) {
+					const row = this.previousLines[k];
+					if (rowContent(row) === "") continue;
+					if (k + lineCountDelta < newLines.length && newLines[k + lineCountDelta] === row) {
+						directShift = true;
+						break;
+					}
 				}
 				if (!directShift && firstNonEmpty < maxCheck) {
 					const oldPrefix = rowContent(this.previousLines[firstNonEmpty]);
@@ -4003,7 +4009,16 @@ export abstract class TuiBase extends Container {
 				if (lineCountDelta !== 0) {
 					if (preserveMuxScrollback) {
 						// Above-viewport scrollback may stay stale in mux panes; only the visible viewport is repainted.
-						this.renderMuxViewportRepaint(newLines, rawLines, cursorPos, width, height, viewportTop);
+						this.renderMuxViewportRepaint(
+							newLines,
+							rawLines,
+							cursorPos,
+							width,
+							height,
+							viewportTop,
+							"relative",
+							Math.min(prevViewportTop, viewportTop),
+						);
 					} else if (
 						this.#holdScrollbackReplay &&
 						this.renderHeldRepaint(
@@ -4049,7 +4064,16 @@ export abstract class TuiBase extends Container {
 				// firstVisibleChanged === -1 path, which re-emits the full transcript.
 				if (lineCountDelta !== 0) {
 					if (preserveMuxScrollback) {
-						this.renderMuxViewportRepaint(newLines, rawLines, cursorPos, width, height, viewportTop);
+						this.renderMuxViewportRepaint(
+							newLines,
+							rawLines,
+							cursorPos,
+							width,
+							height,
+							viewportTop,
+							"relative",
+							Math.min(prevViewportTop, viewportTop),
+						);
 					} else if (
 						this.#holdScrollbackReplay &&
 						this.renderHeldRepaint(
