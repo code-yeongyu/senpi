@@ -1104,12 +1104,23 @@ export class ProcessTerminal implements Terminal {
 		}
 	}
 
+	private liveWindowSize(): [number, number] | undefined {
+		if (!process.stdout.isTTY || typeof process.stdout.getWindowSize !== "function") return undefined;
+		try {
+			const [cols, rows] = process.stdout.getWindowSize();
+			if (cols > 0 && rows > 0) return [cols, rows];
+		} catch {
+			return undefined;
+		}
+		return undefined;
+	}
+
 	get columns(): number {
-		return process.stdout.columns || Number(process.env.COLUMNS) || 80;
+		return this.liveWindowSize()?.[0] || process.stdout.columns || Number(process.env.COLUMNS) || 80;
 	}
 
 	get rows(): number {
-		return process.stdout.rows || Number(process.env.LINES) || 24;
+		return this.liveWindowSize()?.[1] || process.stdout.rows || Number(process.env.LINES) || 24;
 	}
 
 	moveBy(lines: number): void {

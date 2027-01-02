@@ -107,6 +107,62 @@ export function placeAfterResize(
 		nextEnds.set(nextText.length, i + 1);
 	}
 	const contents = rows.slice(left).map(rowContent);
+	const findWindowDivergence = (boundary: number): number | undefined => {
+		const windowStart = Math.max(0, boundary - Math.max(height, 16));
+		for (let anchorRow = windowStart; anchorRow < boundary; anchorRow++) {
+			const anchor = rowContent(rows[anchorRow]);
+			if (anchor.length < 4) continue;
+			const oldTail = rows.slice(anchorRow, boundary).map(rowContent).join("");
+			const restAfterBoundary = rows.slice(boundary).map(rowContent).join("");
+			const following = occurrences(oldTail + restAfterBoundary, anchor).length;
+			const startInNext = occurrences(nextText, anchor).at(-following);
+			if (startInNext === undefined) continue;
+			let matched = 0;
+			const limit = Math.min(oldTail.length, nextText.length - startInNext);
+			while (matched < limit && oldTail[matched] === nextText[startInNext + matched]) matched++;
+			if (matched === oldTail.length) {
+				const endOffset = startInNext + matched;
+				let after = nextEnds.get(endOffset);
+				if (after === undefined) {
+					for (const [startOffset, rowIndex] of nextStarts) {
+						if (startOffset <= endOffset) after = rowIndex;
+						else break;
+					}
+				}
+				return after;
+			}
+			const divergeOffset = startInNext + matched;
+			let divergeRow: number | undefined;
+			for (const [startOffset, rowIndex] of nextStarts) {
+				if (startOffset <= divergeOffset) divergeRow = rowIndex;
+				else break;
+			}
+			return divergeRow;
+		}
+		return undefined;
+	};
+	const keptEndBefore = (boundary: number): number | undefined => {
+		const tail = rows.slice(boundary).map(rowContent).join("");
+		for (let kept = boundary - 1; kept >= 0; kept--) {
+			const text = rowContent(rows[kept]);
+			if (text === "") continue;
+			const following = occurrences(text + tail, text).length;
+			const at = occurrences(nextText, text).at(-following);
+			if (at === undefined) return undefined;
+			const endOffset = at + text.length;
+			let target = nextEnds.get(endOffset);
+			if (target === undefined) {
+				for (const [startOffset, rowIndex] of nextStarts) {
+					if (startOffset <= endOffset) target = rowIndex;
+					else break;
+				}
+			}
+			if (target === undefined) return undefined;
+			for (let empty = kept + 1; empty < boundary && rowContent(next[target] ?? "x") === ""; empty++) target++;
+			return target;
+		}
+		return undefined;
+	};
 	for (let i = 0, rest = contents.join(""); i < contents.length; rest = rest.slice(contents[i++].length)) {
 		if (contents[i] === "") continue;
 		// The longer text tells repeated rows apart, but near the end it can run into rows that show the width itself.
@@ -121,20 +177,22 @@ export function placeAfterResize(
 				own--;
 				target--;
 			}
+			const keptEnd = keptEndBefore(own);
+			if (keptEnd !== undefined && keptEnd < target) target = keptEnd;
+			const diverged = findWindowDivergence(own);
+			if (diverged !== undefined && diverged < target) target = diverged;
 			for (let row = left; row < own; row++) screenRow += heightOf(row);
 			return screenRow < height ? { next: target, screenRow, left: own } : undefined;
 		}
 	}
 	// Nothing left on the screen can be recognised: go on after the last row that was left to the terminal.
-	for (let kept = left - 1; kept >= 0; kept--) {
-		const text = rowContent(rows[kept]);
-		if (text === "") continue;
-		const following = occurrences(text + contents.join(""), text).length;
-		const at = occurrences(nextText, text).at(-following);
-		let target = at === undefined ? undefined : nextEnds.get(at + text.length);
-		if (target === undefined) return undefined;
-		for (let empty = kept + 1; empty < left && rowContent(next[target] ?? "x") === ""; empty++) target++;
-		return target < next.length && screenRow < height ? { next: target, screenRow, left } : undefined;
+	let fallbackTarget = keptEndBefore(left);
+	const fallbackDiverged = findWindowDivergence(left);
+	if (fallbackDiverged !== undefined && (fallbackTarget === undefined || fallbackDiverged < fallbackTarget)) {
+		fallbackTarget = fallbackDiverged;
+	}
+	if (fallbackTarget !== undefined && fallbackTarget < next.length && screenRow < height) {
+		return { next: fallbackTarget, screenRow, left };
 	}
 	return undefined;
 }

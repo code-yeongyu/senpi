@@ -3358,13 +3358,12 @@ export abstract class TuiBase extends Container {
 		const start = this.#imageStart(newLines, next);
 		if (extractKittyImageIds(newLines[start] ?? "").some((id) => replaced.has(id))) next = start;
 		const end = Math.max(newLines.length, next - screenRow + height);
+		const textEnd = Math.max(newLines.length, next + 1);
 
 		let buffer = `${TUI.FRAME_BEGIN}${this.deleteKittyImages(replaced)}\x1b[${screenRow + 1};1H`;
-		buffer += this.#frameRows(newLines, next, end, height);
-		// The cursor ends on the text, so a terminal that shrinks can drop the free rows below it.
-		const free = end - Math.max(newLines.length, next + 1);
-		if (free > 0) buffer += `\x1b[${free}A`;
-		buffer = this.finishFrame(buffer, cursorPos, newLines.length, end - 1 - free);
+		buffer += this.#frameRows(newLines, next, textEnd, height);
+		if (textEnd < end) buffer += "\x1b[J";
+		buffer = this.finishFrame(buffer, cursorPos, newLines.length, textEnd - 1);
 		writeBounded(this.terminal, buffer);
 
 		this.#muxLiveStart = next;
@@ -3423,7 +3422,8 @@ export abstract class TuiBase extends Container {
 				buffer += `\x1b[${currentScreenRow}A`;
 			}
 		}
-		buffer += this.#frameRows(newLines, firstRow, viewportTop + height, height, this.#muxLiveStart);
+		const keep = firstRow === this.previousViewportTop ? this.#muxLiveStart : 0;
+		buffer += this.#frameRows(newLines, firstRow, viewportTop + height, height, keep);
 
 		const finalCursorRow = viewportTop + Math.max(0, height - 1);
 		buffer = this.finishFrame(buffer, cursorPos, newLines.length, finalCursorRow);
@@ -3633,10 +3633,26 @@ export abstract class TuiBase extends Container {
 			this.noteFullRender(clear);
 		};
 
+		const hasMuxFreeRows = preserveMuxScrollback && this.previousLines.length < prevViewportTop + height;
+		const muxFloorTop = (): number =>
+			hasMuxFreeRows && newLines.length > prevViewportTop
+				? Math.max(prevViewportTop, newLines.length - height)
+				: Math.max(0, newLines.length - height);
+
 		// A multiplexer pane keeps its scrollback: writing the whole frame again would put a second copy into it.
 		const repaint = (): void => {
 			if (preserveMuxScrollback) {
-				this.renderMuxViewportRepaint(newLines, rawLines, cursorPos, width, height);
+				const top = muxFloorTop();
+				this.renderMuxViewportRepaint(
+					newLines,
+					rawLines,
+					cursorPos,
+					width,
+					height,
+					top,
+					"relative",
+					Math.min(prevViewportTop, top),
+				);
 			} else {
 				fullRender(true);
 			}
@@ -3795,7 +3811,12 @@ export abstract class TuiBase extends Container {
 			firstChanged = expandedRange.firstChanged;
 			lastChanged = expandedRange.lastChanged;
 		}
-		if (firstChanged >= 0 && firstChanged < this.#muxLiveStart) this.#muxLiveStart = firstChanged;
+		if (
+			firstChanged >= 0 &&
+			firstChanged < this.#muxLiveStart &&
+			(!preserveMuxScrollback || firstChanged >= prevViewportTop)
+		)
+			this.#muxLiveStart = firstChanged;
 		// Lines before this index match the held frame; the viewport branch below may move firstChanged.
 		const unchangedPrefix =
 			normalizedLines.bounded && normalizedLines.firstRawChanged !== -1
@@ -3891,12 +3912,14 @@ export abstract class TuiBase extends Container {
 		// Differential rendering can only touch what was actually visible.
 		if (firstChanged < prevViewportTop) {
 			if (newLines.length < this.previousLines.length) {
-				viewportTop = Math.max(0, newLines.length - height);
+				viewportTop = preserveMuxScrollback ? muxFloorTop() : Math.max(0, newLines.length - height);
 			}
 
 			if (newLines.length > this.previousLines.length) {
 				const maxViewportTop = Math.max(0, newLines.length - height);
-				viewportTop = Math.min(maxViewportTop, prevViewportTop + lineCountDelta);
+				viewportTop = preserveMuxScrollback
+					? Math.max(prevViewportTop, Math.min(maxViewportTop, prevViewportTop + lineCountDelta))
+					: Math.min(maxViewportTop, prevViewportTop + lineCountDelta);
 			}
 
 			let firstVisibleChanged = -1;
