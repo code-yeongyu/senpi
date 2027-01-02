@@ -51,7 +51,10 @@ export class HostMcpRegistry {
 					credentialsCurrent: undefined,
 					onGenerationChanged: undefined,
 				},
-				() => this.#shared.delete(identity),
+				() => {
+					this.#shared.delete(identity);
+					this.#retireGrantObservers();
+				},
 			);
 			this.#shared.set(identity, shared);
 		}
@@ -113,6 +116,17 @@ export class HostMcpRegistry {
 		});
 		this.#grantObservers.set(policy.storePath, stop);
 	}
+	/** A grants file is watched only while a connection that depends on it is left (senpi#9878). */
+	#retireGrantObservers(): void {
+		const needed = new Set<string>();
+		for (const { projectPolicy } of this.#projectConnections())
+			if (projectPolicy) needed.add(projectPolicy.storePath);
+		for (const [storePath, observer] of this.#grantObservers) {
+			if (needed.has(storePath)) continue;
+			this.#grantObservers.delete(storePath);
+			void observer.then((stop) => stop());
+		}
+	}
 	/** Closes the underlying transport now, not when its final lease goes idle. */
 	async invalidateIdentity(digest: string): Promise<void> {
 		const pending: Promise<void>[] = [];
@@ -147,6 +161,7 @@ export class HostMcpRegistry {
 			if (entry.owners.size > 0) return;
 			entries.delete(entry);
 			if (entries.size === 0) this.#entries.delete(key);
+			this.#retireGrantObservers();
 			await entry.connection.dispose(mode);
 			return;
 		}
