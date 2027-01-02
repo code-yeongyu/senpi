@@ -106,18 +106,24 @@ export function placeAfterResize(
 		nextText += text;
 		nextEnds.set(nextText.length, i + 1);
 	}
-	const contents = rows.slice(left).map(rowContent);
+	const rowSearchFrom = Math.max(0, rows.length - ANCHOR_SEARCH_ROWS);
+	const prevContents = rows.map(rowContent);
+	const contents = prevContents.slice(left);
 	const findWindowInsertion = (boundary: number, targetRow: number): number | undefined => {
 		const targetOffset = next.slice(0, targetRow).map(rowContent).join("").length;
 		const windowStart = Math.max(0, boundary - Math.max(height, 16));
 		for (let anchorRow = windowStart; anchorRow < boundary; anchorRow++) {
-			const anchor = rowContent(rows[anchorRow]);
+			const anchor = prevContents[anchorRow];
 			if (anchor.length < 4) continue;
-			const oldTailParts = rows.slice(anchorRow, boundary).map(rowContent);
+			const oldTailParts = prevContents.slice(anchorRow, boundary);
 			const oldTail = oldTailParts.join("");
-			const restAfterBoundary = rows.slice(boundary).map(rowContent).join("");
+			const restAfterBoundary = prevContents.slice(boundary).join("");
+			const priorCount = occurrences(prevContents.slice(rowSearchFrom, anchorRow).join(""), anchor).length;
 			const following = occurrences(oldTail + restAfterBoundary, anchor).length;
-			const startInNext = occurrences(nextText, anchor).at(-following);
+			const nextOccs = occurrences(nextText, anchor);
+			const matchIndex = nextOccs.length - following;
+			if (matchIndex < priorCount) continue;
+			const startInNext = nextOccs[matchIndex];
 			if (startInNext === undefined) continue;
 			let matched = 0;
 			const limit = Math.min(oldTail.length, nextText.length - startInNext);
@@ -137,44 +143,63 @@ export function placeAfterResize(
 			if (!nextStarts.has(divergeOffset)) return undefined;
 			const shifted = nextText.indexOf(divergePart, divergeOffset);
 			if (shifted <= divergeOffset || shifted > targetOffset || !nextStarts.has(shifted)) return undefined;
-			let divergeRow: number | undefined;
-			for (const [startOffset, rowIndex] of nextStarts) {
-				if (startOffset <= divergeOffset) divergeRow = rowIndex;
-				else break;
-			}
-			return divergeRow;
+			return nextStarts.get(divergeOffset);
 		}
 		return undefined;
 	};
-	const keptEndBefore = (boundary: number): number | undefined => {
-		const tail = rows.slice(boundary).map(rowContent).join("");
-		for (let kept = boundary - 1; kept >= 0; kept--) {
-			const text = rowContent(rows[kept]);
-			if (text === "") continue;
-			const following = occurrences(text + tail, text).length;
-			const at = occurrences(nextText, text).at(-following);
-			if (at === undefined) return undefined;
+	const keptEndBefore = (boundary: number, targetRow?: number, maxSkip = Math.max(height, 16)): number | undefined => {
+		const tail = prevContents.slice(boundary).join("");
+		let checked = 0;
+		for (let kept = boundary - 1; kept >= 0 && checked < maxSkip; kept--) {
+			const rowText = prevContents[kept];
+			if (rowText === "") continue;
+			checked++;
+			// Extend short wrapped tails backward so a fragment (e.g. "ords") cannot match a later line.
+			let text = rowText;
+			let spanStart = kept;
+			while (text.length < 16 && spanStart > 0) {
+				const prevPart = prevContents[--spanStart];
+				if (prevPart === "") continue;
+				const combined = prevPart + text;
+				if (combined.length > ANCHOR_CHARS && text.length > 0) break;
+				text = combined;
+			}
+			const priorCount = occurrences(prevContents.slice(rowSearchFrom, spanStart).join(""), text).length;
+			const following = occurrences(text + prevContents.slice(kept + 1, boundary).join("") + tail, text).length;
+			const nextOccs = occurrences(nextText, text);
+			const matchIndex = nextOccs.length - following;
+			// A disappeared footer line (e.g. Working tip) must never match an earlier banner copy (senpi#10046).
+			if (matchIndex < priorCount) continue;
+			const at = nextOccs[matchIndex];
+			if (at === undefined) continue;
 			const endOffset = at + text.length;
 			let target = nextEnds.get(endOffset);
 			if (target === undefined) {
 				for (const [startOffset, rowIndex] of nextStarts) {
-					if (startOffset <= endOffset) target = rowIndex;
+					if (startOffset < endOffset) target = rowIndex + 1;
 					else break;
 				}
 			}
-			if (target === undefined) return undefined;
+			if (target === undefined) continue;
 			for (let empty = kept + 1; empty < boundary && rowContent(next[target] ?? "x") === ""; empty++) target++;
+
 			return target;
 		}
 		return undefined;
 	};
 	for (let i = 0, rest = contents.join(""); i < contents.length; rest = rest.slice(contents[i++].length)) {
 		if (contents[i] === "") continue;
+		const beforeOwn = prevContents.slice(rowSearchFrom, left + i).join("");
 		// The longer text tells repeated rows apart, but near the end it can run into rows that show the width itself.
 		for (const anchor of [rest.slice(0, ANCHOR_CHARS), contents[i]]) {
 			// The tail is short, so a repeated text is told apart by how often it still follows.
 			const following = occurrences(rest, anchor).length;
-			let target = nextStarts.get(occurrences(nextText, anchor).at(-following) ?? -1);
+			const priorCount = occurrences(beforeOwn, anchor).length;
+			const nextOccs = occurrences(nextText, anchor);
+			const matchIndex = nextOccs.length - following;
+			// A text gone from the tail must not match an earlier copy in the banner (senpi#10046).
+			if (matchIndex < priorCount) continue;
+			let target = nextStarts.get(nextOccs[matchIndex] ?? -1);
 			if (target === undefined) continue;
 			let own = left + i;
 			// Borders and empty rows above the anchor go with it.
@@ -182,7 +207,7 @@ export function placeAfterResize(
 				own--;
 				target--;
 			}
-			const keptEnd = keptEndBefore(own);
+			const keptEnd = keptEndBefore(own, target);
 			if (keptEnd !== undefined && keptEnd < target) target = keptEnd;
 			const inserted = findWindowInsertion(own, target);
 			if (inserted !== undefined && inserted < target) target = inserted;
