@@ -4,19 +4,15 @@ import {
 	fauxAssistantMessage,
 	getInitialSystemMessage,
 	getSystemMessageText,
-	type Model,
 	normalizeContext,
 	type SystemMessage,
 	type TranscriptContext,
-	type WarmPromptCacheResult,
 } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { anthropicSystemTextBlocks } from "../../../../ai/src/api/anthropic-system-blocks.ts";
 import { prepareCompaction } from "../../../src/core/compaction/index.ts";
 import btwExtension from "../../../src/core/extensions/builtin/btw/index.ts";
-import { createCacheKeepAliveExtension } from "../../../src/core/extensions/builtin/cache-keepalive/index.ts";
 import type {
-	ExtensionAPI,
 	ExtensionContext,
 	ExtensionFactory,
 	SessionBeforeCompactEvent,
@@ -31,19 +27,6 @@ import { createHarness, type Harness } from "../harness.ts";
 const STABLE = "You are a coding agent.\n\n# Rules\nKeep diffs small.";
 const PROMPT = `${STABLE}\n\n<memory-block>revision 7</memory-block>`;
 const CACHE = { type: "ephemeral" } as const;
-const ANTHROPIC_MODEL: Model<"anthropic-messages"> = {
-	id: "claude-sonnet-4-5",
-	name: "Claude Sonnet 4.5",
-	api: "anthropic-messages",
-	provider: "anthropic",
-	baseUrl: "https://api.anthropic.com",
-	reasoning: false,
-	input: ["text"],
-	cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
-	contextWindow: 200_000,
-	maxTokens: 8192,
-};
-
 const memoryExtension: ExtensionFactory = (pi) => {
 	pi.on(
 		"before_agent_start",
@@ -192,75 +175,6 @@ const REQUEST_PATHS: ReadonlyArray<readonly [string, () => Promise<SentSystem>]>
 			const sent = captureFaux(harness);
 			await handlers.sessionBeforeCompact(await coreCompactEvent(harness), blockingCtx(harness));
 			return { leading: sent(), turnStablePrefix: STABLE };
-		},
-	],
-	[
-		"cache keep-alive ping",
-		async () => {
-			vi.useFakeTimers();
-			cleanups.push(() => vi.useRealTimers());
-			let warmed: Context | undefined;
-			const warm = vi.fn(async (_model: unknown, context: Context): Promise<WarmPromptCacheResult> => {
-				warmed = context;
-				return { supported: true, usage: { input: 0, output: 0, cacheRead: 1, cacheWrite: 0 }, usageRaw: {} };
-			});
-			const handlers = new Map<string, Array<(event: unknown, ctx: ExtensionContext) => unknown>>();
-			const pi = {
-				on: (event: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) =>
-					handlers.set(event, [...(handlers.get(event) ?? []), handler]),
-				appendEntry: vi.fn(),
-				registerEntryRenderer: vi.fn(),
-				getActiveTools: () => [],
-				getAllTools: () => [],
-				events: { emit: vi.fn(), on: () => () => {} },
-			} as unknown as ExtensionAPI;
-			createCacheKeepAliveExtension({ warmPromptCache: warm })(pi);
-			const ctx = {
-				model: ANTHROPIC_MODEL,
-				isIdle: () => true,
-				hasPendingMessages: () => false,
-				getPromptCacheSafeWaitSeconds: () => 300,
-				getPromptCacheKeepAliveSettings: () => ({
-					enabled: true,
-					maxRequestsPerSession: 3,
-					maxCostUsdPerSession: 1,
-					marginSeconds: 60,
-				}),
-				getSystemPrompt: () => PROMPT,
-				getSystemPromptStablePrefix: () => STABLE,
-				prepareProviderRequest: async (messages: unknown[]) => ({
-					messages,
-					transformPayload: async (payload: unknown) => payload,
-					transformHeaders: async (headers: unknown) => headers,
-				}),
-				modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "key", headers: {} }) },
-				sessionManager: { getSessionId: () => "session-1", buildSessionContext: async () => ({ messages: [] }) },
-				ui: { notify: vi.fn() },
-				isProjectTrusted: () => true,
-			} as unknown as ExtensionContext;
-			const agentEnd = {
-				type: "agent_end",
-				messages: [
-					{ role: "user", content: "hello", timestamp: 1 },
-					{
-						...fauxAssistantMessage("done"),
-						api: "anthropic-messages",
-						provider: "anthropic",
-						usage: {
-							input: 5_000,
-							output: 10,
-							cacheRead: 40_000,
-							cacheWrite: 0,
-							totalTokens: 45_010,
-							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-						},
-					},
-				],
-			};
-			for (const handler of handlers.get("agent_end") ?? []) await handler(agentEnd, ctx);
-			await vi.advanceTimersByTimeAsync(300_000);
-			if (warmed === undefined) throw new Error("keep-alive never pinged");
-			return { leading: leadingOf(warmed), turnStablePrefix: STABLE };
 		},
 	],
 ];

@@ -1,3 +1,4 @@
+import type { IdlePrecompactRequest } from "../cache-keepalive/policy.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { reusableAnchor } from "./speculative-job.ts";
 import { readModelPath } from "../../../policy-refusal-exchange.ts";
@@ -105,6 +106,8 @@ export interface SpeculativeCompactionContext {
 
 export interface SpeculativeCompactionSnapshot {
 	generation: number;
+	/** Idle cache warming permits one bounded conversation fork without a paid fallback. */
+	cacheIdle?: IdlePrecompactRequest;
 	expectedRevision: number;
 	model: Model<any>;
 	contextWindow: number;
@@ -313,6 +316,26 @@ export async function runExtensionCompaction(
 		Boolean(
 			resolved.apiKey || hasCredentialHeaders(resolved.headers) || resolved.ambient || resolved.requestTimeAuth,
 		);
+	if (snapshot.cacheIdle) {
+		const { preparation } = snapshot;
+		if (preparation.requiresSeparateRequest) return undefined;
+		const prompt = buildPrompt({
+			variant: snapshot.promptVariant,
+			previousSummary: preparation.previousSummary,
+			taskIntent: resolveInheritedTaskIntent(snapshot.branchEntries ?? []),
+			customInstructions: snapshot.customInstructions,
+		});
+		const summary = await summarizeOnConversation({
+			context,
+			snapshot,
+			instruction: prompt.user,
+			maxDurationMs: 60_000,
+			state: conversationSummaries,
+			signal,
+		});
+		return summary ? createCompactionResult(snapshot, preparation.messagesToSummarize, summary) : undefined;
+	}
+
 	const session = { sessionId: context.sessionManager.getSessionId() };
 	let selectedModel = context.getCompactionModel?.() ?? snapshot.model;
 	let auth = await context.modelRegistry?.getApiKeyAndHeaders(selectedModel, session);

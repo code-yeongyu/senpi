@@ -8,6 +8,14 @@ import { isMainThread, parentPort, Worker, workerData } from "node:worker_thread
 
 // #9118: Change one transition at a time. Require both the invariant and the action that exposes the fault.
 const faults = {
+	"cache-warm-precompact": [
+		["if (revision !== snapshotRevision) {", "if (false) {", "NoLostUserMessages", "deadline"],
+		["rawThrough = snapshotRawThrough", "rawThrough = snapshotRawThrough - 1", "NoLostUserMessages", "deadline"],
+		["notices++", "notices += 2", "SingleNotifyPerSwap", "deadline"],
+		["\twarmIssued = 0", "\twarmIssued = warmIssued", "FreshStretchResetsCount", "nextIdleStretch"],
+		["summaryIssued++", "summaryIssued += 2", "SummaryBound", "resolveWarm"],
+		['phase = "compacted"', 'phase = "waitWarm"', "NoPingsAfterSummary", "deadline"],
+	],
 	"desktop-startup": [
 		["!pending || held || stopped", "!pending || stopped", "controlsFirst", "reopen"],
 		["closing || observed !== epoch", "closing", "noStaleRelease", "release"],

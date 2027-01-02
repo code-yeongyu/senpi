@@ -1,3 +1,4 @@
+import type { AnthropicPromptCacheRequest } from "./api/warm-prompt-cache.ts";
 import type { TelemetryContext } from "@earendil-works/pi-telemetry";
 import type { AnthropicOptions } from "./api/anthropic-messages.ts";
 import type { AzureOpenAIResponsesOptions } from "./api/azure-openai-responses.ts";
@@ -294,6 +295,10 @@ export interface ProviderRequestOptions<TModel = Model<Api>> {
 }
 
 export interface StreamOptions extends ProviderRequestOptions<Model<Api>> {
+	/** Receive the accepted request so idle work can refresh its exact cache entry. */
+	onAnthropicPromptCacheRequest?: (request: AnthropicPromptCacheRequest) => void;
+	/** Refuse a paid fork if its finalized provider request would miss this prefix. */
+	requireAnthropicPromptCache?: AnthropicPromptCacheRequest;
 	/**
 	 * Optional observer for each parsed provider stream event before Pi normalization.
 	 * Event data is adapter-owned and must be treated as read-only.
