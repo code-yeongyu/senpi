@@ -35,7 +35,10 @@ export async function placeHolderGate(file: string, id: string): Promise<string>
  */
 export async function passHolderGate(gate: string, releaseFirst: () => Promise<void>): Promise<void> {
 	const writer = await open(gate, constants.O_WRONLY);
-	await rm(gate, { force: true });
-	await releaseFirst();
-	await writer.close();
+	try {
+		await rm(gate, { force: true });
+		await releaseFirst();
+	} finally {
+		await writer.close();
+	}
 }
