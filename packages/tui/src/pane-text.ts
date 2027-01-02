@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { fstatSync, statSync } from "node:fs";
 import { ANCHOR_CHARS, ANCHOR_SEARCH_ROWS, occurrences, type ResizePlacement, rowContent } from "./resize-placement.ts";
 
 /** What a multiplexer says is in the pane: the end of its history, then the `height` rows of the screen. */
@@ -22,22 +23,92 @@ const READ_TIMEOUT_MS = 250;
 /** tmux resizes a pane at once, but tells its program up to 250 ms later. Frames written in between can be damaged. */
 const SETTLED_MS = 500;
 
-/** Reads the pane of tmux; undefined outside tmux, so that nothing is asked there. */
-export function tmuxPaneReader(): (() => Promise<PaneText | undefined>) | undefined {
-	const pane = process.env.TMUX_PANE;
+export interface TmuxPaneReaderDeps {
+	env?: NodeJS.ProcessEnv;
+	execTmux?: (args: readonly string[], callback: (error: Error | null, output: string) => void) => void;
+	stdoutRdev?: () => number | bigint | undefined;
+	ttyRdev?: (ttyPath: string) => number | bigint | undefined;
+	fdStat?: (fd: number) => { isCharacterDevice(): boolean; rdev: number | bigint } | undefined;
+	isStdoutTty?: () => boolean;
+}
+
+function readTtyFdRdev(
+	fd: number,
+	fdStat: (fd: number) => { isCharacterDevice(): boolean; rdev: number | bigint } | undefined,
+): number | bigint | undefined {
+	try {
+		const stat = fdStat(fd);
+		if (stat?.isCharacterDevice()) return stat.rdev;
+	} catch {}
+	return undefined;
+}
+
+function defaultFdStat(fd: number): { isCharacterDevice(): boolean; rdev: number | bigint } | undefined {
+	try {
+		return fstatSync(fd);
+	} catch {
+		return undefined;
+	}
+}
+
+function resolveOwnTtyRdev(
+	isStdoutTty: () => boolean,
+	fdStat: (fd: number) => { isCharacterDevice(): boolean; rdev: number | bigint } | undefined,
+): number | bigint | undefined {
+	if (!isStdoutTty()) return undefined;
+	// After ProcessTerminal's fd-1 guard redirects fd 1 to a log pipe, fd 1 is no longer a
+	// character device (rdev === 0); fall back to fd 0 / fd 2 on the controlling tty.
+	return readTtyFdRdev(1, fdStat) ?? readTtyFdRdev(0, fdStat) ?? readTtyFdRdev(2, fdStat);
+}
+
+function defaultTtyRdev(ttyPath: string): number | bigint | undefined {
+	try {
+		return statSync(ttyPath).rdev;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Reads the pane of tmux; undefined outside tmux, and latched off if TMUX_PANE's tty does not match stdout. */
+export function tmuxPaneReader(deps: TmuxPaneReaderDeps = {}): (() => Promise<PaneText | undefined>) | undefined {
+	const env = deps.env ?? process.env;
+	const pane = env.TMUX_PANE;
 	if (!pane || !/^%\d+$/.test(pane)) return undefined;
-	const size = ["display-message", "-p", "-t", pane, "#{pane_width} #{pane_height}"];
+	const size = ["display-message", "-p", "-t", pane, "#{pane_width} #{pane_height} #{pane_tty}"];
 	const args = [...size, ";", "capture-pane", "-p", "-S", `-${HISTORY_ROWS}`, "-t", pane];
-	return () =>
-		new Promise((resolve) => {
+	const execTmux =
+		deps.execTmux ??
+		((argv, cb) => {
 			const options = { timeout: READ_TIMEOUT_MS, encoding: "utf8", maxBuffer: 1 << 26 } as const;
-			execFile("tmux", args, options, (error, output) => {
+			execFile("tmux", [...argv], options, (error, output) => cb(error, output));
+		});
+	const isStdoutTty = deps.isStdoutTty ?? (() => Boolean(process.stdout.isTTY));
+	const fdStat = deps.fdStat ?? defaultFdStat;
+	const readOwnDev = deps.stdoutRdev ?? (() => resolveOwnTtyRdev(isStdoutTty, fdStat));
+	const capturedOwnDev = readOwnDev();
+	const stdoutRdev = () => capturedOwnDev ?? readOwnDev();
+	const ttyRdev = deps.ttyRdev ?? defaultTtyRdev;
+	let foreignPane = false;
+	return () => {
+		if (foreignPane) return Promise.resolve(undefined);
+		return new Promise((resolve) => {
+			execTmux(args, (error, output) => {
 				const [header = "", ...rows] = output.slice(0, -1).split("\n");
-				const match = /^(\d+) (\d+)$/.exec(header);
+				const match = /^(\d+) (\d+)(?: (.+))?$/.exec(header);
 				if (error || !match || rows.length < Number(match[2])) return resolve(undefined);
+				const paneTty = match[3]?.trim();
+				const ownDev = stdoutRdev();
+				if (ownDev !== undefined && paneTty) {
+					const paneDev = ttyRdev(paneTty);
+					if (paneDev === undefined || paneDev !== ownDev) {
+						foreignPane = true;
+						return resolve(undefined);
+					}
+				}
 				resolve({ columns: Number(match[1]), height: Number(match[2]), rows });
 			});
 		});
+	};
 }
 
 /** Adds the mark of the frame just painted and drops those that are not needed: one settled mark is enough. */
