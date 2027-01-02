@@ -1223,6 +1223,8 @@ export abstract class TuiBase extends Container {
 	#muxLiveStart = 0;
 	/** The last `count` of those rows, one screen row each at `width`: a pane that pulls them back can show them again. */
 	#muxLeft = { width: 0, count: 0 };
+	/** Free rows left below text specifically by a multiplexer resize, cleared once filled. */
+	#muxResizeFreeRows = false;
 	protected previousWidth = 0;
 	protected previousHeight = 0;
 	private focusedComponent: Component | null = null;
@@ -2815,6 +2817,7 @@ export abstract class TuiBase extends Container {
 		this.#resizedPending = undefined;
 		this.#frameMarks = [];
 		this.#leaveNoRows();
+		this.#muxResizeFreeRows = false;
 		this.#frameStableRows = undefined;
 		this.#heldStableRows = undefined;
 		if (this.previousLines.length === 0 && this.previousRawLines.length === 0 && this.frameLineBytes === 0) return;
@@ -3386,6 +3389,7 @@ export abstract class TuiBase extends Container {
 		writeBounded(this.terminal, buffer);
 
 		this.#muxLiveStart = next;
+		this.#muxResizeFreeRows = textEnd < end;
 		this.#noteMuxRepaint(newLines, rawLines, Math.max(0, end - height), width, height);
 		return true;
 	}
@@ -3395,6 +3399,7 @@ export abstract class TuiBase extends Container {
 		this.cursorRow = Math.max(0, newLines.length - 1);
 		this.maxLinesRendered = newLines.length;
 		this.previousViewportTop = viewportTop;
+		if (newLines.length >= viewportTop + height) this.#muxResizeFreeRows = false;
 		this.setPreviousLines(newLines, rawLines);
 		this.previousKittyImageIds = this.collectKittyImageIds();
 		this.previousWidth = width;
@@ -3603,6 +3608,7 @@ export abstract class TuiBase extends Container {
 		// Helper to clear scrollback and viewport and render all new lines
 		const fullRender = (clear: boolean, clearScrollback = clear): void => {
 			this.#muxViewportRepaintAll = false;
+			this.#muxResizeFreeRows = false;
 			this.#leaveNoRows();
 			this.fullRedrawCount += 1;
 			let buffer = TUI.FRAME_BEGIN;
@@ -3655,7 +3661,8 @@ export abstract class TuiBase extends Container {
 			this.noteFullRender(clear);
 		};
 
-		const hasMuxFreeRows = preserveMuxScrollback && this.previousLines.length < prevViewportTop + height;
+		const hasMuxFreeRows =
+			preserveMuxScrollback && this.#muxResizeFreeRows && this.previousLines.length < prevViewportTop + height;
 		const muxFloorTop = (): number =>
 			hasMuxFreeRows && newLines.length > prevViewportTop
 				? Math.max(prevViewportTop, newLines.length - height)
@@ -3928,6 +3935,7 @@ export abstract class TuiBase extends Container {
 			this.previousWidth = width;
 			this.previousHeight = height;
 			this.previousViewportTop = prevViewportTop;
+			if (newLines.length >= prevViewportTop + height) this.#muxResizeFreeRows = false;
 			return;
 		}
 

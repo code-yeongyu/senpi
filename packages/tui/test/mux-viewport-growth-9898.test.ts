@@ -153,4 +153,62 @@ describe("multiplexer viewport growth and above-viewport edits (senpi#9898)", ()
 			tui.stop();
 		}
 	});
+	it("does not trigger resize free-row replay on ordinary non-resize growth above the viewport", async () => {
+		const rng = (seed: number) => () => {
+			seed |= 0;
+			seed = (seed + 0x6d2b79f5) | 0;
+			let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+			t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+			return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+		};
+		const r = rng(91);
+		const pick = (a: number, b: number) => a + Math.floor(r() * (b - a + 1));
+		const width = pick(40, 120);
+		const height = pick(10, 40);
+		const terminal = new LoggingVirtualTerminal(width, height);
+		const tui = new TUI(terminal, muxOptions());
+		let tick = 0;
+		const n = pick(2, 12);
+		let toolRows = pick(1, 6);
+		let liveRows = pick(4, 14);
+		const headRows = pick(1, 30);
+		const body = new StaticComponent();
+		body.render = () => [
+			...Array.from({ length: headRows }, (_, i) => `H${String(i).padStart(4, "0")} head`),
+			...Array.from({ length: toolRows }, (_, i) => `T${String(i).padStart(4, "0")} tool row`),
+			...Array.from({ length: n }, (_, i) => `L${String(i).padStart(4, "0")} answer`),
+		];
+		const foot = new StaticComponent();
+		foot.render = () => [
+			"",
+			`LIVE working ${tick}s`,
+			...Array.from({ length: liveRows }, (_, i) => `LIVE card ${i}${i === 0 ? ` ${tick}` : ""}`),
+			"❯ _pi:c",
+			"LIVE status",
+		];
+		tui.addChild(body);
+		tui.addChild(foot);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			const steps = pick(8, 30);
+			for (let s = 0; s < steps; s++) {
+				tick++;
+				if (r() < 0.5) toolRows += pick(1, 3);
+				if (r() < 0.1) liveRows = Math.max(4, Math.min(14, liveRows + pick(-2, 2)));
+				tui.requestRender();
+				await terminal.waitForRender();
+			}
+			await terminal.waitForRender();
+			const counts = new Map<string, number>();
+			for (const line of terminal.getScrollBuffer()) {
+				const m = /^([HTL]\d{4})/.exec(line);
+				if (m) counts.set(m[1], (counts.get(m[1]) ?? 0) + 1);
+			}
+			const doubled = [...counts.entries()].filter(([, c]) => c > 1);
+			assert.deepStrictEqual(doubled, [], "non-resize above-viewport growth must not duplicate rows");
+		} finally {
+			tui.stop();
+		}
+	});
 });
