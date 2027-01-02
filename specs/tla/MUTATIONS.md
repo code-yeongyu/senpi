@@ -19,6 +19,7 @@ The checks establish that specific faults are observable, not that all invariant
 
 | Model | Bounded scenario and stopping point | Injected fault |
 | --- | --- | --- |
+| fatal-trap-exit | Three importers in any order and at most one trap. The OS determines whether the instruction repeats. | Filter none, only the lock, or all except the bundled plugin. |
 | `prune-prefix` | Three old messages and one protected request, unit costs. Stop when the cut is published. | Cut the protected request at zero budget. |
 | `message-facts` | One message from its first delta through message_end handlers, idle release and return and a secret scrub, the session's own copy that shares its content, and one hook clone. A handler that edits runs between two steps. Excludes edits an extension makes outside `message_end` and `context`. | Leave out one of the eight declarations: a delta, a message_end handler, a release, a return, a scrub of the message or of the shared copy, a new clone, a hook edit. |
 | `queue-admission` | One retry wait, one person input and an automatic peer under Stop. Abort with keepQueued resumes at idle. Stop also needs RPC release, in either order. End idle after withdrawal or finish the admitted turn, without lifting Stop. | Deliver twice or not at all, skip either gate, omit the admission hold or parking, or start after withdrawal. |

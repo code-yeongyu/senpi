@@ -5,3 +5,8 @@ declare module "signal-exit" {
 	): () => void;
 	export default onExit;
 }
+
+declare module "signal-exit/signals.js" {
+	const signals: NodeJS.Signals[];
+	export default signals;
+}

@@ -39,7 +39,14 @@ import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/prom
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import lockfile from "proper-lockfile";
+import signals from "signal-exit/signals.js";
+
+// This standalone store is vendored without senpi internals. Match exit-signals.cts
+// before the first dynamic import of proper-lockfile installs its exit hook.
+for (const signal of ["SIGTRAP", "SIGSYS"] as const) {
+	const index = signals.indexOf(signal);
+	if (index !== -1) signals.splice(index, 1);
+}
 
 export interface GrantLabel {
 	readonly project: string;
@@ -366,6 +373,7 @@ async function lockGrantsFile(path: string): Promise<{ release: () => Promise<vo
 	let token: string | undefined;
 	// The library locks `${resolve(path)}.lock` (realpath: false); the owner token sits beside that same directory.
 	const lockDir = `${resolve(path)}.lock`;
+	const lockfile = (await import("proper-lockfile")).default;
 	const release = await lockfile.lock(path, {
 		realpath: false,
 		stale: 30_000,
