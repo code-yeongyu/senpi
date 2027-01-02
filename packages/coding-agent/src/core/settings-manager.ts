@@ -2692,7 +2692,7 @@ export class SettingsManager {
 
 	getShellPath(): string | undefined {
 		const shellPath = this.settings.shellPath;
-		if (typeof shellPath !== "string") return undefined;
+		if (typeof shellPath !== "string" || (shellPath !== "" && shellPath.trim() === "")) return undefined;
 		return shellPath ? normalizePath(shellPath) : shellPath;
 	}
 

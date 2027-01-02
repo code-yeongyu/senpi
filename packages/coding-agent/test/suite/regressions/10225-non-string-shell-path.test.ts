@@ -19,6 +19,7 @@ const INVALID_SHELL_PATHS: ReadonlyArray<{ value: unknown; typeLabel: string }> 
 	{ value: [], typeLabel: "array" },
 	{ value: ["/bin/bash"], typeLabel: "array" },
 	{ value: {}, typeLabel: "object" },
+	{ value: "   ", typeLabel: "blank string" },
 ];
 
 const CLI = fileURLToPath(new URL("../../../src/cli.ts", import.meta.url));
@@ -221,6 +222,15 @@ describe("issue #10225 non-string shellPath", () => {
 			writeSettings("global", { shellPath: "/bin/bash" });
 			const manager = await start(true);
 			manager.applyOverrides({ shellPath: 5 as unknown as string });
+
+			expect(() => manager.getShellPath()).not.toThrow();
+			expect(manager.getShellPath()).toBeUndefined();
+		});
+
+		it("does not return a whitespace-only runtime shellPath override", async () => {
+			writeSettings("global", { shellPath: "/bin/bash" });
+			const manager = await start(true);
+			manager.applyOverrides({ shellPath: "   " });
 
 			expect(() => manager.getShellPath()).not.toThrow();
 			expect(manager.getShellPath()).toBeUndefined();

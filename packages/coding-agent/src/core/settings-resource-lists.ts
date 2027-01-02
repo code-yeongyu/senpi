@@ -38,16 +38,23 @@ export function dropInvalidResourceLists(settings: Settings, file: string): Erro
 	return warnings;
 }
 
+function isBlankShellPath(value: string): boolean {
+	return value !== "" && value.trim() === "";
+}
+
 /**
- * Drops a non-string `shellPath` from one parsed settings scope and returns one notice naming `file`.
- * Settings are parsed without a schema, so a number, list, boolean, null or object reached
- * `normalizePath()` and crashed startup with `startsWith is not a function` (senpi#10225).
- * The file on disk is left unchanged.
+ * Drops a non-string or whitespace-only `shellPath` from one parsed settings scope and returns one
+ * notice naming `file`. Settings are parsed without a schema, so a number, list, boolean, null or
+ * object reached `normalizePath()` and crashed startup with `startsWith is not a function`
+ * (senpi#10225). A blank non-empty string later fails as a missing custom shell. Empty string stays
+ * valid: `getShellConfig()` treats it as unset. The file on disk is left unchanged.
  */
 export function dropInvalidShellPath(settings: Settings, file: string): Error[] {
 	if (!Object.prototype.hasOwnProperty.call(settings, "shellPath")) return [];
 	const value: unknown = settings.shellPath;
-	if (value === undefined || typeof value === "string") return [];
+	if (value === undefined) return [];
+	if (typeof value === "string" && !isBlankShellPath(value)) return [];
 	delete settings.shellPath;
-	return [new Error(`"shellPath" in ${file} must be a string, got ${shapeOf(value)}; the setting is ignored.`)];
+	const typeLabel = typeof value === "string" ? "blank string" : shapeOf(value);
+	return [new Error(`"shellPath" in ${file} must be a string, got ${typeLabel}; the setting is ignored.`)];
 }
