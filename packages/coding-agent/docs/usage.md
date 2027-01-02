@@ -284,6 +284,7 @@ The engine is selected automatically. `SENPI_GREP_ENGINE=auto|native|rg` selects
 |--------|-------------|
 | `-e`, `--extension <source>` | Load an extension from path, npm, or git; repeatable |
 | `--no-extensions` | Disable extension discovery |
+| `--no-mcp` | Start and contact no MCP server in this run |
 | `--skill <path>` | Load a skill; repeatable |
 | `--no-skills` | Disable skill discovery |
 | `--prompt-template <path>` | Load a prompt template; repeatable |
