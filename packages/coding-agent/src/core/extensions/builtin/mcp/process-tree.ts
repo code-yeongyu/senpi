@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { windowsSystemTool } from "@earendil-works/pi-agent-core/node";
+import { listWindowsProcessRows, type WindowsProcessRow, windowsSystemTool } from "@earendil-works/pi-agent-core/node";
+import { endWindowsServerJob, takeWindowsServer, windowsServerPids } from "./windows-server-job.ts";
 import { type McpErrorLogger, safeDelay } from "./wrap.ts";
 
 export interface ProcessTreeDeps {
@@ -12,10 +13,14 @@ export interface ProcessTreeDeps {
 	): Promise<{ stdout: string }>;
 	kill(pid: number, signal?: NodeJS.Signals | 0): void;
 	isAlive(pid: number): boolean;
+	/** Every process on a Windows host; rejects when there is no list. */
+	listWindowsProcesses(timeoutMs: number): Promise<readonly WindowsProcessRow[]>;
 }
 
 const execFileAsync = promisify(execFile);
 const TASKKILL_TIMEOUT_MS = 5_000;
+/** The first listing on a fresh runner took 4.3 s on arm64 and 2.1 s on x64, every further one under 0.5 s. */
+const WINDOWS_LISTING_TIMEOUT_MS = 15_000;
 /** An unanswered `pgrep` reads as "no children" and orphans them, so it gets time to start on a loaded machine. */
 const PGREP_TIMEOUT_MS = 5_000;
 
@@ -34,6 +39,7 @@ const defaultDeps: ProcessTreeDeps = {
 			return false;
 		}
 	},
+	listWindowsProcesses: listWindowsProcessRows,
 };
 
 export async function collectProcessTree(rootPid: number, deps: ProcessTreeDeps = defaultDeps): Promise<number[]> {
@@ -54,7 +60,7 @@ export async function collectProcessTree(rootPid: number, deps: ProcessTreeDeps 
 /**
  * Ends a server's process tree: SIGTERM, then SIGKILL for what survives. `knownPids` carries descendants
  * collected while the root was alive, so ones orphaned by the root's own exit are still reaped. On Windows
- * `taskkill /T /F` walks and ends the tree in one step; there is no softer stage to send.
+ * there is no softer stage to send: the server's job ends at once, and without a job the processes it started.
  */
 export async function reapProcessTree(
 	rootPid: number,
@@ -90,26 +96,52 @@ async function reapWindowsTree(
 	options: { readonly killWaitMs: number; readonly logger?: McpErrorLogger },
 	deps: ProcessTreeDeps,
 ): Promise<void> {
-	if (!deps.isAlive(rootPid)) return;
-	try {
-		await deps.execFile(windowsSystemTool("taskkill.exe"), ["/pid", String(rootPid), "/T", "/F"], {
-			timeout: TASKKILL_TIMEOUT_MS,
-			windowsHide: true,
-		});
-	} catch (error) {
-		// Exit code 128 means the tree is already gone; any other failure falls back to ending the root.
-		if (!isTaskkillNotFound(error)) {
-			options.logger?.error("taskkill failed; ending only the MCP server root process", {
-				error: error instanceof Error ? error.message : String(error),
+	const server = takeWindowsServer(rootPid);
+	let left: readonly number[];
+	if (server?.job !== undefined) {
+		left = await endWindowsServerJob(server.job, options.killWaitMs);
+	} else {
+		if (server === undefined && !deps.isAlive(rootPid)) return;
+		let pids: readonly number[];
+		let args: readonly string[];
+		try {
+			pids = windowsServerPids(await deps.listWindowsProcesses(WINDOWS_LISTING_TIMEOUT_MS), rootPid, server);
+			args = ["/F", ...pids.flatMap((pid) => ["/PID", String(pid)])];
+		} catch (error) {
+			options.logger?.error("no list of processes; what this MCP server started may still run", {
+				error: errorText(error),
 			});
+			pids = [rootPid];
+			args = ["/F", "/T", "/PID", String(rootPid)];
+		}
+		if (!someProcessAlive(pids, deps)) return;
+		try {
+			await deps.execFile(windowsSystemTool("taskkill.exe"), args, {
+				timeout: TASKKILL_TIMEOUT_MS,
+				windowsHide: true,
+			});
+		} catch (error) {
+			// Exit code 128: one of them was already gone. Whether the others ended is looked at below.
+			if (!isTaskkillNotFound(error))
+				options.logger?.error("taskkill failed for an MCP server", { error: errorText(error) });
+		}
+		await waitForDead(pids, options.killWaitMs, deps);
+		left = pids.filter((pid) => deps.isAlive(pid));
+		for (const pid of left) {
 			try {
-				deps.kill(rootPid);
-			} catch (killError) {
-				ignoreExpectedProcessRace(killError);
+				deps.kill(pid);
+			} catch (error) {
+				ignoreExpectedProcessRace(error);
 			}
 		}
+		await waitForDead(left, options.killWaitMs, deps);
+		left = left.filter((pid) => deps.isAlive(pid));
 	}
-	await waitForDead([rootPid], options.killWaitMs, deps);
+	if (left.length > 0) options.logger?.error("processes of a stopped MCP server still run", { pids: left });
+}
+
+function errorText(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
 }
 
 function isTaskkillNotFound(error: unknown): boolean {

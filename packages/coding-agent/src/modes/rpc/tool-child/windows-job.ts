@@ -64,11 +64,13 @@ export class WindowsJobError extends Error {
 	}
 }
 
-function extendedLimitInformation(): Uint8Array {
+function extendedLimitInformation(keepsChildren: boolean): Uint8Array {
 	const info = new Uint8Array(EXTENDED_LIMIT_INFORMATION_BYTES);
 	new DataView(info.buffer).setUint32(
 		LIMIT_FLAGS_OFFSET,
-		JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+		keepsChildren
+			? JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+			: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
 		true,
 	);
 	return info;
@@ -85,15 +87,18 @@ export class WindowsJob {
 		this.handle = handle;
 	}
 
-	/** A name another process could already hold is refused: the job must be one this server created. */
-	static create(kernel: Kernel32Job, name?: string): WindowsJob {
+	/**
+	 * A name another process could already hold is refused: the job must be one this server created. With
+	 * `keepsChildren` every process a member starts from then on is a member too, and none can leave.
+	 */
+	static create(kernel: Kernel32Job, name?: string, { keepsChildren = false } = {}): WindowsJob {
 		const handle = kernel.CreateJobObjectW(null, name === undefined ? null : utf16z(name));
 		if (!handle) throw new WindowsJobError("CreateJobObjectW", kernel.GetLastError());
 		if (name !== undefined && kernel.GetLastError() === ERROR_ALREADY_EXISTS) {
 			kernel.CloseHandle(handle);
 			throw new WindowsJobError("CreateJobObjectW", ERROR_ALREADY_EXISTS);
 		}
-		const info = extendedLimitInformation();
+		const info = extendedLimitInformation(keepsChildren);
 		if (
 			kernel.SetInformationJobObject(handle, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS, info, info.byteLength) ===
 			0

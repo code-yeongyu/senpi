@@ -1125,6 +1125,19 @@ jobs:
           node ../../scripts/vitest-executed-count.mjs --report vitest-bundled-shell.json --file test/suite/regressions/9094-bundled-shell-windows.test.ts --expect 7
         working-directory: packages/coding-agent
 
+      # senpi#10269: on both processors, with a job (Bun) and without one (Node).
+      - name: MCP server trees end to end
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.bundled_shell_test_temp_snapshot.outcome == 'success' }}
+        id: mcp_server_trees
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          node ../../scripts/run-tests.mjs bun --bun ../../node_modules/vitest/vitest.mjs run test/mcp/windows-server-tree.win32.test.ts --reporter=default --reporter=json --outputFile=vitest-mcp-trees-bun.json
+          node ../../scripts/vitest-executed-count.mjs --report vitest-mcp-trees-bun.json --file test/mcp/windows-server-tree.win32.test.ts --expect 4
+          node ../../scripts/run-tests.mjs vitest run test/mcp/windows-server-tree.win32.test.ts --reporter=default --reporter=json --outputFile=vitest-mcp-trees-node.json
+          node ../../scripts/vitest-executed-count.mjs --report vitest-mcp-trees-node.json --file test/mcp/windows-server-tree.win32.test.ts --expect 4
+        working-directory: packages/coding-agent
+
       - name: Check OS temp after tests
         if: always() && steps.bundled_shell_test_temp_snapshot.outcome == 'success'
         shell: bash
@@ -1177,7 +1190,7 @@ jobs:
         id: tool_child
         timeout-minutes: 2
         shell: bash
-        run: node ../../scripts/run-tests.mjs bun --bun ../../node_modules/vitest/vitest.mjs run src/modes/rpc/tool-child/windows-job.win32.test.ts src/modes/rpc/tool-child/launch-barrier.win32.test.ts src/modes/rpc/tool-child/child-containment.test.ts src/modes/rpc/tool-child/windows-breakaway.test.ts src/modes/rpc/tool-child/windows-command-line.test.ts src/core/windows-power-throttling.test.ts src/core/windows-power-throttling.win32.test.ts --reporter=verbose --reporter=json --outputFile=vitest-tool-child-win32.json
+        run: node ../../scripts/run-tests.mjs bun --bun ../../node_modules/vitest/vitest.mjs run src/modes/rpc/tool-child/windows-job.win32.test.ts src/modes/rpc/tool-child/launch-barrier.win32.test.ts src/modes/rpc/tool-child/child-containment.test.ts src/modes/rpc/tool-child/windows-breakaway.test.ts src/modes/rpc/tool-child/windows-command-line.test.ts src/core/windows-power-throttling.test.ts src/core/windows-power-throttling.win32.test.ts test/mcp/windows-server-tree.win32.test.ts --reporter=verbose --reporter=json --outputFile=vitest-tool-child-win32.json
         working-directory: packages/coding-agent
 
       # A skipped suite exits 0: fail unless both real-kernel files executed and every test in them passed.
@@ -1185,7 +1198,7 @@ jobs:
         if: ${{ !cancelled() && steps.tool_child.outcome == 'success' }}
         shell: bash
         run: |
-          for name in windows-job.win32.test.ts launch-barrier.win32.test.ts windows-power-throttling.win32.test.ts; do
+          for name in windows-job.win32.test.ts launch-barrier.win32.test.ts windows-power-throttling.win32.test.ts windows-server-tree.win32.test.ts; do
             node -e '
               const r = JSON.parse(require("fs").readFileSync("vitest-tool-child-win32.json", "utf8"));
               const file = r.testResults.find((t) => t.name.split("\\").join("/").endsWith(process.argv[1]));
@@ -1363,7 +1376,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.rpc_test_temp_snapshot.outcome == 'success' }}
         id: rpc_process_lookups
         timeout-minutes: 2
-        run: node ../../scripts/run-tests.mjs vitest run test/windows-process-query.win32.test.ts --reporter=verbose
+        run: node ../../scripts/run-tests.mjs vitest run test/windows-process-query.win32.test.ts test/mcp/windows-server-tree.win32.test.ts --reporter=verbose
         working-directory: packages/coding-agent
 
       # endpoint.json written and read back on Windows paths: registry_version, endpoint_kind, and a

@@ -1,0 +1,142 @@
+import { type WindowsProcessRow, windowsTreeKillPlan } from "@earendil-works/pi-agent-core/node";
+import { type Kernel32Job, loadKernel32Job, WindowsJob } from "../../../../modes/rpc/tool-child/windows-job.ts";
+import { type WindowsProcessTable, windowsProcessTable } from "./windows-process-table.ts";
+import { type McpErrorLogger, safeDelay } from "./wrap.ts";
+
+// senpi#10269: an MCP server is often `cmd /c npx -y <server>`, and the program that serves is a grandchild. The SDK
+// knows and ends only the root, and Windows keeps nothing that leads from a dead root to what it started.
+
+export interface WindowsJobHost {
+	readonly kernel: Kernel32Job;
+	readonly processes: WindowsProcessTable;
+}
+
+export interface StartedWindowsServer {
+	/** The root started between these two, as FILETIMEs. */
+	readonly startedAfter: bigint;
+	readonly startedBefore: bigint;
+	readonly job: WindowsJob | undefined;
+}
+
+const servers = new Map<number, StartedWindowsServer>();
+const FILETIME_UNIX_EPOCH = 116_444_736_000_000_000n;
+/** The root started before the hook that reports it ran. */
+const START_REPORT_SLACK_MS = 5_000;
+/** `Date.now()` can be behind the start time Windows notes for a process that has only just started. */
+const CLOCK_LAG_MS = 1_000;
+const MAX_ADOPT_ROUNDS = 8;
+
+let defaultHost: WindowsJobHost | null | undefined;
+
+/** Without `bun:ffi`, under Node for example, there is no job. */
+function windowsJobHost(): WindowsJobHost | undefined {
+	if (defaultHost === undefined) {
+		const kernel = loadKernel32Job();
+		const processes = windowsProcessTable();
+		defaultHost = kernel !== undefined && processes !== undefined ? { kernel, processes } : null;
+	}
+	return defaultHost ?? undefined;
+}
+
+/**
+ * Puts a server that has just started into a job of its own, which ends with this process as well. Joining is not
+ * retroactive: what the root started before is looked up and added until nobody new turns up. A process whose parent
+ * ended in that moment can still be missed.
+ */
+export function trackWindowsServer(
+	rootPid: number,
+	logger: McpErrorLogger,
+	host: WindowsJobHost | undefined = windowsJobHost(),
+	now: number = Date.now(),
+): void {
+	servers.get(rootPid)?.job?.close();
+	servers.set(rootPid, {
+		startedAfter: fileTime(now - START_REPORT_SLACK_MS),
+		startedBefore: fileTime(now + CLOCK_LAG_MS),
+		job: host === undefined ? undefined : containServer(rootPid, logger, host),
+	});
+}
+
+function fileTime(unixMs: number): bigint {
+	return BigInt(unixMs) * 10_000n + FILETIME_UNIX_EPOCH;
+}
+
+function containServer(rootPid: number, logger: McpErrorLogger, host: WindowsJobHost): WindowsJob | undefined {
+	let job: WindowsJob | undefined;
+	try {
+		job = WindowsJob.create(host.kernel, undefined, { keepsChildren: true });
+		if (job.assign(rootPid) === "assigned") {
+			adoptDescendants(job, rootPid, host.processes);
+			return job;
+		}
+	} catch (error) {
+		// A closed job would end the server that is in it, so one that holds the root stays.
+		if (job?.memberPids().includes(rootPid)) return job;
+		logger.error("no Windows job for this MCP server; its processes are looked up when it stops", {
+			error: error instanceof Error ? error.message : String(error),
+		});
+	}
+	job?.close();
+	return undefined;
+}
+
+function adoptDescendants(job: WindowsJob, rootPid: number, processes: WindowsProcessTable): void {
+	const known = new Set([rootPid]);
+	for (let round = 0; round < MAX_ADOPT_ROUNDS; round++) {
+		const found = processes.list().filter((row) => known.has(row.parentPid) && !known.has(row.pid));
+		let added = false;
+		for (const { pid, parentPid } of found) {
+			known.add(pid);
+			// A parent's pid can be one that was used before: its own children are never older than it.
+			if (!processes.startedAfter(pid, parentPid)) continue;
+			job.assign(pid);
+			added = true;
+		}
+		if (!added) return;
+	}
+}
+
+/** The record of a server that stops now. Its job must be ended by the caller. */
+export function takeWindowsServer(rootPid: number): StartedWindowsServer | undefined {
+	const server = servers.get(rootPid);
+	servers.delete(rootPid);
+	return server;
+}
+
+/**
+ * The running processes of a server: its root and what descends from it. Windows keeps a dead parent's pid in its
+ * children and gives that pid out again, so a root that is gone stands in for the walk only, and a process that got
+ * its pid since is left alone together with its own children.
+ */
+export function windowsServerPids(
+	rows: readonly WindowsProcessRow[],
+	rootPid: number,
+	server: StartedWindowsServer | undefined,
+	selfPid: number = process.pid,
+): readonly number[] {
+	const holder = rows.find((row) => row.pid === rootPid);
+	if (server === undefined || (holder !== undefined && holder.createdAt <= server.startedBefore))
+		return windowsTreeKillPlan(rows, rootPid, selfPid).kill;
+	const walked = [
+		{ pid: rootPid, parentPid: 0, createdAt: server.startedAfter, name: "" },
+		...rows.filter(
+			(row) =>
+				row.pid !== rootPid &&
+				(holder === undefined || row.parentPid !== rootPid || row.createdAt < holder.createdAt),
+		),
+	];
+	return windowsTreeKillPlan(walked, rootPid, selfPid).kill.filter((pid) => pid !== rootPid);
+}
+
+/** Ends every process in the job and waits for it. Returns the pids that are still there. */
+export async function endWindowsServerJob(job: WindowsJob, waitMs: number): Promise<number[]> {
+	const deadline = Date.now() + waitMs;
+	job.terminate();
+	let left = job.memberPids();
+	while (left.length > 0 && Date.now() < deadline) {
+		await safeDelay(10);
+		left = job.memberPids();
+	}
+	job.close();
+	return left;
+}

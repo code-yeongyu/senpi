@@ -2,6 +2,7 @@ export * from "./harness/env/windows-bash.ts";
 export { NodeExecutionEnv } from "./harness/env/nodejs.ts";
 export {
 	listWindowsProcesses,
+	listWindowsProcessRows,
 	listWindowsProcessRowsSync,
 	parseWindowsProcessTreeRows,
 	runWindowsTool,

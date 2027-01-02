@@ -21,12 +21,15 @@ function host(platform: NodeJS.Platform, alive: (pid: number) => boolean) {
 			kills.push({ pid, signal });
 		},
 		isAlive: alive,
+		listWindowsProcesses: async () => {
+			throw new Error("no listing");
+		},
 	};
 	return { deps, execs, kills };
 }
 
 describe("process tree reaping on Windows (D-31)", () => {
-	it("ends the whole tree with taskkill and sends no POSIX signal", async () => {
+	it("without a listing ends the whole tree with taskkill /T and sends no POSIX signal", async () => {
 		let alive = true;
 		const target = host("win32", () => alive);
 		target.deps.execFile = async (file, args) => {
@@ -37,7 +40,7 @@ describe("process tree reaping on Windows (D-31)", () => {
 
 		await reapProcessTree(99999999, { termWaitMs: 10, killWaitMs: 10 }, target.deps);
 
-		expect(target.execs).toEqual([{ file: "taskkill.exe", args: ["/pid", "99999999", "/T", "/F"] }]);
+		expect(target.execs).toEqual([{ file: "taskkill.exe", args: ["/F", "/T", "/PID", "99999999"] }]);
 		expect(target.kills.filter((kill) => typeof kill.signal === "string")).toEqual([]);
 	});
 

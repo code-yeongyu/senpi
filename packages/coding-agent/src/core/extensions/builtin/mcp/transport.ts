@@ -10,6 +10,7 @@ import type { ProjectMcpMaterialization } from "./project-skill-policy.ts";
 import { McpEraMemory, type McpEraSelection } from "./modern/era-memory.ts";
 import type { McpMaterializedTransport, McpTransportSpec } from "./transport-sdk.ts";
 import { errorMessage, mcpTransportSpec } from "./transport-spec.ts";
+import { trackWindowsServer } from "./windows-server-job.ts";
 import { type McpAsyncErrorSink, safeInterval, safeTimer } from "./wrap.ts";
 
 export type McpTransportConnection = {
@@ -182,7 +183,12 @@ function createConnection(
 							elicitationEnabled: options.elicitationEnabled,
 							logger: options.logger,
 							logLevel,
-							onStart: captureRootPid,
+							onStart: () => {
+								captureRootPid();
+								if (lastRootPid === null) return;
+								options.logger.info(`MCP server ${options.serverName} started`, { pid: lastRootPid });
+								if (process.platform === "win32") trackWindowsServer(lastRootPid, options.logger);
+							},
 							serverName: options.serverName,
 							sink: asyncErrorSink,
 							spec: current,

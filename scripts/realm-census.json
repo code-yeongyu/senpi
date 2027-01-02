@@ -5393,6 +5393,14 @@
       "class": "constant",
       "reason": "fixed shutdown stage durations; never written after load"
     },
+    "packages/coding-agent/src/core/extensions/builtin/mcp/windows-server-job.ts#defaultHost": {
+      "class": "per-copy-safe",
+      "reason": "this copy's handle on kernel32, opened once; another copy opens its own"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/mcp/windows-server-job.ts#servers": {
+      "class": "per-copy-safe",
+      "reason": "records of the MCP servers this copy started, by pid; the copy that starts a server also stops it"
+    },
     "packages/coding-agent/src/core/extensions/builtin/mcp/wrap.ts#clientCloseObservers": {
       "class": "per-copy-safe",
       "reason": "listener or subscriber set; subscribers register with the copy whose module emits"
