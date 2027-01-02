@@ -42,6 +42,11 @@ export interface FallbackSettings {
 	revertPolicy: FallbackRevertPolicy;
 	/** `retry.modelConfigFallback`; absent means off. */
 	modelConfigFallback?: boolean;
+	/**
+	 * True when the chains came from a session-only policy profile (`ResolvedRetryFallbackSettings.sessionPolicy`),
+	 * so `noteUnavailable` can name a designated policy that left the model without a chain.
+	 */
+	sessionPolicy?: boolean;
 	retryReasons?: readonly import("./session-reasons.ts").SessionRetryReason[];
 }
 

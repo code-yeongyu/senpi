@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
+import { applyRetryFallbackProfile } from "../../src/core/agent-session-runtime.ts";
 import type { Settings } from "../../src/core/settings-manager.ts";
 import { createHarness, type Harness } from "./harness.ts";
 
@@ -109,5 +110,64 @@ describe("retry fallback hardening", () => {
 
 		const events = fallbackLogLines(harness).map((line) => line.event);
 		expect(events).toContain("no_chain");
+	});
+
+	it("leaves the no_chain trace on an admission probe when no walk runs", async () => {
+		// Admission probes (canTryFallback and friends) scan with the decision log off, so a
+		// chainless model previously left no trace unless a usage-limit walk happened to run.
+		const harness = await createHarness({
+			settings: { retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 } },
+		});
+		harnesses.push(harness);
+		harness.setResponses([overloaded(), fauxAssistantMessage("recovered")]);
+
+		await harness.session.prompt("no chain admission");
+
+		expect(harness.eventsOfType("retry_fallback_applied")).toHaveLength(0);
+		const events = fallbackLogLines(harness).map((line) => line.event);
+		expect(events).toContain("no_chain");
+	});
+
+	it("names why no chain governed a usage-limit death", async () => {
+		const harness = await createHarness({
+			settings: { retry: { enabled: true, maxRetries: 0, baseDelayMs: 1 } },
+		});
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage: '429 {"type":"usage_limit_reached","message":"The usage limit has been reached"}',
+			}),
+		]);
+
+		await harness.session.prompt("no chain");
+
+		const warnings = fallbackLogLines(harness).filter((line) => line.event === "no_fallback_for_limit");
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]).toMatchObject({ selector: "faux/faux-1", reason: "no-chain-for-model" });
+	});
+
+	it("names a designated policy that leaves the model without a chain", async () => {
+		const harness = await createHarness({
+			models: [{ id: "faux-1" }, { id: "faux-2" }],
+			settings: { retry: { enabled: true, maxRetries: 0, baseDelayMs: 1 } },
+		});
+		harnesses.push(harness);
+		// The opener designated a chain that does not govern this session's model.
+		applyRetryFallbackProfile(harness.settingsManager, {
+			modelFallback: true,
+			fallbackChains: { "faux/faux-2": ["faux/faux-1"] },
+		});
+		harness.setResponses([
+			fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage: '429 {"type":"usage_limit_reached","message":"The usage limit has been reached"}',
+			}),
+		]);
+
+		await harness.session.prompt("designated elsewhere");
+
+		const warnings = fallbackLogLines(harness).filter((line) => line.event === "no_fallback_for_limit");
+		expect(warnings[0]).toMatchObject({ selector: "faux/faux-1", reason: "session-policy-no-chain-for-model" });
 	});
 });
