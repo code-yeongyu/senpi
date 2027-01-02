@@ -1,7 +1,10 @@
 import type { Model, WarmPromptCacheOptions, WarmPromptCacheResult } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCacheKeepAliveExtension } from "../../src/core/extensions/builtin/cache-keepalive/index.ts";
-import { IDLE_PRECOMPACT_EVENT } from "../../src/core/extensions/builtin/cache-keepalive/policy.ts";
+import {
+	IDLE_PRECOMPACT_EVENT,
+	type IdlePrecompactRequest,
+} from "../../src/core/extensions/builtin/cache-keepalive/policy.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../src/core/extensions/types.ts";
 import { SettingsManager } from "../../src/core/settings-manager.ts";
 
@@ -67,7 +70,7 @@ function harness(
 			},
 		},
 	} as unknown as ExtensionAPI;
-	createCacheKeepAliveExtension({ warmPromptCache: (_model, _context, request) => warm(request) })(pi);
+	createCacheKeepAliveExtension()(pi);
 	const settings = SettingsManager.inMemory({
 		promptCache: {
 			keepAlive: {
@@ -89,6 +92,10 @@ function harness(
 		getPromptCacheSafeWaitSeconds: () => (options.warmModel?.cacheRetention === "long" ? 3600 : 300),
 		getPromptCacheKeepAliveSettings: () => settings.getPromptCacheKeepAliveSettings(),
 		getSystemPrompt: () => "system",
+		takeIdlePromptCacheRequest: () => ({
+			warm: (signal: AbortSignal, timeoutMs: number) => warm({ signal, timeoutMs }),
+			canExtend: () => true,
+		}),
 		prepareProviderRequest: async (messages: any[]) => ({
 			messages,
 			transformPayload: async (payload: unknown) => payload,
@@ -363,6 +370,28 @@ describe("cache keep-alive", () => {
 		await advance(240_000);
 		expect(h.warm).not.toHaveBeenCalled();
 		expect(h.entries.at(-1)?.data.stopReason).toBe("cost-cap");
+	});
+
+	it("settles a summary reservation once using provider cost", async () => {
+		const h = harness({ tokens: 200_000, maxCost: 2, maxIdleCost: 2 });
+		await h.endTurn();
+		await advance(720_000);
+		const request = h.emitted.find(({ channel }) => channel === IDLE_PRECOMPACT_EVENT)?.data as IdlePrecompactRequest;
+		const reserved = h.entries.at(-1)?.data.cumulativeEstimatedUsd;
+		expect(reserved).toBeGreaterThan(1.2);
+		const usage = {
+			input: 0,
+			output: 20,
+			cacheRead: 200_000,
+			cacheWrite: 0,
+			totalTokens: 200_020,
+			cost: { input: 0, output: 0.0004, cacheRead: 0.04, cacheWrite: 0, total: 0.0404 },
+		};
+		request.onUsage(usage);
+		request.onUsage(usage);
+		request.onDone(true);
+		expect(h.entries.filter(({ data }) => data.phase === "summary")).toHaveLength(1);
+		expect(h.entries.at(-1)?.data.cumulativeEstimatedUsd).toBeCloseTo(0.1604);
 	});
 
 	it.each([99_999, 100_000])("offers pre-compaction after exactly three hits at %d tokens", async (tokens) => {

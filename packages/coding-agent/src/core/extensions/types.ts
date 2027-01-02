@@ -8,6 +8,7 @@
  * - Interact with the user via UI primitives
  */
 
+import type { AnthropicPromptCacheRequest } from "@earendil-works/pi-ai";
 import type { PromptSizeReport } from "../prompt-size-report.ts";
 import type { ToolMachine } from "../tools/machine.ts";
 import type { InputOrigin } from "../input-origin.ts";
@@ -897,6 +898,8 @@ export interface ExtensionContext {
 	 * model is selected, and when `signal` aborts or a user prompt starts composing its turn
 	 * before the prefix is built.
 	 */
+	/** Take the most recent accepted foreground request for idle prompt-cache maintenance. */
+	takeIdlePromptCacheRequest?(): AnthropicPromptCacheRequest | undefined;
 	getPromptCachePrefixRequest?(options?: PromptCachePrefixRequestOptions): Promise<PromptCachePrefixResult>;
 	/**
 	 * Ask a question on top of the conversation, sent exactly as the next turn would send it: same system prompt, tools,
@@ -4475,6 +4478,7 @@ export interface ExtensionContextActions {
 	getSystemPromptStablePrefix?: () => string | undefined;
 	getLoadedHookSources: () => LoadedHookSources;
 	getSystemPromptOptions?: () => BuildSystemPromptOptions;
+	takeIdlePromptCacheRequest?: ExtensionContext["takeIdlePromptCacheRequest"];
 	getPromptCachePrefixRequest?: (options?: PromptCachePrefixRequestOptions) => Promise<PromptCachePrefixResult>;
 	streamConversationFork?: ExtensionContext["streamConversationFork"];
 	/** Backs `ExtensionToolContext.executeTool()`. Without it, nested calls fail. */

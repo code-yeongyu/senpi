@@ -1,6 +1,8 @@
+import { normalizeContext } from "../src/utils/transcript.ts";
+import { streamSimple } from "../src/api/anthropic-messages.ts";
 import { describe, expect, it, vi } from "vitest";
 import { warmPromptCache } from "../src/api/warm-prompt-cache.ts";
-import type { Context, Model } from "../src/types.ts";
+import type { Context, Model, SimpleStreamOptions } from "../src/types.ts";
 import { catalogModel } from "./catalog-model.ts";
 
 // A native Anthropic model on budget-based thinking, the shape these requests were written against;
@@ -79,6 +81,99 @@ describe("warmPromptCache", () => {
 			},
 		});
 	});
+
+	it.each(["medium", "low"] as const)(
+		"replays the accepted %s turn and guards the summary prefix",
+		async (reasoning) => {
+			const adaptive = {
+				...nativeModel,
+				compat: { ...nativeModel.compat, forceAdaptiveThinking: true, supportsMidConvoEffort: true },
+			};
+			const requests: Record<string, unknown>[] = [];
+			const usage = { input_tokens: 4, output_tokens: 0, cache_read_input_tokens: 12_000 };
+			const fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+				const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+				requests.push(body);
+				if (!body.stream) return jsonResponse({ usage });
+				const events = [
+					{ type: "message_start", message: { id: "msg_1", usage } },
+					{ type: "message_delta", delta: { stop_reason: "end_turn" }, usage },
+					{ type: "message_stop" },
+				];
+				return new Response(
+					events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""),
+					{
+						headers: { "content-type": "text/event-stream" },
+					},
+				);
+			});
+			let prefix: Parameters<NonNullable<SimpleStreamOptions["onAnthropicPromptCacheRequest"]>>[0] | undefined;
+			await streamSimple(adaptive, normalizeContext(context), {
+				apiKey: "test-key",
+				fetch,
+				reasoning,
+				toolChoice: "auto",
+				onAnthropicPromptCacheRequest: (request) => {
+					prefix = request;
+				},
+			}).result();
+			expect(prefix).toBeDefined();
+			const controller = new AbortController();
+			const warmed = await prefix?.warm(controller.signal, 25_000);
+			const { stream, ...turn } = requests[0] ?? {};
+			expect(stream).toBe(true);
+			expect(turn).toHaveProperty("thinking.type", "adaptive");
+			expect(turn).toHaveProperty("output_config.effort");
+			expect(turn).toHaveProperty("tool_choice.type", "auto");
+			expect(requests[1]).toEqual({ ...turn, max_tokens: 0 });
+			expect(warmed?.usage.cacheRead).toBe(12_000);
+
+			const fork = normalizeContext({
+				...context,
+				messages: [
+					...context.messages,
+					{
+						role: "assistant",
+						api: adaptive.api,
+						provider: adaptive.provider,
+						model: adaptive.id,
+						content: [{ type: "text", text: "Answer" }],
+						stopReason: "stop",
+						timestamp: 2,
+						usage: {
+							input: 4,
+							output: 1,
+							cacheRead: 12_000,
+							cacheWrite: 0,
+							totalTokens: 12_005,
+							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+						},
+					},
+					{ role: "user", content: "Summarize", timestamp: 3 },
+				],
+			});
+			const options = { apiKey: "test-key", fetch, reasoning, requireAnthropicPromptCache: prefix, maxTokens: 4096 };
+			await streamSimple(adaptive, fork, { ...options, toolChoice: "auto" }).result();
+			expect(requests).toHaveLength(3);
+			expect(requests[2]).toMatchObject({
+				thinking: turn.thinking,
+				output_config: turn.output_config,
+				tool_choice: turn.tool_choice,
+				system: turn.system,
+				tools: turn.tools,
+				max_tokens: 4096,
+			});
+			expect(requests[2]?.messages).toEqual(
+				expect.arrayContaining([expect.objectContaining({ role: "system", output_config: { effort: reasoning } })]),
+			);
+			const refused = await streamSimple(adaptive, fork, { ...options, toolChoice: "none" }).result();
+			expect(refused).toMatchObject({
+				stopReason: "error",
+				errorMessage: "Anthropic idle summary would change the cached prefix",
+			});
+			expect(requests).toHaveLength(3);
+		},
+	);
 
 	it("warms an Anthropic-compatible proxy that asserts cache support", async () => {
 		let requestBody: Record<string, unknown> | undefined;

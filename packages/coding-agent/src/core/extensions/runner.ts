@@ -821,6 +821,7 @@ export class ExtensionRunner {
 	});
 	private getSystemPromptOptionsFn: () => BuildSystemPromptOptions = () => ({ cwd: this.cwd });
 	private readonly sessionlessBoundMembers = new Set<string>();
+	private takeIdlePromptCacheRequestFn: ExtensionContextActions["takeIdlePromptCacheRequest"] = undefined;
 	private getPromptCachePrefixRequestFn: ExtensionContextActions["getPromptCachePrefixRequest"] = undefined;
 	private streamConversationForkFn: ExtensionContextActions["streamConversationFork"] = undefined;
 	private onUserActivityFn: ExtensionContextActions["onUserActivity"];
@@ -1111,6 +1112,7 @@ export class ExtensionRunner {
 		if (contextActions.getAgentDir) this.getAgentDirFn = contextActions.getAgentDir;
 		this.getInstructionScopeFn = contextActions.getInstructionScope;
 		this.getSystemPromptOptionsFn = contextActions.getSystemPromptOptions ?? (() => ({ cwd: this.cwd }));
+		this.takeIdlePromptCacheRequestFn = contextActions.takeIdlePromptCacheRequest;
 		this.getPromptCachePrefixRequestFn = contextActions.getPromptCachePrefixRequest;
 		this.streamConversationForkFn = contextActions.streamConversationFork;
 		this.onUserActivityFn = contextActions.onUserActivity;
@@ -2300,6 +2302,10 @@ export class ExtensionRunner {
 			prepareProviderRequest: async (messages, options) => {
 				runner.assertActive();
 				return runner.prepareProviderRequest(messages, excludeBeforeProviderRequestExtensionPath, options);
+			},
+			takeIdlePromptCacheRequest: () => {
+				runner.assertActive();
+				return runner.takeIdlePromptCacheRequestFn?.();
 			},
 			getPromptCachePrefixRequest: async (options) => {
 				runner.assertActive();

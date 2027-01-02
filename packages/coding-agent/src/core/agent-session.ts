@@ -420,6 +420,7 @@ import {
 import type { PendingInputProjection } from "./pending-input-projection.ts";
 import { recordedClientPreset } from "./permission-mode.ts";
 import { PROMPT_CACHE_SAFE_WAIT_ENV, resolvePromptCacheSafeWaitSeconds } from "./prompt-cache-budget.ts";
+import type { AnthropicPromptCacheRequest } from "@earendil-works/pi-ai";
 import { streamConversationFork } from "./conversation-fork.ts";
 import { PromptCachePrefixBuilds } from "./prompt-cache-prefix-request.ts";
 import { requestThinkingLevel, withLiveConfigurationUpdate } from "./reasoning-baseline.ts";
@@ -2249,6 +2250,7 @@ export class AgentSession {
 	// Settles once session_start handlers, default-tool enforcement, and resource discovery
 	// (which rebuilds the base prompt with discovered skills) have run.
 	private _sessionStartSettled: Promise<void> = Promise.resolve();
+	private _idleCacheRequest: AnthropicPromptCacheRequest | undefined;
 	private readonly _promptCachePrefixBuilds = new PromptCachePrefixBuilds();
 	private readonly _userActivity = createUserActivitySource();
 	private _extensionUIContext?: ExtensionUIContext;
@@ -7307,6 +7309,16 @@ export class AgentSession {
 	/** Current session ID */
 	get sessionId(): string {
 		return this.sessionManager.getSessionId();
+	}
+
+	/** Retain only the most recent foreground request, until idle cache warming takes ownership. */
+	beginIdlePromptCacheCapture() {
+		this._idleCacheRequest = undefined;
+		if (this._extensionMode !== "tui" || !this.settingsManager.getPromptCacheKeepAliveSettings().enabled)
+			return undefined;
+		return (request: AnthropicPromptCacheRequest) => {
+			this._idleCacheRequest = request;
+		};
 	}
 
 	/** Subscribe to the internal event bus shared by this session's extensions. */
@@ -16160,6 +16172,11 @@ export class AgentSession {
 						question,
 						options,
 					),
+				takeIdlePromptCacheRequest: () => {
+					const request = this._idleCacheRequest;
+					this._idleCacheRequest = undefined;
+					return request;
+				},
 				getPromptCachePrefixRequest: (options) =>
 					this._promptCachePrefixBuilds.build(
 						{

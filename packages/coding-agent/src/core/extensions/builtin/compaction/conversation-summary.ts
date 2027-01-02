@@ -238,12 +238,22 @@ export async function summarizeOnConversation(options: {
 	const opened = context
 		.streamConversationFork(question, {
 			signal: requestSignal,
-			...(snapshot.cacheIdle ? { maxTokens: IDLE_SUMMARY_MAX_TOKENS } : {}),
+			...(snapshot.cacheIdle
+				? {
+						maxTokens: IDLE_SUMMARY_MAX_TOKENS,
+						requireAnthropicPromptCache: snapshot.cacheIdle.prefix,
+					}
+				: {}),
 		})
 		.then((started) => {
 			stream = started;
 			void started.result().then(
-				(message) => recordSummaryUsage(context, model, message.usage),
+				(message) => {
+					recordSummaryUsage(context, model, message.usage);
+					if (message.stopReason !== "aborted" && message.stopReason !== "error") {
+						snapshot.cacheIdle?.onUsage(message.usage);
+					}
+				},
 				() => {},
 			);
 			return started;

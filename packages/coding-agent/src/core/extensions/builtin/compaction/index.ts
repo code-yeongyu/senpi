@@ -7,6 +7,7 @@ import { AccountUsageLimitError } from "../../../retry-fallback/usage-limit.ts";
 import type { SessionEntry } from "../../../session-manager.ts";
 import { SessionDisposedError } from "../../../session-read-errors.ts";
 import type {
+	AgentEndEvent,
 	BeforeAgentStartEvent,
 	BeforeAgentStartEventResult,
 	ExtensionAPI,
@@ -16,8 +17,10 @@ import type {
 	SessionCompactEvent,
 } from "../../types.ts";
 import {
+	IDLE_CACHE_STATE_EVENT,
 	IDLE_COMPACTION_MIN_TOKENS,
 	IDLE_PRECOMPACT_EVENT,
+	type IdleCacheState,
 	type IdlePrecompactRequest,
 	usesIdleCacheWarming,
 } from "../cache-keepalive/policy.ts";
@@ -301,7 +304,6 @@ export default function compactionExtension(
 		if (!compaction) return skip("no-summary");
 		if (speculativeJob !== job) return skip("superseded");
 		if (!sessionIdleSinceAgentEnd) return skip("turn-started");
-		if (usesIdleCacheWarming(ctx)) return skip("cache-warming");
 		if (isContextRetired(ctx)) return;
 		if (!ctx.isIdle()) return skip("not-idle");
 		if (lanePolicy.disablesSenpiCompaction(ctx)) return skip("lane");
@@ -1178,6 +1180,8 @@ export default function compactionExtension(
 		// A preview composes a prompt no turn follows: no compaction or restoration.
 		if (event.preview === true) return undefined;
 		sessionIdleSinceAgentEnd = false;
+		idleLegacyPending = undefined;
+		idleCacheState = undefined;
 		cancelIdleWarmupRetry();
 		const message = checkpointState.attachRestorationDirective(
 			restorationDirectiveState,
@@ -1341,8 +1345,11 @@ export default function compactionExtension(
 	});
 
 	let idleContext: ExtensionContext | undefined;
+	type IdleTurnOutcome = Pick<AgentEndEvent, "willRetry" | "aborted">;
+	let idleLegacyPending: { outcome: IdleTurnOutcome; revision: number; settled: boolean } | undefined;
+	let idleCacheState: IdleCacheState | undefined;
 
-	async function precompactAfterWarmups(request: IdlePrecompactRequest): Promise<void> {
+	async function precompactAfterWarmups(request: IdlePrecompactRequest): Promise<boolean | undefined> {
 		const ctx = idleContext;
 		if (!ctx || request.signal.aborted || isContextRetired(ctx)) return;
 		const eligible = () =>
@@ -1385,7 +1392,7 @@ export default function compactionExtension(
 
 		const controller = new AbortController();
 		const unlink = linkAbortSignal(request.signal, controller);
-		const job = launchSpeculativeJob(ctx, { ...snapshot, cacheIdle: true }, controller);
+		const job = launchSpeculativeJob(ctx, { ...snapshot, cacheIdle: request }, controller);
 		const release = () => {
 			if (speculativeJob === job) speculativeJob = undefined;
 		};
@@ -1417,7 +1424,7 @@ export default function compactionExtension(
 				else controller.signal.addEventListener("abort", done, { once: true });
 			});
 			if (controller.signal.aborted || speculativeJob !== job || !eligible()) return;
-			await ctx.applyCompaction(
+			const result = await ctx.applyCompaction(
 				{
 					...compaction,
 					details: { ...(compaction.details as object), idleCacheSwap: true },
@@ -1429,6 +1436,7 @@ export default function compactionExtension(
 					signal: controller.signal,
 				},
 			);
+			return result.applied;
 		} finally {
 			unlink();
 			controller.signal.removeEventListener("abort", release);
@@ -1437,13 +1445,60 @@ export default function compactionExtension(
 	}
 
 	pi.events?.on?.(IDLE_PRECOMPACT_EVENT, (event) => {
-		void precompactAfterWarmups(event as IdlePrecompactRequest).catch(() => {});
+		const request = event as IdlePrecompactRequest;
+		void precompactAfterWarmups(request).then(
+			(applied) => request.onDone(applied === true),
+			() => request.onDone(false),
+		);
+	});
+
+	function offerLegacyIdle(): void {
+		const pending = idleLegacyPending;
+		const ctx = idleContext;
+		if (
+			!pending?.settled ||
+			!ctx ||
+			(idleCacheState?.state === "warming" && idleCacheState.revision === pending.revision)
+		)
+			return;
+		idleLegacyPending = undefined;
+		if (
+			isContextRetired(ctx) ||
+			ctx.getMessageRevision() !== pending.revision ||
+			!ctx.isIdle() ||
+			ctx.hasPendingMessages() ||
+			(ctx.getContextUsage()?.tokens ?? 0) < IDLE_COMPACTION_MIN_TOKENS
+		)
+			return;
+		void runLegacyIdle(pending.outcome, ctx).catch(() => {});
+	}
+
+	pi.events?.on?.(IDLE_CACHE_STATE_EVENT, (event) => {
+		idleCacheState = event as IdleCacheState;
+		if (idleCacheState.state === "fallback") offerLegacyIdle();
+	});
+
+	pi.on("agent_settled", () => {
+		if (!idleLegacyPending) return;
+		idleLegacyPending.settled = true;
+		offerLegacyIdle();
 	});
 
 	pi.on("agent_end", async (event, ctx) => {
 		idleContext = ctx;
 		state = resetTurnCounter(state, "");
-		if (usesIdleCacheWarming(ctx)) return;
+		if (usesIdleCacheWarming(ctx)) {
+			idleLegacyPending = {
+				outcome: { willRetry: event.willRetry, aborted: event.aborted },
+				revision: ctx.getMessageRevision(),
+				settled: false,
+			};
+			return;
+		}
+		await runLegacyIdle(event, ctx);
+	});
+
+	async function runLegacyIdle(event: IdleTurnOutcome, ctx: ExtensionContext): Promise<void> {
 		if (lanePolicy.disablesSenpiCompaction(ctx)) return;
 		const usage = ctx.getContextUsage();
 		const contextWindow = usage?.contextWindow ?? ctx.model?.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
@@ -1530,7 +1585,7 @@ export default function compactionExtension(
 			armIdleWarmupRetry(ctx);
 			armIdleApply(ctx);
 		}
-	});
+	}
 
 	pi.on("message_end", async (event, ctx) => {
 		for (const entry of collectCompactBoundaryEntries(event.message)) {
@@ -1560,6 +1615,8 @@ export default function compactionExtension(
 	pi.on("session_shutdown", () => {
 		idleContext = undefined;
 		sessionIdleSinceAgentEnd = false;
+		idleLegacyPending = undefined;
+		idleCacheState = undefined;
 		cancelIdleWarmupRetry();
 		idleWarmupAttempt = 0;
 		speculativeJob?.controller.abort();

@@ -1,3 +1,4 @@
+import type { IdlePrecompactRequest } from "../cache-keepalive/policy.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { reusableAnchor } from "./speculative-job.ts";
 import { readModelPath } from "../../../policy-refusal-exchange.ts";
@@ -106,7 +107,7 @@ export interface SpeculativeCompactionContext {
 export interface SpeculativeCompactionSnapshot {
 	generation: number;
 	/** Idle cache warming permits one bounded conversation fork without a paid fallback. */
-	cacheIdle?: boolean;
+	cacheIdle?: IdlePrecompactRequest;
 	expectedRevision: number;
 	model: Model<any>;
 	contextWindow: number;
