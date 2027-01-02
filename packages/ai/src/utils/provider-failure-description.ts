@@ -1,4 +1,5 @@
 import {
+	OPENCODE_FREE_MODEL_REFUSAL,
 	describeProviderStallForUser,
 	formatStallDuration,
 	isAnthropicThirdPartyBillingMessage,
@@ -117,8 +118,6 @@ const RECOVERY_SENTENCE: Record<NonNullable<ProviderStallDescriptionOptions["rec
 
 const OUT_OF_CREDIT_PATTERN =
 	/credit[- ]balance|insufficient[_ -]quota|purchase credits|credits[-_ ]required|credits are required|out of credits?\b/i;
-/** OpenCode's refusal of a free model outside OpenCode; its retry-after is no time to wait for (senpi#10275). */
-const OPENCODE_FREE_MODEL_REFUSAL_PATTERN = /\bFree models work in OpenCode\b/i;
 const FIXED_OVERHEAD_OVERFLOW_PATTERN = /Fixed request overhead\b.*compaction cannot reduce it/i;
 const BARE_PROMPT_TOO_LONG_PATTERN = /^\s*prompt (?:is )?too long(?:\s*\([^)]*\))?\s*[.!]?\s*$/i;
 
@@ -163,7 +162,7 @@ export function describeProviderFailureForUser(
 	if (FIXED_OVERHEAD_OVERFLOW_PATTERN.test(message)) {
 		return message;
 	}
-	if (OPENCODE_FREE_MODEL_REFUSAL_PATTERN.test(message)) {
+	if (OPENCODE_FREE_MODEL_REFUSAL.test(message)) {
 		return `OpenCode refused ${options.model ?? "this model"}: its free models work only in OpenCode itself. Choose another model or another provider.`;
 	}
 	if (BARE_PROMPT_TOO_LONG_PATTERN.test(message)) {

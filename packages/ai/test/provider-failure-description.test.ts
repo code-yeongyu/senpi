@@ -120,7 +120,12 @@ describe("describeProviderFailureForUser", () => {
 		).toBe(
 			"OpenCode refused opencode/free-model: its free models work only in OpenCode itself. Choose another model or another provider.",
 		);
-		expect(describeProviderFailureForUser(answer("Free usage limit reached."))).toBeUndefined();
+		expect(
+			describeProviderFailureForUser(answer("Free usage limit reached."), {
+				model: "opencode/free-model",
+				usageLimit: "model",
+			}),
+		).toBeUndefined();
 	});
 
 	it("returns undefined for failures it has no wording for", () => {
