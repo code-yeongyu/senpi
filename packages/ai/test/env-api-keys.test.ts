@@ -13,6 +13,7 @@ const originalAnthropicOauthToken = process.env.ANTHROPIC_OAUTH_TOKEN;
 const originalAnthropicApiKey = process.env.ANTHROPIC_API_KEY;
 const originalOllamaApiKey = process.env.OLLAMA_API_KEY;
 const originalBaiApiKey = process.env.BAI_API_KEY;
+const originalVoightApiKey = process.env.VOIGHT_API_KEY;
 
 afterEach(() => {
 	if (originalCopilotGitHubToken === undefined) {
@@ -68,6 +69,12 @@ afterEach(() => {
 	} else {
 		process.env.BAI_API_KEY = originalBaiApiKey;
 	}
+
+	if (originalVoightApiKey === undefined) {
+		delete process.env.VOIGHT_API_KEY;
+	} else {
+		process.env.VOIGHT_API_KEY = originalVoightApiKey;
+	}
 });
 
 describe("environment API keys", () => {
@@ -108,6 +115,13 @@ describe("environment API keys", () => {
 
 		expect(findEnvKeys("bai")).toEqual(["BAI_API_KEY"]);
 		expect(getEnvApiKey("bai")).toBe("bai-token");
+	});
+
+	it("resolves Voight credentials from VOIGHT_API_KEY", () => {
+		process.env.VOIGHT_API_KEY = "voight-token";
+
+		expect(findEnvKeys("voight")).toEqual(["VOIGHT_API_KEY"]);
+		expect(getEnvApiKey("voight")).toBe("voight-token");
 	});
 
 	it("reports ANTHROPIC_AUTH_TOKEN but preserves OAuth token API key lookup", () => {

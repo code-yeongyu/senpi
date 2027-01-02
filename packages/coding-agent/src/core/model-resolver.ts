@@ -64,6 +64,7 @@ export const defaultModelPerProvider: Record<string, string> = {
 	openrouter: "moonshotai/kimi-k2.6",
 	"vercel-ai-gateway": "zai/glm-5.1",
 	opengateway: "moonshotai/kimi-k3.1-pro",
+	voight: "z-ai/glm-5.4",
 	xai: "grok-4.7",
 	groq: "openai/gpt-oss-120b",
 	cerebras: "gpt-oss-120b",

@@ -31,6 +31,7 @@ export const BUILT_IN_PROVIDER_DISPLAY_NAMES: Record<string, string> = {
 	together: "Together AI",
 	venice: "Venice AI",
 	"vercel-ai-gateway": "Vercel AI Gateway",
+	voight: "Voight",
 	xai: "xAI",
 	zai: "ZAI Coding Plan (Global)",
 	"zai-coding-cn": "ZAI Coding Plan (China)",

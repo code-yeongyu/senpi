@@ -9,9 +9,9 @@ export const providersMissingDefault = (
 ): string[] => {
 	const missing: string[] = [];
 	for (const [provider, defaultModelId] of Object.entries(defaults)) {
-		// radius/ollama are dynamic catalogs; cursor is authentication-only until
+		// radius/ollama/voight are dynamic catalogs; cursor is authentication-only until
 		// its chat protocol is ported.
-		if (provider === "radius" || provider === "ollama" || provider === "cursor") continue;
+		if (["radius", "ollama", "voight", "cursor"].includes(provider)) continue;
 		const ids = catalogIds(provider);
 		if (!ids.includes(defaultModelId))
 			missing.push(`${provider}: ${defaultModelId} (catalog has ${ids.length} models)`);

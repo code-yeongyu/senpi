@@ -45,6 +45,7 @@ import { togetherProvider } from "./together.ts";
 import { typesafeProvider } from "./typesafe.ts";
 import { veniceProvider } from "./venice.ts";
 import { vercelAIGatewayProvider } from "./vercel-ai-gateway.ts";
+import { voightProvider } from "./voight.ts";
 import { xaiProvider } from "./xai.ts";
 import { xiaomiProvider } from "./xiaomi.ts";
 import { xiaomiTokenPlanAmsProvider } from "./xiaomi-token-plan-ams.ts";
@@ -302,6 +303,7 @@ export function builtinProviders(): Provider[] {
 		typesafeProvider(),
 		veniceProvider(),
 		vercelAIGatewayProvider(),
+		voightProvider(),
 		xaiProvider(),
 		xiaomiProvider(),
 		xiaomiTokenPlanAmsProvider(),

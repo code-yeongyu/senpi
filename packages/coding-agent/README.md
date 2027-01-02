@@ -130,6 +130,7 @@ For each built-in provider, pi maintains a list of tool-capable models. Configur
 - OpenRouter
 - Vercel AI Gateway
 - OpenGateway
+- Voight
 - ZAI Coding Plan (Global)
 - ZAI Coding Plan (China)
 - OpenCode Zen

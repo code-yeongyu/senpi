@@ -765,6 +765,10 @@ describe("default model selection", () => {
 		expect(defaultModelPerProvider.ollama).toBe("qwen3.5:397b");
 	});
 
+	test("voight defaults to a model of its live list", () => {
+		expect(defaultModelPerProvider.voight).toBe("z-ai/glm-5.4");
+	});
+
 	test("xai default tracks current model", () => {
 		expect(defaultModelPerProvider.xai).toBe("grok-4.7");
 	});

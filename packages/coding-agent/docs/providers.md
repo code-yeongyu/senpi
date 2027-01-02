@@ -396,6 +396,7 @@ senpi
 | OpenRouter | `OPENROUTER_API_KEY` | `openrouter` |
 | Vercel AI Gateway | `AI_GATEWAY_API_KEY` | `vercel-ai-gateway` |
 | OpenGateway | `OPENGATEWAY_API_KEY` | `opengateway` |
+| Voight | `VOIGHT_API_KEY` | `voight` |
 | ZAI Coding Plan (Global) | `ZAI_API_KEY` | `zai` |
 | ZAI Coding Plan (China) | `ZAI_CODING_CN_API_KEY` | `zai-coding-cn` |
 | OpenCode Zen | `OPENCODE_API_KEY` | `opencode` |
@@ -422,6 +423,10 @@ With no key or token set, Anthropic uses workload identity federation when `ANTH
 #### OpenGateway
 
 OpenGateway is an OpenAI-compatible multi-provider gateway serving OpenAI, Anthropic, Google, xAI, Moonshot, DeepSeek, ZAI, MiniMax, and Qwen models through one API key. Issue a key at <https://opengateway.ai/api-keys>, then `/login` and select **OpenGateway**, or export `OPENGATEWAY_API_KEY`. The data plane is `https://apis.opengateway.ai`; model ids use the gateway's `owner/model` format (for example `moonshotai/kimi-k3`, `anthropic/claude-fable-5`).
+
+#### Voight
+
+Voight is an OpenAI-compatible gateway to Qwen, GLM, Gemini, Mistral, Muse and other models through one API key. Create a key at <https://dashboard.voight.xyz/keys>, use `/login voight` or export `VOIGHT_API_KEY`, then refresh the model list with `senpi update --models`. Senpi reads the public `https://gateway.voight.xyz/v1/models` and keeps every model that calls tools, with its context window, output limit, image input and price. Each model runs at its own default thinking level.
 
 Reference for environment variables and `auth.json` keys: [`const envMap`](https://github.com/earendil-works/pi/blob/main/packages/ai/src/env-api-keys.ts) in [`packages/ai/src/env-api-keys.ts`](https://github.com/earendil-works/pi/blob/main/packages/ai/src/env-api-keys.ts).
 
