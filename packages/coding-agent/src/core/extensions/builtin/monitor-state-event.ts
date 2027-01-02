@@ -68,6 +68,8 @@ export function isHumanInputMonitorNotification(message: unknown): boolean {
 }
 
 export interface WakeSourceStateItem {
+	/** The preflight check found a possible file write. */
+	readonly mayWrite?: boolean;
 	readonly id: string;
 	readonly description?: string;
 	readonly startedAtMs?: number;

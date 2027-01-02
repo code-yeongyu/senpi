@@ -70,9 +70,9 @@ export async function readGoalWakeMode(sessionManager: ReadonlySessionManager): 
 		return modes.get(sessionId) ?? "default";
 	}
 	if (typeof sessionManager.getEntries === "function") {
-		return readGoalWakeModeFromEntries(await sessionManager.getEntries(), sessionId);
+		return readGoalWakeModeFromEntries(await sessionManager.getEntries({ withoutImages: true }), sessionId);
 	}
-	return readGoalWakeModeFromEntries(await sessionManager.getBranch(), sessionId);
+	return readGoalWakeModeFromEntries(await sessionManager.getBranch(undefined, { withoutImages: true }), sessionId);
 }
 
 function readGoalWakeModeFromEntries(entries: readonly SessionEntry[], sessionId: string): GoalWakeMode {

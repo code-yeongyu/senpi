@@ -18,6 +18,7 @@ import {
 } from "node:fs/promises";
 import { homedir, constants as osConstants, tmpdir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
+import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type { Context } from "../context.ts";
 import {
@@ -38,12 +39,19 @@ import {
 } from "../types.ts";
 import { OutputCapture } from "../utils/output-capture.ts";
 import { type BundledShellLocator, getShellConfig, getShellEnv } from "./shell-config.ts";
-import { listWindowsProcessRowsSync, type WindowsProcessRow, windowsTreeKillArgs } from "./windows-process-tree.ts";
-import { wslLauncherFailed } from "./windows-bash.ts";
+import {
+	endWindowsProcessTree,
+	listWindowsProcessRowsSync,
+	type WindowsProcessRow,
+	windowsTreeKillArgs,
+} from "./windows-process-tree.ts";
+import { shellInvocation, wslLauncherFailed } from "./windows-bash.ts";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const MAX_TIMEOUT_SECONDS = MAX_TIMEOUT_MS / 1000;
 const EXIT_STDIO_GRACE_MS = 100;
+/** Chunks stop re-arming the grace this long after `exit`: a program left with `&` can print forever (senpi#10202). */
+const EXIT_STDIO_REARM_MS = 750;
 const SPILL_HIGH_WATER_MARK = 8 * 1024 * 1024;
 
 type SpillChunk = string | Uint8Array;
@@ -155,7 +163,7 @@ async function runCommand(
 			return;
 		}
 		const timeout = setTimeout(() => {
-			if (child.pid) killProcessTree(child.pid);
+			endCommand(child);
 		}, timeoutMs);
 		child.stdout?.setEncoding("utf8");
 		child.stdout?.on("data", (chunk: string) => {
@@ -259,6 +267,29 @@ export function killWindowsProcessTree(
 	killProcessDirectly(pid);
 }
 
+/** Pipes of programs that were left running. Each takes a handle of this process until its program ends. */
+const keptPipes = new Set<Readable>();
+const MAX_KEPT_PIPES = 128;
+
+/**
+ * Closing a pipe ends the program that was left running on it at its next line, so it is read on and thrown away. Beyond
+ * {@link MAX_KEPT_PIPES} the oldest is closed.
+ */
+function readOn(stream: Readable & { unref?: () => void }): void {
+	if (stream.destroyed || stream.readableEnded) return;
+	stream.removeAllListeners("data");
+	stream.on("error", () => {});
+	stream.resume();
+	stream.unref?.();
+	keptPipes.add(stream);
+	stream.once("close", () => keptPipes.delete(stream));
+	const [oldest] = keptPipes;
+	if (keptPipes.size > MAX_KEPT_PIPES && oldest !== undefined) {
+		keptPipes.delete(oldest);
+		oldest.destroy();
+	}
+}
+
 function killProcessTree(pid: number): void {
 	if (process.platform === "win32") {
 		killWindowsProcessTree(pid);
@@ -276,13 +307,25 @@ function killProcessTree(pid: number): void {
 	}
 }
 
+/**
+ * Ends a command and what it started. On Windows that needs a process list, which is read beside this thread: a
+ * synchronous one held every session for up to 5 s (senpi#9483). Only a teardown, which cannot wait, lists that way.
+ */
+function endCommand(child: ChildProcess): void {
+	if (child.pid === undefined) return;
+	if (process.platform !== "win32") killProcessTree(child.pid);
+	else endWindowsProcessTree(child.pid, TASKKILL_TIMEOUT_MS).catch(() => child.kill("SIGKILL"));
+}
+
 function waitForChildProcess(
 	child: ChildProcess,
 	spillIsDraining: () => boolean,
+	isStopped: () => boolean,
 ): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
 	return new Promise((resolvePromise, reject) => {
 		let settled = false;
 		let exited = false;
+		let rearmUntil = 0;
 		let exitCode: number | null = null;
 		let exitSignal: NodeJS.Signals | null = null;
 		let postExitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -303,8 +346,12 @@ function waitForChildProcess(
 			if (settled) return;
 			settled = true;
 			cleanup();
-			child.stdout?.destroy();
-			child.stderr?.destroy();
+			// What survived a stop may not write on.
+			for (const stream of [child.stdout, child.stderr]) {
+				if (stream === null) continue;
+				if (isStopped()) stream.destroy();
+				else readOn(stream);
+			}
 			resolvePromise({ code: exitCode, signal: exitSignal });
 		};
 		const maybeFinalizeAfterExit = (): void => {
@@ -318,7 +365,7 @@ function waitForChildProcess(
 			}, EXIT_STDIO_GRACE_MS);
 		};
 		const onData = (): void => {
-			if (exited && !settled) armIdleTimer();
+			if (exited && !settled && performance.now() < rearmUntil) armIdleTimer();
 		};
 		const onStdoutEnd = (): void => {
 			stdoutEnded = true;
@@ -336,6 +383,7 @@ function waitForChildProcess(
 		};
 		const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
 			exited = true;
+			rearmUntil = performance.now() + EXIT_STDIO_REARM_MS;
 			exitCode = code;
 			exitSignal = signal;
 			maybeFinalizeAfterExit();
@@ -497,7 +545,7 @@ export class NodeExecutionEnv implements ExecutionEnv {
 			let spillBackpressured = false;
 
 			const onAbort = () => {
-				if (child?.pid) killProcessTree(child.pid);
+				if (child !== undefined) endCommand(child);
 			};
 			const failCallback = (error: unknown) => {
 				if (callbackError !== undefined) return;
@@ -609,22 +657,18 @@ export class NodeExecutionEnv implements ExecutionEnv {
 			};
 
 			try {
-				const commandFromStdin = shellConfig.value.commandTransport === "stdin";
-				child = spawn(
-					shellConfig.value.shell,
-					commandFromStdin ? shellConfig.value.args : [...shellConfig.value.args, command],
-					{
-						cwd,
-						detached: process.platform !== "win32",
-						env: getShellEnv(this.shellEnv, options?.env, options?.inheritEnv),
-						stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],
-						windowsHide: true,
-					},
-				);
+				const { args, env: commandEnv, stdin } = shellInvocation(shellConfig.value, command);
+				child = spawn(shellConfig.value.shell, args, {
+					cwd,
+					detached: process.platform !== "win32",
+					env: { ...getShellEnv(this.shellEnv, options?.env, options?.inheritEnv), ...commandEnv },
+					stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+					windowsHide: true,
+				});
 				if (child.pid) this.activeChildPids.add(child.pid);
-				if (commandFromStdin) {
+				if (stdin !== undefined) {
 					child.stdin?.on("error", () => {});
-					child.stdin?.end(command);
+					child.stdin?.end(stdin);
 				}
 			} catch (error) {
 				const cause = toError(error);
@@ -672,6 +716,7 @@ export class NodeExecutionEnv implements ExecutionEnv {
 					spillError === undefined &&
 					spillStart !== undefined &&
 					(spillStream === undefined || spillBackpressured),
+				() => timedOut || signal?.aborted === true || callbackError !== undefined,
 			).then(
 				async ({ code, signal: exitSignal }) => {
 					await finishSpill();

@@ -1,5 +1,9 @@
 import type { AgentSession, PromptDisposition, PromptOptions } from "../../core/agent-session.ts";
-import { clientMessageIdentity } from "../../core/client-message-identity.ts";
+import {
+	clientMessageIdentity,
+	inputSenderOptions,
+	type InputSenderProof,
+} from "../../core/client-message-identity.ts";
 import type { ConnectionOrigin } from "../../core/turn-origin.ts";
 import { movedAwayError } from "../../core/session-move/ownership.ts";
 import type { ClientMessageAdmission, RpcClientInput } from "./client-admission-record.ts";
@@ -29,7 +33,11 @@ type InputOutput = {
 };
 
 /** The sending connection's declared role; a connection that never declared `interactive_user` is an agent's. */
-type InputClient = { readonly interactiveUser: boolean; readonly connectionOrigin?: ConnectionOrigin };
+type InputClient = {
+	readonly sender: InputSenderProof;
+	readonly interactiveUser: boolean;
+	readonly connectionOrigin?: ConnectionOrigin;
+};
 
 /** Whether an input was answered, and its cancellation: one per input, from its acknowledgement on. */
 type InputLifetime = { responded: boolean; readonly signal: AbortSignal; readonly untrack: () => void };
@@ -44,7 +52,7 @@ export async function handleClientInput(
 	session: AgentSession,
 	command: RpcClientInput,
 	io: InputOutput,
-	client: InputClient = { interactiveUser: false },
+	client: InputClient = { interactiveUser: false, sender: undefined },
 ): Promise<void> {
 	const cancel = new AbortController();
 	const abandoned = Promise.withResolvers<void>();
@@ -79,6 +87,7 @@ async function admitClientInput(
 	client: InputClient,
 ): Promise<void> {
 	const { lifetime } = io;
+	const sender = command.type === "prompt" && command.commandLine ? undefined : client.sender;
 	// A thread call from another session is admitted against the user's count limit before anything of it is recorded.
 	const admittedChain = admitInputChain(command.chainCount, session.settingsManager);
 	if (admittedChain.kind === "refused") throw new ChainRefusedError(admittedChain.refusal);
@@ -138,6 +147,7 @@ async function admitClientInput(
 							signal: lifetime.signal,
 							source: "rpc",
 							interactiveUser: client.interactiveUser,
+							...inputSenderOptions(sender),
 							...(client.connectionOrigin === undefined ? {} : { connectionOrigin: client.connectionOrigin }),
 							...chain,
 							onQueuedInput: (prepared) => {
@@ -220,6 +230,7 @@ async function admitClientInput(
 							unknownCommandAsText: command.unknownCommandAsText,
 							source: "rpc" as const,
 							interactiveUser: client.interactiveUser,
+							...inputSenderOptions(sender),
 							...(client.connectionOrigin === undefined ? {} : { connectionOrigin: client.connectionOrigin }),
 							...chain,
 							onQueuedInput: hooks.queued,

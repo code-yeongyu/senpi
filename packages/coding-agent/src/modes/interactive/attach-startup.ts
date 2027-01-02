@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { RpcClientInput } from "../rpc/client-admission-record.ts";
 import type { AttachClient } from "./attach-client.ts";
 import type { PromptMedia } from "../../core/tools/media-file.ts";
 
@@ -35,14 +36,16 @@ export async function applyAttachStartup(
 	}
 	for (const prompt of startup.prompts) {
 		// A prompt sent while the session runs a turn waits behind it, like the next line typed at the editor.
-		await request({
+		const command: Extract<RpcClientInput, { type: "prompt" }> = {
 			type: "prompt",
+			commandLine: true,
 			sessionId,
 			message: prompt.text,
 			...(prompt.content?.length ? { content: prompt.content } : {}),
 			...(prompt.images && prompt.images.length > 0 ? { images: [...prompt.images] } : {}),
 			streamingBehavior: "followUp",
 			clientMessageId: randomUUID(),
-		});
+		};
+		await request(command);
 	}
 }

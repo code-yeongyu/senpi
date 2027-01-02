@@ -75,8 +75,10 @@ it.each(["```", "~~~"])("preserves a %s example but neutralizes a subsequent sav
 it("keeps foreign unsigned steps paired without teaching an action or inventing execution", () => {
 	const messages = [user, createAssistantMessage([call], "toolUse"), result, leaked, user];
 	const wire = convertMessages(google, normalizeContext({ messages }));
-	expect(wire[1]?.parts?.[0]?.text).toContain("toolu_live");
-	expect(wire[2]?.parts?.[0]?.text).toContain("file data");
+	expect(wire.map((turn) => turn.role)).toEqual(["user", "model", "user"]);
+	expect(wire[0]?.parts?.[1]?.text).toBe(
+		'[Tool Result: read (id: toolu_live)]\nInput: {"path":"live.txt"}\nOutput:\nfile data',
+	);
 	expect(wire.flatMap((turn) => turn.parts ?? []).every((p) => !p.functionCall && !p.functionResponse)).toBe(true);
 	expect(JSON.stringify(wire)).not.toContain("[Tool Call:");
 	expect(JSON.stringify(wire)).toContain("Checking.");

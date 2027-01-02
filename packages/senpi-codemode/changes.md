@@ -1,5 +1,104 @@
 # senpi-codemode fork changes
 
+## 2026-12-31 - Prefer a Python newer than 3.10 and notice end of life (senpi#9929)
+
+### What changed
+
+- `packages/senpi-codemode/src/interpreters/detect.ts`: outside Windows, `python3.20` down to `python3.10` are tried when `python3` and `python` are missing or too old; a Python 3.10 that is used is kept (it may be an activated virtual environment) and carries a `notice`.
+- `packages/senpi-codemode/src/interpreters/version-probe.ts`: `pythonEndOfLifeNotice` builds that one-line notice.
+- `packages/senpi-codemode/src/extension/runtime-factory.ts`: the notice is shown at session start or when Python is first resolved.
+
+### Why
+
+- `packages/senpi-codemode/src/interpreters/detect.ts`: a newer Python installed only as `python3.12` and so on was never found.
+- `packages/senpi-codemode/src/interpreters/version-probe.ts`: Python 3.10 stays supported but no longer gets upstream updates, so the user should be told.
+- `packages/senpi-codemode/src/extension/runtime-factory.ts`: an explicit interpreter is checked at session start and default discovery is lazy, so the notice has to be shown from both places, once.
+
+### Why an extension could not handle it
+
+- `packages/senpi-codemode/src/interpreters/detect.ts`, `version-probe.ts` and `src/extension/runtime-factory.ts` are the codemode extension itself.
+
+### Expected merge conflict zones
+
+- LOW: `packages/senpi-codemode/src/interpreters/detect.ts` (`candidatesFor`, `detectUncached`).
+- LOW: `packages/senpi-codemode/src/interpreters/version-probe.ts` (new export only).
+- LOW: `packages/senpi-codemode/src/extension/runtime-factory.ts` (`createRuntime` notice wiring).
+
+## 2026-12-29 - A bare `bash` in a cell is the bundled Windows shell (senpi#10005)
+
+### What changed
+
+- `packages/senpi-codemode/src/extension/kernel-path-env.ts`: the kernel uses the same order as the bash tool, and no longer takes the Store's WSL alias for a bash. `kernelShellEnv` is asynchronous.
+
+### Why
+
+- A cell and the bash tool have to run the same shell.
+
+### Why an extension could not handle it
+
+- The kernel's PATH is set before a cell runs.
+
+### Expected merge conflict zones
+
+- LOW: `resolveKernelBash` exists only in this fork.
+
+## 2026-12-28 - The eval card keeps its images as previews (senpi#9949)
+
+### What changed
+
+- `packages/senpi-codemode/src/index.ts`, `packages/senpi-codemode/src/tool/eval-tool.ts`, `packages/senpi-codemode/src/tool/eval-tool-options.ts`: the eval tool sets `renderResultWithoutImageData`.
+
+### Why
+
+- `renderEvalResult` names an image by its type only. Without the flag an eval card, which has its own result renderer, would keep every screenshot of a cell whole for the life of the card: in three real sessions 42, 88 and 149 of the images came from eval.
+
+### Why an extension could not handle it
+
+- The flag is part of the tool's own definition.
+
+### Expected merge conflict zones
+
+- LOW: one property where the renderers are attached.
+
+## 2026-12-29 - A background cell its process left running is named at the next opening (senpi#10052)
+
+### What changed
+
+- `src/extension/detached-cell-ledger.ts` (new): the detached cells whose end is still owed to the session, in `<session>-artifacts/kernels/detached-cells.json`. A cell enters it when it detaches and leaves it when its notice went out, or when it ended with none to give (a full stop).
+- `src/tool/run-eval-cell.ts`: the "detached" result is returned once that file is written.
+- `src/index.ts`: at `session_start`, cells an earlier process left in the file get one message: the result is unknown, part of the work may be done, a program they started may still be running.
+- `src/extension/eval-notifier.ts`: `notifyLost` sends it. It wakes the session as a completion does; a print or JSON run reads it with its own prompt.
+
+### Why
+
+- A process that is killed can't say what became of its cells. After a normal end the session was told; after a crash nobody was, and the person who asked got no answer.
+
+### Why an extension could not handle it
+
+- This is the bundled codemode extension.
+
+### Expected merge conflict zones
+
+- LOW: `startSession` in `src/index.ts`; `detach` and `#settle` in `src/tool/detached-cell-manager.ts`.
+
+## 2026-12-29 - The kernel's path rules take either separator on Windows
+
+### What changed
+
+- `src/kernels/shared/path-identity.mjs`: the same rule form as its twin in the engine.
+
+### Why
+
+- Both sides give one answer for a path.
+
+### Why an extension could not handle it
+
+- The kernel's own path code.
+
+### Expected merge conflict zones
+
+- LOW: `canonicalRule`.
+
 ## 2026-12-25 - Cell messages declare the output they carry (senpi#9713)
 
 ### What changed

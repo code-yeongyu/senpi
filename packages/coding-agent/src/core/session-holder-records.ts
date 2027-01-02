@@ -122,6 +122,10 @@ async function locateRecord(path: string, probes: LockProbes) {
 	return { at: path, before: await readLeaseText(path), state: await reclaimLockState(path, probes) };
 }
 
+// A record changed or removed between the identity probe and its read is evaluated again, never reported
+// without the endpoint it carried (a holder without host_instance is taken for a standalone terminal).
+const HOLDER_READ_ATTEMPTS = 3;
+
 /**
  * `fenceSession` advances the session file's write fence (senpi#3652). A holder released on `holderEnded` may only be
  * frozen, so it is released only after the fence moved: if it resumes, its writes are refused. Without a fence, or when
@@ -135,40 +139,69 @@ export async function liveHolders(
 	const holders: SessionHolder[] = [];
 	const records = new Set((await readdir(dir)).flatMap((name) => HOLDER_RECORD.exec(name)?.[1] ?? []));
 	for (const name of records) {
-		const { at: path, before, state } = await locateRecord(join(dir, name), probes);
-		if (state.state === "stale") await breakStaleLock(path, state.raw);
-		if (state.state !== "held" || state.holder === undefined) continue;
-		const raw = await readLeaseText(path);
-		// Never publish endpoint labels from a record replaced during the identity probe.
-		const stable = raw !== undefined && raw === before;
-		const parsed: unknown = stable ? JSON.parse(raw) : undefined;
-		if (
-			stable &&
-			state.unproven === true &&
-			(await probes.holderEnded?.(holderGeneration(parsed))) === true &&
-			(await fenced(fenceSession))
-		) {
-			await breakStaleLock(path, raw);
-			continue;
+		const basePath = join(dir, name);
+		let lastHeld: { readonly pid: number; readonly unproven?: true } | undefined;
+		for (let attempt = 0; attempt < HOLDER_READ_ATTEMPTS; attempt += 1) {
+			const located = await locateRecord(basePath, probes);
+			if (located.state.state === "stale") {
+				await breakStaleLock(located.at, located.state.raw);
+				lastHeld = undefined;
+				break;
+			}
+			if (located.state.state !== "held") {
+				lastHeld = undefined;
+				break;
+			}
+			// Being written right now, or unreadable: what an earlier read said about the holder stands.
+			if (located.state.holder === undefined) continue;
+			lastHeld = {
+				pid: located.state.holder.pid,
+				...(probes.markUnproven === true && located.state.unproven === true ? { unproven: true as const } : {}),
+			};
+			const raw = await readLeaseText(located.at);
+			// A record absent from its own path may sit at the `.asked` spelling while a take-over probes its
+			// process (senpi#9857), or be gone: locateRecord checks both again before saying the holder is gone.
+			if (raw === undefined) continue;
+			if (raw !== located.before) continue;
+			const parsed: unknown = JSON.parse(raw);
+			if (
+				located.state.unproven === true &&
+				(await probes.holderEnded?.(holderGeneration(parsed))) === true &&
+				(await fenced(fenceSession))
+			) {
+				await breakStaleLock(located.at, raw);
+				lastHeld = undefined;
+				break;
+			}
+			const endpoint =
+				typeof parsed === "object" &&
+				parsed !== null &&
+				"host_instance" in parsed &&
+				typeof parsed.host_instance === "string"
+					? {
+							host_instance: parsed.host_instance,
+							...("host_socket" in parsed && typeof parsed.host_socket === "string"
+								? { host_socket: parsed.host_socket }
+								: {}),
+						}
+					: {};
+			holders.push({
+				pid: located.state.holder.pid,
+				cwd: parseCwd(raw),
+				...endpoint,
+				...(probes.markUnproven === true && located.state.unproven === true ? { unproven: true as const } : {}),
+			});
+			lastHeld = undefined;
+			break;
 		}
-		const endpoint =
-			typeof parsed === "object" &&
-			parsed !== null &&
-			"host_instance" in parsed &&
-			typeof parsed.host_instance === "string"
-				? {
-						host_instance: parsed.host_instance,
-						...("host_socket" in parsed && typeof parsed.host_socket === "string"
-							? { host_socket: parsed.host_socket }
-							: {}),
-					}
-				: {};
-		holders.push({
-			pid: state.holder.pid,
-			cwd: stable ? parseCwd(raw) : undefined,
-			...endpoint,
-			...(probes.markUnproven === true && state.unproven === true ? { unproven: true as const } : {}),
-		});
+		// A record that kept changing for every attempt is still a live holder: report it as main did,
+		// with its pid and without the endpoint labels we could not confirm.
+		if (lastHeld !== undefined)
+			holders.push({
+				pid: lastHeld.pid,
+				cwd: undefined,
+				...(lastHeld.unproven === true ? { unproven: true as const } : {}),
+			});
 	}
 	return holders;
 }

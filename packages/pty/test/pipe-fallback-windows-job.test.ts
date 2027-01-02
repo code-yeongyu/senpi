@@ -143,6 +143,7 @@ function installHarness(
 		readonly args?: readonly string[];
 		readonly cwd?: string;
 		readonly env?: Record<string, string | undefined>;
+		readonly drainWhileWriting?: boolean;
 		readonly openControl?: (
 			pipeName: string,
 			secret: string,
@@ -172,6 +173,7 @@ function installHarness(
 		args: options.args ?? ["-c", "echo hi"],
 		cwd: options.cwd ?? "C:\\work",
 		env: options.env ?? {},
+		drainWhileWriting: options.drainWhileWriting,
 		windowsJobSupervisor:
 			options.supervisor === undefined ? { kind: "bun", path: supervisorPath } : options.supervisor,
 		openWindowsJobControl:
@@ -258,6 +260,63 @@ describe("pipe fallback with the Windows job supervisor", () => {
 			await vi.advanceTimersByTimeAsync(0);
 			expect(exit).toMatchObject({ exitCode: 4 });
 			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	// senpi#10129: the supervisor stays while its job still has a member, and every Git Bash command waited 250 ms for it.
+	it("settles once the shell exited and its output ended, however long the supervisor stays", async () => {
+		const { session, child, control } = installHarness();
+		await settle();
+		control.send({ event: "started", pid: 100 });
+		await settle();
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			let isSettled = false;
+			void session.waitExit().then(() => (isSettled = true));
+			control.send({ event: "exit", code: 3 });
+			await settle();
+			expect(isSettled).toBe(false);
+			child.stdout.emit("data", Buffer.from("last"));
+			child.stdout.emit("end");
+			await settle();
+			expect(isSettled).toBe(false);
+			child.stderr.emit("end");
+			await settle();
+			expect(isSettled).toBe(true);
+			expect(await session.waitExit()).toMatchObject({ exitCode: 3, signal: null });
+			expect(session.outputCut).toBe(false);
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("settles within a second beside a program that never stops printing, and knows when that has ended (senpi#10202)", async () => {
+		const { session, child, control } = installHarness({ drainWhileWriting: true });
+		await settle();
+		control.send({ event: "started", pid: 100 });
+		await settle();
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"] });
+		try {
+			control.send({ event: "exit", code: 7 });
+			await settle();
+			setInterval(() => child.stdout.emit("data", Buffer.from("tick")), 50);
+			vi.advanceTimersByTime(1_000);
+			await settle();
+			await settle();
+			expect(session.leftoverAlive()).toBe(true);
+			expect(await session.waitExit()).toMatchObject({ exitCode: 7 });
+			expect(session.outputCut).toBe(true);
+			let isGone = false;
+			void session.whenProgramsGone().then(() => (isGone = true));
+			await settle();
+			expect(isGone).toBe(false);
+			control.send({ event: "emptied" });
+			await settle();
+			await settle();
+			expect(isGone).toBe(true);
 		} finally {
 			vi.useRealTimers();
 		}
@@ -416,11 +475,12 @@ describe("pipe fallback with the Windows job supervisor", () => {
 	it("keeps a shell CreateProcess failure a spawn error instead of falling back", async () => {
 		const { session, control, child } = installHarness();
 		await settle();
-		control.send({ event: "error", stage: "shell", message: "CreateProcessW failed (win32 error 2)" });
+		const message = "CreateProcessW failed (win32 error 2)";
+		control.send({ event: "error", stage: "shell", message, errno: "ENOENT" });
 		child.exit(70);
 		control.finish();
 		const exit = await session.waitExit();
-		expect(exit.error?.code).toBe("spawn_error");
+		expect(exit.error).toMatchObject({ code: "spawn_error", errno: "ENOENT" });
 		expect(exit.error?.message).toContain("CreateProcessW failed");
 		expect(exit.exitCode).toBeNull();
 	});

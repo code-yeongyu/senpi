@@ -10,7 +10,7 @@
 // Protocol (private to packages/pty):
 //   named pipe `\\.\pipe\senpi-job-<token>` (server on the Node side):
 //     Node -> supervisor: 4-byte little-endian length + UTF-8 JSON {command,args,cwd,env,parentPid}
-//     supervisor -> Node: one JSON event per LF line: started{pid}, exit{code}, emptied{}, error{message}
+//     supervisor -> Node: one JSON event per LF line: started{pid}, exit{code}, emptied{}, error{message, errno?}
 // stdin/stdout/stderr are the shell's own and carry nothing else.
 
 export const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x0000_2000;
@@ -241,7 +241,7 @@ function parseEventText(text) {
 				parsed.stage === "supervisor" || parsed.stage === "shell" || parsed.stage === "launched"
 					? parsed.stage
 					: "launched";
-			return { event: "error", message: parsed.message, stage };
+			return { event: "error", message: parsed.message, stage, ...(typeof parsed.errno === "string" ? { errno: parsed.errno } : {}) };
 		}
 	} catch {}
 	return undefined;
@@ -283,6 +283,13 @@ function emit(call, pipe, event) {
 	return true;
 }
 
+/** What Node reports when CreateProcessW fails with these: no such file, path or folder, and no permission. */
+const CREATE_PROCESS_ERRNO = { 2: "ENOENT", 3: "ENOENT", 5: "EPERM", 267: "ENOENT", 740: "EACCES" };
+
+function startError(message, errno) {
+	return Object.assign(new Error(message), { errno });
+}
+
 function sleep(ms) {
 	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
@@ -299,6 +306,9 @@ async function main() {
 			args: ["ptr", "ptr", "ptr", "ptr", "i32", "u32", "ptr", "ptr", "ptr", "ptr"],
 			returns: "i32",
 		},
+		SetStdHandle: { args: ["i32", "u64"], returns: "i32" },
+		CreateEventW: { args: ["ptr", "i32", "i32", "ptr"], returns: "u64" },
+		CreatePipe: { args: ["ptr", "ptr", "ptr", "u32"], returns: "i32" },
 		GetStdHandle: { args: ["i32"], returns: "u64" },
 		SetHandleInformation: { args: ["u64", "u32", "u32"], returns: "i32" },
 		CreateFileW: { args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "u64"], returns: "u64" },
@@ -415,7 +425,28 @@ async function main() {
 		startupView.setBigUint64(88, stdOut, true);
 		startupView.setBigUint64(96, stdErr, true);
 		const commandLine = utf16z(windowsCommandLine([config.command, ...config.args]));
-		const envBlock = windowsEnvironmentBlock(config.env);
+		// The bundled shell stays for loops and pipes its command left with `&`. It then writes the command's status into this
+		// pipe and sets the event; `inherit` in the environment asks for that (senpi#10133).
+		let answerEvent = 0n;
+		let answerRead = 0n;
+		let answerWrite = 0n;
+		const env = { ...config.env };
+		if (env.SENPI_SHELL_ANSWER === "inherit") {
+			const read = new Uint8Array(8);
+			const write = new Uint8Array(8);
+			answerEvent = call("CreateEventW", null, 1, 0, null);
+			if (answerEvent !== 0n && call("CreatePipe", read, write, null, 0) !== 0) {
+				answerRead = new DataView(read.buffer).getBigUint64(0, true);
+				answerWrite = new DataView(write.buffer).getBigUint64(0, true);
+				call("SetHandleInformation", answerEvent, 1, 1);
+				call("SetHandleInformation", answerWrite, 1, 1);
+				env.SENPI_SHELL_ANSWER = answerEvent + ":" + answerWrite;
+			} else {
+				answerEvent = 0n;
+				delete env.SENPI_SHELL_ANSWER;
+			}
+		}
+		const envBlock = windowsEnvironmentBlock(env);
 		const cwd = utf16z(config.cwd);
 		const processInfo = new Uint8Array(PROCESS_INFORMATION_BYTES);
 		const flags = CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW;
@@ -432,13 +463,15 @@ async function main() {
 			fallbackEnv: process.env,
 			isFile,
 		});
-		if (resolvedCommand === undefined) throw new Error("spawn " + config.command + " ENOENT");
+		if (resolvedCommand === undefined) throw startError("spawn " + config.command + " ENOENT", "ENOENT");
 		if (isWindowsBatchFile(resolvedCommand)) throw new Error("spawn EINVAL");
 		const application = utf16z(resolvedCommand);
 		if (
 			call("CreateProcessW", application, commandLine, null, null, 1, flags, envBlock, cwd, startupInfo, processInfo) === 0
-		)
-			throw new Error("CreateProcessW failed (win32 error " + call("GetLastError") + ")");
+		) {
+			const error = call("GetLastError");
+			throw startError("CreateProcessW failed (win32 error " + error + ")", CREATE_PROCESS_ERRNO[error]);
+		}
 		const processView = new DataView(processInfo.buffer);
 		const processHandle = processView.getBigUint64(0, true);
 		const threadHandle = processView.getBigUint64(8, true);
@@ -457,19 +490,39 @@ async function main() {
 		}
 		if (!emit(call, pipe, { event: "started", pid: shellPid }))
 			throw new Error("could not write the started event");
+		// The output is the shell's now. This process outlives the shell while the job has a member, and a copy it kept
+		// would hold every command's answer back until the drain time ran out (senpi#10129).
+		for (const [id, handle] of [[-10, stdIn], [-11, stdOut], [-12, stdErr]]) {
+			call("SetStdHandle", id, 0n);
+			if (handle !== 0n && handle !== 0xffff_ffff_ffff_ffffn) call("CloseHandle", handle);
+		}
 
-		const handles = new Uint8Array(16);
+		if (answerWrite !== 0n) call("CloseHandle", answerWrite);
+
+		const handles = new Uint8Array(24);
 		const handlesView = new DataView(handles.buffer);
 		handlesView.setBigUint64(0, processHandle, true);
 		handlesView.setBigUint64(8, parent, true);
-		const wait = call("WaitForMultipleObjects", 2, handles, 0, 0xffff_ffff);
+		handlesView.setBigUint64(16, answerEvent, true);
+		const wait = call("WaitForMultipleObjects", answerEvent === 0n ? 2 : 3, handles, 0, 0xffff_ffff);
 		if (wait === 1) process.exit(1);
-		if (wait !== 0) throw new Error("WaitForMultipleObjects failed (win32 error " + call("GetLastError") + ")");
+		const shellStays = wait === 2;
+		if (wait !== 0 && !shellStays) throw new Error("WaitForMultipleObjects failed (win32 error " + call("GetLastError") + ")");
 
-		const exitCodeBuffer = new Uint8Array(4);
-		if (call("GetExitCodeProcess", processHandle, exitCodeBuffer) === 0)
-			throw new Error("GetExitCodeProcess failed (win32 error " + call("GetLastError") + ")");
-		const exitCode = new DataView(exitCodeBuffer.buffer).getUint32(0, true);
+		let exitCode;
+		if (shellStays) {
+			const text = new Uint8Array(16);
+			const count = new Uint8Array(4);
+			if (call("ReadFile", answerRead, text, text.byteLength, count, null) === 0)
+				throw new Error("could not read the shell's answer (win32 error " + call("GetLastError") + ")");
+			exitCode = Number.parseInt(new TextDecoder().decode(text.subarray(0, new DataView(count.buffer).getUint32(0, true))), 10);
+			if (!Number.isInteger(exitCode)) throw new Error("the shell's answer holds no status");
+		} else {
+			const exitCodeBuffer = new Uint8Array(4);
+			if (call("GetExitCodeProcess", processHandle, exitCodeBuffer) === 0)
+				throw new Error("GetExitCodeProcess failed (win32 error " + call("GetLastError") + ")");
+			exitCode = new DataView(exitCodeBuffer.buffer).getUint32(0, true);
+		}
 		call("CloseHandle", processHandle);
 		if (!emit(call, pipe, { event: "exit", code: exitCode })) process.exit(1);
 
@@ -511,7 +564,8 @@ async function main() {
 			const count = Math.min(view.getUint32(4, true), 256);
 			const pids = [];
 			for (let index = 0; index < count; index++) pids.push(Number(view.getBigUint64(8 + index * 8, true)));
-			return remainingProgramPids(pids, imageOf, process.pid).filter((pid) => pid !== shellPid);
+			// A shell that stays for its background work is one of the programs left.
+			return remainingProgramPids(pids, imageOf, process.pid).filter((pid) => shellStays || pid !== shellPid);
 		};
 		let reportedQueryFailure = false;
 		const checkEmpty = () => {
@@ -543,7 +597,7 @@ async function main() {
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		if (pipe !== 0n) {
-			if (emit(call, pipe, { event: "error", stage, message })) process.exit(70);
+			if (emit(call, pipe, { event: "error", stage, message, errno: error?.errno })) process.exit(70);
 		}
 		try {
 			const stdErr = call("GetStdHandle", -12);

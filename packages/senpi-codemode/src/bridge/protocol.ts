@@ -102,11 +102,13 @@ const hostToKernelMessageSchema = Type.Union([
 		type: Type.Literal("close"),
 	}),
 	/**
-	 * JS only, sent only with no cell running or queued: the kernel stops holding its event loop open for the host. With
-	 * nothing else alive in it the runtime ends the kernel; otherwise the kernel answers `retire-declined` and stays.
+	 * JS and Python, sent only with no cell running or queued: the kernel ends itself when nothing is alive in it (JS
+	 * stops holding its event loop open for the host), else it answers `retire-declined` and stays. A Python kernel's
+	 * user globals keep it as well, unless `allowGlobals` says that they may go.
 	 */
 	Type.Object({
 		type: Type.Literal("retire-offer"),
+		allowGlobals: Type.Optional(Type.Boolean()),
 	}),
 	/** JS only: the kernel's private port to the main-thread Bun.WebView service, sent in the transfer list. */
 	Type.Object({

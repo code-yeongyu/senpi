@@ -2,6 +2,24 @@
 
 Vendored from [`code-yeongyu/pi-nested-agents-md`](https://github.com/code-yeongyu/pi-nested-agents-md) (see `external-versions.json`).
 
+## 2027-01-01 - Check that instruction and rule files lie inside the project
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/nested-agents-md/core/inject-directory-context.ts`, `packages/coding-agent/src/core/extensions/builtin/nested-agents-md/core/find-agents-md-up.ts`, `packages/coding-agent/src/core/extensions/builtin/nested-agents-md/index.ts`: the same for the files added after a read.
+
+### Why
+
+- These files belong to the project they lie in.
+
+### Why an extension could not handle it
+
+- Reading them is internal to this code; an extension can't change it.
+
+### Expected merge conflict zones
+
+- LOW: `injectDirectoryContext` on the next re-vendor.
+
 ## 2026-10-22 - Inject AGENTS.override.md instead of AGENTS.md (senpi#3948)
 
 ### What changed

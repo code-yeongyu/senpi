@@ -57,7 +57,7 @@ async function sharedHost() {
 			return () => {};
 		},
 	});
-	createHerdrExtension({ getLoadedExtensionPaths: () => [], readHeader: () => "", now: () => 0, connect: vi.fn() })(
+	createHerdrExtension({ getLoadedExtensionPaths: () => [], readSource: () => "", now: () => 0, connect: vi.fn() })(
 		pi,
 	);
 	todotoolsExtension(pi);

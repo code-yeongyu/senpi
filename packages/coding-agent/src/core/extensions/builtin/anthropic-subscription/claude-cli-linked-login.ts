@@ -1,17 +1,24 @@
 import { createHash } from "node:crypto";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import type { LinkedSignInOwner } from "../../../linked-sign-in.ts";
 import { activeBoundary } from "./auth-lane-boundary.ts";
 import { accountDirFor, isAccountDir, readClaudeCliLogin } from "./claude-cli-account-dir.ts";
-import { buildClaudeCliEnvironment } from "./claude-cli-environment.ts";
+import { buildClaudeSignInEnvironment } from "./claude-cli-environment.ts";
 import type { ClaudeCliKeychainRead } from "./claude-cli-keychain.ts";
 import { OwnerLoginRefreshTimeout, refreshOwnerLogin } from "./claude-cli-owner-refresh.ts";
 import { ClaudeCliTokenSourceLeak, verifyClaudeCliInitialization } from "./claude-cli-token-source.ts";
 import { sdkFailure } from "./long-context-retry.ts";
+import { separatePersonHome } from "./person-home.ts";
 import type { Options, SdkQuery } from "./sdk-boundary.ts";
 
 const LINKED_SIGN_IN_REQUIRED_ERROR =
 	"authentication_failed: claude_sign_in_required: The Claude sign-in Dori shares on this computer has expired. " +
 	"Open OmO here and send it one message to renew it, or sign in again.";
+
+/** "Not logged in" classifies it as `login_unreadable`: a fact about this process that never blocks the account. */
+const SIGN_IN_REQUIRED_ERROR =
+	"claude_sign_in_required: Not logged in: the Claude sign-in couldn't be read. Sign in to Claude again.";
 
 /** Why the owner's Claude login could not be used, each told truly. */
 const LINKED_LOGIN_ERRORS = {
@@ -32,6 +39,14 @@ function refreshTimeoutMessage(store: OwnerLogin["store"], timeoutMs: number): s
 		: "authentication_failed: claude_sign_in_required: The Claude sign-in Dori shares on this computer has expired, " +
 				`and Claude didn't finish renewing it within ${seconds} seconds. Open OmO here and send it one message to ` +
 				"renew it, or sign in again.";
+}
+
+/** The account's own sign-in, not a linked one: it stays stored, and the next turn tries again. */
+function renewalTimeoutMessage(timeoutMs: number): string {
+	return (
+		`Claude didn't finish renewing this sign-in within ${Math.ceil(timeoutMs / 1000)} seconds: macOS may be waiting ` +
+		"for you to unlock the login keychain or allow access to it. Do that and try again. You're still signed in."
+	);
 }
 
 /**
@@ -91,6 +106,10 @@ export type OwnerRun = {
 	readonly environment: NodeJS.ProcessEnv;
 	readonly cwd: string;
 	readonly signal: AbortSignal | undefined;
+	/** The revision of a login the server refused on this turn: it needs a renewal, whatever its own expiry says. */
+	readonly refusedLogin?: string | undefined;
+	/** The revision of an expired login of this engine's own store, told before its renewal, which may fail the attempt. */
+	readonly onRenewal?: (loginRevision: string) => void;
 };
 
 /**
@@ -112,10 +131,11 @@ async function runOwnerRefresh(configDir: string, run: OwnerRun, signal: AbortSi
 			...(run.options.model === undefined ? {} : { model: run.options.model }),
 			abortController,
 			cwd: run.cwd,
-			env: buildClaudeCliEnvironment(run.environment, { configDir }),
+			env: await buildClaudeSignInEnvironment(run.environment, { configDir }),
 			maxTurns: 1,
 			persistSession: false,
 			settingSources: [],
+			...((await separatePersonHome(run.environment)) === undefined ? {} : { settings: {} }),
 			strictMcpConfig: true,
 			systemPrompt: "",
 			tools: [],
@@ -133,17 +153,60 @@ async function runOwnerRefresh(configDir: string, run: OwnerRun, signal: AbortSi
 	}
 }
 
+/**
+ * A sign-in made while macOS showed no keychain lies in a plain file, which this engine reads first. The file goes once
+ * the keychain gives a live login back that belongs to this renewal: it was written during it, or the renewal ended
+ * without an error and left the file as it was, or it is the file's own. Until then the file stays, and the sign-in
+ * with it. A renewal that was given up deletes nothing: its lock may be somebody else's by then.
+ */
+async function leaveFileStore(renewal: {
+	readonly dir: OwnerAccountDir;
+	readonly configDir: string;
+	readonly before: ClaudeCliKeychainRead | undefined;
+	readonly failed: boolean;
+	readonly isSpent: (login: ClaudeCliKeychainRead) => boolean;
+	readonly signal: AbortSignal;
+}): Promise<void> {
+	const { dir, before, signal } = renewal;
+	const now = activeBoundary.now();
+	const kept = await activeBoundary.readClaudeCliKeychain(renewal.configDir, now);
+	if (kept?.kind !== "token") return;
+	const file = await readClaudeCliLogin(dir.resolved, now);
+	const written = before?.kind === "token" ? before.accessToken !== kept.accessToken : before?.kind !== "unreadable";
+	const own = file.kind === "token" && file.accessToken === kept.accessToken;
+	if (!own && !(renewal.isSpent(file) && (written || !renewal.failed))) return;
+	signal.throwIfAborted();
+	await rm(join(dir.resolved, ".credentials.json"), { force: true });
+}
+
 /** Only Claude Code exchanges and persists the grant. Both kinds of turn use the same owner lock and
  * re-read the login inside it, including the spelling of the Keychain item to renew. */
-async function prepareOwnerLogin(dir: OwnerAccountDir, run: OwnerRun, linked: boolean): Promise<OwnerLogin> {
+async function prepareOwnerLogin(
+	dir: OwnerAccountDir,
+	run: OwnerRun,
+	linked: boolean,
+): Promise<{ readonly login: OwnerLogin; readonly renewed: boolean }> {
 	let refreshFailure: unknown;
 	let refreshing: OwnerLogin | undefined;
+	const separate = !linked && (await separatePersonHome(run.environment)) !== undefined;
+	const isRefused = (login: ClaudeCliKeychainRead): boolean =>
+		separate && login.kind === "token" && loginDigest(dir, login) === run.refusedLogin;
+	let refused = false;
 	try {
 		const login = await refreshOwnerLogin({
 			ownerAccountDir: dir.resolved,
-			read: () => readOwnerLogin(dir),
+			read: async () => {
+				const stored = await readOwnerLogin(dir);
+				refused = isRefused(stored);
+				return refused ? { kind: "stale", store: stored.store, configDir: stored.configDir } : stored;
+			},
 			refresh: async (signal, current) => {
 				refreshing = current;
+				if (!linked) run.onRenewal?.((refused ? run.refusedLogin : undefined) ?? loginDigest(dir, current));
+				const leavesFile = separate && current.store === "file";
+				const before = leavesFile
+					? await activeBoundary.readClaudeCliKeychain(current.configDir, activeBoundary.now())
+					: undefined;
 				try {
 					await runOwnerRefresh(current.configDir, run, signal);
 				} catch (error) {
@@ -151,6 +214,15 @@ async function prepareOwnerLogin(dir: OwnerAccountDir, run: OwnerRun, linked: bo
 					// The CLI may have saved the login before its model request failed.
 					refreshFailure = error;
 				}
+				if (leavesFile)
+					await leaveFileStore({
+						dir,
+						configDir: current.configDir,
+						before,
+						failed: refreshFailure !== undefined,
+						isSpent: (login) => login.kind === "stale" || isRefused(login),
+						signal,
+					});
 			},
 			timeoutMs: activeBoundary.ownerRefreshTimeoutMs,
 			signal: run.signal,
@@ -165,19 +237,28 @@ async function prepareOwnerLogin(dir: OwnerAccountDir, run: OwnerRun, linked: bo
 					new Error("Claude Code did not save a renewed login. Try again or run /login anthropic-subscription.")
 				);
 		}
-		return login;
+		return { login, renewed: refreshing !== undefined };
 	} catch (error) {
 		if (linked && refreshing?.kind === "stale" && error instanceof OwnerLoginRefreshTimeout)
 			throw linkedLoginError(refreshing, error);
+		if (separate && error instanceof OwnerLoginRefreshTimeout)
+			throw new Error(renewalTimeoutMessage(error.timeoutMs), { cause: error });
 		throw error;
 	}
 }
 
-function loginDigest(dir: OwnerAccountDir, login: OwnerLogin): string {
+function loginDigest(dir: OwnerAccountDir, login: ClaudeCliKeychainRead): string {
 	const digest = createHash("sha256").update(`claude-cli\0${dir.resolved}\0${login.kind}`);
 	if (login.kind === "token") digest.update(login.accessToken);
 	else if (login.kind === "unreadable" && login.modifiedAt) digest.update(login.modifiedAt);
 	return digest.digest("hex");
+}
+
+/** Read-only comparison with the revision captured at launch. Opaque metadata alone cannot prove a new login. */
+export async function readClaudeLoginRevision(configDir: string): Promise<string | undefined> {
+	const dir = { spellings: [configDir], resolved: configDir };
+	const login = await readOwnerLogin(dir);
+	return login.kind === "token" ? loginDigest(dir, login) : undefined;
 }
 
 export type LoginAfterRejection = "replaced" | "opaque" | "unchanged";
@@ -198,23 +279,34 @@ export async function readClaudeSignInEnd(
  * owner's store. Both must retire a resident process when the login changes in place (senpi#6511). */
 export async function prepareClaudeLogin(owner: LinkedSignInOwner | undefined, dirId: string, run: OwnerRun) {
 	const dir = owner ? ownerAccountDir(owner, dirId) : { spellings: [run.cwd], resolved: run.cwd };
+	const separate = !owner && (await separatePersonHome(run.environment)) !== undefined;
 	let login: OwnerLogin;
+	let renewed = false;
 	if (owner) {
 		login = await readOwnerLogin(dir);
-		if (login.kind === "stale" && (await isAccountDir(dir.resolved))) login = await prepareOwnerLogin(dir, run, true);
+		if (login.kind === "stale" && (await isAccountDir(dir.resolved)))
+			({ login } = await prepareOwnerLogin(dir, run, true));
 		if (login.kind !== "token") throw linkedLoginError(login, undefined);
 	} else {
 		// Wait out a linked refresh even if the CLI store is opaque to the engine.
-		login = await prepareOwnerLogin(dir, run, false);
+		({ login, renewed } = await prepareOwnerLogin(dir, run, false));
+		// The turn runs in the engine's home, where Claude Code finds no login keychain. It needs the token, and is never
+		// started without one.
+		if (separate && login.kind !== "token") throw new Error(SIGN_IN_REQUIRED_ERROR);
 	}
 	const credentialDigest = loginDigest(dir, login);
 	return {
 		credentialDigest,
-		accessToken: owner && login.kind === "token" ? login.accessToken : undefined,
+		// A confirmed empty local store can be compared with a later token; an unreadable store cannot.
+		loginRevision: login.kind === "token" || (!owner && login.kind === "missing") ? credentialDigest : undefined,
+		accessToken: (owner || separate) && login.kind === "token" ? login.accessToken : undefined,
 		signInEndsAt: login.kind === "token" ? login.signInEndsAt : undefined,
 		async loginAfterRejection(): Promise<LoginAfterRejection> {
 			const latest = await readOwnerLogin(dir);
 			if (latest.kind === "token" && loginDigest(dir, latest) !== credentialDigest) return "replaced";
+			// Claude Code can't renew a token it was only given. The next attempt renews the login first; a token fresh from
+			// a renewal that is refused all the same is the account's own refusal.
+			if (separate && (latest.kind === "stale" || (latest.kind === "token" && !renewed))) return "replaced";
 			// A linked account must supply a readable token. Only a regular CLI can reopen its own opaque store.
 			if (!owner && (latest.kind === "unreadable" || login.kind === "unreadable")) {
 				if (latest.modifiedAt && latest.modifiedAt !== login.modifiedAt) return "replaced";

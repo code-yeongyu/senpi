@@ -473,7 +473,7 @@ When the provider sets `"compat": { "supportsReasoningEffort": true }`, discover
 
 For a model whose entry advertises `reasoning_efforts`, discovery owns `reasoning`, `thinkingLevelMap`, and `defaultThinkingLevel`: it sets `reasoning` to `true` (overriding an explicit `false`), replaces the map, and replaces the default, removing a previous `defaultThinkingLevel` when the listing marks none. Values that name no senpi level are reported and not used; if none of the advertised values is usable, the model's reasoning controls are turned off (`reasoning: false`, no map, no default) instead of keeping an old map. A model whose entry has no `reasoning_efforts` field keeps its reasoning fields as they are. Without the compat flag, advertised efforts are ignored and only the model ids are added.
 
-Context-length discovery is independent of reasoning-effort support. A positive integer `context_length` or `max_context_tokens` is stored as `discoveredContextWindow`; an explicit `contextWindow` always wins. If neither exists, senpi looks for the model's exact ID in the catalog, preferring the same provider and taking the smallest catalog window when other providers disagree. With no match it uses 128,000 tokens and raises a configuration warning. Resolving a window does not trigger a network request.
+Context-length discovery is independent of reasoning-effort support. A positive integer `context_length` or `max_context_tokens` is stored as `discoveredContextWindow`; an explicit `contextWindow` always wins. GPT-6 Astra models are an exception: senpi uses its own 600K input budget for them on every provider, whatever the listing says, unless you set `contextWindow`. If neither exists, senpi looks for the model's exact ID in the catalog, preferring the same provider and taking the smallest catalog window when other providers disagree. With no match it uses 128,000 tokens and raises a configuration warning. Resolving a window does not trigger a network request.
 
 ### Image Input Limits
 
@@ -655,6 +655,8 @@ Some Anthropic-compatible providers emit thinking blocks with empty signatures a
 
 Built-in Anthropic models enable `supportsStrictTools` in their model metadata. Custom Anthropic-compatible models must set it to `true` when their endpoint accepts strict JSON-schema tool definitions.
 
+With `supportsResumption: true`, senpi uses Anthropic's [Resumable Messages](https://platform.claude.com/docs/en/build-with-claude/resumption) beta: a response that stops at its output limit, at the server timeout or with `pause_turn` is continued in the same assistant message, with up to three more requests. It's off by default. Anthropic bills each request, and each counts the earlier output as input. Requests with their own output cap, such as summaries and titles, are not resumed. Anthropic cannot resume inside a block when a request has strict tools, and a strict call that is cut off arrives empty. So with the setting on, models that can resume there (Claude Opus 4.8, Claude 5 and later) get tools that only prefer strict sampling as non-strict tools, and senpi validates the arguments before it runs a call.
+
 ```json
 {
   "providers": {
@@ -690,6 +692,7 @@ Built-in Anthropic models enable `supportsStrictTools` in their model metadata. 
 | `supportsMidConvoEffort` | Whether the exact Claude model transport supports per-turn effort system messages and thinking binding controls. Pi persists native effort levels and always sends `drop_block` when enabled. Default: `false`. |
 | `allowEmptySignature` | Whether to replay empty thinking signatures as `signature: ""` instead of converting thinking to text. Default: `false`. |
 | `supportsStrictTools` | Whether the provider accepts strict JSON-schema tool definitions. Default: `false`; built-in Anthropic models enable it in generated metadata. |
+| `supportsResumption` | Whether the endpoint accepts the `resumption-2026-10-08` beta. Default: `false`. |
 
 ## OpenAI Compatibility
 

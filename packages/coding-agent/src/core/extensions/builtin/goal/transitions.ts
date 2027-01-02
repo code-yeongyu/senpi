@@ -8,6 +8,8 @@ export function transitionGoalStatus(
 	updatedAt: number,
 ): Goal {
 	assertGoalTransition(current.status, status, source);
+	if (source === "extension" && status === "active" && current.status === "paused" && current.pausedBy !== "extension")
+		throw new Error("cannot resume the goal: no extension paused it, and only a person ends a person's pause");
 	if (status === "complete" && reason !== undefined)
 		throw new Error("reason must not be provided when status is complete");
 
@@ -36,11 +38,10 @@ function isAllowedTransition(current: GoalStatus, next: GoalStatus, source: Goal
 			(current === "blocked" && next === "complete")
 		);
 	}
+	const pausesOrResumes = (current === "active" && next === "paused") || (current === "paused" && next === "active");
+	if (source === "extension") return pausesOrResumes;
 	return (
-		(current === "active" && next === "paused") ||
-		(current === "paused" && next === "active") ||
-		(current === "blocked" && next === "active") ||
-		(current === "complete" && next === "active")
+		pausesOrResumes || (current === "blocked" && next === "active") || (current === "complete" && next === "active")
 	);
 }
 

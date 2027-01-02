@@ -12,6 +12,304 @@
 
 ### Removed
 
+## [2027.1.2] - 2027-01-02
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2027.1.1-4] - 2027-01-01
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2027.1.1-3] - 2027-01-01
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2027.1.1-2] - 2027-01-01
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it removes `moonshotai/kimi-k2.6`.
+
+### Fixed
+
+### Removed
+
+## [2026.12.31-6] - 2026-12-31
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.31-5] - 2026-12-31
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.31-4] - 2026-12-31
+
+### Breaking Changes
+
+### Added
+
+- Anthropic responses that stop at the output limit, at the server timeout or with `pause_turn` continue in the same assistant message through the Resumable Messages beta, when `compat.supportsResumption` is set ([#9606](https://github.com/code-yeongyu/senpi/pull/9606) by [@audreyt](https://github.com/audreyt))
+
+### Changed
+
+### Fixed
+
+- An Anthropic response that stops with `server_timeout` ends as cut off by length instead of failing ([#9606](https://github.com/code-yeongyu/senpi/pull/9606) by [@audreyt](https://github.com/audreyt))
+
+### Removed
+
+## [2026.12.31-3] - 2026-12-31
+
+### Breaking Changes
+
+### Added
+
+- `statedInputLimit()` reads the input limit an overflow error names ([#10144](https://github.com/code-yeongyu/senpi/pull/10144))
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.31-2] - 2026-12-31
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`amazon-bedrock`, `fireworks`, `github-copilot`, `google-vertex`, `huggingface`, `moonshotai`, `moonshotai-cn`, `opencode`, `opencode-go`, `opengateway`, `openrouter`, `together`, `venice`, `vercel-ai-gateway`).
+- The OpenGateway model catalog now matches the gateway: it removes `amazon/ergo-1.0-ultrafast`; updates limits, prices, or capabilities for 1 models.
+
+### Fixed
+
+### Removed
+
+## [2026.12.31] - 2026-12-31
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.30-10] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.30-9] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.30-8] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.30-7] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Provider `User-Agent` headers now use the configured wire identity (`getWireIdentity()`, defaulting to `senpi`) instead of hardcoding `pi` ([#9688](https://github.com/code-yeongyu/senpi/pull/9688))
+
+### Removed
+
+## [2026.12.30-6] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.30-5] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Classify Anthropic account, workspace, and tier spend-limit errors (`enforced_spend_limit_reached`) as non-retryable quota exhaustion ([#9689](https://github.com/code-yeongyu/senpi/pull/9689))
+
+### Removed
+
+## [2026.12.30-4] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.30-3] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.30-2] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it adds `moonshotai/kimi-k3.2-flash`.
+
+### Fixed
+
+### Removed
+
+## [2026.12.30] - 2026-12-30
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.29-6] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.29-5] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.29-4] - 2026-12-29
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Anthropic request bodies with images are compressed without copying the whole body three times or holding the event loop ([#9957](https://github.com/code-yeongyu/senpi/pull/9957))
+- Provider retries recognize dropped connections and incomplete replies, and stop when a tool call may already have run ([#9991](https://github.com/code-yeongyu/senpi/pull/9991)).
+- Transport notices can keep the recovery step chosen by the caller ([#10011](https://github.com/code-yeongyu/senpi/pull/10011)).
+- After a switch from another model, Gemini 3+ no longer sees past tool calls as its own words, which it could repeat as text instead of calling the tool ([#10018](https://github.com/code-yeongyu/senpi/pull/10018))
+
+### Removed
+
 ## [2026.12.29-2] - 2026-12-29
 
 ### Breaking Changes

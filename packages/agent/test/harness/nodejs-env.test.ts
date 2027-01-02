@@ -4,7 +4,7 @@ import { access, chmod, realpath, symlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "../../src/harness/context.ts";
 import { NodeExecutionEnv } from "../../src/harness/env/nodejs.ts";
 import { FileError, getOrThrow, type ShellExecOptions, type ShellOutputView } from "../../src/harness/types.ts";
@@ -83,7 +83,7 @@ async function withFakeWslLauncher(
 	try {
 		process.chdir(root);
 		process.env.PATH = `${bin}${delimiter}${root}${delimiter}${originalPath ?? ""}`;
-		delete process.env.SENPI_WINDOWS_SHELL;
+		process.env.SENPI_WINDOWS_SHELL = "installed";
 		delete process.env.SENPI_GIT_BASH_PATH;
 		Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
 		await run(env, root);
@@ -194,6 +194,59 @@ describe("NodeExecutionEnv", () => {
 		expect(getOrThrow(await env.exists("nested/child/file.txt", BACKGROUND_CONTEXT))).toBe(true);
 		getOrThrow(await env.remove("nested/child/file.txt", undefined, BACKGROUND_CONTEXT));
 		expect(getOrThrow(await env.exists("nested/child/file.txt", BACKGROUND_CONTEXT))).toBe(false);
+	});
+
+	describe.skipIf(process.platform === "win32")("a program left running (senpi#10202)", () => {
+		const isRunning = (pid: number | undefined) => {
+			if (pid === undefined) return false;
+			try {
+				return process.kill(pid, 0);
+			} catch {
+				return false;
+			}
+		};
+		const pidsIn = (path: string) =>
+			existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean).map(Number) : [];
+		const PRINTS = "while :; do echo tick; printf x >>beat; sleep 0.05; done";
+		let root: string;
+		let env: NodeExecutionEnv;
+		beforeEach(() => {
+			root = createTempDir();
+			env = new NodeExecutionEnv({ cwd: root });
+		});
+		afterEach(async () => {
+			for (const pid of pidsIn(join(root, "pids")).filter(isRunning)) process.kill(pid, "SIGKILL");
+			await vi.waitFor(() => expect(pidsIn(join(root, "pids")).filter(isRunning)).toEqual([]), 5_000);
+		});
+
+		it("prints on after the answer", async () => {
+			getOrThrow(await env.exec(`${PRINTS} &\necho $! >>pids`, { timeout: 20 }, BACKGROUND_CONTEXT));
+			const beats = () => (existsSync(join(root, "beat")) ? readFileSync(join(root, "beat"), "utf8").length : 0);
+			const atTheAnswer = beats();
+			await vi.waitFor(() => expect(beats()).toBeGreaterThan(atTheAnswer + 3), 5_000);
+		});
+
+		it("loses its pipe once 128 newer ones are open", async () => {
+			getOrThrow(await env.exec(`${PRINTS} &\necho $! >>pids`, { timeout: 20 }, BACKGROUND_CONTEXT));
+			const [oldest] = pidsIn(join(root, "pids"));
+			const leave = async () =>
+				getOrThrow(await env.exec("sleep 60 &\necho $! >>pids", { timeout: 20 }, BACKGROUND_CONTEXT));
+			await Promise.all(Array.from({ length: 63 }, leave));
+			expect(isRunning(oldest)).toBe(true);
+			await leave();
+			await vi.waitFor(() => expect(isRunning(oldest)).toBe(false), 5_000);
+			expect(pidsIn(join(root, "pids")).filter(isRunning)).toHaveLength(64);
+		});
+
+		it.skipIf(process.platform !== "linux")("loses its pipe when its command is stopped", async () => {
+			const command = `setsid sh -c 'echo $$ >>pids; ${PRINTS}' &\nsleep 60`;
+			expect(await env.exec(command, { timeout: 1 }, BACKGROUND_CONTEXT)).toMatchObject({
+				error: { message: "timeout:1" },
+			});
+			const [survivor] = pidsIn(join(root, "pids"));
+			expect(survivor).toBeDefined();
+			await vi.waitFor(() => expect(isRunning(survivor)).toBe(false), 5_000);
+		});
 	});
 
 	it("expands home-relative paths and file URLs", async () => {

@@ -38,6 +38,8 @@ export interface PipeFallbackSessionOptions {
 	readonly cwd?: string;
 	readonly env?: Readonly<Record<string, string | undefined>>;
 	readonly timeoutMs?: number;
+	/** Output that arrives after the shell's exit holds the exit back until it pauses, so no tail is cut. */
+	readonly drainWhileWriting?: boolean;
 	/** Overrides the Windows job supervisor lookup (tests, embedders); null forces the unowned fallback. */
 	readonly windowsJobSupervisor?: WindowsJobSupervisor | null;
 	/** Overrides the control channel (tests); defaults to a named pipe server. */
@@ -47,6 +49,8 @@ export interface PipeFallbackSessionOptions {
 export interface PipeFallbackSessionError {
 	readonly code: "spawn_error";
 	readonly message: string;
+	/** Node's name for the cause, `ENOENT` for example, when there is one. */
+	readonly errno?: string;
 }
 
 export interface PipeFallbackSessionExit {
@@ -68,7 +72,8 @@ export type PipeFallbackOperationResult =
 	  };
 
 type ChildProcessHandle = ReturnType<typeof spawn>;
-type DataHandler = (chunk: Buffer) => void;
+type OutputStream = "stdout" | "stderr";
+type DataHandler = (chunk: Buffer, stream: OutputStream) => void;
 type ExitHandler = (exit: PipeFallbackSessionExit) => void;
 
 interface WindowsJobState {
@@ -79,6 +84,8 @@ interface WindowsJobState {
 	socket: Duplex | null;
 	shellPid: number | undefined;
 	shellExitCode: number | undefined;
+	/** Output streams that something may still write to; the supervisor lets go of them once the shell runs. */
+	openOutputs: number;
 	leftoverPending: boolean;
 	reportedError: string | undefined;
 	supervisorError: string | undefined;
@@ -99,6 +106,8 @@ const PIPE_FALLBACK_NOTE =
  * native PTY settles when the shell exits (senpi#6201).
  */
 const EXIT_DRAIN_GRACE_MS = 250;
+/** With `drainWhileWriting`, output extends the drain this long at most: a program left with `&` can print forever (senpi#10202). */
+const EXIT_DRAIN_EXTENDED_MS = 750;
 /** After the supervisor process closed, how long to keep reading its control pipe before settling anyway. */
 const PIPE_END_GRACE_MS = 250;
 
@@ -114,10 +123,11 @@ export function shouldUsePipeFallback(
 	return isPipeFallbackForced(env) || nativeLoadResult.native === null;
 }
 
-function normalizeSpawnError(command: string, error: Error): PipeFallbackSessionError {
+function normalizeSpawnError(command: string, error: Error & { code?: unknown }): PipeFallbackSessionError {
 	return {
 		code: "spawn_error",
 		message: `Failed to spawn pipe fallback command "${command}": ${error.message}`,
+		...(typeof error.code === "string" ? { errno: error.code } : {}),
 	};
 }
 
@@ -144,6 +154,8 @@ export class PipeFallbackSession {
 	private timedOut = false;
 	private timeoutHandle: NodeJS.Timeout | undefined;
 	private drainHandle: NodeJS.Timeout | undefined;
+	private drainExtendsUntil = 0;
+	private writesOnAtExit = false;
 	private readonly leftover = new LeftoverProcessGroup();
 	/** Windows only: the root's creation time, read at start while its handle is held (see recordWindowsRootIdentity). */
 	private windowsRootIdentity: Promise<bigint> | undefined;
@@ -242,8 +254,8 @@ export class PipeFallbackSession {
 			if (process.platform === "win32" && child.pid !== undefined) {
 				this.windowsRootIdentity = recordWindowsRootIdentity(child, child.pid);
 			}
-			child.stdout?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk)));
-			child.stderr?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk)));
+			child.stdout?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk), "stdout"));
+			child.stderr?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk), "stderr"));
 			child.stdin?.on("error", () => {});
 			child.on("error", (error: Error) => {
 				this.spawnError = normalizeSpawnError(this.options.command, error);
@@ -257,7 +269,7 @@ export class PipeFallbackSession {
 				});
 			};
 			child.on("exit", (exitCode, signal) => {
-				this.drainHandle = setTimeout(() => settleChildExit(exitCode, signal), EXIT_DRAIN_GRACE_MS);
+				this.startDrain(() => settleChildExit(exitCode, signal));
 			});
 			child.on("close", settleChildExit);
 			if (this.options.timeoutMs !== undefined) {
@@ -331,6 +343,7 @@ export class PipeFallbackSession {
 			socket: null,
 			shellPid: undefined,
 			shellExitCode: undefined,
+			openOutputs: 2,
 			leftoverPending: false,
 			reportedError: undefined,
 			supervisorError: undefined,
@@ -354,8 +367,13 @@ export class PipeFallbackSession {
 			windowsHide: true,
 		});
 		this.child = child;
-		child.stdout?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk)));
-		child.stderr?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk)));
+		child.stdout?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk), "stdout"));
+		child.stderr?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk), "stderr"));
+		for (const stream of [child.stdout, child.stderr])
+			stream?.once("end", () => {
+				state.openOutputs -= 1;
+				this.settleWindowsShellExit(state);
+			});
 		child.stdin?.on("error", () => {});
 		child.on("error", (error: Error) => {
 			if (this.windowsJob === state && state.shellPid === undefined && !this.killed)
@@ -444,20 +462,17 @@ export class PipeFallbackSession {
 				state.shellExitCode = event.code;
 				state.leftoverPending = true;
 				if (this.drainHandle) clearTimeout(this.drainHandle);
-				this.drainHandle = setTimeout(() => {
-					this.settleExit({
-						exitCode: this.spawnError ? null : event.code,
-						signal: null,
-						timedOut: this.timedOut,
-						error: this.spawnError,
-					});
-				}, EXIT_DRAIN_GRACE_MS);
+				this.startDrain(() => this.settleShellExit(event.code));
+				this.settleWindowsShellExit(state);
 			} else if (event.event === "emptied") {
 				this.markWindowsJobLeftoverGone(state);
 			} else if (event.event === "error") {
 				state.reportedError = event.message;
 				if (event.stage === "shell") {
-					this.spawnError ??= normalizeSpawnError(this.options.command, new Error(event.message));
+					this.spawnError ??= normalizeSpawnError(
+						this.options.command,
+						Object.assign(new Error(event.message), { code: event.errno }),
+					);
 					this.markStarted();
 				} else if (event.stage === "supervisor") {
 					state.supervisorError = event.message;
@@ -466,6 +481,21 @@ export class PipeFallbackSession {
 				}
 			}
 		}
+	}
+
+	/** The shell ended and nobody can write any more. The supervisor may stay for what is left in its job (senpi#10129). */
+	private settleWindowsShellExit(state: WindowsJobState): void {
+		if (this.windowsJob !== state || state.shellExitCode === undefined || state.openOutputs > 0) return;
+		this.settleShellExit(state.shellExitCode);
+	}
+
+	private settleShellExit(exitCode: number): void {
+		this.settleExit({
+			exitCode: this.spawnError ? null : exitCode,
+			signal: null,
+			timedOut: this.timedOut,
+			error: this.spawnError,
+		});
 	}
 
 	private markWindowsJobLeftoverGone(state: WindowsJobState): void {
@@ -491,14 +521,7 @@ export class PipeFallbackSession {
 			state.closeControl?.();
 			state.socket?.destroy();
 			this.markStarted();
-			if (this.exitResult === null) {
-				this.settleExit({
-					exitCode: this.spawnError ? null : shellExitCode,
-					signal: null,
-					timedOut: this.timedOut,
-					error: this.spawnError,
-				});
-			}
+			this.settleShellExit(shellExitCode);
 			return;
 		}
 		if (state.socket === null || state.socketEnded) {
@@ -746,8 +769,28 @@ export class PipeFallbackSession {
 		return this.leftover.waitGone(graceMs);
 	}
 
-	private emitData(chunk: Buffer): void {
-		for (const handler of this.dataHandlers) handler(chunk);
+	/** Whether a program was still printing when the exit was told: what it printed after that is not part of the output. */
+	get outputCut(): boolean {
+		return this.writesOnAtExit;
+	}
+
+	/** Resolves once nothing that the command started in its Windows job runs any more; at once without a job. */
+	whenProgramsGone(): Promise<void> {
+		return this.windowsJob?.leftoverPending === true ? this.windowsJob.leftoverGone : Promise.resolve();
+	}
+
+	/** `settle` runs a turn of the event loop after the drain, which reads what is in the pipes by then. */
+	private startDrain(settle: () => void): void {
+		this.drainExtendsUntil = performance.now() + EXIT_DRAIN_EXTENDED_MS;
+		this.drainHandle = setTimeout(() => setImmediate(settle), EXIT_DRAIN_GRACE_MS);
+	}
+
+	private emitData(chunk: Buffer, stream: OutputStream): void {
+		if (this.options.drainWhileWriting === true && this.exitResult === null && this.drainHandle !== undefined) {
+			if (performance.now() < this.drainExtendsUntil) this.drainHandle.refresh();
+			else this.writesOnAtExit = true;
+		}
+		for (const handler of this.dataHandlers) handler(chunk, stream);
 	}
 
 	private settleExit(exit: PipeFallbackSessionExit): void {

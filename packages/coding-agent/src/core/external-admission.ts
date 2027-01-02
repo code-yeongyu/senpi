@@ -13,12 +13,14 @@
  * a file that still refuses writes.
  */
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { activeProviderScope, runWithProviderScope } from "@earendil-works/pi-ai/node/provider-scope";
 import {
 	type AdmissionHoldReason,
 	type AdmitExternalMessageInput,
 	type AdmittedDeliveries,
 	type ExternalAdmissionResult,
 	type ExternalDeliverAs,
+	inputSenderOf,
 	SESSION_CONTROL_DELIVERY_TYPE,
 	type SessionAdmissionGate,
 	type SessionControlDeliveryDetails,
@@ -59,8 +61,10 @@ export type ExternalAdmissionAnswer = ExternalAdmissionResult | HeldDeliveriesFu
 
 export interface ExternalAdmissionPort {
 	readonly projectedHold?: (depth: number) => ExternalAdmissionResult["hold"];
-	/** A run is active, or a prompt has claimed its start: new input queues behind it. */
+	/** A run is active, or a prompt or queued input has claimed the next start: new input queues behind it. */
 	readonly isBusy: () => boolean;
+	/** Ends turn starts that a stalled extension handler holds, so that a delivery can start its own (senpi#9479). */
+	readonly endStalledStarts?: () => void;
 	/** The holds a delivery cannot release, so a start is kept as a held notice instead (senpi#6490); empty when none. */
 	readonly heldBy: () => readonly HoldKind[];
 	readonly retain: (
@@ -146,6 +150,8 @@ export class ExternalAdmission {
 	private closedReason: string | undefined;
 	private readonly port: ExternalAdmissionPort;
 	private readonly inputHolds = new Set<InputHoldState>();
+	/** The provider scope this session was made in; undefined where sessions have none, as in the terminal. */
+	private readonly scope = activeProviderScope();
 	private readonly settledListeners = new Set<() => void>();
 
 	constructor(port: ExternalAdmissionPort) {
@@ -258,7 +264,14 @@ export class ExternalAdmission {
 			: { can_admit: false, hold_reason: editor.hold_reason, ...base };
 	}
 
+	/** What a delivery starts belongs to this session, wherever it arrived: in another one's, perhaps closed, scope. */
 	admit(input: AdmitExternalMessageInput, stamp: DeliveryStamp = {}): ExternalAdmissionAnswer {
+		const scope = this.scope;
+		if (scope?.state !== "active") return this.admitHere(input, stamp);
+		return runWithProviderScope(scope, () => this.admitHere(input, stamp));
+	}
+
+	private admitHere(input: AdmitExternalMessageInput, stamp: DeliveryStamp): ExternalAdmissionAnswer {
 		const held = this.pending.has(input.delivery_id);
 		const result = this.admitOnce(input, stamp);
 		if (!held && this.pending.has(input.delivery_id))
@@ -276,6 +289,7 @@ export class ExternalAdmission {
 		}
 		// Every entry point shares the cap, and nothing is written past it, so the sender keeps the delivery (senpi#7628).
 		if (this.heldPeerDeliveryCount() >= MAX_HELD_PEER_DELIVERIES) return { kind: "held_deliveries_full", turn_epoch };
+		if (this.startsOnceIdle(input)) this.port.endStalledStarts?.();
 		const message = deliveryMessage(input, stamp);
 		const retain: Retain = (lane) => {
 			this.pending.set(id, lane);
@@ -299,6 +313,22 @@ export class ExternalAdmission {
 			return { kind: "queued", turn_epoch, ...this.position(id) };
 		}
 		return this.route(input, turn_epoch, retain);
+	}
+
+	/**
+	 * Whether this delivery would open a turn of its own on an idle session. One that is refused, held or only queued
+	 * leaves a stalled start alone.
+	 */
+	private startsOnceIdle(input: AdmitExternalMessageInput): boolean {
+		if (input.whenIdle === "queue" || input.deliverAs === "notice") return false;
+		if (this.editorSource?.().hold_reason !== undefined) return false;
+		if (input.expected_turn_id !== undefined && input.expected_turn_id !== this.epochs.current) return false;
+		if (
+			input.start_turn_epoch !== undefined &&
+			this.epochs.taken(turnEpochArgument("start_turn_epoch", input.start_turn_epoch))
+		)
+			return false;
+		return this.port.heldBy().length === 0 && this.port.cappedBy() === undefined;
 	}
 
 	/** Places an admitted delivery: written as a notice, started, joined to a pending start, steered or queued. */
@@ -466,6 +496,11 @@ export class ExternalAdmission {
 		if (this.fileTakesWrites) this.failed.clear();
 	}
 
+	/** The turn this delivery was to open was ended before it began: it stays held, and later deliveries may start. */
+	startEnded(deliveryId: string, ticket: string): void {
+		if (this.pending.get(deliveryId) === "start") this.pending.set(deliveryId, () => this.port.owns(ticket));
+	}
+
 	/** Whether a queued (not started) delivery is still held: neither written, handled, nor cleared. */
 	holdsQueued(deliveryId: string): boolean {
 		const lane = this.pending.get(deliveryId);
@@ -577,6 +612,16 @@ function keptThroughDraft(input: AdmitExternalMessageInput, stamp: DeliveryStamp
 }
 
 function deliveryMessage(input: AdmitExternalMessageInput, stamp: DeliveryStamp): SessionControlDeliveryMessage {
+	// Rebuild the external label so a caller's display fields can never supply an authenticated identity.
+	const sender =
+		input.sender?.kind === "external"
+			? {
+					kind: input.sender.kind,
+					platform: input.sender.platform,
+					...(input.sender.author === undefined ? {} : { author: input.sender.author }),
+					...inputSenderOf(input.authenticatedSender),
+				}
+			: input.sender;
 	const message: SessionControlDeliveryMessage = {
 		role: "custom",
 		customType: SESSION_CONTROL_DELIVERY_TYPE,
@@ -586,7 +631,7 @@ function deliveryMessage(input: AdmitExternalMessageInput, stamp: DeliveryStamp)
 			delivery_id: input.delivery_id,
 			source: "session_control",
 			deliverAs: input.deliverAs,
-			...(input.sender === undefined ? {} : { sender: input.sender }),
+			...(sender === undefined ? {} : { sender }),
 			...(input.display_text === undefined ? {} : { display_text: input.display_text }),
 			...(stamp.remoteOrigin === undefined ? {} : { remote_origin: stamp.remoteOrigin }),
 			...(stamp.chainCount === undefined ? {} : { chain_count: stamp.chainCount }),

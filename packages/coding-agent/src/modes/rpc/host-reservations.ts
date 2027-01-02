@@ -114,6 +114,67 @@ export function createEndpointReservations(host: {
 	});
 }
 
+/** The live processes of this endpoint's own generations: the reservation owners and host children, by start time. */
+export async function daemonHolderPids(
+	paths: HostDaemonDirectory,
+	observedStarts?: ReadonlyMap<number, number | undefined>,
+): Promise<readonly number[]> {
+	const dir = paths.reservationsDir;
+	const candidates = (await readSessionPathClaims(dir)).map(({ owner }) => owner);
+	const generations = await readdir(paths.generationsDir, { withFileTypes: true }).catch(() => []);
+	for (const generation of generations) {
+		if (!generation.isDirectory()) continue;
+		const record = parseJson(
+			await readFileOrUndefined(join(paths.generationsDir, generation.name, "host-child.pid")),
+		);
+		if (typeof record?.pid !== "number") continue;
+		candidates.push({
+			pid: record.pid,
+			processStartTime: typeof record.processStartTime === "string" ? record.processStartTime : null,
+			instanceId: generation.name,
+			sessionPath: "",
+		});
+	}
+	const byPid = new Map<number, SessionPathOwner[]>();
+	for (const owner of candidates) {
+		if (owner.pid === process.pid) continue;
+		const owners = byPid.get(owner.pid) ?? [];
+		owners.push(owner);
+		byPid.set(owner.pid, owners);
+	}
+	const live = await Promise.all(
+		[...byPid].map(async ([pid, owners]) => {
+			if (!processIsLive(pid)) return undefined;
+			if (observedStarts) {
+				// Only foreign-looking holders need family classification. Their bounded OS
+				// probes were already done by lease validation at this command's admission.
+				if (!observedStarts.has(pid)) return undefined;
+				const observed = observedStarts.get(pid);
+				return owners.some((owner) => {
+					if (owner.processStartTime === null) return false;
+					return sameProcessStartMs(processStartTimeMs(owner.processStartTime), observed);
+				})
+					? pid
+					: undefined;
+			}
+			const current = await readProcessStartTime(pid, process.platform, 1_000).catch(() => undefined);
+			// Recorded identities may carry an explicit UTC tag (host-child.pid, #3054); the probe
+			// reads in UTC too (senpi#3067 L1), and legacy local-format records still parse as
+			// local time: compare the parsed instant, never the raw text.
+			const observed = current === undefined ? undefined : processStartTimeMs(current);
+			return observed !== undefined &&
+				owners.some(
+					(owner) =>
+						owner.processStartTime !== null &&
+						sameProcessStartMs(processStartTimeMs(owner.processStartTime), observed),
+				)
+				? pid
+				: undefined;
+		}),
+	);
+	return [...new Set(live.filter((value): value is number => value !== undefined))];
+}
+
 export function createSessionPathReservations(options: {
 	/** This endpoint's daemon directory: the claims live in it, and so does the pointer they are read against. */
 	readonly daemonDir: string;
@@ -157,60 +218,8 @@ export function createSessionPathReservations(options: {
 		await rename(staging, file);
 	};
 	return {
-		async holderPids(observedStarts?: ReadonlyMap<number, number | undefined>): Promise<readonly number[]> {
-			const candidates = (await readSessionPathClaims(dir)).map(({ owner }) => owner);
-			const generations = await readdir(paths.generationsDir, { withFileTypes: true }).catch(() => []);
-			for (const generation of generations) {
-				if (!generation.isDirectory()) continue;
-				const record = parseJson(
-					await readFileOrUndefined(join(paths.generationsDir, generation.name, "host-child.pid")),
-				);
-				if (typeof record?.pid !== "number") continue;
-				candidates.push({
-					pid: record.pid,
-					processStartTime: typeof record.processStartTime === "string" ? record.processStartTime : null,
-					instanceId: generation.name,
-					sessionPath: "",
-				});
-			}
-			const byPid = new Map<number, SessionPathOwner[]>();
-			for (const owner of candidates) {
-				if (owner.pid === process.pid) continue;
-				const owners = byPid.get(owner.pid) ?? [];
-				owners.push(owner);
-				byPid.set(owner.pid, owners);
-			}
-			const live = await Promise.all(
-				[...byPid].map(async ([pid, owners]) => {
-					if (!processIsLive(pid)) return undefined;
-					if (observedStarts) {
-						// Only foreign-looking holders need family classification. Their bounded OS
-						// probes were already done by lease validation at this command's admission.
-						if (!observedStarts.has(pid)) return undefined;
-						const observed = observedStarts.get(pid);
-						return owners.some((owner) => {
-							if (owner.processStartTime === null) return false;
-							return sameProcessStartMs(processStartTimeMs(owner.processStartTime), observed);
-						})
-							? pid
-							: undefined;
-					}
-					const current = await readProcessStartTime(pid, process.platform, 1_000).catch(() => undefined);
-					// Recorded identities may carry an explicit UTC tag (host-child.pid, #3054); the probe
-					// reads in UTC too (senpi#3067 L1), and legacy local-format records still parse as
-					// local time: compare the parsed instant, never the raw text.
-					const observed = current === undefined ? undefined : processStartTimeMs(current);
-					return observed !== undefined &&
-						owners.some(
-							(owner) =>
-								owner.processStartTime !== null &&
-								sameProcessStartMs(processStartTimeMs(owner.processStartTime), observed),
-						)
-						? pid
-						: undefined;
-				}),
-			);
-			return [...new Set(live.filter((value): value is number => value !== undefined))];
+		holderPids(observedStarts?: ReadonlyMap<number, number | undefined>): Promise<readonly number[]> {
+			return daemonHolderPids(paths, observedStarts);
 		},
 		async claim(sessionPath: string, attached = true): Promise<SessionPathOwner | undefined> {
 			const existing = await readOwner(reservationFile(dir, sessionPath));

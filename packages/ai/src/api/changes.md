@@ -1,3 +1,40 @@
+## 2026-12-24 - Paused Anthropic responses continue in the same turn (senpi#9606)
+
+### What changed
+
+- `packages/ai/src/api/anthropic-messages.ts`: requests enable the `resumption-2026-10-08` beta where `supportsResumption` holds, unless the caller caps the output, sets `maxResumes: 0`, sends `refusalFallbacks` or suppresses betas. The event loop reads the turn through `resumeAnthropicEvents`, and usage is counted per request and added up. `server_timeout` maps to `length`. Where it holds, `strict: "prefer"` tools are sent non-strict on models that continue a cut block.
+
+### Why
+
+- A response that reached its output limit or the server timeout lost its rest, and `pause_turn` ended the turn.
+- A request with strict tools gets no token inside a block, and a strict call that is cut arrives with no content block.
+
+### Why an extension could not handle it
+
+- The adapter owns the request, its retries and the stream that has to be joined.
+
+### Expected merge conflict zones
+
+- MEDIUM: the usage updates in the event loop of `stream`, `createRequest` and the head of `buildParams` in `anthropic-messages.ts`.
+
+## 2026-12-29 - Unsigned tool calls leave Gemini model turns (senpi#10015)
+
+### What changed
+
+- `packages/ai/src/api/google-shared.ts`: a tool call Gemini 3+ cannot take back without a thought signature is written into its result's `user` turn (`Input:` and `Output:` under the `[Tool Result: ...]` line). It was a `Previously used ...` sentence in the `model` turn. Signed calls and other generations are unchanged.
+
+### Why
+
+- The history showed the model answering with that sentence, and after a switch from another model Gemini sometimes repeated it instead of calling the tool. #8575 had only reworded it.
+
+### Why an extension could not handle it
+
+- The conversion to Gemini contents runs inside the provider.
+
+### Expected merge conflict zones
+
+- MEDIUM: the unsigned-call branch and the text result branch of `convertMessages`.
+
 ## 2026-12-08 - Automatic 1-hour Anthropic prompt-cache TTL for turns that can outlive 5 minutes (senpi#3280)
 
 ### What changed

@@ -2,6 +2,7 @@ import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import { afterEach, expect, it } from "vitest";
 import { SessionManager } from "../../../src/core/session-manager.ts";
 import { createHarness, type Harness } from "../harness.ts";
+import { firstTurnSettled, within } from "./7020-live-park-support.ts";
 
 const harnesses: Harness[] = [];
 afterEach(() => {
@@ -17,6 +18,28 @@ async function unattended(): Promise<Harness> {
 	await h.session.bindExtensions({ mode: "rpc", shutdownHandler: () => {} });
 	return h;
 }
+
+it("a live Desktop release delivers a held monitor notice once through ordinary Resume", async () => {
+	const h = await createHarness();
+	harnesses.push(h);
+	h.setResponses([fauxAssistantMessage("done")]);
+	await h.session.bindExtensions({ mode: "rpc", shutdownHandler: () => {} });
+	h.session.setDesktopStartupHeld(true);
+	await h.session.sendCustomMessage(
+		{ customType: "senpi-monitor:event", content: "finished", display: false },
+		{ triggerTurn: true },
+	);
+	expect(h.session.pausedNoticeCount).toBe(1);
+	expect(h.faux.state.callCount).toBe(0);
+	const turn = firstTurnSettled(h.session);
+	h.session.setDesktopStartupHeld(false);
+	h.session.setDesktopStartupHeld(false);
+	await within(turn, 10_000, "the released monitor notice");
+	await h.session.waitForIdle();
+	expect(h.faux.state.callCount).toBe(1);
+	expect(h.session.pausedNoticeCount).toBe(0);
+	expect(h.session.holds).toEqual([]);
+});
 
 // senpi#3853: every engine source must cross the same admission gate.
 it.each(["senpi-monitor:notification", "senpi-codemode:notification", "goal-continuation"])(

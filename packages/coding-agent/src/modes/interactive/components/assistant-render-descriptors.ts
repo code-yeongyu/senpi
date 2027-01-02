@@ -1,6 +1,7 @@
 import {
 	ACCOUNT_LIMIT_NEXT_STEP_LEAD,
 	type AssistantMessage,
+	providerErrorDetail,
 	SERVER_FALLBACK_ABORTED_DIAGNOSTIC,
 	stripTurnRetrySuppressionPrefix,
 } from "@earendil-works/pi-ai";
@@ -205,7 +206,7 @@ export function createAssistantRenderDescriptors(
 			}
 			const abortMessage =
 				message.errorMessage && message.errorMessage !== "Request was aborted"
-					? stripTurnRetrySuppressionPrefix(message.errorMessage)
+					? (describedProviderError(message) ?? providerErrorDetail(message.errorMessage))
 					: "Operation aborted";
 			addError(abortMessage);
 			break;
@@ -240,7 +241,7 @@ export function createAssistantRenderDescriptors(
 					: "";
 			addError(
 				described === undefined
-					? `Error: ${interactiveErrorText(stripTurnRetrySuppressionPrefix(message.errorMessage ?? "")) || "Unknown error"}`
+					? `Error: ${interactiveErrorText(providerErrorDetail(message.errorMessage ?? "")) || "Unknown error"}`
 					: `${described}${commandHint}`,
 			);
 			break;

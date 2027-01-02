@@ -1,3 +1,43 @@
+## 2026-12-31 - One MCP connection per name, settings and credentials (senpi#9615)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`: a sync wants a connection for every distinct declaration of the live sessions, not one per name. The lookups by name take the caller's session; without one they follow the merged config as before. Where sessions of several folders share the service, a project's server is wanted per folder, and a session's folder is read once, at attach.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service-types.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/service-connection.ts`: a connection carries the project folder it runs for.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/config-generation.ts`: generations are resolved per wanted server, each in its declarer's scope.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/commands.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/manager.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/auth/commands-auth-dispatch.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/instructions.ts`: name the session they act for.
+
+### Why
+
+- The session that attached last decided the settings of a name for all, and the other's tools were refused.
+
+### Why an extension could not handle it
+
+- This is the builtin MCP extension's own service.
+
+### Expected merge conflict zones
+
+- MEDIUM: `#syncFromConfig` and the lookups by name in `service.ts`.
+
+## 2026-12-30 - Report MCP_MRTR_CONTEXT_CHANGED on client close after credential change (senpi#10106)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/modern/request.ts`: register an `onMcpClientClose` observer in `requestWithMrtr` that calls `stop("MCP_MRTR_CONTEXT_CHANGED")` when the client closes while `readCredential() !== credential`, and unsubscribe it in `finally`.
+- `packages/coding-agent/test/mcp/modern-auth-runtime.test.ts`: add a deterministic regression test closing the connection after clearing sign-in between refresh and resend.
+
+### Why
+
+- A background `mcp.list_changed` coalescer refresh (scheduled on connect) checks `entry.credentialsCurrent()` and calls `onCredentialsChanged()` -> `#resyncToLiveSessions` -> `connection.dispose()` when sign-in is cleared. If that close landed before the resend dispatch guard ran on a direct `connection.client` call (without `requestOrigin`), SDK `Protocol._onclose()` rejected the in-flight request with `McpError(-32000, "Connection closed")`, which `requestWithMrtr` wrapped as `MCP_MRTR_TRANSPORT_FAILED` instead of `MCP_MRTR_CONTEXT_CHANGED`.
+
+### Why an extension could not handle it
+
+- `installModernRequestAdapter` owns the MRTR request lifecycle, credential baseline, and error classification inside the builtin MCP runtime.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/extensions/builtin/mcp/modern/request.ts` (`requestWithMrtr` setup and `finally` cleanup).
+
 ## 2026-12-28 - A local server's saved tool list serves sessions in new folders (senpi#9601)
 
 ### What changed

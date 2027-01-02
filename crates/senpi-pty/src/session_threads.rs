@@ -1,25 +1,9 @@
 use crate::signals::{kill_signal, send_signal};
 use portable_pty::ChildKiller;
-use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::thread::{JoinHandle, Thread};
+use std::thread::Thread;
 use std::time::{Duration, Instant};
-
-pub(crate) fn spawn_reader(
-    mut reader: Box<dyn Read + Send>,
-    mut on_chunk: impl FnMut(&[u8]) + Send + 'static,
-) -> JoinHandle<()> {
-    std::thread::spawn(move || {
-        let mut buffer = [0_u8; 8192];
-        while let Ok(count) = reader.read(&mut buffer) {
-            if count == 0 {
-                break;
-            }
-            on_chunk(&buffer[..count]);
-        }
-    })
-}
 
 /// Kills the command once `timeout` has passed, unless `finish` ends the returned thread first.
 pub(crate) fn spawn_timeout(

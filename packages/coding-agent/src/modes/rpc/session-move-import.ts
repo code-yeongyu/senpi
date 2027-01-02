@@ -65,6 +65,7 @@ export async function importMoved(
 		ledger,
 		sessionDir:
 			parsed.sessionDir === undefined ? getDefaultSessionDir(cwd, port.agentDir) : normalizePath(parsed.sessionDir),
+		sessionsRoot: join(port.agentDir, "sessions"),
 		from: parsed.from,
 	};
 	const { sessionFile } =

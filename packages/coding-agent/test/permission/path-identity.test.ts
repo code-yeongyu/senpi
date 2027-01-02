@@ -75,15 +75,15 @@ const primitives = {
 
 type Twin = { readonly name: string; readonly identity: PathIdentity; readonly version: number };
 
-async function loadTwins(): Promise<Twin[]> {
-	const host: Twin = { name: "host", identity: createPathIdentity(primitives), version: PATH_IDENTITY_VERSION };
+async function loadTwins(from: Parameters<typeof createPathIdentity>[0] = primitives): Promise<Twin[]> {
+	const host: Twin = { name: "host", identity: createPathIdentity(from), version: PATH_IDENTITY_VERSION };
 	const module = (await import(pathToFileURL(kernelTwinPath).href)) as {
 		createPathIdentity: typeof createPathIdentity;
 		PATH_IDENTITY_VERSION: number;
 	};
 	const kernel: Twin = {
 		name: "kernel",
-		identity: module.createPathIdentity(primitives),
+		identity: module.createPathIdentity(from),
 		version: module.PATH_IDENTITY_VERSION,
 	};
 	return [host, kernel];
@@ -297,6 +297,32 @@ describe("path identity: equivalence table (design 5.1 + 6.1)", () => {
 		const only = identity.canonicalRule("*.env");
 		if (!only) throw new Error("only");
 		expect(identityMatches(only, { path: `${real}/x/.env`, foldCase: false }, Wildcard.match, sep)).toBe(true);
+	});
+
+	it("on Windows a rule matches a path whichever separator it is written with", async () => {
+		const existing = new Set(["c:\\", "c:\\w", "c:\\w\\docs", "c:\\w\\docs\\in", "c:\\w\\docs\\in\\a.txt"]);
+		const windows = await loadTwins({
+			realpathNative: (value) => {
+				if (existing.has(value.toLowerCase())) return value;
+				throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+			},
+			lstat: () => {
+				throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+			},
+			readlink: () => "",
+			pathApi: { ...win32, win32Resolve: win32.resolve },
+			platform: "win32",
+		});
+		for (const { name, identity } of windows) {
+			const matches = (pattern: string, value: string) => {
+				const rule = identity.canonicalRule(pattern, "C:\\w");
+				return rule && identityMatches(rule, identity.canonical(value, "C:\\w"), Wildcard.match, win32.sep);
+			};
+			for (const pattern of ["docs/*", "docs\\*", "docs/in/*", "docs/*/a.txt", "*in/a.txt", "C:/w/docs/*"])
+				for (const value of ["docs/in/a.txt", "docs\\in\\a.txt", "C:\\w\\docs\\in\\a.txt"])
+					expect(matches(pattern, value), `${name}: ${pattern} for ${value}`).toBe(true);
+			expect(matches("docs/in/*", "docs\\b.txt"), name).toBe(false);
+		}
 	});
 
 	it("the Python contract sends no kernel canonical: the host route canonicalizes a relative path with its cwd", () => {

@@ -1,54 +1,103 @@
 import type { startOpenTimer } from "../../core/open-timing.ts";
+import type { RpcSessionBinding } from "./session-binding.ts";
 import type { OpenRpcSession, RpcSessionEntry } from "./session-registry.ts";
+import { RpcSessionRegistryError } from "./session-registry-types.ts";
 import { forgetSessionOwnership } from "./session-router-attachments.ts";
 import { close } from "./session-router-close.ts";
 import type { RouterContext } from "./session-router-context.ts";
 import { sweepDrain } from "./session-router-occupancy.ts";
+import type { StartingBinding } from "./session-router-starting-binding.ts";
 import { closePark } from "./session-router-park.ts";
 import { relocationConnection } from "./session-router-relocation.ts";
 
-export async function installOpenBinding(
+/** A session can close while an open still works on it, as when its last client leaves: that open must not succeed. */
+export function assertStillOpen(entry: RpcSessionEntry): void {
+	if (entry.state === "closing" || entry.state === "closed" || entry.state === "quarantined")
+		throw new RpcSessionRegistryError("session_closing");
+}
+
+/**
+ * Gives an opened session its one binding. The first open that gets here registers it in the same tick and returns once
+ * the extensions have started; an open that joins meanwhile waits only until the binding exists (senpi#10023).
+ */
+export async function bindOpenedSession(
 	host: RouterContext,
 	openedSession: OpenRpcSession,
 	entry: RpcSessionEntry,
 	owner: string | undefined,
 	timer: ReturnType<typeof startOpenTimer>,
 ): Promise<void> {
-	host.bindings.set(
+	const { sessionId } = openedSession;
+	if (host.bindings.has(sessionId)) return;
+	const running = host.startingBindings.get(sessionId);
+	if (running !== undefined) {
+		await running.created;
+		if (running.failed) throw new RpcSessionRegistryError("session_closing");
+		return;
+	}
+	assertStillOpen(entry);
+	const created = Promise.withResolvers<void>();
+	created.promise.catch(() => {});
+	const starting: StartingBinding = { binding: undefined, failed: false, created: created.promise };
+	host.startingBindings.set(sessionId, starting);
+	try {
+		await installOpenBinding(host, openedSession, entry, owner, timer, (binding) => {
+			starting.binding = binding;
+			created.resolve();
+		});
+		created.resolve();
+		host.startingBindings.delete(sessionId);
+	} catch (cause) {
+		starting.failed = true;
+		created.reject(cause);
+		throw cause;
+	}
+}
+
+async function installOpenBinding(
+	host: RouterContext,
+	openedSession: OpenRpcSession,
+	entry: RpcSessionEntry,
+	owner: string | undefined,
+	timer: ReturnType<typeof startOpenTimer>,
+	onCreated: (binding: RpcSessionBinding) => void,
+): Promise<void> {
+	const binding = await host.createBinding(
 		openedSession.sessionId,
-		await host.createBinding(
-			openedSession.sessionId,
-			entry,
-			host.writer,
-			() =>
-				void (entry.speculative
-					? closePark(host, openedSession)
-					: close(host, { type: "close_session", sessionId: openedSession.sessionId })),
-			{
-				...host.connectionOptions,
-				capabilities:
-					owner !== undefined
-						? (host.pendingCapabilities.get(owner) ?? host.connectionOptions?.capabilities ?? [])
-						: host.connectionOptions?.capabilities,
-				connectionRoles: host.connectionRoles,
-				clientInfo: {
-					setCapabilities: (connectionId, capabilities) => {
-						if (connectionId !== undefined) {
-							host.writer.setConnectionCapabilities(connectionId, capabilities);
-							host.pendingCapabilities.set(connectionId, [...capabilities]);
-						}
-					},
-					// senpi#6443: the client a connection names in its session-scoped set_client_info.
-					setClientId: (connectionId, clientId) => {
-						if (connectionId !== undefined) host.clientIds.set(connectionId, clientId);
-					},
-					connectionId: () => host.writer.currentConnection(),
-					relocationConnection: () => relocationConnection(host, openedSession.sessionId),
-					deliverTo: (connection, deliver) => host.writer.withConnection(connection, deliver),
+		entry,
+		host.writer,
+		() =>
+			void (entry.speculative
+				? closePark(host, openedSession)
+				: close(host, { type: "close_session", sessionId: openedSession.sessionId })),
+		{
+			...host.connectionOptions,
+			onCreated,
+			capabilities:
+				owner !== undefined
+					? (host.pendingCapabilities.get(owner) ?? host.connectionOptions?.capabilities ?? [])
+					: host.connectionOptions?.capabilities,
+			connectionRoles: host.connectionRoles,
+			clientInfo: {
+				setCapabilities: (connectionId, capabilities) => {
+					if (connectionId !== undefined) {
+						host.writer.setConnectionCapabilities(connectionId, capabilities);
+						host.pendingCapabilities.set(connectionId, [...capabilities]);
+					}
 				},
+				// senpi#6443: the client a connection names in its session-scoped set_client_info.
+				setClientId: (connectionId, clientId) => {
+					if (connectionId !== undefined) host.clientIds.set(connectionId, clientId);
+				},
+				connectionId: () => host.writer.currentConnection(),
+				relocationConnection: () => relocationConnection(host, openedSession.sessionId),
+				deliverTo: (connection, deliver) => host.writer.withConnection(connection, deliver),
 			},
-		),
+		},
 	);
+	// Whoever closes the session disposes this binding with it (`endStartingBinding`).
+	assertStillOpen(entry);
+	host.bindings.set(openedSession.sessionId, binding);
 	timer.mark("binding");
 	if (entry.worker) entry.worker.bindingReady = true;
 	// Wake the drain sweep the moment a session settles, so a handoff parks it

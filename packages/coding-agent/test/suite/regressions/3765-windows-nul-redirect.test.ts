@@ -48,7 +48,7 @@ describe("bash tool on Windows with a redirect to nul (#3765)", () => {
 		const cwd = mkdtempSync(join(tmpdir(), "senpi-3765-"));
 		dirs.push(cwd);
 		const operations = createLocalBashOperations({
-			shellPath: getShellConfig().shell,
+			shellPath: (await getShellConfig()).shell,
 			machine: localMachineReportingWindows(),
 		});
 		let output = "";
@@ -69,7 +69,7 @@ describe("bash tool on Windows with a redirect to nul (#3765)", () => {
 
 	it("decides by the platform of the machine that runs the command, not this one", async () => {
 		// given
-		const shellPath = getShellConfig().shell;
+		const shellPath = (await getShellConfig()).shell;
 		const windowsDevice = machineOn("win32");
 		const linuxDevice = machineOn("linux");
 
@@ -95,9 +95,9 @@ describe("commandForShell", () => {
 		["win32", "cmd", "cmd 2>nul"],
 		["win32", "powershell", "cmd 2>nul"],
 		["linux", "bash", "cmd 2>nul"],
-	] as const)("on %s with %s runs %j", (os, kind, expected) => {
+	] as const)("on %s with %s runs %j", async (os, kind, expected) => {
 		expect(
-			commandForShell(
+			await commandForShell(
 				"cmd 2>nul",
 				() => os,
 				() => ({ kind }),

@@ -77,7 +77,7 @@ export class RetryStatusIndicator extends StatusIndicator {
 		const waiting = waitingUntilText(delayMs);
 		const retryMessage = (seconds: number) =>
 			providerTrouble
-				? `The model provider may be having trouble${cause}. ${waiting ?? "Retrying..."} (${attempt}/${maxAttempts}, ${seconds > 0 ? `in ${seconds}s` : "now"}; ${keyText("app.interrupt")} to cancel)`
+				? `${waiting === undefined ? "" : `${waiting}. `}Retrying ${attempt}/${maxAttempts} ${seconds > 0 ? `in ${seconds}s` : "now"}${cause} (${keyText("app.interrupt")} to cancel)`
 				: `${waiting === undefined ? "" : `${waiting}. `}Retrying (${attempt}/${maxAttempts}) in ${seconds}s... (${keyText("app.interrupt")} to cancel)`;
 		const compactMessage = (seconds: number) =>
 			`${waiting ?? "Retrying"} ${attempt}/${maxAttempts} ${seconds > 0 ? `in ${seconds}s` : "now"} (${keyText("app.interrupt")} cancel)${reason === undefined ? "" : `: ${reason}`}`;

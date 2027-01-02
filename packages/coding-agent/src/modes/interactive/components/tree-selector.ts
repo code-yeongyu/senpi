@@ -1,3 +1,4 @@
+import { transportErrorText } from "@earendil-works/pi-ai/utils/provider-failure-description";
 import {
 	type Component,
 	Container,
@@ -812,7 +813,7 @@ class TreeList implements Component {
 					} else if (msgWithContent.stopReason === "aborted") {
 						result = theme.fg("success", "assistant: ") + theme.fg("muted", "(aborted)");
 					} else if (msgWithContent.errorMessage) {
-						const errMsg = normalize(msgWithContent.errorMessage).slice(0, 80);
+						const errMsg = normalize(transportErrorText(msgWithContent.errorMessage)).slice(0, 80);
 						result = theme.fg("success", "assistant: ") + theme.fg("error", errMsg);
 					} else {
 						result = theme.fg("success", "assistant: ") + theme.fg("muted", "(no content)");
@@ -939,7 +940,7 @@ class TreeList implements Component {
 				} else if ("content" in entry.message) {
 					text = this.extractFullContent(entry.message.content);
 					if (!text && entry.message.role === "assistant") {
-						text = entry.message.errorMessage;
+						text = entry.message.errorMessage && transportErrorText(entry.message.errorMessage);
 					}
 				}
 				break;

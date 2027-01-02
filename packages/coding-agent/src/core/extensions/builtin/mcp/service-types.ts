@@ -7,7 +7,7 @@ import type { McpOutputArtifacts } from "./guard/output-guard.ts";
 import type { HostMcpRegistry } from "./host-registry.ts";
 import type { McpLogger } from "./log.ts";
 
-export type McpDisposeReason = Extract<SessionShutdownEvent["reason"], "quit" | "reload">;
+export type McpDisposeReason = SessionShutdownEvent["reason"];
 
 export type McpWireJsonValue =
 	| null
@@ -186,6 +186,8 @@ export interface McpConnectionEntry {
 	readonly authPlan?: ServerAuthPlan;
 	readonly isCurrent?: () => boolean;
 	readonly credentialIdentity?: string;
+	/** The project a server of its config runs for, where sessions of several projects share a service (senpi#9615). */
+	readonly projectFolder?: string;
 	readonly credentialsCurrent?: () => boolean;
 	readonly onCredentialsChanged?: () => Promise<void>;
 	cachedCatalog?: McpCachedServerCatalog;

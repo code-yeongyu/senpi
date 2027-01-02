@@ -15,6 +15,7 @@ import type {
 } from "@earendil-works/pi-ai/compat";
 import { completeSimple } from "@earendil-works/pi-ai/compat";
 import { parseJsonWithRepair } from "@earendil-works/pi-ai/utils/json-parse";
+import { transportErrorText } from "@earendil-works/pi-ai/utils/provider-failure-description";
 import { Type } from "typebox";
 import { namedToolChoicePayload, supportsNamedToolChoice } from "../todotools/first-turn.ts";
 import { JOB_WIDGET_RESPOND_TOOL, JOB_WIDGET_SYSTEM_PROMPT } from "./author-system-prompt.ts";
@@ -133,7 +134,7 @@ export function createModelJobWidgetAuthor(options: ModelJobWidgetAuthorOptions)
 		});
 		if (response.stopReason === "error" || response.stopReason === "aborted") {
 			throw new JobWidgetAuthorError(
-				response.errorMessage ?? `widget spec request ${response.stopReason}`,
+				transportErrorText(response.errorMessage ?? `widget spec request ${response.stopReason}`),
 				response.stopReason,
 			);
 		}

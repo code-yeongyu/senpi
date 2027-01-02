@@ -19,9 +19,10 @@ it("derives model API, ID, and provider literals from grouped model data", () =>
 	expectTypeOf(XIAOMI_MODELS["mimo-v2.6-pro"].id).toEqualTypeOf<"mimo-v2.6-pro">();
 });
 
-it("routes GitHub Copilot Grok 4.5 through the Responses API", () => {
-	expectTypeOf(GITHUB_COPILOT_MODELS["grok-4.5"].api).toEqualTypeOf<"openai-responses">();
-	expect(GITHUB_COPILOT_MODELS["grok-4.5"].api).toBe("openai-responses");
+it("routes all GitHub Copilot Grok models through the Responses API", () => {
+	const grokModels = Object.values(GITHUB_COPILOT_MODELS).filter((model) => model.id.startsWith("grok-"));
+	expect(grokModels.length).toBeGreaterThan(0);
+	expect(grokModels.every((model) => model.api === "openai-responses")).toBe(true);
 });
 
 // Regression test for https://github.com/earendil-works/pi/issues/9209

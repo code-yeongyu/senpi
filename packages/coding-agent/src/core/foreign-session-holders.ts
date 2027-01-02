@@ -132,6 +132,35 @@ export async function admitSessionHolders(
 	};
 }
 
+/** Another live process runs the session, or is just starting it; the holders are empty when only that is known. */
+export class SessionHeldError extends Error {
+	readonly holders: readonly SessionHolder[];
+
+	constructor(holders: readonly SessionHolder[]) {
+		const by = holders.length === 0 ? "" : ` (${describeSessionHolders(holders)})`;
+		super(`The session is open in another process${by}. Quit it there, then try again.`);
+		this.name = "SessionHeldError";
+		this.holders = holders;
+	}
+}
+
+/**
+ * Switches onto `sessionFile` where nobody can be asked about a take-over: refused while another live process has the
+ * session, by the claim and check that every start makes (senpi#10053). A failed lookup stays advisory, as it does there.
+ */
+export async function switchToUnheldSession<T>(sessionFile: string, switchTo: () => Promise<T>): Promise<T> {
+	const admission = await admitSessionHolders(sessionFile);
+	try {
+		const holders = "holders" in admission.check ? admission.check.holders : [];
+		// Neither a holder nor the claim: the other start may have ended between the two reads.
+		if (holders.length > 0 || (!admission.claimed && admission.heldElsewhere && !(await admission.retake())))
+			throw new SessionHeldError(holders);
+		return await switchTo();
+	} finally {
+		await admission.release();
+	}
+}
+
 const HOLDER_EXIT_POLL_MS = 100;
 
 /**

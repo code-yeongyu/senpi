@@ -1,5 +1,6 @@
 import { getKeybindings } from "@earendil-works/pi-tui";
 
+import { echoedTail, hasReply } from "../../../echoed-context-tags.ts";
 import { enginePauseHistory } from "../../../engine-paused.ts";
 import { foldAtLoad } from "../../../session-history-reduce.ts";
 import { createSessionLogger } from "../../../session-log.ts";
@@ -11,6 +12,7 @@ import {
 } from "../rule-activation/index.ts";
 import { BUILTIN_TTSR_RULES } from "./builtin-rules.ts";
 import { registerTtsrCommands, type TtsrPublicState } from "./commands.ts";
+import { ECHO_WITHOUT_ANSWER, EchoedTagsLane } from "./echoed-tags-lane.ts";
 import { claimAbort, createGenerationState, markUserCancelled } from "./coordinator.ts";
 import { REPETITIVE_TURNS_RULE_NAME } from "./detectors/repetitive-turns.ts";
 import { discoverTtsrRulesSync } from "./discovery.ts";
@@ -23,7 +25,7 @@ import {
 import { injectedTtsrRules } from "./injected-history.ts";
 import { TtsrManager } from "./manager.ts";
 import { getTtsrStreamDelta } from "./message-update.ts";
-import { REPETITIVE_TURNS_RULE_CONTENT } from "./prompts.ts";
+import { ECHOED_TAG_RULE_NAME, REPETITIVE_TURNS_RULE_CONTENT } from "./prompts.ts";
 import { buildNudgeMessage, type TtsrNudgeMessage } from "./remediation.ts";
 import {
 	collectAssistantText,
@@ -95,6 +97,7 @@ export default function ttsrExtension(pi: ExtensionAPI): void {
 	let settlingAgentEnd: AgentEndEvent | null = null;
 	let disabled = false;
 	const repetitiveTurns = new RepetitiveTurnsLane();
+	const echoedTags = new EchoedTagsLane();
 
 	function cancelRemediation(): void {
 		if (pendingRemediation !== null || pendingNudge !== null || pendingRuleNudge !== null) {
@@ -111,12 +114,13 @@ export default function ttsrExtension(pi: ExtensionAPI): void {
 		pendingRemediation = null;
 		pendingRuleNudge = null;
 		watcher?.reset();
+		echoedTags.reset();
 	}
 
 	function recordInjection(
 		owner: string,
 		observed: readonly string[],
-		retryMode: "nudge" | "provider-error",
+		retryMode: TtsrActivationDetails["remediation"],
 		hit?: Pick<TtsrActivationDetails, "stream" | "reason" | "detail">,
 	): void {
 		appendRuleActivation(pi, {
@@ -139,6 +143,22 @@ export default function ttsrExtension(pi: ExtensionAPI): void {
 		pendingNudge = buildNudgeMessage(rule, content);
 	}
 
+	/** An answer before the echo is kept by ending the response alone; without one the model gets its one correction. */
+	function endEcho(kind: "after-answer" | "no-answer", ctx: ExtensionContext): void {
+		if (genState.abortClaimed || genState.userCancelled) return;
+		if (kind === "no-answer") {
+			claimAbort(genState, ECHO_WITHOUT_ANSWER);
+			pendingRemediation = { resolution: ECHO_WITHOUT_ANSWER, streamKind: "text" };
+			ctx.abort("system");
+			return;
+		}
+		// Refused when the reply is over or calls a tool: message_end trims it then, and no other rule may abort for it.
+		if (ctx.endResponse?.() !== true) return;
+		genState.abortClaimed = true;
+		genState.abortOwner = ECHOED_TAG_RULE_NAME;
+		genState.selfAbortAt = Date.now();
+	}
+
 	let initialization: Promise<void> | null = null;
 
 	function ensureInitialized(ctx: ExtensionContext): Promise<void> {
@@ -157,6 +177,7 @@ export default function ttsrExtension(pi: ExtensionAPI): void {
 		disabled = pi.getFlag("ttsr-disabled") === true;
 		const disabledRules = parseDisabledRules(pi.getFlag("ttsr-rules-disabled"));
 		repetitiveTurns.configure(new Set(disabledRules));
+		echoedTags.enabled = !disabled && !disabledRules.includes(ECHOED_TAG_RULE_NAME);
 		const settings = { ...DEFAULT_TTSR_SETTINGS, enabled: !disabled, disabledRules };
 		manager = new TtsrManager(settings, (pattern) => compileRuleCondition(pattern).regex);
 		manager.restoreInjected(injectedRules);
@@ -230,7 +251,20 @@ export default function ttsrExtension(pi: ExtensionAPI): void {
 		const streamDelta = getTtsrStreamDelta(event);
 		if (streamDelta === null) return;
 		const { source, streamKey, delta, toolName } = streamDelta;
+		const echo = source === "text" ? echoedTags.observe(event.message, streamKey, delta) : null;
+		if (echo !== null) {
+			endEcho(echo, ctx);
+			return;
+		}
 		const outcome = watcher.handleDelta(source, streamKey, delta, generation, toolName);
+		const explained =
+			source === "text" && outcome.resolution?.owner === "collapse-repetition"
+				? echoedTags.explains(event.message, streamKey)
+				: null;
+		if (explained !== null) {
+			endEcho(explained, ctx);
+			return;
+		}
 		if (outcome.resolution !== null && claimAbort(genState, outcome.resolution)) {
 			pendingRemediation = { resolution: outcome.resolution, streamKind: source };
 			ctx.abort("system");
@@ -257,7 +291,16 @@ export default function ttsrExtension(pi: ExtensionAPI): void {
 		manager?.resetBuffers();
 		if (genState.userCancelled) return undefined;
 		if (event.message.role !== "assistant") return undefined;
-		const turnText = collectAssistantText(event.message);
+		const stopped = event.message.stopReason === "aborted" || event.message.stopReason === "error";
+		const trimmed =
+			stopped || pendingRemediation !== null
+				? undefined
+				: echoedTags.trim(event.message, genState.abortOwner === ECHOED_TAG_RULE_NAME);
+		if (trimmed !== undefined && !hasReply(trimmed))
+			pendingRemediation = { resolution: ECHO_WITHOUT_ANSWER, streamKind: "text" };
+		const message = trimmed ?? event.message;
+		const result = trimmed === undefined ? undefined : { message };
+		const turnText = collectAssistantText(message);
 		if (pendingRuleNudge !== null) {
 			const pending = pendingRuleNudge;
 			pendingRuleNudge = null;
@@ -288,15 +331,20 @@ export default function ttsrExtension(pi: ExtensionAPI): void {
 				return undefined;
 			}
 		}
-		if (event.message.stopReason === "aborted" || event.message.stopReason === "error") return undefined;
-		if (hasToolCall(event.message)) {
+		if (stopped) return undefined;
+		if (trimmed !== undefined)
+			recordInjection(ECHOED_TAG_RULE_NAME, [ECHOED_TAG_RULE_NAME], "trim", {
+				stream: "text",
+				detail: { mechanism: "echoed-tag", ...echoedTail(event.message, trimmed) },
+			});
+		if (hasToolCall(message)) {
 			repetitiveTurns.noteToolWork();
-			return undefined;
+			return result;
 		}
 		if (turnText !== null && repetitiveTurns.completeTurn(turnText)) {
 			await queueRuleNudge(ctx, REPETITIVE_TURNS_RULE_NAME, REPETITIVE_TURNS_RULE_CONTENT);
 		}
-		return undefined;
+		return result;
 	});
 
 	pi.on("agent_settled", async (_event, ctx) => {

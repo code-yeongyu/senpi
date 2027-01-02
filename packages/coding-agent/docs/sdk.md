@@ -183,6 +183,8 @@ unsubscribe = session.subscribe(() => {});
 
 ### Prompting and Message Queueing
 
+An SDK host must set the `Symbol.for("senpi.inputSender")` mark itself for a person's submission, or the session leaves their original words unrecorded.
+
 `PromptOptions` controls prompt expansion, queueing behavior while streaming, and prompt preflight notifications:
 
 ```typescript

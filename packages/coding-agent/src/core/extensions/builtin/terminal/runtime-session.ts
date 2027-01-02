@@ -73,6 +73,8 @@ export class TerminalRuntimeSession {
 
 	/** The boot instant this process recorded for its children, resolved by the async creator (the read is async). */
 	readonly bootAtMs: number;
+	/** A full stop ended this session and named it in its report, so its exit, whenever it comes, wakes nobody (senpi#10251). */
+	endedByFullStop = false;
 
 	constructor(command: string, options: TerminalRuntimeOptions, bootAtMs: number) {
 		this.bootAtMs = bootAtMs;

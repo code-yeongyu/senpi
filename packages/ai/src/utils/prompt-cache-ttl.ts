@@ -151,6 +151,8 @@ export function getAnthropicCompat(
 		// found`).
 		supportsWebSearch: model.compat?.supportsWebSearch ?? isAnthropicApiBaseUrl(model.baseUrl),
 		supportsGzipRequestBody: model.compat?.supportsGzipRequestBody ?? isAnthropicApiBaseUrl(model.baseUrl),
+		// Off unless asked for: on models that continue a cut block it costs preferred strict tools (senpi#9606).
+		supportsResumption: model.compat?.supportsResumption ?? false,
 	};
 }
 

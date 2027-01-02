@@ -876,6 +876,11 @@ export interface AssistantMessage {
 	 * response moments before: an `auth` failure then means the provider refused this request, not the key.
 	 */
 	credentialServedRecently?: true;
+	/**
+	 * Set by the generic credential pool when a mid-stream usage limit blocked the failing login and its block write
+	 * committed with this many untried usable logins still available on the same provider (senpi#9994).
+	 */
+	credentialPoolRemainingSlots?: number;
 	rawStopReason?: string;
 	/**
 	 * Provider indication of whether the model explicitly ended its turn.
@@ -1395,6 +1400,13 @@ export interface AnthropicMessagesCompat {
 	 * origin stays uncompressed for the process. Default: true only for the first-party Anthropic endpoint.
 	 */
 	supportsGzipRequestBody?: boolean;
+	/**
+	 * Whether the endpoint accepts Anthropic's Resumable Messages beta (`resumption-2026-10-08`). A response
+	 * paused at `max_tokens`, at the server timeout or with `pause_turn` is then continued in the same turn.
+	 * Requests with strict tools pause only after a server tool, so tools that prefer strict sampling are then sent
+	 * non-strict on Claude Opus 4.8, Claude 5 and later. Default: false.
+	 */
+	supportsResumption?: boolean;
 }
 
 /** Compatibility settings for Amazon Bedrock models. */

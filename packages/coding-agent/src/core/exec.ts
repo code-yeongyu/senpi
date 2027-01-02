@@ -3,7 +3,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { waitForChildProcess } from "../utils/child-process.ts";
+import { waitForChildProcess } from "@code-yeongyu/senpi-machine-ops";
 import { signalSpawnedChild } from "../utils/child-signal.ts";
 
 /**

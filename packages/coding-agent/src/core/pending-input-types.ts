@@ -4,6 +4,8 @@
  * runnable input. Only `reducePendingInput` changes a `PendingInput`; every surface renders `projectPendingInput`.
  */
 
+import type { PreparedInputOrigin } from "./client-message-identity.ts";
+
 export type PendingInputPhase = "queued" | "sending" | "delivered" | "removed" | "failed";
 
 export type PendingInputMode = "steer" | "followUp";
@@ -57,7 +59,7 @@ export interface RecordedOperation {
 	readonly result: PendingInputOperationResult;
 }
 
-export interface PendingInput {
+export interface PendingInput extends PreparedInputOrigin {
 	/** Durable key with the session: survives reopen; never a queue id, text, or order. */
 	readonly clientMessageId: string;
 	/** Fingerprint of the original submission; a reused id with another payload is refused. */
@@ -81,7 +83,7 @@ export interface PendingInput {
 	readonly operations: Readonly<Record<string, RecordedOperation>>;
 }
 
-export interface SubmitEvent {
+export interface SubmitEvent extends PreparedInputOrigin {
 	readonly type: "submit";
 	readonly clientMessageId: string;
 	readonly fingerprint: string;

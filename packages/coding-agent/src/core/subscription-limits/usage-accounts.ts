@@ -78,6 +78,8 @@ export interface AccountSources {
 export const SIGN_IN_NEEDED = "auth stale - run /login";
 /** A refused env token: only a different `CLAUDE_CODE_OAUTH_TOKEN` can change the answer, not `/login`. */
 export const ENV_TOKEN_REFUSED = "limits unavailable for this token";
+/** The endpoint doesn't serve this kind of sign-in (Sign in with ChatGPT): a new one gets the same answer (senpi#7117). */
+export const SIGN_IN_WITHOUT_LIMITS = "limits can't be read for this kind of sign-in";
 
 export async function listPollAccounts(sources: AccountSources): Promise<PollAccount[]> {
 	const [claude, chatgpt] = await Promise.all([

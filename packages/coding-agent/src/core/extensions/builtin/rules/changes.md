@@ -2,6 +2,24 @@
 
 Vendored from [`code-yeongyu/pi-rules`](https://github.com/code-yeongyu/pi-rules) (see `external-versions.json`).
 
+## 2027-01-01 - Check that instruction and rule files lie inside the project
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/rules/rules/engine.ts`, `packages/coding-agent/src/core/extensions/builtin/rules/rules/finder.ts`, `packages/coding-agent/src/core/extensions/builtin/rules/rules/types.ts`, `packages/coding-agent/src/core/extensions/builtin/rules/index.ts`: project rules are checked with the same function as instruction files; a file that fails the check is left out, with one note per session.
+
+### Why
+
+- These files belong to the project they lie in.
+
+### Why an extension could not handle it
+
+- Reading them is internal to this code; an extension can't change it.
+
+### Expected merge conflict zones
+
+- LOW: `loadCandidate` on the next re-vendor.
+
 ## 2026-10-22 - AGENTS.override.md replaces same-directory AGENTS.md / CLAUDE.md (senpi#3948)
 
 ### What changed

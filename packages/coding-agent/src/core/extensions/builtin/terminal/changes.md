@@ -1,3 +1,78 @@
+## 2027-01-02 - A full stop ends the planned work too (senpi#10251)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/extension.ts` and `packages/coding-agent/src/core/extensions/builtin/terminal/monitor-notify.ts`: on `session_stop`, what a watch said before goes along with the person's next message and starts no turn.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/manager.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/runtime-session.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/stop-all.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/session-bundle.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/tools/background-auto-reap.ts` and `packages/coding-agent/src/core/extensions/builtin/terminal/tools/context.ts`: a command ended by a full stop is marked, so its end, whenever it comes, wakes nobody.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/notify.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/monitor-types.ts` and `packages/coding-agent/src/core/extensions/builtin/terminal/command-monitor-source.ts`: such an end is passed on only when programs may still run.
+
+### Why
+
+- The stop's report names all it ended, so an end notice has nothing to wake the session for.
+
+### Why an extension could not handle it
+
+- This is the builtin terminal extension, which owns these notices.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/extensions/builtin/terminal/monitor-notify.ts`, `#flush()`; `packages/coding-agent/src/core/extensions/builtin/terminal/extension.ts`, the `session_stop` handler.
+
+## 2026-12-30 - A terminal command stopped during the shell look-up does not start (senpi#10005)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/spawn.ts`: a spawn request takes the call's `signal`, and refuses when it was aborted before the shell was known.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/bash.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/tools/monitor.ts`: pass it, for foreground, background and monitor commands.
+
+### Why
+
+- The first look at a new shell takes seconds, and a stop in that time started the command all the same.
+
+### Why an extension could not handle it
+
+- The terminal tools start the command themselves.
+
+### Expected merge conflict zones
+
+- LOW: these files exist only in this fork.
+
+## 2026-12-28 - Mark foreground commands in the spawn record (#9977)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/bash.ts` and `packages/coding-agent/src/core/extensions/builtin/terminal/tools/spawn.ts` identify foreground launches before releasing the shell.
+
+### Why
+
+- Only a command that a call waits for belongs to an interrupted call. Background sessions and monitors have their own records.
+
+### Why an extension could not handle it
+
+- This is the terminal builtin itself. It owns the foreground launch and the gate before the command starts.
+
+### Expected merge conflict zones
+
+- LOW: foreground spawn options.
+
+## 2026-12-28 - Terminal sessions reach Git Bash whole (senpi#9822)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/spawn.ts`: starts the shell with `shellInvocation`.
+
+### Why
+
+- Git Bash parses its command line again: it cut a command over about 8 KB, exited with 0, and turned `\\` into `\`.
+
+### Why an extension could not handle it
+
+- The terminal extension is built in; this is its own start code.
+
+### Expected merge conflict zones
+
+- LOW: `spawnCommandSession`.
+
 ## 2026-12-26 - A reload ends a recorded age notice's wait, and the lost-source wake does not repeat it (senpi#9759)
 
 ### What changed
