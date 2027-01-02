@@ -232,6 +232,21 @@ it("classifies a park once per watch while its open waits on the holder of its p
 	expect((await readHandoverParkedSessions(daemonDir))[0]?.live).toBe(true);
 });
 
+it("correctly registers and tracks ongoing restart reopen and open operations so concurrent durable attaches wait rather than failing with unknown_session", async () => {
+	const { dir, socket, daemonDir, paths } = await killedPredecessor();
+	const successor = await restore(dir, socket, daemonDir, "76090000-successor");
+	const index = RESIDENTS.findIndex((resident) => resident.name === "done");
+	const attach = { type: "attach_session", sessionId: "rpc-concurrent", durableSessionId: durableId(index) } as const;
+	// Trigger concurrent attaches during host open/reopen processing
+	const results = await Promise.all([
+		successor.send({ ...attach, id: "c1" }, "client-1"),
+		successor.send({ ...attach, id: "c2" }, "client-2"),
+	]);
+	for (const res of results) {
+		expect(res).toMatchObject({ success: true });
+	}
+});
+
 it("loads a parked session once for every attach that names it, and still refuses an id nobody holds", async () => {
 	const { dir, socket, daemonDir, paths } = await killedPredecessor();
 	const successor = await restore(dir, socket, daemonDir, "76090000-successor");
