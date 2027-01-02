@@ -15870,6 +15870,7 @@ export class AgentSession {
 				getActiveTools: () => this.getActiveToolNames(),
 				getAllTools: () => this.getAllTools(),
 				getSettings: () => this.settingsManager.getSettings(),
+				getGlobalSettings: () => this.settingsManager.getGlobalSettings(),
 				setActiveTools: (toolNames, options) => this.setActiveToolsByName(toolNames, options),
 				refreshTools: () => this._refreshToolRegistry(),
 				registerRemovedToolHint: (name, hint) => {
