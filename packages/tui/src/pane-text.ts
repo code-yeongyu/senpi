@@ -28,15 +28,37 @@ export interface TmuxPaneReaderDeps {
 	execTmux?: (args: readonly string[], callback: (error: Error | null, output: string) => void) => void;
 	stdoutRdev?: () => number | bigint | undefined;
 	ttyRdev?: (ttyPath: string) => number | bigint | undefined;
+	fdStat?: (fd: number) => { isCharacterDevice(): boolean; rdev: number | bigint } | undefined;
+	isStdoutTty?: () => boolean;
 }
 
-function defaultStdoutRdev(): number | bigint | undefined {
-	if (!process.stdout.isTTY) return undefined;
+function readTtyFdRdev(
+	fd: number,
+	fdStat: (fd: number) => { isCharacterDevice(): boolean; rdev: number | bigint } | undefined,
+): number | bigint | undefined {
 	try {
-		return fstatSync(1).rdev;
+		const stat = fdStat(fd);
+		if (stat?.isCharacterDevice()) return stat.rdev;
+	} catch {}
+	return undefined;
+}
+
+function defaultFdStat(fd: number): { isCharacterDevice(): boolean; rdev: number | bigint } | undefined {
+	try {
+		return fstatSync(fd);
 	} catch {
 		return undefined;
 	}
+}
+
+function resolveOwnTtyRdev(
+	isStdoutTty: () => boolean,
+	fdStat: (fd: number) => { isCharacterDevice(): boolean; rdev: number | bigint } | undefined,
+): number | bigint | undefined {
+	if (!isStdoutTty()) return undefined;
+	// After ProcessTerminal's fd-1 guard redirects fd 1 to a log pipe, fd 1 is no longer a
+	// character device (rdev === 0); fall back to fd 0 / fd 2 on the controlling tty.
+	return readTtyFdRdev(1, fdStat) ?? readTtyFdRdev(0, fdStat) ?? readTtyFdRdev(2, fdStat);
 }
 
 function defaultTtyRdev(ttyPath: string): number | bigint | undefined {
@@ -60,7 +82,11 @@ export function tmuxPaneReader(deps: TmuxPaneReaderDeps = {}): (() => Promise<Pa
 			const options = { timeout: READ_TIMEOUT_MS, encoding: "utf8", maxBuffer: 1 << 26 } as const;
 			execFile("tmux", [...argv], options, (error, output) => cb(error, output));
 		});
-	const stdoutRdev = deps.stdoutRdev ?? defaultStdoutRdev;
+	const isStdoutTty = deps.isStdoutTty ?? (() => Boolean(process.stdout.isTTY));
+	const fdStat = deps.fdStat ?? defaultFdStat;
+	const readOwnDev = deps.stdoutRdev ?? (() => resolveOwnTtyRdev(isStdoutTty, fdStat));
+	const capturedOwnDev = readOwnDev();
+	const stdoutRdev = () => capturedOwnDev ?? readOwnDev();
 	const ttyRdev = deps.ttyRdev ?? defaultTtyRdev;
 	let foreignPane = false;
 	return () => {
