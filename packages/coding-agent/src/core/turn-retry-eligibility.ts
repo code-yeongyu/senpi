@@ -7,6 +7,7 @@ import {
 } from "@earendil-works/pi-ai/compat";
 import { isProviderReplaySuppressed, TURN_RETRY_SUPPRESSION_PREFIX } from "@earendil-works/pi-ai/utils/retry";
 import { fallbackClassificationText } from "./retry-fallback/classification-text.ts";
+import { isTransportOnlyFailure } from "./retry-fallback/transient-network.ts";
 import { isModelConfigFailure } from "./retry-fallback/model-config-error.ts";
 
 /** Providers mark post-delta failures with this prefix so a turn retry never replays visible text or tool calls. */
@@ -35,5 +36,5 @@ export function isTurnRetryableFailure(message: AssistantMessage, contextWindow:
 	if (isClassifierRefusal(failure)) return false;
 	if (!text) return false;
 	if (failure.stopReason === "aborted") return isProviderTimeoutError(failure);
-	return isRetryableAssistantError(failure);
+	return isRetryableAssistantError(failure) || (failure.stopReason === "error" && isTransportOnlyFailure(failure));
 }

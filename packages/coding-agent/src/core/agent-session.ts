@@ -125,6 +125,7 @@ import type { CredentialReplacement } from "./auth-storage.ts";
 import { type BashResult, executeBashWithOperations } from "./bash-executor.ts";
 import { envValue } from "./brand.ts";
 import { QueuedInputDispositions } from "./queued-input-dispositions.ts";
+import { isTransportOnlyFailure } from "./retry-fallback/transient-network.ts";
 import { isTurnRetryableFailure, TURN_RETRY_SUPPRESSION_PREFIX } from "./turn-retry-eligibility.ts";
 import { BridgedCallKeys } from "./session-call-keys.ts";
 import { CLOSING_HOLD_KEY, SESSION_CLOSED_ENTRY, type SessionClosedRecord } from "./session-closed.ts";
@@ -5479,6 +5480,7 @@ export class AgentSession {
 					this._retryFallback.noteHealthFailure(failedModel, abandoned ? undefined : this.thinkingLevel, {
 						errorMessage: msg.errorMessage,
 						errorCause: msg.errorCause,
+						providerDiagnostic: msg.providerDiagnostic,
 						retryAfterMs: msg.errorMessage ? this._getProviderRetryDelayMs(msg.errorMessage) : undefined,
 					});
 				}
@@ -5609,6 +5611,7 @@ export class AgentSession {
 				this._retryFallback.noteHealthFailure(this.model, this.thinkingLevel, {
 					errorMessage: msg.errorMessage,
 					errorCause: msg.errorCause,
+					providerDiagnostic: msg.providerDiagnostic,
 				});
 			}
 			this._retryFallback.probes.release();
@@ -9778,7 +9781,7 @@ export class AgentSession {
 							}
 						}
 						// A wake starting on the head has no user message to reset the previous walk.
-						// A wake still on a fallback continues it, including the network-blip hold (#3709).
+						// A wake still on a fallback continues it under the configured restore policy.
 						if (!this._retryFallback.activeState) {
 							this._retryFallback.resetTurn();
 							this._fallbackTurnFailures = [];
@@ -12748,7 +12751,7 @@ export class AgentSession {
 	 * notification, a goal continuation, a chat-bridge wake): restore the primary
 	 * when it recovered, then reroute off a provider this session knows is spent,
 	 * refusing the wake before provider admission when no candidate remains. The
-	 * "continuation" boundary keeps a network-blip hold for the wake, matching the
+	 * "continuation" boundary follows the configured restore policy, matching the
 	 * retry and post-compaction continuations; the next real prompt boundary clears
 	 * it. The prompt path keeps its own inline copy of this preparation so the
 	 * common prompt and wake orderings gain no shared awaits (senpi#3302 review).
@@ -16824,6 +16827,7 @@ export class AgentSession {
 				this._retryFallback.canHopModelConfigFailure(refusesProvider(message) ? message.provider : undefined)) &&
 			!this._isClaudeSdkAuthMissError(message) &&
 			!this._isClaudeSdkSameModelRemintError(message) &&
+			!isTransportOnlyFailure(message) &&
 			message.stopReason === "error" &&
 			!isContextOverflow(message, this.model?.contextWindow ?? 0) &&
 			this._requestShapeRecovery.decide(message, this.model?.contextWindow ?? 0) === "not-request-shape" &&
@@ -17023,6 +17027,7 @@ export class AgentSession {
 		}
 
 		const errorMessage = message.errorMessage || "Unknown error";
+		const networkFailure = isTransportOnlyFailure(message);
 		const hardErrorFallback = options.hardErrorFallback === true;
 		const sameModelRemint = options.sameModelRemint === true;
 		const sameModelImmediate = options.sameModelImmediate === true;
@@ -17037,6 +17042,7 @@ export class AgentSession {
 			reason: Parameters<typeof this._retryFallback.tryFallback>[0],
 			failure: Parameters<typeof this._retryFallback.tryFallback>[1],
 		) => {
+			if (networkFailure) return false;
 			recordRungFailure(this._fallbackTurnFailures, {
 				model: `${message.provider}/${message.model}`,
 				reason,
@@ -17046,6 +17052,7 @@ export class AgentSession {
 				const switched = await this._retryFallback.tryFallback(reason, {
 					...failure,
 					errorCause: message.errorCause,
+					providerDiagnostic: message.providerDiagnostic,
 				});
 				if (switched) this._resetSameModelAttemptTime();
 				return switched;
@@ -17327,7 +17334,7 @@ export class AgentSession {
 				if (switchedFallback) {
 					// The new model receives a fresh retry budget; the failed model does not.
 					this._retryAttempt = 1;
-				} else if (this._retryAttempt > retryProfile.turn.maxRetries) {
+				} else if (networkFailure || this._retryAttempt > retryProfile.turn.maxRetries) {
 					const exhaustedChainKey = this._retryFallback.exhaustedChainKey;
 					if (exhaustedChainKey) {
 						this._emitFallbackExhausted(exhaustedChainKey, errorMessage);
@@ -17347,7 +17354,7 @@ export class AgentSession {
 		}
 
 		const providerDelayMs =
-			hardErrorFallback || abandonedModelFailure || sameModelImmediate
+			networkFailure || hardErrorFallback || abandonedModelFailure || sameModelImmediate
 				? undefined
 				: this._getProviderRetryDelayMs(errorMessage);
 		const maxRetryDelayMs = this.settingsManager.getProviderRetrySettings().maxRetryDelayMs;

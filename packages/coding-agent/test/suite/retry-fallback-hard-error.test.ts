@@ -51,7 +51,7 @@ describe("retry fallback hard errors", () => {
 		harnesses.push(harness);
 		registerFallbackModels(harness, "other-faux", ["faux-2"]);
 		harness.setResponses([
-			fauxAssistantMessage("", { stopReason: "error", errorMessage: insufficientQuota }),
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: `${insufficientQuota}: connection reset` }),
 			fauxAssistantMessage("fallback answer"),
 		]);
 

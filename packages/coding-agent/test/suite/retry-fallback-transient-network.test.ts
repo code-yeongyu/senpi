@@ -28,7 +28,7 @@ async function flakyHarness(harnesses: Harness[], maxRetries: number): Promise<H
 	return harness;
 }
 
-describe("senpi#3306 network blips never strand a session on a fallback", () => {
+describe("transport failures keep the active model", () => {
 	const harnesses: Harness[] = [];
 
 	afterEach(() => {
@@ -46,46 +46,43 @@ describe("senpi#3306 network blips never strand a session on a fallback", () => 
 		expect(harness.eventsOfType("retry_fallback_applied")).toEqual([]);
 	});
 
-	it("#given network resets past the same-model budget #when the next turn starts #then the fallback served once and the primary is back", async () => {
-		const harness = await flakyHarness(harnesses, 1);
-		harness.setResponses([
-			networkReset(),
-			networkReset(),
-			fauxAssistantMessage("fallback answer"),
-			fauxAssistantMessage("primary answer"),
-		]);
+	it.each([
+		"TypeError: fetch failed (ECONNRESET)",
+		"ETIMEDOUT",
+		"EAI_AGAIN",
+		"ENOTFOUND",
+		"socket hang up",
+		"UND_ERR_SOCKET",
+		"TLS handshake failed",
+	])("#given repeated %s #then retry exhaustion leaves the primary selected", async (error) => {
+		const harness = await flakyHarness(harnesses, 2);
+		harness.setResponses([failure(error), failure(error), failure(error), fauxAssistantMessage("unexpected hop")]);
 
 		await harness.session.prompt("first");
-		expect(harness.eventsOfType("retry_fallback_applied")).toMatchObject([{ from: primary, to: fallback }]);
 
-		await harness.session.prompt("second");
-
-		expect(harness.eventsOfType("retry_fallback_reverted")).toMatchObject([{ from: fallback, to: primary }]);
+		expect(harness.eventsOfType("retry_fallback_applied")).toEqual([]);
+		expect(harness.eventsOfType("auto_retry_start")).toMatchObject([
+			{ attempt: 1, maxAttempts: 2 },
+			{ attempt: 2, maxAttempts: 2 },
+		]);
+		expect(harness.eventsOfType("auto_retry_end")).toMatchObject([{ success: false, attempt: 2 }]);
 		expect(harness.session.model?.id).toBe("faux-1");
-		expect(harness.faux.getCallLog().map((call) => call.modelId)).toEqual(["faux-1", "faux-1", "faux-2", "faux-1"]);
+		expect(harness.faux.getCallLog().map((call) => call.modelId)).toEqual(["faux-1", "faux-1", "faux-1"]);
 	});
 
-	it("#given a blip then a rate limit on the fallback in one turn #when the retry continues #then the session stays off the primary", async () => {
-		const harness = await createHarness({
-			models: [{ id: "faux-1" }, { id: "faux-2" }, { id: "faux-3" }],
-			fallbackNow: () => 0,
-			settings: {
-				retry: {
-					enabled: true,
-					baseDelayMs: 1,
-					maxRetries: 0,
-					fallbackRevertPolicy: "cooldown-expiry",
-					fallbackChains: { [primary]: [fallback, "faux/faux-3"] },
-				},
-			},
-		});
-		harnesses.push(harness);
-		harness.setResponses([networkReset(), rateLimitedTimeout(), fauxAssistantMessage("third answer")]);
+	it.each([
+		"429 Too Many Requests: rate limit reached, request timed out",
+		"404 model not found: connection error",
+		"503 service unavailable: connection reset",
+		"401 Unauthorized: fetch failed",
+	])("#given %s #then the provider verdict still permits fallback", async (error) => {
+		const harness = await flakyHarness(harnesses, 0);
+		harness.setResponses([failure(error), fauxAssistantMessage("fallback answer")]);
 
 		await harness.session.prompt("first");
 
-		expect(harness.faux.getCallLog().map((call) => call.modelId)).toEqual(["faux-1", "faux-2", "faux-3"]);
-		expect(harness.eventsOfType("retry_fallback_reverted")).toEqual([]);
+		expect(harness.eventsOfType("retry_fallback_applied")).toMatchObject([{ from: primary, to: fallback }]);
+		expect(harness.faux.getCallLog().map((call) => call.modelId)).toEqual(["faux-1", "faux-2"]);
 	});
 
 	it("#given a rate limit that also mentions a timeout #when the next turn starts on a frozen clock #then the primary stays held", async () => {
@@ -123,6 +120,9 @@ describe("isPureNetworkTransient", () => {
 		"You have hit your usage limit. Resets in 9 minutes (timeout)",
 		"insufficient_quota",
 		"500 Internal server error: request timed out",
+		"internal error; request timed out",
+		"SSL certificate problem: unable to get local issuer certificate",
+		"Provider stream start timed out after 1000ms",
 		"504 Gateway Timeout",
 		"Error 524: A timeout occurred",
 		"503 upstream connect error or disconnect/reset before headers. reset reason: overflow",

@@ -269,7 +269,7 @@ describe("retry fallback thinking-level selection", () => {
 		expect(switches.map((record) => `${record.id}:${record.thinking}`)).toEqual(["primary:high"]);
 	});
 
-	it("does not retry a network blip on another rung of the model it just failed on (senpi#3344)", async () => {
+	it("does not walk any rung after a transport failure", async () => {
 		const { controller, switches } = createController({
 			models: [primary, toggle],
 			chains: { "faux/primary": ["faux/primary:off", "faux/toggle"] },
@@ -277,9 +277,9 @@ describe("retry fallback thinking-level selection", () => {
 		});
 
 		expect(await controller.tryFallback("transient", { errorMessage: "TypeError: fetch failed (ECONNRESET)" })).toBe(
-			true,
+			false,
 		);
-		expect(switches.map((record) => `${record.id}:${record.thinking}`)).toEqual(["toggle:high"]);
+		expect(switches).toEqual([]);
 	});
 
 	it("still walks to another rung of the same model after a hard error", async () => {

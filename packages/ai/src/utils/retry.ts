@@ -677,7 +677,7 @@ const PROVIDER_STREAM_STALL_ERROR_PATTERN =
 	/^(?:Idle timeout waiting for provider stream after \d+ms|Provider stream start timed out after \d+ms(?: \([^)]*\))?|Provider stream sent only keep-alives and timed out after \d+ms(?: \([^)]*\))?|Provider transport went silent and timed out after \d+ms(?: \([^)]*\))?|WebSocket liveness timeout after \d+ms \(\d+ pings unanswered\)|Provider stream stalled after the last output item: response\.completed timed out after \d+ms)$/i;
 const PROVIDER_TRANSPORT_TIMEOUT_ERROR_PATTERN = /^Request timed out\.?$/i;
 
-export function isProviderStreamStallError(message: AssistantMessage): boolean {
+export function isProviderStreamStallError(message: Pick<AssistantMessage, "stopReason" | "errorMessage">): boolean {
 	return message.stopReason === "error" && PROVIDER_STREAM_STALL_ERROR_PATTERN.test(message.errorMessage ?? "");
 }
 

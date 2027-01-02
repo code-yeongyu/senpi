@@ -29,7 +29,9 @@ export type FallbackReason = "transient" | "hard-error" | "billing";
 export type FallbackScope = "turn" | "session";
 /** Absent: the original recovered after its cooldown. `fallback-unusable`: the fallback itself could not serve. */
 export type FallbackRevertCause = "fallback-unusable";
-export type CircuitFailure = Pick<AssistantMessage, "errorMessage" | "errorCause"> & { retryAfterMs?: number };
+export type CircuitFailure = Pick<AssistantMessage, "errorMessage" | "errorCause" | "providerDiagnostic"> & {
+	retryAfterMs?: number;
+};
 /** A rung the switch refused during a fallback walk: its selector and the guard's message. */
 export interface FallbackRungRefusal {
 	readonly model: string;
