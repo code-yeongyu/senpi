@@ -23,13 +23,27 @@ export interface WaitForChildProcessOptions {
 	abortExitGraceMs?: number;
 }
 
-/** Keep an inherited pipe empty for whoever still writes to it, without holding this process or telling anyone. */
+/** Pipes of programs that were left running. Each takes a handle of this process until its program ends. */
+const keptPipes = new Set<Readable>();
+const MAX_KEPT_PIPES = 128;
+
+/**
+ * Keep an inherited pipe empty for whoever still writes to it, without holding this process or telling anyone. Beyond
+ * {@link MAX_KEPT_PIPES} the oldest is closed; its program then fails at its next line.
+ */
 function readOn(stream: Readable & { unref?: () => void }): void {
 	if (stream.destroyed || stream.readableEnded) return;
 	stream.removeAllListeners("data");
 	stream.on("error", () => {});
 	stream.resume();
 	stream.unref?.();
+	keptPipes.add(stream);
+	stream.once("close", () => keptPipes.delete(stream));
+	const [oldest] = keptPipes;
+	if (keptPipes.size > MAX_KEPT_PIPES && oldest !== undefined) {
+		keptPipes.delete(oldest);
+		oldest.destroy();
+	}
 }
 
 /**

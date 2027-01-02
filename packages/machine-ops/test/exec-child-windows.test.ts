@@ -9,6 +9,11 @@ const session = {
 	running: false,
 	received: [] as string[],
 	env: {} as Record<string, string | undefined>,
+	ownership: { kind: "job" } as JobSession["windowsJobOwnership"],
+	cleaned: Promise.withResolvers<undefined>(),
+	waited: [] as number[],
+	signals: [] as (string | undefined)[],
+	endsOn: "any" as "any" | "SIGKILL" | "never",
 	programsGone: Promise.withResolvers<void>(),
 };
 const openSession = async ({ env }: { env?: Record<string, string | undefined> }): Promise<JobSession> => {
@@ -19,7 +24,11 @@ const openSession = async ({ env }: { env?: Record<string, string | undefined> }
 	};
 	return {
 		pid: 7,
-		windowsJobOwnership: { kind: "job" },
+		windowsJobOwnership: session.ownership,
+		programsUnaccounted: (graceMs) => {
+			session.waited.push(graceMs);
+			return session.cleaned.promise;
+		},
 		outputCut: false,
 		onData: () => () => {},
 		onExit: (handler) => {
@@ -27,7 +36,9 @@ const openSession = async ({ env }: { env?: Record<string, string | undefined> }
 			return () => {};
 		},
 		whenProgramsGone: () => session.programsGone.promise,
-		kill: () => {
+		kill: (signal) => {
+			session.signals.push(signal);
+			if (session.endsOn !== "any" && session.endsOn !== signal) return { ok: true, note: "" };
 			session.exited.resolve({ exitCode: 1, signal: null, timedOut: false });
 			return { ok: true, note: "" };
 		},
@@ -45,6 +56,11 @@ beforeEach(() => {
 		exited: Promise.withResolvers(),
 		running: false,
 		received: [],
+		ownership: { kind: "job" },
+		cleaned: Promise.withResolvers(),
+		waited: [],
+		signals: [],
+		endsOn: "any",
 		programsGone: Promise.withResolvers(),
 	});
 	Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
@@ -105,6 +121,60 @@ it("removes what the request leaves out, and compares names as Windows does", as
 	expect(session.env).toHaveProperty("SENPI_9952_LEFT_OUT", undefined);
 	expect(session.env).toHaveProperty("SENPI_9952_GIVEN", "theirs");
 	expect(session.env).not.toHaveProperty("Senpi_9952_Given");
+});
+
+// senpi#9483: the host's own tree kill lists the processes synchronously and held every session for up to 5 s.
+it("ends a command without a job through its session, and answers once its programs are looked up", async () => {
+	session.ownership = { kind: "fallback" };
+	const killed = new AbortController();
+	const killTree = vi.fn(() => session.exited.resolve({ exitCode: 1, signal: null, timedOut: false }));
+	session.started.resolve();
+	let isAnswered = false;
+	const run = runExecChild(request({ killed: killed.signal, killTree, onSpawn: () => killed.abort() }), openSession);
+	void run.then(() => (isAnswered = true));
+	await session.exited.promise;
+	await new Promise((resolve) => setImmediate(resolve));
+	expect(isAnswered).toBe(false);
+	session.cleaned.resolve(undefined);
+	expect(await run).toEqual({ exitCode: 1, signal: null });
+	expect(killTree).not.toHaveBeenCalled();
+	// A shell that SIGKILL ends before its start time is read leaves its programs running, unfound.
+	expect(session.signals).toEqual(["SIGTERM"]);
+});
+
+it("ends a command with a job at once", async () => {
+	const killed = new AbortController();
+	session.started.resolve();
+	await runExecChild(request({ killed: killed.signal, onSpawn: () => killed.abort() }), openSession);
+	expect(session.signals).toEqual(["SIGKILL"]);
+});
+
+it("forces a command without a job to end after 5 s, and leaves no timer", async () => {
+	vi.useFakeTimers();
+	Object.assign(session, { ownership: { kind: "fallback" }, endsOn: "never" });
+	const killed = new AbortController();
+	session.started.resolve();
+	const run = runExecChild(request({ killed: killed.signal, onSpawn: () => killed.abort() }), openSession);
+	await vi.advanceTimersByTimeAsync(4_999);
+	expect(session.signals).toEqual(["SIGTERM"]);
+	await vi.advanceTimersByTimeAsync(1);
+	expect(await run).toEqual({ exitCode: null, signal: null });
+	expect(session.signals).toEqual(["SIGTERM", "SIGKILL"]);
+	expect(session.waited).toEqual([]);
+	expect(vi.getTimerCount()).toBe(0);
+});
+
+it("waits for the programs of a command without a job only for what is left of the 5 s", async () => {
+	vi.useFakeTimers();
+	Object.assign(session, { ownership: { kind: "fallback" }, endsOn: "never" });
+	const killed = new AbortController();
+	session.started.resolve();
+	const run = runExecChild(request({ killed: killed.signal, onSpawn: () => killed.abort() }), openSession);
+	await vi.advanceTimersByTimeAsync(3_000);
+	session.exited.resolve({ exitCode: 1, signal: null, timedOut: false });
+	session.cleaned.resolve(undefined);
+	expect(await run).toEqual({ exitCode: 1, signal: null });
+	expect(session.waited).toEqual([2_000]);
 });
 
 it("leaves no timer when the caller aborts on the last output", async () => {

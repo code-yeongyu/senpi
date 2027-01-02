@@ -212,4 +212,33 @@ describe.skipIf(onWindows && gitBash === undefined).each(["timeout", "abort"])("
 		// Git Bash's own programs have lost their parent, so only the job they run in ends them (senpi#9952).
 		await ended(bash);
 	});
+
+	// senpi#9483: without Bun there is no job, and the host's own tree kill held every session while it listed the processes.
+	it.skipIf(!onWindows)(
+		"ends a program of the plain bash tool without a job, beside the session's thread",
+		async () => {
+			const withoutBun = (process.env.PATH ?? "")
+				.split(";")
+				.filter((directory) => !existsSync(join(directory, "bun.exe")));
+			vi.stubEnv("PATH", withoutBun.join(";"));
+			vi.stubEnv("BUN_INSTALL", "");
+			vi.stubEnv("USERPROFILE", tmpdir());
+			const treeKill = vi.spyOn(shellModule, "killProcessTree");
+			const pids = reportedPids();
+			const controller = new AbortController();
+			const run = createLocalBashOperations().exec(STAYING, tmpdir(), {
+				onData: pids.onData,
+				signal: controller.signal,
+				...(how === "timeout" ? { timeout: TIMEOUT_MS / 1_000 } : {}),
+			});
+			const stopped = expect(run).rejects.toThrow(how === "timeout" ? "timeout:5" : "aborted");
+			const { native, bash } = await pids.promise;
+			if (how === "abort") controller.abort();
+			await stopped;
+			await ended(native);
+			expect(treeKill).not.toHaveBeenCalled();
+			// Nothing but a job reaches this one, so the test ends it.
+			process.kill(bash);
+		},
+	);
 });
