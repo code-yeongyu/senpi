@@ -73,7 +73,7 @@ export interface RpcAuthStatus {
 		| "extension_headers";
 	label?: string;
 	ambient?: true;
-	/** API-key rows: why the config reference that holds the key is not usable; `timed-out` when its file did not answer in time (senpi#9465). */
+	/** API-key rows: why the key reference is not usable; `timed-out` when its read did not finish in time, `not-checked` when read slots were full so it never got a full check (senpi#9465, senpi#9488). */
 	configReferenceReason?: KeyReferenceProblem;
 }
 

@@ -15,18 +15,19 @@ export const AUTH_CHECK_FILE_WAIT_MS = 10_000;
 
 /** Plain data, because a poll may join a read that another engine copy in the realm started. */
 type ReadOutcome = { readonly text: string } | { readonly reason: ConfigReferenceReason };
+type StatusOutcome = ReadOutcome | { readonly stalled: "timed-out" | "not-checked" };
 
 interface StatusReadGate {
 	/**
-	 * The outcome of the one read of `path` in flight, started when there is none; undefined once that read is `waitMs`
-	 * old or `deadline` has passed.
+	 * The outcome of the one read of `path` in flight, queued when none exists; `{ stalled }` once that wait exceeds
+	 * `waitMs` from its start or passes `deadline`, distinguishing whether the read ever started.
 	 */
 	outcome(
 		path: string,
 		read: () => Promise<ReadOutcome>,
 		waitMs: number,
 		deadline: number,
-	): Promise<ReadOutcome | undefined>;
+	): Promise<StatusOutcome>;
 }
 
 /**
@@ -34,39 +35,81 @@ interface StatusReadGate {
  * stop waiting. The outcome is dropped at that moment, so the next status answer reads the file anew.
  */
 function createStatusReadGate(): StatusReadGate {
-	const reads = new Map<string, { readonly since: number; readonly outcome: Promise<ReadOutcome> }>();
-	const waiting: Array<() => void> = [];
+	const reads = new Map<
+		string,
+		{
+			queued: boolean;
+			startedAt: number | undefined;
+			readonly queuedWindows: Map<number, number>;
+			readonly outcome: Promise<ReadOutcome>;
+		}
+	>();
+	const waiting: Array<{ readonly start: () => void; readonly markStarted: () => void }> = [];
 	let running = 0;
 	const startNext = (): void => {
 		if (running >= MAX_READS) return;
-		const start = waiting.shift();
-		if (start === undefined) return;
+		const next = waiting.shift();
+		if (next === undefined) return;
 		running++;
-		start();
+		next.markStarted();
+		next.start();
 	};
 	const join = (path: string, read: () => Promise<ReadOutcome>) => {
 		const inFlight = reads.get(path);
 		if (inFlight !== undefined) return inFlight;
-		const outcome = new Promise<void>((start) => waiting.push(start)).then(read);
-		const entry = { since: performance.now(), outcome };
+		let start!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			start = resolve;
+		});
+		const entry = {
+			queued: false,
+			startedAt: undefined as number | undefined,
+			queuedWindows: new Map<number, number>(),
+			outcome: gate.then(read),
+		};
+		waiting.push({
+			start,
+			markStarted: () => {
+				entry.startedAt = performance.now();
+			},
+		});
 		reads.set(path, entry);
 		const end = (): void => {
 			reads.delete(path);
 			running--;
 			startNext();
 		};
-		outcome.then(end, end);
+		entry.outcome.then(end, end);
 		startNext();
+		entry.queued = entry.startedAt === undefined;
 		return entry;
 	};
 	return {
 		outcome: (path, read, waitMs, deadline) => {
-			const { since, outcome } = join(path, read);
-			const left = Math.min(deadline, since + waitMs) - performance.now();
-			if (left <= 0) return Promise.resolve(undefined);
+			const entry = join(path, read);
+			let until: number;
+			if (entry.startedAt !== undefined) {
+				until = Math.min(deadline, entry.startedAt + waitMs);
+			} else {
+				let windowEnd = entry.queuedWindows.get(waitMs);
+				if (windowEnd === undefined) {
+					windowEnd = deadline;
+					entry.queuedWindows.set(waitMs, windowEnd);
+				}
+				until = Math.min(deadline, windowEnd);
+			}
+			const stalled = (): { readonly stalled: "timed-out" | "not-checked" } => ({
+				// Report timed-out if the read started immediately without queueing, or after a queued read had a full `waitMs`.
+				stalled:
+					!entry.queued || (entry.startedAt !== undefined && entry.startedAt + waitMs <= until)
+						? "timed-out"
+						: "not-checked",
+			});
+			const left = until - performance.now();
+			if (left <= 0) return Promise.resolve(stalled());
 			return new Promise((resolve, reject) => {
-				const limit = setTimeout(resolve, left, undefined);
-				outcome.then(resolve, reject).finally(() => clearTimeout(limit));
+				const limit = setTimeout(() => resolve(stalled()), left);
+				entry.outcome.then(resolve, reject).finally(() => clearTimeout(limit));
 			});
 		},
 	};
@@ -74,7 +117,7 @@ function createStatusReadGate(): StatusReadGate {
 
 const statusReadGate = (): StatusReadGate =>
 	realmRegistry(
-		"@code-yeongyu/senpi/status-reference-reads/v1",
+		"@code-yeongyu/senpi/status-reference-reads/v2",
 		createStatusReadGate,
 		(value): value is StatusReadGate => hasFunctions(value, ["outcome"]),
 	);
@@ -87,14 +130,23 @@ export class ReferenceCheckTimeoutError extends Error {
 	}
 }
 
+/** The file did not get a full status-read check because status-read slots were occupied when it arrived. */
+export class ReferenceCheckNotStartedError extends Error {
+	constructor(field: string) {
+		super(`${field}: configuration reference check did not start because status read slots are full`);
+		this.name = "ReferenceCheckNotStartedError";
+	}
+}
+
 /**
  * Reads the files of one reference for a status answer, by default in the time that answer already allows a locked
  * auth.json.
  * A request still reads with `readConfigReferenceFile` and waits for its file.
  */
 export function createStatusReferenceReader(waitMs = FILE_STORAGE_SYNC_LOCK_BUDGET_MS): ConfigReferenceFileReader {
-	const deadline = performance.now() + waitMs;
+	let deadline: number | undefined;
 	return async (input) => {
+		deadline ??= performance.now() + waitMs;
 		const read = async (): Promise<ReadOutcome> => {
 			try {
 				return { text: await readConfigReferenceFile(input) };
@@ -104,7 +156,10 @@ export function createStatusReferenceReader(waitMs = FILE_STORAGE_SYNC_LOCK_BUDG
 			}
 		};
 		const outcome = await statusReadGate().outcome(configReferencePath(input), read, waitMs, deadline);
-		if (outcome === undefined) throw new ReferenceCheckTimeoutError(input.field);
+		if ("stalled" in outcome) {
+			if (outcome.stalled === "not-checked") throw new ReferenceCheckNotStartedError(input.field);
+			throw new ReferenceCheckTimeoutError(input.field);
+		}
 		if ("reason" in outcome) throw new ConfigReferenceError(input.field, input.reference, outcome.reason);
 		return outcome.text;
 	};

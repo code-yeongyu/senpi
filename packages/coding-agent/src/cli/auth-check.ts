@@ -21,7 +21,7 @@ export interface AuthCheckResult {
 	provider: string;
 	reason?: AuthCheckReason;
 	authType?: "api_key" | "oauth";
-	/** With `invalid_state`: why the config reference that holds the API key is not usable (senpi#9465). */
+	/** With `invalid_state`: why the config reference that holds the API key is not usable (`timed-out` or `not-checked` when not verified, senpi#9465, senpi#9488). */
 	configReferenceReason?: KeyReferenceProblem;
 }
 
