@@ -1,3 +1,21 @@
+## 2027-01-02 - A full stop ends the planned work too (senpi#10251)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/stop/index.ts`: the usage and tool texts name the open todos.
+
+### Why
+
+- The texts have to say all that a full stop ends.
+
+### Why an extension could not handle it
+
+- This is the builtin `stop` extension.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/extensions/builtin/stop/index.ts`, the two texts.
+
 ## 2026-12-31 - Forward the answer surface's decision (senpi#7395)
 
 ### What changed

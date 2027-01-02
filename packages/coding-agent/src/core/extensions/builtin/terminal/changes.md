@@ -1,3 +1,23 @@
+## 2027-01-02 - A full stop ends the planned work too (senpi#10251)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/extension.ts` and `packages/coding-agent/src/core/extensions/builtin/terminal/monitor-notify.ts`: on `session_stop`, what a watch said before goes along with the person's next message and starts no turn.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/manager.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/runtime-session.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/stop-all.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/session-bundle.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/tools/background-auto-reap.ts` and `packages/coding-agent/src/core/extensions/builtin/terminal/tools/context.ts`: a command ended by a full stop is marked, so its end, whenever it comes, wakes nobody.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/notify.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/monitor-types.ts` and `packages/coding-agent/src/core/extensions/builtin/terminal/command-monitor-source.ts`: such an end is passed on only when programs may still run.
+
+### Why
+
+- The stop's report names all it ended, so an end notice has nothing to wake the session for.
+
+### Why an extension could not handle it
+
+- This is the builtin terminal extension, which owns these notices.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/extensions/builtin/terminal/monitor-notify.ts`, `#flush()`; `packages/coding-agent/src/core/extensions/builtin/terminal/extension.ts`, the `session_stop` handler.
+
 ## 2026-12-30 - A terminal command stopped during the shell look-up does not start (senpi#10005)
 
 ### What changed
