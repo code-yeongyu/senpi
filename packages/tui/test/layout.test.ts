@@ -437,4 +437,61 @@ describe("viewport layout", () => {
 		assert.strictEqual(first.root.children[0]?.lines?.length, 1);
 		assert.strictEqual(second.root.children[0]?.lines?.length, 3);
 	});
+	it("crops top-edge Kitty images into an offset box (side panel)", () => {
+		const imageId = 999;
+		const imageLine = encodeKitty("AAAA", { columns: 2, rows: 3, imageId, moveCursor: false });
+		registerKittyImageMetadata({ imageId, columns: 2, rows: 3, widthPx: 100, heightPx: 100 });
+
+		const sidePanel = new Text("PANEL", 0, 0);
+		const transcript = new ScrollView({
+			render: () => [imageLine, "", "", "", ""],
+			invalidate: () => {},
+		});
+		const layout = new HStack([
+			{ component: sidePanel, basis: 6, shrink: 0 },
+			{ component: transcript, basis: 0, grow: 1 },
+		]);
+
+		// At scrollTop 0 the image is fully visible inside the offset box.
+		const base = renderLayoutFrame(layout, 30, 4, () => {});
+		assert.ok(base.lines[0]?.includes("i=999"), "image should render fully in the offset box");
+
+		// Scroll one row so the first image row leaves the top edge of the box.
+		transcript.scrollBy(1);
+		const frame = renderLayoutFrame(layout, 30, 4, () => {});
+
+		// The remaining image rows must be composited into the offset row instead of the
+		// row going blank when the box does not span the full terminal width.
+		assert.ok(stripTerminalSequences(frame.lines[0] ?? "").includes("PANEL"), "left panel content stays on the cropped row");
+		assert.ok(frame.lines[0]?.includes("i=999"), "top-edge cropped image should stay visible");
+		assert.ok(frame.lines[0]?.includes("r=2"), "image should be cropped to its two remaining rows");
+		assert.strictEqual(frame.root.children[1]?.rect.x, 6);
+	});
+	it("crops top-edge Kitty images into a narrower box at x 0 (right side panel)", () => {
+		const imageId = 1000;
+		const imageLine = encodeKitty("BBBB", { columns: 2, rows: 3, imageId, moveCursor: false });
+		registerKittyImageMetadata({ imageId, columns: 2, rows: 3, widthPx: 100, heightPx: 100 });
+
+		const transcript = new ScrollView({
+			render: () => [imageLine, "", "", "", ""],
+			invalidate: () => {},
+		});
+		const sidePanel = new Text("PANEL", 0, 0);
+		const layout = new HStack([
+			{ component: transcript, basis: 0, grow: 1 },
+			{ component: sidePanel, basis: 6, shrink: 0 },
+		]);
+
+		const base = renderLayoutFrame(layout, 30, 4, () => {});
+		transcript.scrollBy(1);
+		const frame = renderLayoutFrame(layout, 30, 4, () => {});
+
+		// The box starts at x 0 but is narrower than the terminal: the cropped image rows are
+		// composited instead of written directly, and the row stays visible.
+		assert.ok(stripTerminalSequences(frame.lines[0] ?? "").includes("PANEL"), "right panel content stays on the cropped row");
+		assert.ok(frame.lines[0]?.includes("i=1000"), "top-edge cropped image should stay visible");
+		assert.ok(frame.lines[0]?.includes("r=2"), "image should be cropped to its two remaining rows");
+		assert.strictEqual(frame.root.children[0]?.rect.x, 0);
+		assert.ok((frame.root.children[0]?.rect.width ?? 99) < 30, "box narrower than the terminal");
+	});
 });
