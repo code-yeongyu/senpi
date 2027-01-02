@@ -5,6 +5,7 @@ import { getTerminalNotificationDelivery } from "../../../src/core/extensions/bu
 import type { ExtensionAPI, ExtensionContext } from "../../../src/core/extensions/types.ts";
 import { releaseQuestionInput } from "../../../src/core/question-input.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
+import { getMessageText } from "../harness.ts";
 import { createIdentityHarness } from "../rpc-client-identity-harness.ts";
 
 type Fixture = Awaited<ReturnType<typeof createIdentityHarness>>;
@@ -158,6 +159,19 @@ function resumeDirectives(fixture: Fixture): number {
 	return fixture.session.messages.filter(
 		(message) => message.role === "custom" && Reflect.get(message, "customType") === "session-resumed",
 	).length;
+}
+
+/** The user messages of the newest turn in one request, never the earlier history. */
+function newestUserMessages(context: { messages: readonly { role: string; content: unknown }[] }): string[] {
+	const texts: string[] = [];
+	for (let index = context.messages.length - 1; index >= 0; index--) {
+		const message = context.messages[index];
+		if (message === undefined) continue;
+		if (message.role === "user") texts.unshift(getMessageText(message));
+		else if (message.role === "toolResult") continue;
+		else break;
+	}
+	return texts;
 }
 
 type StateData = { paused?: boolean; pausedNoticeCount?: number; pausedHeldInputCount?: number };
@@ -838,6 +852,24 @@ describe("senpi#3811 user Stop pauses the session", () => {
 		expect(released.data).toMatchObject({ resumed: true, turnStarted: false });
 		expect(fixture.harness.faux.state.callCount).toBe(1);
 		expect(await state(human)).toMatchObject({ paused: false, pausedNoticeCount: 1 });
+
+		// The next message carries the kept notice in its request, once.
+		let newestTurn: string[] = [];
+		fixture.harness.setResponses([
+			(context) => {
+				newestTurn = newestUserMessages(context);
+				const delivered = newestTurn.filter((text) => text.includes("Synthetic background process finished."));
+				return fauxAssistantMessage(delivered.length === 1 ? "notice delivered" : "notice missing");
+			},
+		]);
+		const consumed = noticesConsumed(fixture);
+		await human.send({ type: "prompt", message: "Carry on" });
+		await consumed;
+		await settle(fixture);
+
+		expect(fixture.harness.faux.state.callCount).toBe(2);
+		expect(newestTurn.filter((text) => text.includes("Synthetic background process finished."))).toHaveLength(1);
+		expect(await state(human)).toMatchObject({ paused: false, pausedNoticeCount: 0 });
 	});
 
 	it("continues with one turn carrying the message, then the notice, then the directive, and replays an effectId once", async () => {

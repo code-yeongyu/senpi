@@ -32,10 +32,17 @@ export class EngineTurnInput {
 	 */
 	begin(options?: { readonly consumeAtSettlement?: boolean }): void {
 		this.hold.attend();
-		if (this.hold.releasing || this.pending || !this.hold.held) return;
+		if (this.hold.releasing || this.pending) return;
+		const held = this.hold.held;
+		if (!held && !this.hold.hasFreeNotices) return;
 		const wakes = this.hold.messages();
-		const sources = this.hold.releaseAll("input");
-		this.pending = { sources, wakes, admitted: false, consumeAtSettlement: options?.consumeAtSettlement === true };
+		const sources = held ? this.hold.releaseAll("input") : this.hold.sources;
+		this.pending = {
+			sources,
+			wakes,
+			admitted: false,
+			consumeAtSettlement: options?.consumeAtSettlement === true || !held,
+		};
 	}
 
 	messages(): CustomMessage[] {

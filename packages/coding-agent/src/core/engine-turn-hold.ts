@@ -165,6 +165,11 @@ export class EngineTurnHold {
 		return this.notices.noticeCount;
 	}
 
+	/** Notices left over from a released hold. A run fence keeps its own run's wakes in the same ledger, so none are free then. */
+	get hasFreeNotices(): boolean {
+		return this.noticeCount > 0 && !this.isHeld() && this.fences.length === 0;
+	}
+
 	get peerDeliveryIds(): string[] {
 		return this.notices.peerDeliveryIds;
 	}
@@ -302,6 +307,7 @@ export class EngineTurnHold {
 		this.releaseBarrier = false;
 		this.goalDeferred = false;
 		if (!this.attended) for (const { kind, key, data } of this.released) this.addHold(kind, { key, data });
+		this.released = [];
 	}
 
 	consume(source: string, deliveredIds?: readonly string[]): boolean {
