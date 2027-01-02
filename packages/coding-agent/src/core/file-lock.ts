@@ -21,6 +21,7 @@ import { createHash } from "node:crypto";
 import * as nodeFs from "node:fs";
 import { basename, resolve } from "node:path";
 import { hasFunctions, realmRegistry, realmRegistryLookup } from "@earendil-works/pi-realm-registry";
+import "./exit-signals.cts";
 import lockfile from "proper-lockfile";
 import { appendDebugLogEntry } from "./hidden-stdout-log.ts";
 import { lockOwnerRecord, removeOwnerToken } from "./lock-owner.ts";

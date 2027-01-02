@@ -30,6 +30,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import "./exit-signals.cts";
 import onExit from "signal-exit";
 import { DISPLAY_VERSION, VERSION } from "../config.ts";
 
