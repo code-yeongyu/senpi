@@ -14,7 +14,7 @@ describe("restored Anthropic keep-alive admission (#3140)", () => {
 	});
 
 	it.each(["startup", "resume", "fork", "reload"] as const)(
-		"waits for first activity after %s even with recent cached history",
+		"does not spend on restored history or draft-only activity after %s",
 		async (reason) => {
 			vi.useFakeTimers();
 			const warm = vi.fn(async () => ({ supported: false as const }));
@@ -54,7 +54,7 @@ describe("restored Anthropic keep-alive admission (#3140)", () => {
 
 			h.session.recordUserActivity("draft");
 			await vi.advanceTimersByTimeAsync(0);
-			expect(warm).toHaveBeenCalledTimes(1);
+			expect(warm).not.toHaveBeenCalled();
 		},
 	);
 });

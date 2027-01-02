@@ -1432,12 +1432,14 @@ export class SettingsManager {
 		return this.settings.promptCache?.sessionAffinity ?? true;
 	}
 
-	getPromptCacheKeepAliveSettings(): Required<PromptCacheKeepAliveSettings> {
+	getPromptCacheKeepAliveSettings(): Required<PromptCacheKeepAliveSettings> & { startupPrewarmEnabled: boolean } {
 		const configured = this.settings.promptCache?.keepAlive;
 		return {
-			enabled: configured?.enabled ?? false,
-			maxRequestsPerSession: configured?.maxRequestsPerSession ?? 3,
-			maxCostUsdPerSession: configured?.maxCostUsdPerSession ?? 0.05,
+			enabled: configured?.enabled ?? true,
+			startupPrewarmEnabled: configured?.enabled === true,
+			maxRequestsPerSession: configured?.maxRequestsPerSession ?? 24,
+			maxCostUsdPerSession: configured?.maxCostUsdPerSession ?? 8,
+			maxCostUsdPerIdle: configured?.maxCostUsdPerIdle ?? 4,
 			marginSeconds: configured?.marginSeconds ?? 60,
 		};
 	}

@@ -5,6 +5,12 @@ import { loopReasoning } from "./prompt-cache-prefix-request.ts";
 /** Text to ask, or a function that writes it from the messages as the request carries them. A throw sends nothing. */
 export type ConversationForkQuestion = string | ((sent: readonly Message[]) => string);
 
+export interface ConversationForkOptions {
+	signal?: AbortSignal;
+	/** Cap output and send one attempt for paid background work. */
+	maxTokens?: number;
+}
+
 export interface ConversationForkSource {
 	readonly agent: Agent;
 	readonly sessionId: string;
@@ -20,9 +26,10 @@ export interface ConversationForkSource {
 export async function streamConversationFork(
 	source: ConversationForkSource,
 	question: ConversationForkQuestion,
-	signal?: AbortSignal,
+	forkOptions?: ConversationForkOptions,
 ): Promise<AssistantMessageEventStream> {
 	const { agent } = source;
+	const { signal, maxTokens } = forkOptions ?? {};
 	const { model, tools, declaredTools, reasoningBaseline, thinkingLevel, thinkingSelection } = agent.state;
 	// Both Cursor lanes continue a conversation of their own by session id, and neither can fork it.
 	if (model.api === "cursor-agent" || model.api === "cursor-cli-oauth")
@@ -48,7 +55,10 @@ export async function streamConversationFork(
 		signal,
 	);
 	const options: SimpleStreamOptions = {
-		reasoning: sendableReasoning(model, loopReasoning(reasoningBaseline, thinkingLevel)),
+		reasoning:
+			maxTokens === undefined
+				? sendableReasoning(model, loopReasoning(reasoningBaseline, thinkingLevel))
+				: undefined,
 		thinkingSelection,
 		thinkingBudgets: agent.thinkingBudgets,
 		sessionId: agent.sessionId ?? source.sessionId,
@@ -57,9 +67,11 @@ export async function streamConversationFork(
 		maxRetryDelayMs: agent.maxRetryDelayMs,
 		abortServerSideFallback: agent.abortServerSideFallback,
 		apiKey: await agent.getApiKey?.(model.provider),
+		...(maxTokens === undefined ? {} : { maxTokens, maxRetries: 0, toolChoice: "none" }),
 		streamKind: "auxiliary",
 		forkSession: true,
 		signal,
 	};
+	signal?.throwIfAborted();
 	return await agent.streamFunction(model, context, options);
 }

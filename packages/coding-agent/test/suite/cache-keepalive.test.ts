@@ -1,25 +1,20 @@
-import { setFlagsFromString } from "node:v8";
-import { runInNewContext } from "node:vm";
-import type { Model, WarmPromptCacheResult } from "@earendil-works/pi-ai";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-	CACHE_KEEPALIVE_ENTRY_TYPE,
-	createCacheKeepAliveExtension,
-	renderCacheKeepAliveEntry,
-} from "../../src/core/extensions/builtin/cache-keepalive/index.ts";
+import type { Model, WarmPromptCacheOptions, WarmPromptCacheResult } from "@earendil-works/pi-ai";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createCacheKeepAliveExtension } from "../../src/core/extensions/builtin/cache-keepalive/index.ts";
+import { IDLE_PRECOMPACT_EVENT } from "../../src/core/extensions/builtin/cache-keepalive/policy.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../src/core/extensions/types.ts";
-import { initTheme, theme } from "../../src/modes/interactive/theme/theme.ts";
+import { SettingsManager } from "../../src/core/settings-manager.ts";
 
 const model: Model<"anthropic-messages"> = {
-	id: "claude-sonnet-4-5",
-	name: "Claude Sonnet 4.5",
+	id: "claude-opus-5-6",
+	name: "Claude Opus 5.6",
 	api: "anthropic-messages",
 	provider: "anthropic",
 	baseUrl: "https://api.anthropic.com",
 	reasoning: false,
 	input: ["text"],
-	cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
-	contextWindow: 200_000,
+	cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+	contextWindow: 1_000_000,
 	maxTokens: 8192,
 };
 
@@ -27,9 +22,14 @@ type Handler = (event: any, ctx: ExtensionContext) => unknown;
 
 function harness(
 	options: {
-		warm?: () => Promise<WarmPromptCacheResult>;
+		warm?: (options?: WarmPromptCacheOptions) => Promise<WarmPromptCacheResult>;
 		maxRequests?: number;
 		maxCost?: number;
+		maxIdleCost?: number;
+		mode?: "tui" | "rpc";
+		tokens?: number;
+		settingsEnabled?: boolean;
+		cacheWrite1h?: number;
 		goalArmed?: boolean;
 		warmModel?: Model<"anthropic-messages">;
 		sessionContext?: () => { messages: unknown[] };
@@ -44,9 +44,9 @@ function harness(
 	let pending = false;
 	const warm = vi.fn(
 		options.warm ??
-			(async () => ({
+			(async (): Promise<WarmPromptCacheResult> => ({
 				supported: true,
-				usage: { input: 0, output: 0, cacheRead: 45_000, cacheWrite: 0 },
+				usage: { input: 0, output: 0, cacheRead: options.tokens ?? 45_000, cacheWrite: 0 },
 				usageRaw: {},
 			})),
 	);
@@ -67,18 +67,27 @@ function harness(
 			},
 		},
 	} as unknown as ExtensionAPI;
-	createCacheKeepAliveExtension({ warmPromptCache: warm })(pi);
+	createCacheKeepAliveExtension({ warmPromptCache: (_model, _context, request) => warm(request) })(pi);
+	const settings = SettingsManager.inMemory({
+		promptCache: {
+			keepAlive: {
+				enabled: options.settingsEnabled,
+				maxRequestsPerSession: options.maxRequests,
+				maxCostUsdPerSession: options.maxCost,
+				maxCostUsdPerIdle: options.maxIdleCost,
+			},
+		},
+	});
 	const ctx = {
+		mode: options.mode ?? "tui",
 		model: options.warmModel ?? model,
 		isIdle: () => idle,
 		hasPendingMessages: () => pending,
-		getPromptCacheSafeWaitSeconds: () => 300,
-		getPromptCacheKeepAliveSettings: () => ({
-			enabled: true,
-			maxRequestsPerSession: options.maxRequests ?? 3,
-			maxCostUsdPerSession: options.maxCost ?? 1,
-			marginSeconds: 60,
-		}),
+		getMessageRevision: () => 7,
+		getContextUsage: () => ({ tokens: options.tokens ?? 45_000, contextWindow: model.contextWindow }),
+		getCompactionSettings: () => ({ enabled: true }),
+		getPromptCacheSafeWaitSeconds: () => (options.warmModel?.cacheRetention === "long" ? 3600 : 300),
+		getPromptCacheKeepAliveSettings: () => settings.getPromptCacheKeepAliveSettings(),
 		getSystemPrompt: () => "system",
 		prepareProviderRequest: async (messages: any[]) => ({
 			messages,
@@ -91,6 +100,7 @@ function harness(
 		sessionManager: {
 			getSessionId: () => "session-1",
 			buildSessionContext: options.sessionContext ?? (() => ({ messages: [] })),
+			reduceHistory: async () => entries.findLast((entry) => entry.data?.sessionId)?.data,
 		},
 		ui: { notify: (message: string) => notifications.push(message) },
 		isProjectTrusted: () => true,
@@ -99,8 +109,24 @@ function harness(
 		for (const handler of handlers.get(event) ?? []) await handler(data, ctx);
 	}
 	if (options.goalArmed) pi.events?.emit("goal_continuation_timer_state", { armed: true, kind: "monitor" });
+	async function endTurn(person = true) {
+		if (person) await fire("input", { type: "input", source: "interactive", attribution: "user" });
+		const event = structuredClone(agentEnd);
+		const assistant = event.messages[1];
+		if (assistant?.role !== "assistant" || !assistant.usage) throw new Error("Missing assistant");
+		assistant.timestamp = Date.now();
+		assistant.usage.cacheRead = options.tokens ?? 45_000;
+		if (options.cacheWrite1h !== undefined) {
+			assistant.usage.cacheWrite = assistant.usage.cacheRead;
+			Object.assign(assistant.usage, { cacheWrite1h: options.cacheWrite1h });
+			assistant.usage.cacheRead = 0;
+		}
+		await fire("agent_end", event);
+		await fire("agent_settled");
+	}
 	return {
 		pi,
+		endTurn,
 		ctx,
 		fire,
 		warm,
@@ -136,36 +162,24 @@ const agentEnd = {
 	],
 };
 
-function collectGarbage(): void {
-	const bun = Reflect.get(globalThis, "Bun");
-	if (typeof bun === "object" && bun !== null) {
-		Reflect.get(bun, "gc").call(bun, true);
-		return;
-	}
-	setFlagsFromString("--expose-gc");
-	runInNewContext("gc")();
-}
-
 async function advance(ms: number): Promise<void> {
 	await vi.advanceTimersByTimeAsync(ms);
 }
 
 describe("cache keep-alive", () => {
-	beforeAll(() => initTheme("dark"));
-	afterAll(() => vi.restoreAllMocks());
 	beforeEach(() => vi.useFakeTimers());
 	afterEach(() => vi.useRealTimers());
 
-	it("pings at safeWait-margin with iteration 1 when enabled and idle", async () => {
-		const h = harness();
-		await h.fire("agent_end", agentEnd);
+	it("admits a 400k Opus prompt with the real default settings", async () => {
+		const h = harness({ tokens: 400_000 });
+		await h.endTurn();
 		await advance(239_999);
 		expect(h.warm).not.toHaveBeenCalled();
 		await advance(1);
 		expect(h.warm).toHaveBeenCalledOnce();
 		expect(h.emitted).toContainEqual({
 			channel: "cache_warm_ping",
-			data: expect.objectContaining({ iteration: 1, cachedTokens: 45_000, ttlSeconds: 300 }),
+			data: expect.objectContaining({ iteration: 1, cachedTokens: 400_000, ttlSeconds: 300 }),
 		});
 	});
 
@@ -178,7 +192,7 @@ describe("cache keep-alive", () => {
 				compat: { supportsLongCacheRetention: true },
 			},
 		});
-		await h.fire("agent_end", agentEnd);
+		await h.endTurn();
 		await advance(240_000);
 		expect(h.warm).toHaveBeenCalledOnce();
 	});
@@ -192,93 +206,85 @@ describe("cache keep-alive", () => {
 				compat: { supportsLongCacheRetention: false },
 			},
 		});
-		await h.fire("agent_end", agentEnd);
+		await h.endTurn();
 		await advance(480_000);
 		expect(h.warm).not.toHaveBeenCalled();
 	});
 
-	it("keeps warming completed extension-driven turns after reload without user activity", async () => {
-		const h = harness();
-		await h.fire("session_start", { type: "session_start", reason: "reload" });
+	it.each([{ mode: "rpc" as const }, { settingsEnabled: false }])(
+		"keeps unsupported or opted-out sessions silent (%j)",
+		async (options) => {
+			const h = harness(options);
+			await h.endTurn();
+			await advance(480_000);
+			expect(h.warm).not.toHaveBeenCalled();
+			expect(h.entries).toEqual([]);
+		},
+	);
 
-		await h.fire("agent_end", agentEnd);
-		await advance(240_000);
-
-		expect(h.warm).toHaveBeenCalledTimes(1);
+	it("admits no billable ping when the route does not advertise a price", async () => {
+		const h = harness({ warmModel: { ...model, cost: { ...model.cost, unknown: true } } });
+		await h.endTurn();
+		await advance(480_000);
+		expect(h.warm).not.toHaveBeenCalled();
+		expect(h.entries.at(-1)?.data.stopReason).toBe("cost-cap");
 	});
 
-	// senpi#8525: a reopened session that runs no turn must not have its context held by the keep-alive.
-	it("keeps no copy of a reopened session's context until a ping needs it", async () => {
-		vi.useRealTimers();
-		const built: WeakRef<object>[] = [];
-		const h = harness({
-			sessionContext: () => {
-				const messages = [
-					{ role: "user", content: [{ type: "image", data: "x".repeat(1_000_000) }], timestamp: 1 },
-				];
-				built.push(new WeakRef(messages));
-				return { messages };
-			},
-		});
-		await h.fire("session_start", { type: "session_start", reason: "resume" });
-		// A WeakRef keeps its target alive until the job that created it ends.
-		await new Promise((resolve) => setImmediate(resolve));
-		collectGarbage();
-		expect(built).toHaveLength(1);
-		expect(built[0]?.deref()).toBeUndefined();
+	it("does not reopen a warming stretch for an agent-driven completion", async () => {
+		const h = harness();
+		await h.endTurn(false);
+		await advance(480_000);
+		expect(h.warm).not.toHaveBeenCalled();
 	});
 
-	it("does not schedule pings while parked, including when a detached turn finishes", async () => {
+	it("leaves detached work unarmed even when the session later reattaches", async () => {
 		const h = harness();
-		await h.fire("agent_end", agentEnd);
 		await h.fire("session_parked");
-		await h.fire("agent_end", agentEnd);
-		expect(vi.getTimerCount()).toBe(0);
+		await h.endTurn();
+		await h.fire("session_resumed");
 		await advance(480_000);
 		expect(h.warm).not.toHaveBeenCalled();
-		await h.fire("session_resumed");
-		expect(vi.getTimerCount()).toBe(1);
-		await advance(0);
-		expect(h.warm).toHaveBeenCalledOnce();
-		await h.fire("session_shutdown");
-		expect(vi.getTimerCount()).toBe(0);
 	});
 
-	it("keeps its schedule when a goal continuation timer is armed", async () => {
-		// The goal monitor now parks on a long stall backstop instead of waking on
-		// the cache-safe interval, so an armed goal timer no longer refreshes the
-		// prompt cache and must not stop the opt-in keep-alive loop.
+	it("does not warm when a Goal timer is already armed", async () => {
 		const h = harness({ goalArmed: true });
-		await h.fire("agent_end", agentEnd);
+		await h.endTurn();
 		await advance(240_000);
-		expect(h.warm).toHaveBeenCalledOnce();
-		expect(h.entries.map((entry) => entry.data.stopReason)).not.toContain("goal-timer-armed");
+		expect(h.warm).not.toHaveBeenCalled();
 	});
 
-	it("keeps its schedule when the goal timer arms mid-wait", async () => {
+	it("cancels when a Goal timer arms mid-wait", async () => {
 		const h = harness();
-		await h.fire("agent_end", agentEnd);
+		await h.endTurn();
 		await advance(100_000);
 		h.pi.events?.emit("goal_continuation_timer_state", { armed: true, kind: "monitor" });
 		await advance(140_000);
-		expect(h.warm).toHaveBeenCalledOnce();
-		expect(h.entries.map((entry) => entry.data.stopReason)).not.toContain("goal-timer-armed");
+		expect(h.warm).not.toHaveBeenCalled();
 	});
 
 	it("stops after three attempted pings and rejects a fourth arm", async () => {
 		const h = harness();
-		await h.fire("agent_end", agentEnd);
+		await h.endTurn();
 		await advance(240_000 * 3);
 		expect(h.warm).toHaveBeenCalledTimes(3);
 		await advance(240_000);
 		expect(h.warm).toHaveBeenCalledTimes(3);
-		expect(h.entries.map((entry) => entry.data.phase)).toEqual(["started", "ping", "ping", "ping", "stopped"]);
+		expect(h.entries.map((entry) => entry.data.phase)).toEqual([
+			"started",
+			"reserved",
+			"ping",
+			"reserved",
+			"ping",
+			"reserved",
+			"ping",
+			"stopped",
+		]);
 		expect(h.entries.at(-1)?.data.stopReason).toBe("max-requests");
 	});
 
 	it("rejects the first arm when projected cost exceeds the cap", async () => {
 		const h = harness({ maxCost: 0.0001 });
-		await h.fire("agent_end", agentEnd);
+		await h.endTurn();
 		await advance(300_000);
 		expect(h.warm).not.toHaveBeenCalled();
 		expect(h.entries.at(-1)?.data).toMatchObject({ phase: "stopped", stopReason: "cost-cap" });
@@ -286,7 +292,7 @@ describe("cache keep-alive", () => {
 
 	it("aborts a pending timer on user input", async () => {
 		const h = harness();
-		await h.fire("agent_end", agentEnd);
+		await h.endTurn();
 		await advance(100_000);
 		await h.fire("input", { type: "input", text: "new work", source: "interactive" });
 		await advance(200_000);
@@ -296,32 +302,81 @@ describe("cache keep-alive", () => {
 
 	it("stops silently on provider error", async () => {
 		const h = harness({ warm: async () => Promise.reject(new Error("429 rate limited")) });
-		await h.fire("agent_end", agentEnd);
+		await h.endTurn();
 		await advance(240_000);
 		expect(h.notifications).toEqual([]);
 		expect(h.entries.at(-1)?.data).toMatchObject({ phase: "stopped", stopReason: "provider-error", iterations: 1 });
 	});
 
-	it("renders the warm ping notice through the shared entry renderer", () => {
-		const component = renderCacheKeepAliveEntry(
-			{
-				type: "custom",
-				id: "entry",
-				parentId: null,
-				timestamp: "2026-08-09T00:00:00.000Z",
-				customType: CACHE_KEEPALIVE_ENTRY_TYPE,
-				data: {
-					phase: "ping",
-					iteration: 1,
-					cacheRead: 45_000,
-					cacheWrite: 0,
-					estimatedCostUsd: 0.005,
-					cumulativeEstimatedUsd: 0.005,
-				},
+	// senpi#10263: configured long retention alone does not admit an hour-long schedule.
+	it.each([
+		{ cacheWrite1h: 0, interval: 240_000 },
+		{ cacheWrite1h: 45_000, interval: 3_540_000 },
+	])("uses the provider's write split for the first deadline (%j)", async ({ cacheWrite1h, interval }) => {
+		const h = harness({ warmModel: { ...model, cacheRetention: "long" }, cacheWrite1h });
+		await h.endTurn();
+		await advance(interval - 1);
+		expect(h.warm).not.toHaveBeenCalled();
+		await advance(1);
+		expect(h.warm).toHaveBeenCalledOnce();
+	});
+
+	it("stands down after the first miss, including a partial rewrite", async () => {
+		const h = harness({
+			warm: async () => ({
+				supported: true,
+				usage: { input: 0, output: 0, cacheRead: 5_000, cacheWrite: 40_000 },
+				usageRaw: {},
+			}),
+		});
+		await h.endTurn();
+		await advance(1_000_000);
+		expect(h.warm).toHaveBeenCalledOnce();
+		expect(h.entries.at(-1)?.data.stopReason).toBe("cache-miss");
+	});
+
+	it("passes an abort signal to the billable request and retains its unknown cost", async () => {
+		let signal: AbortSignal | undefined;
+		const h = harness({
+			maxCost: 0.3,
+			warm: async (options) => {
+				signal = options?.signal;
+				return await new Promise<WarmPromptCacheResult>((_resolve, reject) => {
+					signal?.addEventListener("abort", () => reject(signal?.reason), { once: true });
+				});
 			},
-			{ expanded: false },
-			theme,
-		);
-		expect(component?.render(100).join("\n")).toContain("⚡ Warm ping #1 · ~45K tokens refreshed · $0.005");
+		});
+		await h.endTurn();
+		await advance(240_000);
+		expect(signal?.aborted).toBe(false);
+		await h.fire("session_stop");
+		expect(signal?.aborted).toBe(true);
+		await h.endTurn();
+		await advance(240_000);
+		expect(h.warm).toHaveBeenCalledOnce();
+		expect(h.entries.at(-1)?.data.stopReason).toBe("cost-cap");
+	});
+
+	it("keeps the idle and session dollar caps independent", async () => {
+		const h = harness({ tokens: 400_000, maxIdleCost: 1, maxCost: 8 });
+		await h.endTurn();
+		await advance(240_000);
+		expect(h.warm).not.toHaveBeenCalled();
+		expect(h.entries.at(-1)?.data.stopReason).toBe("cost-cap");
+	});
+
+	it.each([99_999, 100_000])("offers pre-compaction after exactly three hits at %d tokens", async (tokens) => {
+		const h = harness({ tokens });
+		await h.endTurn();
+		await advance(720_000);
+		expect(h.warm).toHaveBeenCalledTimes(3);
+		const handoffs = h.emitted.filter(({ channel }) => channel === IDLE_PRECOMPACT_EVENT);
+		expect(handoffs).toHaveLength(tokens === 100_000 ? 1 : 0);
+		if (tokens === 100_000) expect(handoffs[0]?.data).toMatchObject({ revision: 7, signal: { aborted: false } });
+		await advance(720_000);
+		expect(h.warm).toHaveBeenCalledTimes(3);
+		await h.endTurn();
+		await advance(240_000);
+		expect(h.warm).toHaveBeenCalledTimes(4);
 	});
 });

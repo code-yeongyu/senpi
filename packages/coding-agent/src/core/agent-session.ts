@@ -1196,6 +1196,7 @@ interface CompactionExecutionRequest {
 	skipAbortedCheck?: boolean;
 	lastAssistantMessage?: AgentMessage;
 	precomputed?: CompactionResult;
+	idleSwap?: { revision: number; source: SessionEntry[] };
 	allowSummaryOnly?: boolean;
 	agentMessagesAtStart?: readonly AgentMessage[];
 	/** Aim the reduction at another model's window while this model summarizes (#1873). */
@@ -2101,6 +2102,7 @@ export class AgentSession {
 	private readonly _assistantsPendingAtCompaction = new WeakSet<AssistantMessage>();
 	private readonly _postCompactionUsageExemptAssistants = new WeakSet<AssistantMessage>();
 	private _messageRevision = 0;
+	private _idleWorkController?: AbortController;
 	/** The running compaction was cancelled by a state change, not a request to stop (senpi#8804). */
 	private _compactionInvalidated = false;
 
@@ -4058,8 +4060,15 @@ export class AgentSession {
 		});
 	}
 
+	private _invalidateIdleWork(): void {
+		const controller = this._idleWorkController;
+		this._idleWorkController = undefined;
+		controller?.abort();
+	}
+
 	private _incrementMessageRevision(): void {
 		this._messageRevision++;
+		this._invalidateIdleWork();
 		// A revision bump alone is not evidence that the rejected context changed:
 		// releasing here let a synthetic bump retry the unchanged oversized context
 		// (#7921 case 6). Release only once the context actually shrank.
@@ -13745,7 +13754,7 @@ export class AgentSession {
 		precomputed: CompactionResult,
 		options: ApplyCompactionOptions,
 	): Promise<ApplyCompactionResult> {
-		if (options.signal !== undefined && options.signal !== this._compactionAbortController?.signal) {
+		if (!options.idleSwap && options.signal !== undefined && options.signal !== this._compactionAbortController?.signal) {
 			return { applied: false, reason: "stale" };
 		}
 		if (options.expectedRevision !== undefined && options.expectedRevision !== this._messageRevision) {
@@ -13758,13 +13767,47 @@ export class AgentSession {
 			return { applied: false, reason: "stale" };
 		}
 
+		let idleSwap: CompactionExecutionRequest["idleSwap"];
+		if (options.idleSwap) {
+			const { expectedRevision, signal } = options;
+			const model = this.model;
+			const canSwap = () =>
+				this._messageRevision === expectedRevision && signal?.aborted === false &&
+				this.isIdle && this.pendingMessageCount === 0 && !this._promptStartPending &&
+				!this.isCompacting && !this._disposed && this.model === model;
+			if (expectedRevision === undefined || !model || !canSwap()) return { applied: false, reason: "stale" };
+			// The speculative swap must never hold the composer while checking the persisted branch.
+			try {
+				const view = await readModelPath(this.sessionManager, "summary", this._toolRegistry, signal);
+				if (!canSwap() || view.exchange?.plan || await this._wouldCompactionOverflow(view.entries, precomputed, true, model)) {
+					return { applied: false, reason: "stale" };
+				}
+				let source = await this.sessionManager.getBranch(undefined, { forCompaction: true, signal });
+				if (!canSwap()) return { applied: false, reason: "stale" };
+				// An idle lifecycle or usage record can advance the journal without changing the model context.
+				if (!this.sessionManager.isCurrentCompactionSource(source)) {
+					source = await this.sessionManager.getBranch(undefined, { forCompaction: true, signal });
+					if (!canSwap() || !this.sessionManager.isCurrentCompactionSource(source)) {
+						return { applied: false, reason: "stale" };
+					}
+				}
+				idleSwap = { revision: expectedRevision, source };
+			} catch {
+				return { applied: false, reason: "rejected" };
+			}
+		}
+
 		const ownsController = this._compactionAbortController === undefined;
 		const lifecycleState = this._compactionLifecycle.state;
 		const requestId =
 			!ownsController && lifecycleState.status === "running" && lifecycleState.stage === "feedback"
 				? lifecycleState.operationId
 				: randomUUID();
-		if (ownsController) {
+		if (idleSwap) {
+			// Checkpoint publication is synchronous. A lifecycle refresh here would append an entry
+			// between the pinned journal read and the commit.
+			this._compactionAbortControllerValue = new AbortController();
+		} else if (ownsController) {
 			this._claimCompactionController(new AbortController(), "compaction");
 			this._emit({
 				type: "compaction_start",
@@ -13788,6 +13831,7 @@ export class AgentSession {
 				requestId,
 				willRetry: false,
 				precomputed,
+				idleSwap,
 			});
 			if (!execution.accepted) {
 				return { applied: false, reason: "rejected" };
@@ -13796,7 +13840,7 @@ export class AgentSession {
 			this._resumeQueuedMessagesAfterCompaction();
 			return { applied: true, reason: "ok" };
 		} catch (error) {
-			if (!compactionExecutionOwnsTerminalTransition(error)) {
+			if (options.idleSwap || !compactionExecutionOwnsTerminalTransition(error)) {
 				return { applied: false, reason: "rejected" };
 			}
 			const message = error instanceof Error ? error.message : String(error);
@@ -13815,7 +13859,8 @@ export class AgentSession {
 			return { applied: false, reason: "rejected" };
 		} finally {
 			if (this._compactionAbortController === controller && this._compactionLifecycle.state.status !== "running") {
-				this._compactionAbortController = undefined;
+				if (idleSwap) this._compactionAbortControllerValue = undefined;
+				else this._compactionAbortController = undefined;
 			}
 		}
 	}
@@ -13910,7 +13955,8 @@ export class AgentSession {
 			controller,
 		);
 		if (request.willRetry) this._lifecycleBinding.controller.ledger.beginCompacting("retry");
-		const finishCompactionWork = this._beginSessionWork("compaction");
+		const idleSwap = request.idleSwap;
+		const finishCompactionWork = idleSwap ? undefined : this._beginSessionWork("compaction");
 		const agentMessagesAtStart = request.agentMessagesAtStart ?? this.agent.state.messages.slice();
 		const compactionOwnedDiagnosticMessages = new Set<AgentMessage>();
 		const signal = controller.signal;
@@ -13918,8 +13964,8 @@ export class AgentSession {
 			if (signal.aborted) {
 				throw new CompactionCancelledError();
 			}
-			const view = await readModelPath(this.sessionManager, "summary", this._toolRegistry, signal);
-			const pathEntries = view.entries;
+			const view = idleSwap ? undefined : await readModelPath(this.sessionManager, "summary", this._toolRegistry, signal);
+			const pathEntries = view?.entries ?? idleSwap?.source ?? [];
 			// An abort that landed while the branch was read cancels before any handler sees an aborted signal.
 			if (signal.aborted) {
 				throw new CompactionCancelledError();
@@ -13937,6 +13983,7 @@ export class AgentSession {
 			let fromExtension = request.precomputed !== undefined;
 
 			if (!compactionResult) {
+				if (!view) throw new CompactionCancelledError();
 				const preparation = prepareCompaction(
 					view,
 					settings,
@@ -14046,10 +14093,10 @@ export class AgentSession {
 			if (signal.aborted) {
 				throw new CompactionCancelledError();
 			}
-			const wouldOverflow = await this._wouldCompactionOverflow(pathEntries, compactionResult, fromExtension, model);
-			const source = wouldOverflow
-				? undefined
-				: await this.sessionManager.getBranch(undefined, { forCompaction: true, signal });
+			const source = idleSwap?.source ??
+				(await this._wouldCompactionOverflow(pathEntries, compactionResult, fromExtension, model)
+					? undefined
+					: await this.sessionManager.getBranch(undefined, { forCompaction: true, signal }));
 
 			// Check ownership and the message snapshot after the last await before appendCompaction.
 			if (!this._compactionLifecycle.isCurrent(operationId, controller)) {
@@ -14073,16 +14120,23 @@ export class AgentSession {
 							this._messageEndsAwaitingPersistence.has(message) ||
 							compactionOwnedDiagnosticMessages.has(message),
 					);
+
+			if (idleSwap && (
+				idleSwap.revision !== this._messageRevision ||
+				this._messageEndsAwaitingPersistence.size > 0
+			)) throw new CompactionCancelledError();
 			const sourceChanged =
 				lifecycleState.status !== "running" ||
 				lifecycleState.operationId !== operationId ||
 				lifecycleState.startedRevision + compactionOwnedDiagnosticMessages.size !== this._messageRevision ||
 				!onlyPendingPersistenceAppends;
 			if (sourceChanged) {
+				if (idleSwap) throw new CompactionCancelledError();
 				return await this._rejectCompaction(request, requestId, operationId, "stale-revision", false);
 			}
 
 			if (source === undefined) {
+				if (idleSwap) throw new CompactionCancelledError();
 				return await this._rejectCompaction(request, requestId, operationId, "would-overflow", false);
 			}
 
@@ -14090,9 +14144,9 @@ export class AgentSession {
 				(entry) => entry.type === "configuration_update",
 			)?.reasoning.effort;
 			// The reply language is read here, off the awaited branch, so the append reads no history (omo#11527).
-			const preview = view.exchange?.plan ? pathEntries : undefined;
+			const preview = view?.exchange?.plan ? pathEntries : undefined;
 			const replyLanguage = compactionReplyLanguageFields(buildSessionProjection(preview ?? source).messages);
-			const compactionEntryId = this.sessionManager.appendCompaction(
+			const appendedEntry = this.sessionManager.appendCompactionEntry(
 				compactionResult.summary,
 				compactionResult.firstKeptEntryId,
 				compactionResult.tokensBefore,
@@ -14102,10 +14156,11 @@ export class AgentSession {
 				replyLanguage,
 				source,
 				preview,
-				view.exchange?.plan,
+				view?.exchange?.plan,
+				idleSwap !== undefined,
 			);
-			if (view.exchange?.plan) this._compactionLifecycle.markCommitted(operationId);
-			const savedEntry = await this.sessionManager.getEntry(compactionEntryId);
+			if (view?.exchange?.plan) this._compactionLifecycle.markCommitted(operationId);
+			const savedEntry = idleSwap ? appendedEntry : await this.sessionManager.getEntry(appendedEntry.id);
 			if (savedEntry?.type !== "compaction") {
 				throw new Error("Compaction entry was not saved");
 			}
@@ -14118,7 +14173,10 @@ export class AgentSession {
 				this.sessionManager.appendConfigurationUpdate(latestConfigurationEffort);
 			}
 
-			const sessionContext = await this.sessionManager.buildSessionContext();
+			// Between CAS, durable append and publication there is no yield on the idle route.
+			const sessionContext = idleSwap
+				? buildSessionProjection([...source, savedEntry], savedEntry.id)
+				: await this.sessionManager.buildSessionContext();
 			const currentAgentMessages = this.agent.state.messages;
 			const hasUnchangedPrefix = agentMessagesAtStart.every(
 				(message, index) => currentAgentMessages[index] === message,
@@ -14145,6 +14203,7 @@ export class AgentSession {
 			}
 			this.agent.state.messages = [...sessionContext.messages, ...preservedPendingMessages];
 			compactionResult.estimatedTokensAfter = estimateMessagesTokens(sessionContext.messages);
+			if (idleSwap) this._compactionLifecycle.markCommitted(operationId);
 			this._incrementMessageRevision();
 			if (
 				!this._compactionLifecycle.finish({
@@ -14157,12 +14216,13 @@ export class AgentSession {
 			}
 			this._delegatedCompactionKey = undefined;
 			if (request.owner === "compaction" && this._compactionAbortController === request.controller) {
-				this._compactionAbortController = undefined;
+				if (idleSwap) this._compactionAbortControllerValue = undefined;
+				else this._compactionAbortController = undefined;
 			}
 
 			// The checkpoint already owns the removals. A Stop from the notice cannot
 			// cancel a decision that has finished.
-			if (view.exchange?.plan) await this._handlePolicyRefusal(undefined, view.exchange);
+			if (view?.exchange?.plan) await this._handlePolicyRefusal(undefined, view?.exchange);
 			this._emit({
 				type: "compaction_end",
 				reason: request.reason,
@@ -14210,7 +14270,7 @@ export class AgentSession {
 			}
 			throw new CompactionExecutionError(error, ownsTerminalTransition, aborted);
 		} finally {
-			finishCompactionWork();
+			finishCompactionWork?.();
 		}
 	}
 
@@ -14340,6 +14400,7 @@ export class AgentSession {
 	 * Cancel in-progress compaction (manual or auto).
 	 */
 	abortCompaction(): void {
+		this._invalidateIdleWork();
 		const lifecycleState = this._compactionLifecycle.state;
 		const activeFeedbackRequestId =
 			lifecycleState.status === "running" && lifecycleState.stage === "feedback"
@@ -16064,6 +16125,7 @@ export class AgentSession {
 				updateCompaction: (options) => this._updateExtensionCompactionFeedback(options),
 				endCompaction: (options) => this._endExtensionCompactionFeedback(options),
 				getMessageRevision: () => this.getMessageRevision(),
+				getIdleWorkSignal: () => (this._idleWorkController ??= new AbortController()).signal,
 				applyCompaction: (precomputed, options) => this.applyCompaction(precomputed, options),
 				recordUsage: (kind, model, usage) =>
 					this._emitEntryAppended(this.sessionManager.appendUsage(kind, model.provider, model.id, usage).id),
@@ -16096,7 +16158,7 @@ export class AgentSession {
 							),
 						},
 						question,
-						options?.signal,
+						options,
 					),
 				getPromptCachePrefixRequest: (options) =>
 					this._promptCachePrefixBuilds.build(

@@ -4181,9 +4181,9 @@
       "class": "constant",
       "reason": "extension factory or entry value built once; holds no module-level state"
     },
-    "packages/coding-agent/src/core/extensions/builtin/cache-keepalive/index.ts#renderCacheKeepAliveEntry": {
+    "packages/coding-agent/src/core/extensions/builtin/cache-keepalive/index.ts#latestSpend": {
       "class": "constant",
-      "reason": "schema or descriptor built once at load; never written after load"
+      "reason": "immutable history reducer descriptor; spending state belongs to each session"
     },
     "packages/coding-agent/src/core/extensions/builtin/chat-reply-scrub/scaffold-strip.ts#HANDOFF_SIGNATURE": {
       "class": "constant",

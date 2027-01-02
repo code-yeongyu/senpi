@@ -6280,6 +6280,10 @@ export class InteractiveMode {
 					} else {
 						this.showStatus("Auto-compaction cancelled");
 					}
+				} else if ((event.result?.details as { idleCacheSwap?: boolean } | undefined)?.idleCacheSwap) {
+					this.providerErrors?.clear();
+					this.showStatus("Compacted after 3 warm-ups. The full history is still in /tree.");
+					this.footer.invalidate();
 				} else if (event.result) {
 					// A successful compaction ends the retry episode: no finish is owed, so a later
 					// never-retried terminal failure must not reopen the banner.

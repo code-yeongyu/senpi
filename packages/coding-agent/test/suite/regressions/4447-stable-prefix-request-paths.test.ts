@@ -217,6 +217,8 @@ const REQUEST_PATHS: ReadonlyArray<readonly [string, () => Promise<SentSystem>]>
 			createCacheKeepAliveExtension({ warmPromptCache: warm })(pi);
 			const ctx = {
 				model: ANTHROPIC_MODEL,
+				mode: "tui",
+				getMessageRevision: () => 0,
 				isIdle: () => true,
 				hasPendingMessages: () => false,
 				getPromptCacheSafeWaitSeconds: () => 300,
@@ -244,6 +246,7 @@ const REQUEST_PATHS: ReadonlyArray<readonly [string, () => Promise<SentSystem>]>
 					{ role: "user", content: "hello", timestamp: 1 },
 					{
 						...fauxAssistantMessage("done"),
+						timestamp: Date.now(),
 						api: "anthropic-messages",
 						provider: "anthropic",
 						usage: {
@@ -257,6 +260,7 @@ const REQUEST_PATHS: ReadonlyArray<readonly [string, () => Promise<SentSystem>]>
 					},
 				],
 			};
+			for (const handler of handlers.get("input") ?? []) await handler({ type: "input", attribution: "user" }, ctx);
 			for (const handler of handlers.get("agent_end") ?? []) await handler(agentEnd, ctx);
 			await vi.advanceTimersByTimeAsync(300_000);
 			if (warmed === undefined) throw new Error("keep-alive never pinged");

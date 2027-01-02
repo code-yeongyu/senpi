@@ -1,373 +1,422 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
-	type Context,
+	type Api,
 	costCardAt,
 	type Model,
 	resolvePromptCacheTtlSeconds,
-	supportsAnthropicCacheWarming,
-	type Tool,
-	type WarmPromptCacheOptions,
-	type WarmPromptCacheResult,
+	type WarmPromptCacheUsage,
 	warmPromptCache,
 } from "@earendil-works/pi-ai";
 import { convertToLlm, filterContextExcludedMessages } from "../../../messages.ts";
-import { noticeEntryRenderer } from "../../notice/index.ts";
-import type { EntryRenderer, ExtensionAPI, ExtensionContext, ExtensionFactory } from "../../types.ts";
-import { formatWarmTokenCount } from "../goal/cache-warm.ts";
-import { createSessionPrewarm } from "./session-prewarm.ts";
-import { createStartupActivityGate } from "./startup-activity-gate.ts";
+import { foldAtLoad, type LoadReducer } from "../../../session-history-reduce.ts";
+import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "../../types.ts";
+import { subscribeProviderAccountEvents } from "../anthropic-subscription/account-events.ts";
+import {
+	backgroundRequestCost,
+	IDLE_COMPACTION_MIN_TOKENS,
+	IDLE_PRECOMPACT_EVENT,
+	IDLE_SUMMARY_MAX_TOKENS,
+	IDLE_WARMUP_LIMIT,
+	idleCacheTtl,
+	type IdlePrecompactRequest,
+	usesIdleCacheWarming,
+} from "./policy.ts";
+import { createSessionPrewarm, type WarmPromptCacheFn } from "./session-prewarm.ts";
 
 export const CACHE_KEEPALIVE_ENTRY_TYPE = "cache-keepalive";
 export const CACHE_WARM_PING_EVENT = "cache_warm_ping";
 
-interface StartedEntry {
-	readonly phase: "started";
-}
+const GOAL_TIMER_EVENT = "goal_continuation_timer_state";
+const REQUEST_TIMEOUT_MS = 25_000;
+// Room for the preceding answer, new summary instruction and normal prefix variation.
+const SUMMARY_INPUT_HEADROOM = 8_192;
 
-interface PingEntry {
-	readonly phase: "ping";
-	readonly iteration: number;
-	readonly cacheRead: number;
-	readonly cacheWrite: number;
-	readonly estimatedCostUsd: number;
+interface SpendEntry {
+	readonly sessionId: string;
+	readonly sessionAttempts: number;
 	readonly cumulativeEstimatedUsd: number;
 }
 
-interface StoppedEntry {
-	readonly phase: "stopped";
-	readonly iterations: number;
-	readonly stopReason: string;
-	readonly cumulativeEstimatedUsd: number;
-}
+const latestSpend: LoadReducer<Partial<SpendEntry> | undefined> = {
+	initial: () => undefined,
+	add: (previous, entry) => {
+		if (entry.type !== "custom" || entry.customType !== CACHE_KEEPALIVE_ENTRY_TYPE) return previous;
+		const spend = entry.data as Partial<SpendEntry> | undefined;
+		return spend?.sessionId === undefined ? previous : spend;
+	},
+	withoutImages: true,
+	mayMatchLine: (line) => line.includes(CACHE_KEEPALIVE_ENTRY_TYPE),
+};
+foldAtLoad(latestSpend);
 
-export type CacheKeepAliveEntryData = StartedEntry | PingEntry | StoppedEntry;
-
-type WarmPromptCacheFn = (
-	model: Model<any>,
-	context: Context,
-	options?: WarmPromptCacheOptions,
-) => Promise<WarmPromptCacheResult>;
-
-export const renderCacheKeepAliveEntry: EntryRenderer<CacheKeepAliveEntryData> = noticeEntryRenderer((entry) => {
-	const data = entry.data;
-	if (data?.phase !== "ping") return undefined;
-	const refreshed = data.cacheRead + data.cacheWrite;
-	return {
-		title: `⚡ Warm ping #${data.iteration} · ~${formatWarmTokenCount(refreshed)} tokens refreshed · ${formatUsd(data.estimatedCostUsd)}`,
-		why: "Refreshed the active Anthropic prompt cache while the session was idle.",
-		expandedLine: `cache read ${data.cacheRead} · cache write ${data.cacheWrite} · session total ${formatUsd(data.cumulativeEstimatedUsd)}`,
-	};
-});
+export type CacheKeepAliveEntryData =
+	| ({ readonly phase: "started" } & SpendEntry)
+	| ({ readonly phase: "reserved"; readonly kind: "ping" | "summary" } & SpendEntry)
+	| ({
+			readonly phase: "ping";
+			readonly iteration: number;
+			readonly cacheRead: number;
+			readonly cacheWrite: number;
+			readonly estimatedCostUsd: number;
+	  } & SpendEntry)
+	| ({ readonly phase: "stopped"; readonly iterations: number; readonly stopReason: string } & SpendEntry);
 
 export function createCacheKeepAliveExtension(
 	dependencies: {
 		readonly warmPromptCache?: WarmPromptCacheFn;
-		readonly isPromptCachePrewarmModel?: (model: Model<any>) => boolean;
+		readonly isPromptCachePrewarmModel?: (model: Model<Api>) => boolean;
 	} = {},
 ): ExtensionFactory {
 	const warm = dependencies.warmPromptCache ?? warmPromptCache;
 	return (pi: ExtensionAPI) => {
 		const prewarm = createSessionPrewarm(pi, { warm, isPrewarmModel: dependencies.isPromptCachePrewarmModel });
-		const startupActivity = createStartupActivityGate();
-		let ctx: ExtensionContext | undefined;
+		let sessionId: string | undefined;
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		let inFlight = false;
-		let generation = 0;
-		let active = false;
+		let controller: AbortController | undefined;
+		let unsubscribeActivity: (() => void) | undefined;
+		let unsubscribeAccounts: (() => void) | undefined;
+		let unsubscribeRevision: (() => void) | undefined;
+		let stretchOpen = false;
+		let personInput = false;
 		let parked = false;
+		let goalArmed = false;
 		let attempts = 0;
-		let cumulativeEstimatedUsd = 0;
-		let lastCompletedAtMs: number | undefined;
-		// The last turn's messages (the agent's own array, shared). Undefined after a session start: the ping builds the
-		// context when it fires, so an idle reopened session keeps no copy of its transcript here (senpi#8525).
-		let lastMessages: AgentMessage[] | undefined;
-		let lastUsage: { input: number; cacheRead: number; cacheWrite: number } | undefined;
+		let sessionAttempts = 0;
+		let idleSpend = 0;
+		let sessionSpend = 0;
+		let lastCacheTouchMs = 0;
+		let promptTokens = 0;
+		let longCacheConfirmed = false;
+		let revision = 0;
+		let pingModel: Model<Api> | undefined;
 
-		pi.registerEntryRenderer(CACHE_KEEPALIVE_ENTRY_TYPE, renderCacheKeepAliveEntry);
-
-		// No goal-timer coupling: an armed goal continuation timer issues no
-		// provider request until it fires, and `promptCache.goalBackstopMaxSeconds`
-		// may place that past the TTL, so it cannot be relied on to refresh the
-		// prompt cache on this loop's behalf.
 		function append(data: CacheKeepAliveEntryData): void {
 			pi.appendEntry(CACHE_KEEPALIVE_ENTRY_TYPE, data);
 		}
 
-		let armOnSettle = false;
+		function spendFields(): SpendEntry {
+			return { sessionId: sessionId ?? "", sessionAttempts, cumulativeEstimatedUsd: sessionSpend };
+		}
 
-		function stop(reason: string, forceEntry = false): void {
-			const shouldAppend = active || inFlight || timer !== undefined || forceEntry;
-			generation += 1;
+		function stop(reason: string): void {
+			const wasOpen = stretchOpen;
+			stretchOpen = false;
+			unsubscribeRevision?.();
+			unsubscribeRevision = undefined;
 			if (timer !== undefined) clearTimeout(timer);
 			timer = undefined;
-			active = false;
-			if (shouldAppend) {
-				append({
-					phase: "stopped",
-					iterations: attempts,
-					stopReason: reason,
-					cumulativeEstimatedUsd,
-				});
-			}
+			controller?.abort();
+			controller = undefined;
+			if (wasOpen) append({ phase: "stopped", iterations: attempts, stopReason: reason, ...spendFields() });
 		}
 
-		function arm(): void {
-			if (startupActivity.waiting || parked || timer !== undefined || inFlight) return;
-			const current = ctx;
-			const settings = current?.getPromptCacheKeepAliveSettings?.();
-			if (!settings?.enabled || current?.model === undefined || lastCompletedAtMs === undefined) return;
-			if (!isWarmSupportedModel(current.model)) return;
-			if (!current.isIdle()) {
-				stop("agent-busy");
-				return;
-			}
-			if (current.hasPendingMessages()) {
-				stop("pending-messages");
-				return;
-			}
-			const safeWaitSeconds = current.getPromptCacheSafeWaitSeconds?.();
-			if (safeWaitSeconds === undefined || !Number.isFinite(safeWaitSeconds)) return;
-			if (attempts >= Math.max(0, settings.maxRequestsPerSession)) {
-				stop("max-requests", true);
-				return;
-			}
-			const projectedUsd = projectedPingCost(current.model, lastUsage);
-			if (cumulativeEstimatedUsd + projectedUsd > Math.max(0, settings.maxCostUsdPerSession)) {
-				stop("cost-cap", true);
-				return;
-			}
-			if (!active) {
-				active = true;
-				append({ phase: "started" });
-			}
-			const intervalMs = Math.max(0, safeWaitSeconds - Math.max(0, settings.marginSeconds)) * 1000;
-			const delayMs = Math.max(0, lastCompletedAtMs + intervalMs - Date.now());
-			const scheduledGeneration = generation;
-			timer = setTimeout(() => {
-				timer = undefined;
-				void ping(scheduledGeneration);
-			}, delayMs);
+		function canSpend(current: ExtensionContext, estimate: number): boolean {
+			const policy = current.getPromptCacheKeepAliveSettings?.();
+			return (
+				policy !== undefined &&
+				Number.isFinite(estimate) &&
+				sessionSpend + estimate <= policy.maxCostUsdPerSession &&
+				idleSpend + estimate <= (policy.maxCostUsdPerIdle ?? 4)
+			);
 		}
 
-		async function ping(scheduledGeneration: number): Promise<void> {
-			if (scheduledGeneration !== generation) return;
-			const current = ctx;
-			const settings = current?.getPromptCacheKeepAliveSettings?.();
+		function currentStretch(current: ExtensionContext): boolean {
+			return (
+				stretchOpen &&
+				!parked &&
+				!goalArmed &&
+				usesIdleCacheWarming(current) &&
+				current.model === pingModel &&
+				current.getMessageRevision() === revision &&
+				current.isIdle() &&
+				!current.hasPendingMessages()
+			);
+		}
+
+		function reserve(kind: "ping" | "summary", estimate: number): void {
+			sessionSpend += estimate;
+			idleSpend += estimate;
+			// Keep the reservation if the transport never reports usage, including on cancellation.
+			append({ phase: "reserved", kind, ...spendFields() });
+		}
+
+		function arm(current: ExtensionContext, model: Model<Api>): void {
+			if (!currentStretch(current)) return stop("idle-ended");
+			const settings = current.getPromptCacheKeepAliveSettings?.();
+			const safeWait = current.getPromptCacheSafeWaitSeconds?.();
+			const modelTtl = resolvePromptCacheTtlSeconds(model);
+			const ttl = idleCacheTtl(model, longCacheConfirmed);
 			if (
-				current === undefined ||
-				settings?.enabled !== true ||
-				current.model === undefined ||
-				!isWarmSupportedModel(current.model) ||
-				!current.isIdle() ||
-				current.hasPendingMessages() ||
-				attempts >= Math.max(0, settings.maxRequestsPerSession) ||
-				cumulativeEstimatedUsd + projectedPingCost(current.model, lastUsage) >
-					Math.max(0, settings.maxCostUsdPerSession)
-			) {
-				arm();
-				return;
-			}
-			inFlight = true;
-			attempts += 1;
-			const iteration = attempts;
-			const pingGeneration = generation;
+				!settings ||
+				safeWait === undefined ||
+				modelTtl === undefined ||
+				ttl === undefined ||
+				!Number.isFinite(safeWait) ||
+				!Number.isFinite(settings.marginSeconds)
+			)
+				return stop("no-cache-window");
+			if (sessionAttempts >= settings.maxRequestsPerSession) return stop("max-requests");
+			if (!canSpend(current, backgroundRequestCost(model, promptTokens))) return stop("cost-cap");
+			const interval = (safeWait - (modelTtl - ttl) - Math.max(0, settings.marginSeconds)) * 1000;
+			const elapsed = Date.now() - lastCacheTouchMs;
+			if (interval <= 0 || elapsed >= ttl * 1000) return stop("cache-expired");
+			timer = setTimeout(
+				() => {
+					timer = undefined;
+					void ping(current, model).catch(() => {});
+				},
+				Math.max(0, interval - elapsed),
+			);
+			timer.unref?.();
+		}
+
+		async function ping(current: ExtensionContext, model: Model<Api>): Promise<void> {
+			if (!currentStretch(current)) return stop("idle-ended");
+			const request = new AbortController();
+			controller = request;
+			const signal = request.signal;
 			try {
-				const messages = lastMessages ?? (await current.sessionManager.buildSessionContext()).messages;
+				const { messages } = await current.sessionManager.buildSessionContext();
+				if (signal.aborted) return;
 				const preparation = await current.prepareProviderRequest?.(messages, { allowServerSearch: true });
-				if (pingGeneration !== generation) {
-					inFlight = false;
-					arm();
-					return;
-				}
-				const preparedMessages = preparation?.messages ?? messages;
-				const prefix = await current.getPromptCachePrefixRequest?.();
-				const activeToolNames = new Set(pi.getActiveTools());
-				const tools: Tool[] =
-					prefix?.status === "ready"
-						? (prefix.request.context.tools ?? [])
-						: pi
-								.getAllTools()
-								.filter((tool) => activeToolNames.has(tool.name))
-								.map(({ name, description, parameters }) => ({ name, description, parameters }));
-				const auth = await current.modelRegistry.getApiKeyAndHeaders(current.model, {
+				const prefix = await current.getPromptCachePrefixRequest?.({ signal });
+				if (signal.aborted) return;
+				if (prefix && prefix.status !== "ready") return stop("prefix-unavailable");
+				const auth = await current.modelRegistry.getApiKeyAndHeaders(model, {
 					sessionId: current.sessionManager.getSessionId(),
 				});
-				if (pingGeneration !== generation) {
-					inFlight = false;
-					arm();
-					return;
-				}
-				if (!auth.ok) throw new Error(auth.error);
+				if (signal.aborted) return;
+				if (!auth.ok) return stop("auth-unavailable");
 				const authHeaders = auth.headers ?? {};
 				const headers = preparation ? await preparation.transformHeaders(authHeaders) : authHeaders;
+				if (signal.aborted) return;
+				if (!currentStretch(current)) return stop("idle-ended");
+				const target = auth.baseUrl ? { ...model, baseUrl: auth.baseUrl } : model;
+				const ttl = idleCacheTtl(model, longCacheConfirmed);
+				if (ttl === undefined || Date.now() - lastCacheTouchMs >= ttl * 1000) return stop("cache-expired");
+				const estimate = backgroundRequestCost(model, promptTokens);
+				if (!canSpend(current, estimate)) return stop("cost-cap");
+				attempts++;
+				sessionAttempts++;
+				reserve("ping", estimate);
+				const requestStartedAt = Date.now();
 				const systemPrompt = current.getSystemPrompt();
-				// The ping splits the system prompt where the real request does (senpi#4447, senpi#2389).
 				const stablePrefix = current.getSystemPromptStablePrefix?.();
 				const result = await warm(
-					current.model,
+					target,
 					{
 						systemPrompt,
 						...(stablePrefix !== undefined && systemPrompt.startsWith(stablePrefix)
 							? { systemPromptStablePrefix: stablePrefix }
 							: {}),
-						messages: convertToLlm(filterContextExcludedMessages(preparedMessages)),
-						...(tools.length > 0 ? { tools } : {}),
+						messages: convertToLlm(filterContextExcludedMessages(preparation?.messages ?? messages)),
+						tools: prefix?.request.context.tools,
 					},
 					{
 						apiKey: auth.apiKey,
 						headers,
 						sessionId: current.sessionManager.getSessionId(),
-						cacheRetention: current.model.cacheRetention,
+						cacheRetention: model.cacheRetention,
+						signal,
+						timeoutMs: REQUEST_TIMEOUT_MS,
 						onPayload: preparation
 							? async (payload, model) => await preparation.transformPayload(payload, model)
 							: undefined,
 					},
 				);
-				if (pingGeneration !== generation) {
-					inFlight = false;
-					arm();
-					return;
-				}
-				if (!result.supported) {
-					inFlight = false;
-					stop("unsupported-model");
-					return;
-				}
-				const estimatedCostUsd = actualPingCost(current.model, result.usage);
-				cumulativeEstimatedUsd += estimatedCostUsd;
-				lastCompletedAtMs = Date.now();
-				const cachedTokens = result.usage.cacheRead + result.usage.cacheWrite;
-				const ttlSeconds = resolvePromptCacheTtlSeconds(current.model) ?? 0;
-				pi.events?.emit(CACHE_WARM_PING_EVENT, { iteration, cachedTokens, ttlSeconds, estimatedCostUsd });
+				if (signal.aborted) return;
+				if (!result.supported) return stop("unsupported-model");
+				const estimatedCostUsd = actualPingCost(model, result.usage, result.usageRaw);
+				sessionSpend += estimatedCostUsd - estimate;
+				idleSpend += estimatedCostUsd - estimate;
 				append({
 					phase: "ping",
-					iteration,
+					iteration: attempts,
 					cacheRead: result.usage.cacheRead,
 					cacheWrite: result.usage.cacheWrite,
 					estimatedCostUsd,
-					cumulativeEstimatedUsd,
+					...spendFields(),
 				});
-				inFlight = false;
-				arm();
+				const cachedTokens = result.usage.cacheRead + result.usage.cacheWrite;
+				pi.events?.emit(CACHE_WARM_PING_EVENT, {
+					iteration: attempts,
+					cachedTokens,
+					ttlSeconds: ttl,
+					estimatedCostUsd,
+				});
+				if (signal.aborted) return;
+				if (!currentStretch(current)) return stop("idle-ended");
+				// A hit on just the system/tools prefix can still rewrite nearly the whole conversation.
+				const total = cachedTokens + result.usage.input;
+				if (result.usage.cacheRead <= 0 || result.usage.cacheRead < Math.max(promptTokens, total) / 2) {
+					return stop("cache-miss");
+				}
+				if (result.usage.cacheWrite > 0) {
+					longCacheConfirmed = cacheWrite1h(result.usageRaw) >= result.usage.cacheWrite;
+				}
+				promptTokens = Math.max(promptTokens, total);
+				lastCacheTouchMs = requestStartedAt;
+				if (attempts < IDLE_WARMUP_LIMIT) {
+					controller = undefined;
+					return arm(current, model);
+				}
+
+				const usage = current.getContextUsage();
+				const tokens = usage?.tokens ?? 0;
+				const summaryCost = backgroundRequestCost(
+					model,
+					Math.max(tokens, promptTokens) + SUMMARY_INPUT_HEADROOM,
+					IDLE_SUMMARY_MAX_TOKENS,
+				);
+				if (
+					tokens < IDLE_COMPACTION_MIN_TOKENS ||
+					!current.getCompactionSettings().enabled ||
+					current.getCompactionSettings().idleCompactionEnabled === false
+				)
+					return stop("max-requests");
+				if (!canSpend(current, summaryCost)) return stop("cost-cap");
+				reserve("summary", summaryCost);
+				pi.events?.emit(IDLE_PRECOMPACT_EVENT, { revision, signal } satisfies IdlePrecompactRequest);
 			} catch {
-				inFlight = false;
-				if (pingGeneration === generation) stop("provider-error");
-				else arm();
+				if (!signal.aborted) stop("provider-error");
 			}
 		}
 
+		pi.events?.on(GOAL_TIMER_EVENT, (event) => {
+			goalArmed = (event as { armed?: boolean })?.armed === true;
+			if (goalArmed) stop("goal-timer-armed");
+		});
 		pi.on("session_start", async (event, nextCtx) => {
 			if (event.sizesOnly) return;
-			prewarm.start(nextCtx);
+			const nextSessionId = nextCtx.sessionManager.getSessionId();
+			const sameSession = sessionId === nextSessionId;
 			stop("session-restart");
-			ctx = nextCtx;
-			attempts = 0;
-			cumulativeEstimatedUsd = 0;
-			lastMessages = undefined;
-			const restored = (await nextCtx.sessionManager.buildSessionContext({ withoutImages: true })).messages;
-			lastUsage = lastAssistantUsage(restored);
-			lastCompletedAtMs = lastAssistantTimestamp(restored);
-			startupActivity.start(nextCtx, arm);
+			if (!sameSession) {
+				sessionAttempts = 0;
+				sessionSpend = 0;
+				longCacheConfirmed = false;
+				pingModel = undefined;
+				if (nextCtx.mode === "tui") {
+					const spent = await nextCtx.sessionManager.reduceHistory(latestSpend);
+					if (spent?.sessionId === nextSessionId) {
+						sessionAttempts = boundedLedgerNumber(spent.sessionAttempts);
+						sessionSpend = boundedLedgerNumber(spent.cumulativeEstimatedUsd);
+					}
+				}
+			}
+			sessionId = nextSessionId;
+			prewarm.start(nextCtx);
+			unsubscribeAccounts?.();
+			unsubscribeAccounts = subscribeProviderAccountEvents((event) => {
+				if (event.provider !== pingModel?.provider || event.type === "sign_in_ending") return;
+				longCacheConfirmed = false;
+				stop("accounts-changed");
+			});
+			unsubscribeActivity?.();
+			unsubscribeActivity = nextCtx.onUserActivity?.((kind) => {
+				if (kind === "prompt") personInput = true;
+				stop(kind === "draft" ? "draft-input" : "user-input");
+			});
 		});
 
 		pi.on("agent_end", (event, nextCtx) => {
-			ctx = nextCtx;
-			const usage = lastAssistantUsage(event.messages);
-			if (usage?.stopReason === "error") {
-				armOnSettle = false;
-				stop("provider-error");
-				return;
+			if (event.willRetry) return;
+			const userTurn = personInput;
+			personInput = false;
+			if (!userTurn || event.aborted || !usesIdleCacheWarming(nextCtx)) return;
+			const assistant = lastAssistant(event.messages);
+			const usage = assistant?.usage;
+			const model = nextCtx.model;
+			if (!model || !usage || usage.cacheRead + usage.cacheWrite <= 0) return;
+			if (model !== pingModel) longCacheConfirmed = false;
+			if (usage.cacheWrite > 0) longCacheConfirmed = (usage.cacheWrite1h ?? 0) >= usage.cacheWrite;
+			promptTokens = usage.input + usage.cacheRead + usage.cacheWrite + usage.output;
+			pingModel = model;
+			lastCacheTouchMs = Math.min(assistant?.timestamp ?? Date.now(), Date.now());
+			revision = nextCtx.getMessageRevision();
+			attempts = 0;
+			idleSpend = 0;
+			stretchOpen = !parked && !goalArmed;
+			if (!stretchOpen) return;
+			const revisionSignal = nextCtx.getIdleWorkSignal?.();
+			if (revisionSignal) {
+				const invalidate = () => stop("context-changed");
+				revisionSignal.addEventListener("abort", invalidate, { once: true });
+				unsubscribeRevision = () => revisionSignal.removeEventListener("abort", invalidate);
 			}
-			lastMessages = [...event.messages];
-			startupActivity.release();
-			lastUsage = usage;
-			lastCompletedAtMs = Date.now();
-			armOnSettle = true;
-			arm();
+			append({ phase: "started", ...spendFields() });
+			if (nextCtx.isIdle()) arm(nextCtx, model);
 		});
-
 		pi.on("agent_settled", (_event, nextCtx) => {
-			ctx = nextCtx;
-			if (!armOnSettle) return;
-			armOnSettle = false;
-			arm();
+			if (stretchOpen && timer === undefined && controller === undefined && pingModel) {
+				arm(nextCtx, pingModel);
+			}
 		});
-
-		pi.on("model_select", (_event, nextCtx) => {
-			ctx = nextCtx;
-			stop("model-changed");
-			arm();
-		});
+		pi.on("model_select", () => stop("model-changed"));
 		pi.on("session_parked", () => {
 			parked = true;
 			stop("session-parked");
 		});
-		pi.on("session_resumed", (_event, nextCtx) => {
+		pi.on("session_resumed", () => {
 			parked = false;
-			ctx = nextCtx;
-			arm();
 		});
 		pi.on("agent_start", () => stop("agent-busy"));
-		pi.on("input", () => stop("user-input"));
+		pi.on("input", (event) => {
+			if (event.attribution === "user") personInput = true;
+			stop("user-input");
+		});
+		pi.on("message_end", (event) => {
+			if (stretchOpen && event.message.role !== "assistant") stop("context-changed");
+		});
+		pi.on("session_before_compact", () => stop("compaction"));
+		pi.on("session_compact", () => stop("compacted"));
+		pi.on("session_abort", () => stop("session-abort"));
+		pi.on("session_stop", () => {
+			personInput = false;
+			stop("session-stop");
+		});
 		pi.on("session_shutdown", () => {
 			stop("session-dispose");
-			startupActivity.release();
+			unsubscribeActivity?.();
+			unsubscribeAccounts?.();
 			prewarm.cancel();
-			ctx = undefined;
+			sessionId = undefined;
 		});
 	};
 }
 
-function isWarmSupportedModel(model: Model<any>): model is Model<"anthropic-messages"> {
-	return model.api === "anthropic-messages" && supportsAnthropicCacheWarming(model);
+function lastAssistant(messages: readonly AgentMessage[]) {
+	const last = messages.findLast((message) => message.role === "assistant");
+	return last?.role === "assistant" && last.stopReason === "stop" ? last : undefined;
 }
 
-function lastAssistantUsage(
-	messages: readonly AgentMessage[],
-): { input: number; cacheRead: number; cacheWrite: number; stopReason?: string } | undefined {
-	for (let index = messages.length - 1; index >= 0; index -= 1) {
-		const message = messages[index];
-		if (message.role !== "assistant") continue;
-		return {
-			input: finiteTokens(message.usage.input),
-			cacheRead: finiteTokens(message.usage.cacheRead),
-			cacheWrite: finiteTokens(message.usage.cacheWrite),
-			stopReason: message.stopReason,
-		};
-	}
-	return undefined;
-}
-
-function lastAssistantTimestamp(messages: readonly AgentMessage[]): number | undefined {
-	for (let index = messages.length - 1; index >= 0; index -= 1) {
-		const message = messages[index];
-		if (message.role === "assistant" && Number.isFinite(message.timestamp)) return message.timestamp;
-	}
-	return undefined;
-}
-
-function projectedPingCost(
-	model: Model<any>,
-	usage: { input: number; cacheRead: number; cacheWrite: number } | undefined,
-): number {
-	const promptTokens = (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
-	const rates = costCardAt(model.cost, Date.now());
-	return (promptTokens * Math.max(rates.cacheRead, rates.cacheWrite)) / 1_000_000;
-}
-
-function actualPingCost(model: Model<any>, usage: { input: number; cacheRead: number; cacheWrite: number }): number {
-	const rates = costCardAt(model.cost, Date.now());
+function cacheWrite1h(raw: unknown): number {
 	return (
-		(usage.cacheRead * rates.cacheRead + usage.cacheWrite * rates.cacheWrite + usage.input * rates.input) / 1_000_000
+		(raw as { cache_creation?: { ephemeral_1h_input_tokens?: number } } | undefined)?.cache_creation
+			?.ephemeral_1h_input_tokens ?? 0
 	);
 }
 
-function finiteTokens(value: number): number {
-	return Number.isFinite(value) && value > 0 ? value : 0;
+function actualPingCost(model: Model<Api>, usage: WarmPromptCacheUsage, raw: unknown): number {
+	if (usage.cost) return usage.cost.total;
+	const rates = costCardAt(model.cost, Date.now());
+	const hasWriteSplit = (raw as { cache_creation?: unknown } | undefined)?.cache_creation != null;
+	const longWrites = hasWriteSplit
+		? Math.min(usage.cacheWrite, cacheWrite1h(raw))
+		: resolvePromptCacheTtlSeconds(model) === 3600
+			? usage.cacheWrite
+			: 0;
+	return (
+		(usage.input * rates.input +
+			usage.output * rates.output +
+			usage.cacheRead * rates.cacheRead +
+			(usage.cacheWrite + 0.6 * longWrites) * rates.cacheWrite) /
+		1_000_000
+	);
 }
 
-function formatUsd(value: number): string {
-	return `$${value.toFixed(3)}`;
+function boundedLedgerNumber(value: number | undefined): number {
+	return value !== undefined && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
 export default createCacheKeepAliveExtension();

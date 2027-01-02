@@ -15,6 +15,12 @@ import type {
 	SessionBeforeCompactEvent,
 	SessionCompactEvent,
 } from "../../types.ts";
+import {
+	IDLE_COMPACTION_MIN_TOKENS,
+	IDLE_PRECOMPACT_EVENT,
+	type IdlePrecompactRequest,
+	usesIdleCacheWarming,
+} from "../cache-keepalive/policy.ts";
 import * as checkpointState from "./checkpoint-state.ts";
 import * as breaker from "./circuit-breaker.ts";
 import { registerContextReductionLifecycle } from "./context-reduction-lifecycle.ts";
@@ -295,6 +301,7 @@ export default function compactionExtension(
 		if (!compaction) return skip("no-summary");
 		if (speculativeJob !== job) return skip("superseded");
 		if (!sessionIdleSinceAgentEnd) return skip("turn-started");
+		if (usesIdleCacheWarming(ctx)) return skip("cache-warming");
 		if (isContextRetired(ctx)) return;
 		if (!ctx.isIdle()) return skip("not-idle");
 		if (lanePolicy.disablesSenpiCompaction(ctx)) return skip("lane");
@@ -531,9 +538,12 @@ export default function compactionExtension(
 		await startSpeculativeCompaction(ctx, customInstructions);
 	}
 
-	function launchSpeculativeJob(ctx: ExtensionContext, snapshot: SpeculativeCompactionSnapshot): void {
+	function launchSpeculativeJob(
+		ctx: ExtensionContext,
+		snapshot: SpeculativeCompactionSnapshot,
+		controller = new AbortController(),
+	): SpeculativeJob {
 		const generation = snapshot.generation;
-		const controller = new AbortController();
 		const settled = generateCompaction(ctx, snapshot, controller.signal).then(
 			(result) => ({ result, error: undefined }),
 			(error: unknown) => ({ result: undefined, error: error instanceof Error ? error : new Error(String(error)) }),
@@ -546,6 +556,7 @@ export default function compactionExtension(
 			armedAtTokens: ctx.getContextUsage()?.tokens ?? 0,
 		});
 		void settled.then(() => remoteCompactionDependencies.onSpeculativeJobSettled?.());
+		return speculativeJob;
 	}
 
 	async function capturePendingMetadata(requestId: string, ctx: ExtensionContext): Promise<void> {
@@ -1329,8 +1340,110 @@ export default function compactionExtension(
 		}
 	});
 
+	let idleContext: ExtensionContext | undefined;
+
+	async function precompactAfterWarmups(request: IdlePrecompactRequest): Promise<void> {
+		const ctx = idleContext;
+		if (!ctx || request.signal.aborted || isContextRetired(ctx)) return;
+		const eligible = () =>
+			!request.signal.aborted &&
+			ctx.getMessageRevision() === request.revision &&
+			usesIdleCacheWarming(ctx) &&
+			ctx.isIdle() &&
+			!ctx.hasPendingMessages() &&
+			!lanePolicy.disablesSenpiCompaction(ctx) &&
+			ctx.getCompactionSettings().enabled &&
+			ctx.getCompactionSettings().idleCompactionEnabled !== false &&
+			!breaker.isTripped(state, Date.now()) &&
+			(ctx.getContextUsage()?.tokens ?? 0) >= IDLE_COMPACTION_MIN_TOKENS;
+		if (
+			!eligible() ||
+			isAutomaticCompactionBlocked(await ctx.sessionManager.getBranch(), ctx.model, ctx.getCompactionSettings()) ||
+			!eligible()
+		)
+			return;
+		// A during-run candidate can omit the tail added at settlement. The idle path prepares
+		// exactly the revision whose cache was just read.
+		if (speculativeJob?.snapshot.cacheIdle) return;
+		if (speculativeJob) invalidateSpeculativeCompaction(ctx);
+
+		const generation = ++speculativeGeneration;
+		const snapshot = await createSpeculativeCompactionSnapshot(ctx, {
+			generation,
+			customInstructions: idle.IDLE_COMPACTION_INSTRUCTIONS,
+			origin: "speculative",
+			tools: getSummarizationTools(),
+		});
+		if (
+			!snapshot ||
+			snapshot.expectedRevision !== request.revision ||
+			speculativeJob ||
+			generation !== speculativeGeneration ||
+			!eligible()
+		)
+			return;
+
+		const controller = new AbortController();
+		const unlink = linkAbortSignal(request.signal, controller);
+		const job = launchSpeculativeJob(ctx, { ...snapshot, cacheIdle: true }, controller);
+		const release = () => {
+			if (speculativeJob === job) speculativeJob = undefined;
+		};
+		controller.signal.addEventListener("abort", release, { once: true });
+		try {
+			const compaction = await job.promise;
+			const yieldEstimate = (
+				compaction?.details as { structuralYield?: Parameters<typeof isIneffectiveCompaction>[0] } | undefined
+			)?.structuralYield;
+			if (
+				!compaction ||
+				!yieldEstimate ||
+				isIneffectiveCompaction(yieldEstimate) ||
+				speculativeJob !== job ||
+				!eligible()
+			)
+				return;
+
+			ctx.ui.notify("Compacting this conversation in 10 seconds. Type anything to keep it as it is.", "info");
+			await new Promise<void>((resolve) => {
+				const done = () => {
+					clearTimeout(timer);
+					controller.signal.removeEventListener("abort", done);
+					resolve();
+				};
+				const timer = setTimeout(done, 10_000);
+				timer.unref?.();
+				if (controller.signal.aborted) done();
+				else controller.signal.addEventListener("abort", done, { once: true });
+			});
+			if (controller.signal.aborted || speculativeJob !== job || !eligible()) return;
+			await ctx.applyCompaction(
+				{
+					...compaction,
+					details: { ...(compaction.details as object), idleCacheSwap: true },
+				},
+				{
+					reason: "extension",
+					expectedRevision: request.revision,
+					idleSwap: true,
+					signal: controller.signal,
+				},
+			);
+		} finally {
+			unlink();
+			controller.signal.removeEventListener("abort", release);
+			release();
+		}
+	}
+
+	pi.events?.on?.(IDLE_PRECOMPACT_EVENT, (event) => {
+		void precompactAfterWarmups(event as IdlePrecompactRequest).catch(() => {});
+	});
+
 	pi.on("agent_end", async (event, ctx) => {
+		idleContext = ctx;
 		state = resetTurnCounter(state, "");
+		if (usesIdleCacheWarming(ctx)) return;
 		if (lanePolicy.disablesSenpiCompaction(ctx)) return;
 		const usage = ctx.getContextUsage();
 		const contextWindow = usage?.contextWindow ?? ctx.model?.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
@@ -1445,6 +1558,7 @@ export default function compactionExtension(
 	// warm-up watcher down here rather than leaving a timer armed against a
 	// context that is about to start throwing on every read.
 	pi.on("session_shutdown", () => {
+		idleContext = undefined;
 		sessionIdleSinceAgentEnd = false;
 		cancelIdleWarmupRetry();
 		idleWarmupAttempt = 0;

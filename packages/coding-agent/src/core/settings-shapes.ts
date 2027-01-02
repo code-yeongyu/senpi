@@ -1,7 +1,8 @@
 export interface PromptCacheKeepAliveSettings {
-	enabled?: boolean; // default: false
-	maxRequestsPerSession?: number; // default: 3
-	maxCostUsdPerSession?: number; // default: 0.05
+	enabled?: boolean; // default: true on supported TUI routes
+	maxRequestsPerSession?: number; // default: 24, with a hard limit of three per idle stretch
+	maxCostUsdPerSession?: number; // default: 8
+	maxCostUsdPerIdle?: number; // default: 4, including pre-compaction
 	marginSeconds?: number; // default: 60
 }
 

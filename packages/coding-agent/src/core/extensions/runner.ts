@@ -769,7 +769,13 @@ export class ExtensionRunner {
 	private getPromptCacheSafeWaitSecondsFn: () => number | undefined = () => undefined;
 	private getPromptCacheGoalBackstopMaxSecondsFn: () => number | undefined = () => undefined;
 	private getPromptCacheKeepAliveSettingsFn: NonNullable<ExtensionContextActions["getPromptCacheKeepAliveSettings"]> =
-		() => ({ enabled: false, maxRequestsPerSession: 3, maxCostUsdPerSession: 0.05, marginSeconds: 60 });
+		() => ({
+			enabled: false,
+			maxRequestsPerSession: 24,
+			maxCostUsdPerSession: 8,
+			maxCostUsdPerIdle: 4,
+			marginSeconds: 60,
+		});
 	private getLookAtSettingsFn: ExtensionContextActions["getLookAtSettings"] = () => ({
 		enabled: true,
 		models: undefined,
@@ -793,6 +799,7 @@ export class ExtensionRunner {
 	private beginCompactionFn: ExtensionContextActions["beginCompaction"] = undefined;
 	private updateCompactionFn: ExtensionContextActions["updateCompaction"] = undefined;
 	private endCompactionFn: ExtensionContextActions["endCompaction"] = undefined;
+	private getIdleWorkSignalFn?: () => AbortSignal;
 	private getMessageRevisionFn: () => number = () => 0;
 	private recordUsageFn: ExtensionContextActions["recordUsage"] = undefined;
 	private applyCompactionFn: ExtensionContextActions["applyCompaction"] = async () => ({
@@ -1095,6 +1102,7 @@ export class ExtensionRunner {
 		this.updateCompactionFn = contextActions.updateCompaction;
 		this.endCompactionFn = contextActions.endCompaction;
 		this.getMessageRevisionFn = contextActions.getMessageRevision;
+		this.getIdleWorkSignalFn = contextActions.getIdleWorkSignal;
 		this.applyCompactionFn = contextActions.applyCompaction;
 		this.recordUsageFn = contextActions.recordUsage;
 		this.getSystemPromptFn = contextActions.getSystemPrompt;
@@ -2315,6 +2323,10 @@ export class ExtensionRunner {
 			endCompaction: (options) => {
 				runner.assertActive();
 				runner.endCompactionFn?.({ ...options, signal: options.signal ?? compactionSignal });
+			},
+			get getIdleWorkSignal() {
+				runner.assertActive();
+				return runner.getIdleWorkSignalFn;
 			},
 			getMessageRevision: () => {
 				runner.assertActive();
