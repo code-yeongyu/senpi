@@ -1640,15 +1640,37 @@ export class SessionManager {
 		this._journalReplace();
 	}
 
-	/** Brings `id` back into the mirror by reloading the whole file when the mirror does not hold it. */
+	/**
+	 * Whether a trimmed mirror holds what the branch ending at `id` shows: its compaction and all that one kept. The
+	 * trim links the kept entries to each other, so an entry from before the compaction looks like one with no history.
+	 */
+	private _holdsBranch(id: string): boolean {
+		let keptFrom: string | undefined;
+		for (let entry = this.byId.get(id); entry; entry = entry.parentId === null ? undefined : this.byId.get(entry.parentId)) {
+			if (entry.id === keptFrom) return true;
+			if (entry.type === "compaction") keptFrom ??= entry.firstKeptEntryId;
+		}
+		return false;
+	}
+
+	/** Brings the branch ending at `id` back into the mirror by reloading the whole file when a part of it was trimmed. */
 	private _loadFullMirrorFor(id: string): void {
-		if (this.byId.has(id) || !this.sessionFile) return;
+		if (!this.sessionFile || (this.byId.has(id) && (!this.mirrorTrimmed || this._holdsBranch(id)))) return;
+		// A reload puts the leaf on the file's last entry. Reading a branch must not move it.
+		const leafId = this.leafId;
 		this.loadingFullMirror = true;
 		try {
 			this.reloadFromDisk();
 		} finally {
 			this.loadingFullMirror = false;
 		}
+		this.leafId = leafId;
+	}
+
+	/** The entry that `id` really follows. The trim cuts this link for the first entry it keeps. */
+	async parentOf(id: string): Promise<string | null> {
+		if (!this.mirrorTrimmed || this._holdsBranch(id)) return this.byId.get(id)?.parentId ?? null;
+		return (await this.getFullBranch(id, { withoutImages: true })).at(-2)?.id ?? null;
 	}
 
 	/** Switch to a different session file (used for resume and branching) */

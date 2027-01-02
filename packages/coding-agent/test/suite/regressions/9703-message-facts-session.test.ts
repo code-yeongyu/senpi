@@ -9,6 +9,8 @@ import { convertToLlm } from "../../../src/core/messages.ts";
 import type { ExtensionAPI } from "../../../src/core/extensions/types.ts";
 import { createHarness, type Harness } from "../harness.ts";
 import { observeKeptFacts } from "../../../src/core/message-facts.ts";
+import { isSkeleton } from "../../../src/core/session-entry-skeleton.ts";
+import type { SessionEntry } from "../../../src/core/session-manager.ts";
 
 // senpi#9703, senpi#9704: whatever a session does to its messages, the kept estimates and the reply-language notes equal
 // ones computed from scratch. The suite-wide guard is off, so each declared edit has to hold on its own here.
@@ -45,6 +47,11 @@ function expectFresh(messages: readonly AgentMessage[], where: string): void {
 		base: copies.map((message) => estimateTokens(message)),
 		request: convertToLlm(copies),
 	});
+}
+
+/** The messages the session's own copy holds itself: a loaded entry is a skeleton, whose content only an awaited read has. */
+function mirroredMessages(entries: readonly SessionEntry[]): AgentMessage[] {
+	return entries.flatMap((entry) => (entry.type === "message" && !isSkeleton(entry) ? [entry.message] : []));
 }
 
 /** Prices messages wherever an extension meets them, and edits them wherever it may. */
@@ -159,11 +166,7 @@ async function runSequence(seed: number): Promise<Set<string>> {
 		session.releaseSettledSessionMemory({ aggressive: true });
 		await store.spillAllResidentAsync(0);
 		expectFresh(harness.agent.state.messages, "released");
-		const mirrored = sessionManager.getBranchStructure();
-		expectFresh(
-			mirrored.flatMap((entry) => (entry.type === "message" ? [entry.message] : [])),
-			"released, in the session's own copy",
-		);
+		expectFresh(mirroredMessages(sessionManager.getBranchStructure()), "released, in the session's own copy");
 	};
 	const steps: Record<string, () => Promise<void>> = {
 		turn,
@@ -197,8 +200,12 @@ async function runSequence(seed: number): Promise<Set<string>> {
 		expectFresh(session.messages, `seed ${seed}, step ${step}: ${name}`);
 		expectFresh((await sessionManager.buildSessionContext()).messages, `seed ${seed}, step ${step}: persisted`);
 		expectFresh(
-			sessionManager.getBranchStructure().flatMap((entry) => (entry.type === "message" ? [entry.message] : [])),
+			mirroredMessages(sessionManager.getBranchStructure()),
 			`seed ${seed}, step ${step}: ${name}, mirrored`,
+		);
+		expectFresh(
+			(await sessionManager.getBranch()).flatMap((entry) => (entry.type === "message" ? [entry.message] : [])),
+			`seed ${seed}, step ${step}: ${name}, read from the branch`,
 		);
 	}
 	expect(failures).toEqual([]);

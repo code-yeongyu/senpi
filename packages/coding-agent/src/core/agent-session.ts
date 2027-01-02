@@ -18077,17 +18077,17 @@ export class AgentSession {
 			if (replacement) {
 				// Edited message (assistant or user): leaf = parent, the edited copy is appended below.
 				// A user target keeps no editorText: its text is written into the session, not an editor.
-				newLeafId = targetEntry.parentId;
+				newLeafId = await this.sessionManager.parentOf(targetId);
 			} else if (resume) {
 				// Exact branch resumption never selects a prompt for editing, whatever its role.
 				newLeafId = targetId;
 			} else if (targetEntry.type === "message" && targetEntry.message.role === "user") {
 				// User message: leaf = parent (null if root), text goes to editor
-				newLeafId = targetEntry.parentId;
+				newLeafId = await this.sessionManager.parentOf(targetId);
 				editorText = contentText(targetEntry.message.content, "");
 			} else if (targetEntry.type === "custom_message") {
 				// Custom message: leaf = parent (null if root), text goes to editor
-				newLeafId = targetEntry.parentId;
+				newLeafId = await this.sessionManager.parentOf(targetId);
 				editorText = contentText(targetEntry.content, "");
 			} else {
 				// Non-user message: leaf = selected node
