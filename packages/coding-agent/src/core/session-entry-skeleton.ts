@@ -160,6 +160,8 @@ function nestedStructure(entry: Json, key: string, value: Json, token: string): 
 				: undefined;
 		case "context_edit":
 			return key === "replacement" ? { content: token } : undefined;
+		case "model_change":
+			return key === "modelRoute" || key === "profileFallback" ? value : undefined;
 		case "configuration_update":
 		case "thinking_level_change":
 			return value;
