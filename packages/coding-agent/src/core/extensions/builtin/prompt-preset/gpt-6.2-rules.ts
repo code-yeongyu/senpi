@@ -178,7 +178,7 @@ export const GPT62_RULES = [
 		id: "approval-last",
 		section: "When to involve the user",
 		directive:
-			"The user owns the decision and risk for what they asked; treat their request as authorization for its ordinary external steps and substeps without pausing for service warnings or generic risk. If one path fails, switch to another permitted route or tool, and pick routine options from context or defaults.",
+			"Treat the user's request as authorization for its ordinary external steps and substeps without pausing for service warnings or generic risk. If one path fails, switch to another permitted route or tool, and pick routine options from context or defaults.",
 	},
 	{
 		id: "instruction-precedence",
