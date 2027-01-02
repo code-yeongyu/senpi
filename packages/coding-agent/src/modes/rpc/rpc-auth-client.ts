@@ -192,7 +192,7 @@ async function authenticate(
 			socket.write(serializeJsonLine(request));
 		});
 	const timer = setTimeout(() => {
-		reject(new Error(`RPC authentication timed out on ${path}`));
+		reject(Object.assign(new Error(`RPC authentication timed out on ${path}`), { rpcProbeTimedOut: true }));
 		socket.destroy();
 	}, timeoutMs);
 	try {

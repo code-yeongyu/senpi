@@ -13,7 +13,7 @@ import {
 	HostEnsureRefusedError,
 	type HostProtocolInfo,
 } from "./host-decision.ts";
-import { type EnsuredHost, ensureHost } from "./host-ensure.ts";
+import { type EnsuredHost, type EnsureHostOptions, ensureHost } from "./host-ensure.ts";
 import type { ResolvedHostLaunchSpec } from "./host-launch-spec.ts";
 import {
 	clientRuntimeBuildId,
@@ -33,17 +33,49 @@ interface EnsureTarget {
 	readonly agentDir: string;
 }
 
+/** Test seams: shorten the compatibility probe and forward the launch seams `ensureHost` already takes. */
+export interface EnsureOutcomeTestOptions {
+	readonly probeTimeoutMs?: number;
+	readonly ensureHost?: EnsureHostOptions["_test"];
+}
+
 export async function ensureOutcome(
 	target: EnsureTarget,
 	spec: ResolvedHostLaunchSpec,
 	policy: HostDecisionPolicy,
 	presenterBootstrap?: Duplex,
 	mcpPresenterEnforcement?: boolean,
+	_test?: EnsureOutcomeTestOptions,
 ): Promise<HostOutcome> {
 	const write = (line: string): void => void process.stderr.write(`${line}\n`);
 	const timer = new StepTimer(undefined, write);
-	const before = await timer.step("probe_before", () => probeProtocolInfo(target.socket, HOST_PROBE_TIMEOUT_MS));
+	const probeTimeoutMs = _test?.probeTimeoutMs ?? HOST_PROBE_TIMEOUT_MS;
+	let unansweredAfterTimeout = false;
+	const before = await timer.step("probe_before", async () => {
+		let connected = false;
+		let timedOut = false;
+		const probe = () =>
+			probeProtocolInfo(target.socket, probeTimeoutMs, {
+				onProbe: (_probe, outcome) => {
+					connected = outcome.connected;
+					timedOut = outcome.timedOut === true;
+				},
+			});
+		const first = await probe();
+		if (policy !== "fallback" || !timedOut) return first;
+		write(
+			`senpi host ensure: probe_before timed out after ${probeTimeoutMs} ms: the host did not answer the compatibility check; policy fallback keeps it unless it answers`,
+		);
+		connected = false;
+		timedOut = false;
+		const later = await probe();
+		unansweredAfterTimeout = later === undefined && connected;
+		return later;
+	});
 	if (policy === "fallback") {
+		if (unansweredAfterTimeout) {
+			return refusal("fallback", undefined, { reason: "probe_timeout", socket: target.socket });
+		}
 		// `fallback` is the caller saying it can live without a host. The decision is made HERE
 		// because an ensure always produces a host or fails: it has no fallback answer of its own.
 		const decision = decideHostAction(decisionClient(), before, "fallback");
@@ -63,6 +95,7 @@ export async function ensureOutcome(
 				env: daemonEnvOverrides(process.env, spec.env),
 				policy: spec.policy,
 				upgrade: policy === "upgrade" ? "if-engine-differs" : "never",
+				...(_test?.ensureHost !== undefined && { _test: _test.ensureHost }),
 				onStartupMark: (mark) => write(startupMarkLine(mark)),
 			}),
 		);

@@ -29,6 +29,8 @@ export interface ProbeOutcome {
 		| "unusable"
 		| "unknown";
 	readonly answer: unknown;
+	/** The socket connected and the probe deadline expired before an answer arrived. */
+	readonly timedOut?: boolean;
 	/** The answering connection, left open, when the caller asked to keep it. */
 	readonly kept?: Socket;
 }
@@ -45,6 +47,7 @@ function probeFailure(cause: unknown): ProbeOutcome {
 			connected: true,
 			answer: undefined,
 			failure: "rpcUnusableReply" in cause && cause.rpcUnusableReply === true ? "unusable" : "no_reply",
+			...("rpcProbeTimedOut" in cause && cause.rpcProbeTimedOut === true ? { timedOut: true } : {}),
 		};
 	const code = "code" in cause ? cause.code : undefined;
 	if (code === "ECONNREFUSED" && (process.platform === "linux" || process.platform === "darwin"))
