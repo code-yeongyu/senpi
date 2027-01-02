@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, it } from "node:test";
 import { parse } from "yaml";
 import { cleanupFakes, fakeBin } from "./build-binaries-release-recovery.test-support.mjs";
+import { evaluateExpression, REPOSITORY, RUNNER_CONTEXTS, runnerFor } from "./workflow-text.test-support.mjs";
 
 // senpi#7469: one release tag got two publish-npm.yml publish-only runs (the preflight's printed hand dispatch and the
 // tag's Build Binaries dispatch), and the loser's finalize deleted the draft GitHub Release on registry lag.
@@ -121,7 +122,16 @@ describe("one publisher per release tag (senpi#7469)", () => {
 	});
 
 	it("titles each run with the version and marks publish-only, hotfix and dry runs, which the guard, the cleanup and hotfix-release.mjs read", () => {
-		assert.match(workflow, /\nrun-name: Release \$\{\{ inputs\.version \|\| 'auto' \}\}\$\{\{ inputs\.publish-only && ' publish-only' \|\| '' \}\}\$\{\{ inputs\.hotfix_prs && ' hotfix' \|\| '' \}\}\$\{\{ inputs\.dry_run && ' dry-run' \|\| '' \}\}/);
+		const { "run-name": title, on } = parse(workflow);
+		const defaults = Object.fromEntries(Object.entries(on.workflow_dispatch.inputs).map(([key, input]) => [key, input.default ?? ""]));
+		const name = (inputs) => evaluateExpression(title.slice(3, -2), { inputs: { ...defaults, ...inputs } });
+		assert.equal(name({}), "Release auto");
+		assert.equal(name({ version: "2027.1.3", "publish-only": true }), "Release 2027.1.3 publish-only");
+		assert.equal(name({ version: "2027.1.3", "publish-only": true, dry_run: true }), "Release 2027.1.3 publish-only dry-run");
+		assert.equal(name({ hotfix_prs: "1,2", dry_run: true }), "Release auto hotfix dry-run");
+		assert.equal(name({ shell_run_id: "7" }), "Release auto shell");
+		// The publishing-right check is no release run, whatever else is filled in.
+		assert.doesNotMatch(name({ version: "2027.1.3", "publish-only": true, "ask-publishing-right": true }), /^Release|2027|publish-only/);
 		const buildBinaries = readFileSync(new URL("../.github/workflows/build-binaries.yml", import.meta.url), "utf8");
 		assert.match(buildBinaries, /\nrun-name: Build Binaries \$\{\{ github\.event\.inputs\.tag \|\| github\.ref_name \}\}/);
 	});

@@ -8,7 +8,8 @@ const workflow = (file) => parse(readFileSync(new URL(`../.github/workflows/${fi
 
 // The finalizer reads the result of "release" as the npm outcome. "shell-release" publishes only the bundled Windows
 // shell packages, in a dispatch that starts no release job (senpi#9103). No other job may mint an OIDC token.
-const PUBLISHERS = ["release", "shell-release"];
+const PUBLISHERS = ["release", "shell-release", "ask-publishing-right"];
+const PUBLISHING_JOBS = ["release", "shell-release"];
 function checkPublishBoundary({ permissions, jobs }) {
 	assert.equal(permissions?.["id-token"], undefined, "workflow-wide OIDC");
 	assert.notEqual(permissions, "write-all");
@@ -18,7 +19,10 @@ function checkPublishBoundary({ permissions, jobs }) {
 	assert.deepEqual(writers, PUBLISHERS, "only the publishers may mint an OIDC token");
 	for (const name of PUBLISHERS) {
 		assert.equal(jobs[name]["runs-on"], "ubuntu-latest", "npm requires GitHub-hosted runners");
-		assert.deepEqual(jobs[name].permissions, { actions: "read", contents: "read", "id-token": "write" });
+		assert.equal(jobs[name].environment, "npm-publish", `${name} must use npm-publish`);
+		assert.deepEqual(jobs[name].permissions, name === "ask-publishing-right"
+			? { contents: "read", "id-token": "write" }
+			: { actions: "read", contents: "read", "id-token": "write" });
 	}
 	assert.equal(jobs.stamp["runs-on"], "ubuntu-latest", "stamp always runs on GitHub-hosted Ubuntu");
 	assert.deepEqual(jobs.stamp.permissions, { actions: "read", checks: "read", contents: "read" });
@@ -31,9 +35,20 @@ describe("release runner and event guard", () => {
 	const dispatch = { ...RUNNER_CONTEXTS.workflow_dispatch, workflow: release.name };
 	const selected = { github: dispatch, inputs: { release_pool: "instabox" }, needs: { pool: { outputs: { pool: "instabox" } } } };
 
+	it("keeps the publishing-right check and dry runs out of the group where a release may be waiting", () => {
+		const group = (inputs) =>
+			release.concurrency.group.replace(/^\$\{\{ (.*) \}\}$/, (_, expression) =>
+				evaluateExpression(expression, { github: { ...dispatch, run_id: "7" }, inputs: { "ask-publishing-right": false, dry_run: false, ...inputs } }));
+		assert.equal(group({}), "release");
+		assert.equal(group({ dry_run: true }), "release-dry-run-7");
+		assert.equal(group({ "ask-publishing-right": true }), "release-check-7");
+		assert.equal(group({ "ask-publishing-right": true, dry_run: true }), "release-check-7");
+	});
+
 	it("accepts only workflow_dispatch and keeps npm trusted publishing on GitHub with OIDC", () => {
 		assert.deepEqual(Object.keys(release.on), ["workflow_dispatch"]);
 		assert.equal(release.on.workflow_dispatch.inputs["publish-only"].type, "boolean");
+		assert.equal(release.on.workflow_dispatch.inputs["ask-publishing-right"].type, "boolean");
 		checkPublishBoundary(release);
 		// senpi#7894: pack builds the tarballs; release only verifies and publishes them.
 		assert.deepEqual(publisher.needs, ["native-prebuilds", "pack"]);
@@ -41,7 +56,7 @@ describe("release runner and event guard", () => {
 		const runsIn = (pattern) => Object.entries(release.jobs)
 			.filter(([, job]) => job.steps?.some((step) => pattern.test(step.run ?? "")))
 			.map(([name]) => name);
-		assert.deepEqual(runsIn(/^(?!.*--dry-run).*(scripts\/publish-tarballs\.mjs|npm publish)/m), PUBLISHERS);
+		assert.deepEqual(runsIn(/^(?!.*--dry-run).*(scripts\/publish-tarballs\.mjs|npm publish)/m), PUBLISHING_JOBS);
 		assert.deepEqual(runsIn(/scripts\/publish\.mjs --pack-dir=/), ["pack", "stamp"]);
 		const proof = release.jobs.stamp.steps.find(({ name }) => name === "Pack and verify the npm tarballs (dry run)");
 		assert.equal(proof.if, "inputs.publish-only != true && inputs.dry_run == true");
@@ -131,6 +146,7 @@ describe("release runner and event guard", () => {
 			"wait-npm-propagation": "instabox-small",
 			"verify-npm-readback": "ubuntu-latest",
 			rehearse: "ubuntu-latest",
+			"ask-publishing-right": "ubuntu-latest",
 		};
 		assert.deepEqual(Object.keys(others).sort(), ["pool", ...Object.keys(expected)].sort());
 		for (const [name, label] of Object.entries(expected)) {
@@ -139,6 +155,22 @@ describe("release runner and event guard", () => {
 			assert.equal(runnerFor(job, {}), "ubuntu-latest", name);
 			if (label.startsWith("instabox-")) assert.ok([job.needs].flat().includes("pool"), name);
 		}
+	});
+
+	it("runs only the publishing-right probe for its manual input", () => {
+		const probe = release.jobs["ask-publishing-right"];
+		assert.equal(evaluateExpression(probe.if.slice(3, -2), { inputs: { "ask-publishing-right": true }, github: { event_name: "workflow_dispatch" } }), true);
+		for (const [name, job] of Object.entries(release.jobs)) {
+			if (name === "ask-publishing-right") continue;
+			assert.match(job.if ?? "", /inputs\.ask-publishing-right != true/, `${name} must be disabled for the probe`);
+			assert.equal(evaluateExpression(job.if.slice(3, -2), { inputs: { "ask-publishing-right": true }, github: { event_name: "workflow_dispatch" } }), false, name);
+		}
+	});
+
+	it("uses the workflow checkout pin without persisting credentials in the probe", () => {
+		const checkout = release.jobs["ask-publishing-right"].steps.find(({ name }) => name === "Check out the publishing workflow");
+		assert.equal(checkout.uses, "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1");
+		assert.equal(checkout.with["persist-credentials"], false);
 	});
 
 	it("keeps Build Binaries write access on GitHub, starts it only from a v* tag or a dispatch, and mints no OIDC token", () => {

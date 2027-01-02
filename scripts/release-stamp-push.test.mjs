@@ -39,8 +39,8 @@ test("only a live stamp on main receives the push token, and only after the chec
 	assert.deepEqual(pusher.needs, ["preflight", "stamp", "push-credential"]);
 	// stamp waits on the forced-suite jobs, which a run without force_tests skips; without always() the implicit
 	// success() skipped the push with them and the release ended green with no tag (2026.12.15-2).
-	assert.match(pusher.if, /^\$\{\{ always\(\) && /);
-	assert.match(stamp.if, /^\$\{\{ always\(\) && /);
+	assert.match(pusher.if, /^\$\{\{ (?:inputs\.ask-publishing-right != true && )?always\(\) && /);
+	assert.match(stamp.if, /^\$\{\{ (?:inputs\.ask-publishing-right != true && )?always\(\) && /);
 	// Every prerequisite falls back to GitHub when no pool was selected.
 	const { jobs } = parse(source);
 	for (const need of stamp.needs) {
