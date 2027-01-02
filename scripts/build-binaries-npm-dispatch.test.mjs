@@ -85,7 +85,7 @@ describe("build-binaries.yml npm dispatch and binary smoke (senpi#6627)", () => 
 		// from the publish run (scripts/release-finalize.mjs), whose own finalize job covers npm finishing last.
 		// senpi#3457: staging uploads the private draft beside the smoke; release-finalize.mjs waits for every smoke row.
 		assert.ok(upstream("finalize-release").has("smoke-test-binaries"), "finalize-release no longer waits for the binary smoke");
-		assert.deepEqual([...upstream("stage-github-release")].sort(), ["build", "native-prebuilds"], "staging waits only for the build");
+		assert.deepEqual([...upstream("stage-github-release")].sort(), ["build", "native-early", "native-prebuilds"], "staging waits only for the build");
 		assert.ok(upstream("finalize-release").has("stage-github-release"), "the GitHub Release must still wait for staging");
 		assert.ok(upstream("finalize-release").has("publish-npm"), "the GitHub Release must still know the npm dispatch");
 	});

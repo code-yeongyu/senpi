@@ -26,7 +26,7 @@ function checkPublishBoundary({ permissions, jobs }) {
 
 describe("release runner and event guard", () => {
 	const release = workflow("publish-npm.yml");
-	const { release: publisher, "native-prebuilds": prebuilds, ...others } = release.jobs;
+	const { release: publisher, "native-prebuilds": prebuilds, "early-native-prebuilds": earlyNative, ...others } = release.jobs;
 	const native = workflow("native-prebuilds.yml");
 	const dispatch = { ...RUNNER_CONTEXTS.workflow_dispatch, workflow: release.name };
 	const selected = { github: dispatch, inputs: { release_pool: "instabox" }, needs: { pool: { outputs: { pool: "instabox" } } } };
@@ -114,6 +114,9 @@ describe("release runner and event guard", () => {
 		assert.equal(others.pool.uses, "./.github/workflows/release-pool.yml");
 		assert.equal(prebuilds.with.release_pool, undefined);
 		assert.equal(native.on.workflow_call.inputs.release_pool, undefined);
+		assert.equal(earlyNative["runs-on"], "ubuntu-latest");
+		assert.ok(earlyNative.steps.some(step => step.run?.includes("gh workflow run release-native-early.yml")));
+		assert.equal(earlyNative.permissions.actions, "write");
 		const expected = {
 			"require-version": "ubuntu-latest",
 			pack: "ubuntu-latest",

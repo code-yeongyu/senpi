@@ -252,7 +252,7 @@ describe("bundled shell mode (senpi#9103)", () => {
 
 	it("starts only the read-only rehearsal for a dry publish and preserves live modes", () => {
 		assert.deepEqual(startedJobs(workflow, { "publish-only": true, dry_run: true, version: "2026.12.22" }), ["native-prebuilds", "pack", "rehearse"]);
-		assert.deepEqual(startedJobs(workflow, {}), ["pool", "preflight", "push-credential", "push-release", "stamp"]);
+		assert.deepEqual(startedJobs(workflow, {}), ["early-native-prebuilds", "pool", "preflight", "push-credential", "push-release", "stamp"]);
 		assert.deepEqual(startedJobs(workflow, { dry_run: true }), ["pool", "preflight", "stamp"]);
 		assert.deepEqual(startedJobs(workflow, { "publish-only": true, version: "2026.12.22" }), ["native-prebuilds", "pack", "pool", "release", "verify-npm-readback", "wait-npm-propagation"]);
 		assert.deepEqual(startedJobs(workflow, { "publish-only": true, version: "2026.12.22", build_run_id: "42" }),

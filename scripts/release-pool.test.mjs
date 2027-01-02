@@ -151,7 +151,9 @@ test("only the owning release events can dispatch a probe, and the probe can nev
 		}
 	}
 	assert.equal(jobs.pool, undefined);
-	assert.equal(jobs["native-prebuilds"].needs, undefined);
+	assert.equal(jobs["native-prebuilds"].needs, "native-early");
+	assert.equal(jobs["native-early"].needs, undefined);
+	assert.equal(jobs["native-early"].permissions.checks, undefined);
 	assert.equal(evaluateExpression(jobs["native-prebuilds"].if.slice(3, -2), { inputs }), false);
 	assert.equal(evaluateExpression(jobs["native-prebuilds"].if.slice(3, -2), { inputs: {} }), true);
 	assert.equal(evaluateExpression(jobs.build.if.slice(3, -2), { inputs, needs: {} }), false);

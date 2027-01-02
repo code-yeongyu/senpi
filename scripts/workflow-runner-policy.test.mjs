@@ -119,9 +119,9 @@ function assertPlacement(entry) {
 	const { file, job } = entry;
 	for (const { context, github, label } of resolutions(entry)) {
 		const release = github.event_name === "workflow_dispatch" && (
-			(file === "publish-npm.yml" && ["preflight", "forced-rest", "forced-shard", "wait-npm-propagation", "shell-wait"].includes(entry.name)) ||
-			(file === "build-binaries.yml" && entry.name === "probe")
-		);
+				(file === "publish-npm.yml" && ["preflight", "forced-rest", "forced-shard", "wait-npm-propagation", "shell-wait"].includes(entry.name)) ||
+				(file === "build-binaries.yml" && entry.name === "probe")
+			);
 		const uploadsFiles = job.steps?.some(step => step.uses?.startsWith("actions/upload-artifact@") &&
 			!step.with?.name?.startsWith("forced-suite-result-"));
 		if (!release || producesReleaseInputs(job) || uploadsFiles || holdsKey(job) || secretsOf(job).length > 0 || job.permissions?.contents === "write" || job.permissions?.actions === "write") {
@@ -180,7 +180,7 @@ describe("workflow runner policy (senpi#9084)", () => {
 
 	// senpi#10065: shell artifacts are built in a separate run. Follow reusable calls from all three entry points.
 	it("keeps every live release job free of cache restores and saves, including setup action defaults", () => {
-		const releaseFiles = new Set(["publish-npm.yml", "build-binaries.yml", "shell-prebuild.yml"]);
+		const releaseFiles = new Set(["publish-npm.yml", "build-binaries.yml", "shell-prebuild.yml", "release-native-early.yml"]);
 		const violations = [];
 		for (const file of releaseFiles) {
 			const native = file === "native-prebuilds.yml";
@@ -192,7 +192,8 @@ describe("workflow runner policy (senpi#9084)", () => {
 					releaseFiles.add(callee);
 					if (callee === "native-prebuilds.yml") {
 						for (const inputs of [{}, { dry_run: false }]) {
-							assert.equal(evaluateExpression(job.with.fresh.slice(3, -2), { inputs }), true, id);
+								if (typeof job.with.fresh === "string") assert.equal(evaluateExpression(job.with.fresh.slice(3, -2), { inputs }), true, id);
+								else assert.equal(job.with.fresh, true, id);
 						}
 					}
 				}

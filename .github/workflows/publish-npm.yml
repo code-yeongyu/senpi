@@ -128,6 +128,62 @@ jobs:
       dry_run: ${{ inputs.dry_run == true }}
       fresh: ${{ inputs.dry_run != true }}
 
+  # Start one standalone early build only when no matching handoff exists. The tag run owns the wait and the hosted
+  # verifier, so this dispatch job never builds or treats its own word as proof.
+  early-native-prebuilds:
+    needs: preflight
+    if: ${{ inputs.publish-only != true && inputs.shell_run_id == '' && inputs.dry_run != true && needs.preflight.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_SHA: ${{ needs.preflight.outputs.base_sha }}
+    steps:
+      - name: Checkout release helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Find or start the pinned early build
+        run: |
+          set -euo pipefail
+          runs="$RUNNER_TEMP/native-early-runs.json"
+          # workflow_dispatch's head_sha is the tip of main used for the dispatch. The helper also matches the
+          # run-name's input SHA, which is the source the standalone workflow validated and built.
+          gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/release-native-early.yml/runs?event=workflow_dispatch&branch=main&per_page=100" --jq '.workflow_runs' > "$runs"
+          artifacts="$RUNNER_TEMP/native-early-artifacts.json"
+          printf '{}' > "$artifacts"
+          while IFS= read -r run_id; do
+            metadata="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts" --jq '.artifacts[] | select(.name == "native-handoff")' 2>/dev/null | head -n 1 || true)"
+            if [[ -n "$metadata" ]]; then
+              jq --arg id "$run_id" --argjson artifact "$metadata" '.[$id] = $artifact' "$artifacts" > "$artifacts.tmp"
+              mv "$artifacts.tmp" "$artifacts"
+            fi
+          done < <(jq -r --arg sha "$SOURCE_SHA" '.[] | select(.path == ".github/workflows/release-native-early.yml" or (.workflow_url // "" | endswith("/actions/workflows/release-native-early.yml"))) | select(.event == "workflow_dispatch" and .head_branch == "main" and (.display_title == ("Release Native Early " + $sha) or .name == ("Release Native Early " + $sha))) | .id' "$runs")
+          decision="$(node --input-type=module - "$runs" "$artifacts" "$GITHUB_REPOSITORY" "$SOURCE_SHA" <<'NODE'
+          import { readFileSync } from "node:fs";
+          import { selectWorkflowRun } from "./scripts/release-native-early.mjs";
+          const [file, artifactsFile, repository, sourceSha] = process.argv.slice(2);
+          process.stdout.write(JSON.stringify(selectWorkflowRun(JSON.parse(readFileSync(file, "utf8")), {
+            repository,
+            sourceSha,
+            artifactsByRunId: JSON.parse(readFileSync(artifactsFile, "utf8")),
+          })));
+          NODE
+          )"
+          state="$(jq -r .state <<<"$decision")"
+          echo "early native handoff: ${state}" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "early native handoff decision: ${state}" >&2
+          if [[ "$state" == absent || "$state" == failed || "$state" == too-old ]]; then
+            gh workflow run release-native-early.yml --ref main -f "sha=${SOURCE_SHA}"
+            echo "started a fresh standalone early native build for ${SOURCE_SHA}" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "kept the existing early native run; the tag workflow will wait for it" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
   # senpi#7894: builds, validates and packs the tagged commit. It holds no OIDC grant and no token; the
   # release job below publishes what it packed. Use the tag push's native artifacts or require local readiness.
   pack:

@@ -20,10 +20,20 @@ on:
         required: false
         type: string
         default: ''
+      handoff:
+        description: 'Create a hosted artifact handoff for a preparation release'
+        type: boolean
+        default: false
     outputs:
       ready:
         description: "'true' when every target's prebuild was reused or built in this run (see job ready)"
         value: ${{ jobs.build.outputs.fresh || jobs.ready.outputs.ready || jobs.plan.outputs.reused_all }}
+      handoff_run_id:
+        description: 'The release run that built the fresh native artifacts'
+        value: ${{ jobs.handoff.outputs.run_id }}
+      handoff_sha256:
+        description: 'Checksums emitted by the fresh native build handoff job'
+        value: ${{ jobs.handoff.outputs.native_sha256 }}
   workflow_dispatch:
     inputs:
       native_package_dir:
@@ -81,6 +91,27 @@ env:
   ZIG_VERSION: 0.14.1
 
 jobs:
+  early-handoff-start:
+    if: ${{ inputs.handoff == true }}
+    name: Start native handoff
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      run_id: ${{ github.run_id }}
+      source_sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - name: Checkout pinned native source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ inputs.ref || '' }}
+      - name: Resolve source SHA
+        id: source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   # senpi#6622: each target's prebuild is keyed by every input that shapes it
   # (scripts/native-prebuild-key.mjs). This Linux job restores the targets whose key already has a
   # prebuild in the Actions cache, verifies each file's sha256 against the record the build job wrote,
@@ -265,6 +296,7 @@ jobs:
     if: ${{ !cancelled() && (inputs.fresh || (needs.plan.result == 'success' && needs.plan.outputs.missing_count != '0')) }}
     outputs:
       fresh: ${{ inputs.fresh && job.status == 'success' && 'true' || '' }}
+      sha256: ${{ steps.release_digest.outputs.sha256 }}
     # Do not let checkout-controlled matrix data choose a paid runner. A fork always
     # gets Ubuntu. Same-repository PRs may also need hosted macOS and Windows.
     runs-on: >-
@@ -555,6 +587,20 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Record fresh native checksums
+        id: release_digest
+        if: ${{ inputs.fresh }}
+        env:
+          TARGET_ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from "node:fs";
+          import { nativeTargetDigests } from "./scripts/release-native.mjs";
+          const value = JSON.stringify(nativeTargetDigests(process.env.RUNNER_TEMP + "/native-prebuild-artifact", process.env.TARGET_ARTIFACT));
+          appendFileSync(process.env.GITHUB_OUTPUT, `sha256=${value}\n`);
+          NODE
+
   # Saves each freshly built target under the key plan computed, after checking its record against
   # that key and plan's rustc; a build that resolved another rustc is left unsaved.
   save:
@@ -636,6 +682,59 @@ jobs:
         with:
           path: .native-prebuild-cache/native-prebuild-linux-arm64
           key: ${{ fromJSON(needs.plan.outputs.keys)['native-prebuild-linux-arm64'] }}
+
+  handoff:
+    if: ${{ always() && inputs.handoff == true && needs.early-handoff-start.result == 'success' }}
+    name: Complete native handoff
+    needs: [early-handoff-start, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run_id: ${{ github.run_id }}
+      native_sha256: ${{ steps.manifest.outputs.native_sha256 }}
+      artifact_digest: ${{ steps.upload-handoff.outputs.artifact-digest }}
+    steps:
+      - name: Checkout pinned native source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ inputs.ref || '' }}
+      - name: Mark failed native build
+        if: ${{ needs.build.result != 'success' }}
+        run: |
+          set -euo pipefail
+          echo "::error::The six fresh hosted native builds did not all succeed."
+          exit 1
+      - name: Download all fresh native artifacts
+        if: ${{ needs.build.result == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-prebuild-*
+          path: ${{ runner.temp }}/native-prebuild-artifacts
+          merge-multiple: true
+      - name: Create and publish the trusted handoff
+        id: manifest
+        if: ${{ needs.build.result == 'success' }}
+        env:
+          SOURCE_SHA: ${{ needs.early-handoff-start.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          manifest="$RUNNER_TEMP/native-handoff.json"
+          node scripts/release-native-early.mjs manifest "$SOURCE_SHA" "$GITHUB_RUN_ID" "$GITHUB_REPOSITORY" "$RUNNER_TEMP/native-prebuild-artifacts" > "$manifest"
+          echo "native_sha256=$(jq -c '.native_sha256' "$manifest")" >> "$GITHUB_OUTPUT"
+      - name: Upload native handoff manifest
+        id: upload-handoff
+        if: ${{ needs.build.result == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-handoff
+          path: ${{ runner.temp }}/native-handoff.json
+          if-no-files-found: error
+          retention-days: 14
 
   # A caller cannot read this workflow's result from needs.<job>.result: when every target is reused,
   # build and save are skipped, and a skipped job inside a called workflow can surface to the caller as
