@@ -6,7 +6,7 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
-import { getMessageText } from "../harness.ts";
+import { getMessageText, type HarnessOptions } from "../harness.ts";
 import { createIdentityHarness } from "../rpc-client-identity-harness.ts";
 
 type Fixture = Awaited<ReturnType<typeof createIdentityHarness>>;
@@ -49,7 +49,10 @@ function countIn(texts: readonly string[], needle: string): number {
 	return texts.filter((text) => text.includes(needle)).length;
 }
 
-async function stopFixture(fixtures: Fixture[]): Promise<{
+async function stopFixture(
+	fixtures: Fixture[],
+	extensionFactories: HarnessOptions["extensionFactories"] = [],
+): Promise<{
 	fixture: Fixture;
 	human: Client;
 	auto: Client;
@@ -60,6 +63,7 @@ async function stopFixture(fixtures: Fixture[]): Promise<{
 	const waiters: Array<() => void> = [];
 	const gates: Array<() => void> = [];
 	const fixture = await createIdentityHarness({
+		extensionFactories,
 		tools: [
 			{
 				name: "hold",
@@ -225,6 +229,36 @@ describe("senpi#10292 release mode delivers kept notices on the next message", (
 			});
 		},
 	);
+
+	it("stays released when a command starts no turn after two Stops", async () => {
+		const { fixture, human, auto, started, release } = await stopFixture(fixtures, [
+			(pi) => pi.registerCommand("noop", { description: "Starts no turn", handler: async () => {} }),
+		]);
+		const stopDuring = async (message: string): Promise<void> => {
+			const running = started();
+			await send(human, { type: "prompt", message });
+			await running;
+			const stop = send(human, { type: "abort", intent: "stop", awaitIdle: true });
+			release();
+			await stop;
+			await settle(fixture);
+		};
+		await stopDuring("Work on it");
+		await send(auto, { type: "prompt", message: NOTICE });
+		await settle(fixture);
+		await stopDuring("Carry on");
+
+		await send(human, { type: "resume_session", mode: "release" });
+		await settle(fixture);
+		const released = { data: { paused: false, pausedNoticeCount: 1 } };
+		expect(await send(human, { type: "get_state" })).toMatchObject(released);
+
+		await send(human, { type: "prompt", message: "/noop" });
+		await finishPrompts(human);
+		await settle(fixture);
+		expect(fixture.harness.faux.state.callCount).toBe(2);
+		expect(await send(human, { type: "get_state" })).toMatchObject(released);
+	});
 
 	it("without kept notices leaves a session that never had a hold unchanged", async () => {
 		const fixture = await createIdentityHarness();

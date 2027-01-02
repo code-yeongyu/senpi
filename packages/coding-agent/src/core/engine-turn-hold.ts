@@ -302,6 +302,7 @@ export class EngineTurnHold {
 		this.releaseBarrier = false;
 		this.goalDeferred = false;
 		if (!this.attended) for (const { kind, key, data } of this.released) this.addHold(kind, { key, data });
+		this.released = [];
 	}
 
 	consume(source: string, deliveredIds?: readonly string[]): boolean {
