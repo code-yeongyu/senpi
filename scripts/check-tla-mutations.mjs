@@ -8,6 +8,11 @@ import { isMainThread, parentPort, Worker, workerData } from "node:worker_thread
 
 // #9118: Change one transition at a time. Require both the invariant and the action that exposes the fault.
 const faults = {
+	"fatal-trap-exit": [
+		["withoutTrap.add(importer);", "", "noTrapListener", "load"],
+		["withoutTrap.add(importer);", 'if (importer === "lock") withoutTrap.add(importer);', "noTrapListener", "load"],
+		["withoutTrap.add(importer);", 'if (importer !== "pluginCopy") withoutTrap.add(importer);', "noTrapListener", "load"],
+	],
 	"desktop-startup": [
 		["!pending || held || stopped", "!pending || stopped", "controlsFirst", "reopen"],
 		["closing || observed !== epoch", "closing", "noStaleRelease", "release"],
