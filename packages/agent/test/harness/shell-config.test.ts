@@ -278,6 +278,11 @@ it("takes the bundled shell before Git Bash and PATH, and after them when set to
 		"bundled/bash.exe",
 	);
 	expect(shell(await getShellConfig(runPath, "system", async (path) => path === git, bundled))).toBe(git);
+	const runLauncher = async () => ({ stdout: `${WSL_LAUNCHER}\r\n`, status: 0 });
+	vi.mocked(mayHaveWslDistribution).mockReturnValue(true);
+	const launcherOnly = async (path: string) => path === WSL_LAUNCHER;
+	expect(shell(await getShellConfig(runLauncher, undefined, launcherOnly, bundled))).toBe("bundled/bash.exe");
+	expect(shell(await getShellConfig(runLauncher, "system", launcherOnly, bundled))).toBe(WSL_LAUNCHER);
 	vi.stubEnv("SENPI_WINDOWS_SHELL", "installed");
 	expect(shell(await getShellConfig(runPath, undefined, async (path) => path === git, bundled))).toBe(git);
 	expect(shell(await getShellConfig(runPath, undefined, async (path) => path === pathBash, bundled))).toBe(pathBash);

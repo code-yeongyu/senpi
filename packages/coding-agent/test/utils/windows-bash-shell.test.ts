@@ -157,8 +157,10 @@ it("takes the bundled shell before Git Bash and PATH, and after them when set to
 		).shell;
 	expect(await resolve(true, onPath)).toBe(bundled);
 	expect(await resolve(false, onPath)).toBe(bundled);
+	expect(await resolve(false, wsl)).toBe(bundled);
 	vi.stubEnv("SENPI_WINDOWS_SHELL", "installed");
 	expect(await resolve(true, onPath)).toBe(first);
 	expect(await resolve(false, onPath)).toBe(onPath);
+	expect(await resolve(false, wsl)).toBe(wsl);
 	expect(await resolve(false, null)).toBe(bundled);
 });
