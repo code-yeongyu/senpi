@@ -1488,8 +1488,9 @@ beside mail, other members and observations) declares `person_inputs` in `set_cl
 input stays automatic, but a single `prompt`, `steer` or `follow_up` it marks `origin: "person"` is a person's input:
 it is not held as a notice while a Stop or a run hold is live, it releases the Stop, and it is attributed to the user.
 Only that input changes; the next one without `origin` is automatic again. The mark is the client's word about a
-sender, so it is no proof of the text the person typed: the entry carries neither `inputText` nor `inputUnchanged`
-(see [session-format.md](session-format.md)). A client that takes the person's own typing and needs that proof opens a
+sender, so by itself it is no proof of the text the person typed: unless the connection also declares
+`interactive_user`, the entry carries neither `inputText` nor `inputUnchanged` (see
+[session-format.md](session-format.md)). A client that takes the person's own typing and needs that proof opens a
 second connection that declares `interactive_user` and sends nothing else over it.
 
 The role grants nothing else: a Stop (`intent: "stop"`) still needs `interactive_user`. It is declared and fixed
@@ -5976,7 +5977,7 @@ before, unless `expandPromptTemplates` is `false`.
 
 **A person's input on a shared connection**: `prompt`, `steer` and `follow_up` accept `origin: "person"` from a
 connection that declared [`person_inputs`](#person_inputs) (or `interactive_user`, where it changes nothing): that one
-input is a person's. On a `person_inputs` connection it carries no proof of the typed text. From any other connection
+input is a person's. Without `interactive_user` it carries no proof of the typed text. From any other connection
 the command is refused with `errorCode: "origin_not_permitted"` before anything of it is recorded; it is never quietly
 taken as automatic input.
 
