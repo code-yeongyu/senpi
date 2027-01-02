@@ -230,6 +230,9 @@ const faults = {
 		['if (phase !== "first-ready" || crashed) return;\n\tflushPending();', 'if (phase !== "first-ready" || crashed) return;\n\t// skipped flush', "providerOrderMatchesReplay", "consumeSecondTicket"],
 		['if (persistedSet.includes(value)) return;', 'if (false) return;', "noDuplicateWrites", "settleAlreadyFlushedMessageEnd"],
 	],
+	"session-stream-cut": [
+		["const SeedFromReplay = true", "const SeedFromReplay = false", "completePrefix", "install"],
+	],
 	"session-reload": [
 		["if (!busy)", "if (true)", "busySkipsVeto", "request"],
 		["gate = busy || cancelled", "gate = cancelled", "everyRequestAccountedFor", "afterVeto"],
