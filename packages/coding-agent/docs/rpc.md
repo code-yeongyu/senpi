@@ -2777,10 +2777,11 @@ which prints the bare socket path).
   generation handoff, `never` only attaches or starts, and `fallback` answers exit 4 rather than attaching
   to a host this build disagrees with. Under `fallback`, a host that takes the connection but
   gives no usable answer (silent for 10 s, overloaded, hangs up) is asked once more, so the command can take 20 s. An
-  answer in the second try is judged like any other. Without one the host is kept, and the command answers `fallback`
-  with reason `probe_timeout` or, for anything but silence, `probe_unanswered`. `action` is
-  `handoff` exactly when the socket was already served and the process behind it changed. An ensure invoked by an in-process session inside a multi-session host is
-  attach-only even when its caller requested an upgrade: a host generation never starts its own successor.
+  answer in the second try is judged like any other. If its socket refuses or is missing by then, the
+  host is gone and a new one is started. Otherwise the host is kept, and the command answers `fallback` with reason
+  `probe_timeout` or, for anything but silence, `probe_unanswered`. `action` is `handoff` exactly when the
+  socket was already served and the process behind it changed. An ensure invoked by an in-process session inside a
+  multi-session host is attach-only even when its caller requested an upgrade: a host generation never starts its own successor.
   This is process-local state, not an environment marker, so a shell child remains free to run the explicit
   `senpi host handoff` command.
 - `status` prints `{ reachable, refusal, lifecycle, socket, pid, pid_source, instanceId, generation, engineVersion, capabilities,

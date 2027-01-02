@@ -47,7 +47,7 @@ async function scratch(label: string): Promise<Qa> {
 	return { root, agentDir: join(root, "agent"), socket: join(root, "rpc.sock") };
 }
 
-/** A host that never answers the first compatibility check and answers every later ask. */
+/** A host that answers the compatibility check from ask `answerFrom` on; `earlier` says what the asks before it get, by default silence. */
 async function startLateAnswerHost(
 	socketPath: string,
 	protocol: Readonly<Record<string, unknown>>,
