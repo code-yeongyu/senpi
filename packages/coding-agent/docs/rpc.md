@@ -1485,10 +1485,11 @@ should use a second connection without the role.
 
 A client that carries several senders over one connection (for example a link client relaying its owner's chat rows
 beside mail, other members and observations) declares `person_inputs` in `set_client_info` instead. The connection's
-input stays automatic, but a single `prompt`, `steer` or `follow_up` it marks `origin: "person"` is a person's input,
-exactly as if an `interactive_user` connection had sent it: it is not held as a notice while a Stop or a run hold is
-live, it releases the Stop, and it is attributed to the user. Only that input changes; the next one without `origin`
-is automatic again. The role grants nothing else: a Stop (`intent: "stop"`) still needs `interactive_user`. It is
+input stays automatic, but a single `prompt`, `steer` or `follow_up` it marks `origin: "person"` counts like one from
+an `interactive_user` connection for a Stop and a run hold: it is not held as a notice while one is live, it releases
+the Stop, and it is attributed to the user. It carries no proof that the person typed the text: `inputText` and
+`inputUnchanged` stay empty. A client that takes the owner's own typing and needs that proof opens a second connection
+that declares `interactive_user`. Only that input changes; the next one without `origin` is automatic again. The role grants nothing else: a Stop (`intent: "stop"`) still needs `interactive_user`. It is
 declared and fixed exactly like `interactive_user` (`connection_role_fixed`), and a connection may declare both, where
 `origin` is redundant. A host that honors it names `person_inputs` in `get_protocol_info` capabilities.
 
