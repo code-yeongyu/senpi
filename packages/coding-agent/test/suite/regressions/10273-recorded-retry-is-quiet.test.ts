@@ -34,6 +34,17 @@ async function open(sibling?: Harness): Promise<Harness> {
 	return h;
 }
 
+/** The next time the lifecycle reports `state`; subscribe before the trigger. */
+function lifecycle(h: Harness, state: "failed" | "done"): Promise<void> {
+	return new Promise((resolve) => {
+		const stop = h.session.subscribe((event) => {
+			if (event.type !== "session_lifecycle" || event.lifecycle.state !== state) return;
+			stop();
+			resolve();
+		});
+	});
+}
+
 const RESET = "2099-01-01T00:00:00.000Z";
 
 it.each([
@@ -47,14 +58,15 @@ it.each([
 			errorMessage: `429 usage limit reached; blocked until ${RESET}`,
 		}),
 	]);
+	const failed = lifecycle(h, "failed");
 	await h.session.prompt("do the work");
-	await h.session.waitForIdle();
+	await failed;
 	if (later > 0) {
 		vi.useFakeTimers({ toFake: ["Date"], now: later });
 		h.session.dispose();
 		h = await open(h);
 	}
-	await vi.waitFor(() => expect(h.session.lifecycle.failure?.retryAtMs).toBe(Date.parse(RESET)));
+	expect(h.session.lifecycle.failure?.retryAtMs).toBe(Date.parse(RESET));
 
 	const state = buildRpcSessionState(h.session);
 	expect(state.quiescence).toMatchObject({ quiet: true, blockers: [] });
@@ -64,8 +76,9 @@ it.each([
 	if (free === undefined) throw new Error("no such model");
 	await h.session.setModel(free);
 	h.setResponses([fauxAssistantMessage("here it is")]);
+	const done = lifecycle(h, "done");
 	await h.session.prompt("go on");
-	await h.session.waitForIdle();
+	await done;
 	expect(h.faux.getCallLog().at(-1)?.modelId).toBe("free");
 	expect(h.session.lifecycle.failure).toBeUndefined();
 	expect(buildRpcSessionState(h.session).quiescence?.quiet).toBe(true);
