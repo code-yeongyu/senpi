@@ -5,7 +5,7 @@ import type { McpServerConfig } from "./config-schema.ts";
 import type { McpElicitationUiProvider } from "./elicitation.ts";
 import { ConnectError, TimeoutError } from "./errors.ts";
 import type { McpLogger } from "./log.ts";
-import { collectProcessTree, delay, reapProcessTree } from "./process-tree.ts";
+import { beginWindowsLookup, collectProcessTree, delay, reapProcessTree } from "./process-tree.ts";
 import type { ProjectMcpMaterialization } from "./project-skill-policy.ts";
 import { McpEraMemory, type McpEraSelection } from "./modern/era-memory.ts";
 import type { McpMaterializedTransport, McpTransportSpec } from "./transport-sdk.ts";
@@ -119,12 +119,14 @@ export async function shutdownMcpTransport(
 	const rootPid = connection.getRootPid();
 	// Found while the root still parents them: a root that exits on its own orphans its descendants.
 	const knownPids = rootPid === null ? [] : await collectProcessTree(rootPid);
+	const lookup = rootPid === null ? undefined : beginWindowsLookup(rootPid, connection.asyncErrorSink.logger);
 	const closePromise = connection.closeTransport();
 	if (rootPid !== null) {
 		// Closing the transport ends the child's stdin; its close event ends this wait early.
 		await Promise.race([closePromise, delay(stages.exitWaitMs)]);
 		await reapProcessTree(rootPid, {
 			knownPids,
+			lookup,
 			killWaitMs: stages.killWaitMs,
 			logger: connection.asyncErrorSink.logger,
 			termWaitMs: stages.termWaitMs,

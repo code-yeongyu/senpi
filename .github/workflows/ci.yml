@@ -1133,7 +1133,7 @@ jobs:
         shell: bash
         run: |
           node ../../scripts/run-tests.mjs bun --bun ../../node_modules/vitest/vitest.mjs run test/mcp/windows-server-tree.win32.test.ts --reporter=default --reporter=json --outputFile=vitest-mcp-trees-bun.json
-          node ../../scripts/vitest-executed-count.mjs --report vitest-mcp-trees-bun.json --file test/mcp/windows-server-tree.win32.test.ts --expect 4
+          node ../../scripts/vitest-executed-count.mjs --report vitest-mcp-trees-bun.json --file test/mcp/windows-server-tree.win32.test.ts --expect 5
           node ../../scripts/run-tests.mjs vitest run test/mcp/windows-server-tree.win32.test.ts --reporter=default --reporter=json --outputFile=vitest-mcp-trees-node.json
           node ../../scripts/vitest-executed-count.mjs --report vitest-mcp-trees-node.json --file test/mcp/windows-server-tree.win32.test.ts --expect 4
         working-directory: packages/coding-agent

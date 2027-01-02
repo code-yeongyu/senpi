@@ -2,7 +2,8 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { makeTempDir } from "../../../../scripts/vitest-temp.ts";
 import { normalizeServer } from "../../src/core/extensions/builtin/mcp/config.ts";
@@ -66,6 +67,42 @@ describe.skipIf(process.platform !== "win32")("MCP server trees on Windows", () 
 		process.kill(isBun ? process.pid : serverPid, isBun ? 0 : "SIGKILL");
 		await assertProcessDead(serverPid);
 	});
+
+	// Registered only where there is a job: CI counts a skipped test as a failure.
+	if (isBun)
+		it("keeps a plain child in the job and lets go of one that asks to leave", async () => {
+			const folder = makeTempDir(join(tmpdir(), "senpi-10269-"));
+			const source = (name: string): string =>
+				JSON.stringify(pathToFileURL(resolve("src/modes/rpc/tool-child", name)).href);
+			const script = join(folder, "starter.mjs");
+			// It starts nothing before it is told to: by then it is in the job.
+			writeFileSync(
+				script,
+				`import { spawn } from "node:child_process";
+import { loadKernel32Process, startBreakaway } from ${source("windows-breakaway.ts")};
+import { windowsCommandLine } from ${source("windows-command-line.ts")};
+process.stdin.once("data", () => {
+	const idle = [process.execPath, "-e", ${JSON.stringify(IDLE)}];
+	const plain = spawn(idle[0], idle.slice(1), { stdio: "ignore" });
+	const away = startBreakaway(loadKernel32Process(), windowsCommandLine(idle), process.env);
+	process.stdout.write(plain.pid + " " + away.pid + "\\n");
+});`,
+			);
+			const root = spawn(process.execPath, [script], { stdio: ["pipe", "pipe", "inherit"] });
+			started.push(root);
+			const rootPid = root.pid ?? -1;
+			trackWindowsServer(rootPid, logger);
+			root.stdin?.write("go\n");
+			const [output] = await once(root.stdout ?? root, "data");
+			const [plain = -1, away = -1] = String(output).trim().split(" ").map(Number);
+
+			await reapProcessTree(rootPid, { termWaitMs: 500, killWaitMs: 5_000, logger });
+
+			await assertProcessDead(plain);
+			expect(process.kill(away, 0)).toBe(true);
+			process.kill(away, "SIGKILL");
+			expect(errors).toEqual([]);
+		});
 
 	it("ends the server behind a cmd that was ended first, and no other process", async () => {
 		const bystander = spawn(process.execPath, ["-e", IDLE], { stdio: "ignore" });

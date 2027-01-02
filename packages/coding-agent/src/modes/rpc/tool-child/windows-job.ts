@@ -69,7 +69,7 @@ function extendedLimitInformation(keepsChildren: boolean): Uint8Array {
 	new DataView(info.buffer).setUint32(
 		LIMIT_FLAGS_OFFSET,
 		keepsChildren
-			? JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+			? JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK
 			: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
 		true,
 	);
@@ -89,7 +89,8 @@ export class WindowsJob {
 
 	/**
 	 * A name another process could already hold is refused: the job must be one this server created. With
-	 * `keepsChildren` every process a member starts from then on is a member too, and none can leave.
+	 * `keepsChildren` every process a member starts from then on is a member too, unless it is started with
+	 * `CREATE_BREAKAWAY_FROM_JOB`: refusing that would fail the start.
 	 */
 	static create(kernel: Kernel32Job, name?: string, { keepsChildren = false } = {}): WindowsJob {
 		const handle = kernel.CreateJobObjectW(null, name === undefined ? null : utf16z(name));

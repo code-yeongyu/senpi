@@ -1,6 +1,11 @@
 import type { WindowsProcessRow } from "@earendil-works/pi-agent-core/node";
-import { describe, expect, it } from "vitest";
-import { type ProcessTreeDeps, reapProcessTree } from "../../src/core/extensions/builtin/mcp/process-tree.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	beginWindowsLookup,
+	type ProcessTreeDeps,
+	reapProcessTree,
+	type WindowsLookup,
+} from "../../src/core/extensions/builtin/mcp/process-tree.ts";
 import {
 	takeWindowsServer,
 	trackWindowsServer,
@@ -21,12 +26,16 @@ const row = (pid: number, parentPid: number, startedMs: number, name = "node.exe
 	name,
 });
 const silent = { error: () => {} };
+afterEach(() => {
+	vi.useRealTimers();
+	takeWindowsServer(ROOT);
+});
 
 /** A host whose `taskkill` ends the pids it is given. */
 function host(rows: readonly WindowsProcessRow[], taskkill: "works" | "fails" = "works") {
 	const alive = new Set(rows.map((entry) => entry.pid));
 	const errors: string[] = [];
-	const deps: ProcessTreeDeps = {
+	const deps: { -readonly [Key in keyof ProcessTreeDeps]: ProcessTreeDeps[Key] } = {
 		platform: "win32",
 		execFile: async (_file, args) => {
 			if (taskkill === "fails") throw Object.assign(new Error("Access is denied"), { code: 1 });
@@ -37,19 +46,19 @@ function host(rows: readonly WindowsProcessRow[], taskkill: "works" | "fails" = 
 		isAlive: (pid) => alive.has(pid),
 		listWindowsProcesses: async () => rows,
 	};
-	const stop = () =>
+	const stop = (lookup?: WindowsLookup) =>
 		reapProcessTree(
 			ROOT,
-			{ termWaitMs: 0, killWaitMs: 0, logger: { error: (message) => errors.push(message) } },
+			{ termWaitMs: 0, killWaitMs: 0, lookup, logger: { error: (message) => errors.push(message) } },
 			deps,
 		);
-	return { alive, errors, stop };
+	return { alive, deps, errors, stop };
 }
 
 describe("stopping an MCP server without a Windows job", () => {
 	it("ends what a root that is already gone had started", async () => {
 		const target = host([row(100_006_000, ROOT, 100), row(100_007_000, 100_006_000, 200), row(100_008_000, 1, 50)]);
-		trackWindowsServer(ROOT, silent, undefined, NOW);
+		trackWindowsServer(ROOT, silent, { now: () => NOW });
 
 		await target.stop();
 
@@ -58,7 +67,7 @@ describe("stopping an MCP server without a Windows job", () => {
 
 	it("leaves a foreign process that got the root's pid since, and its children", async () => {
 		const target = host([row(ROOT, 1, 9000), row(100_006_000, ROOT, 100), row(100_009_100, ROOT, 9500)]);
-		trackWindowsServer(ROOT, silent, undefined, NOW);
+		trackWindowsServer(ROOT, silent, { now: () => NOW });
 
 		await target.stop();
 
@@ -67,7 +76,7 @@ describe("stopping an MCP server without a Windows job", () => {
 
 	it("leaves an old process whose own dead parent had the root's pid", async () => {
 		const target = host([row(ROOT, 1, -1), row(100_006_000, ROOT, 100), row(100_004_000, ROOT, -90_000)]);
-		trackWindowsServer(ROOT, silent, undefined, NOW);
+		trackWindowsServer(ROOT, silent, { now: () => NOW });
 
 		await target.stop();
 
@@ -76,16 +85,62 @@ describe("stopping an MCP server without a Windows job", () => {
 
 	it("knows its root when the clock of this process is a tick behind", async () => {
 		const target = host([row(ROOT, 1, 16), row(100_006_000, ROOT, 30)]);
-		trackWindowsServer(ROOT, silent, undefined, NOW);
+		trackWindowsServer(ROOT, silent, { now: () => NOW });
 
 		await target.stop();
 
 		expect([...target.alive]).toEqual([]);
 	});
 
+	it("leaves what another holder of the root's pid had started, when that holder has ended too", async () => {
+		vi.useFakeTimers({ now: NOW });
+		const started = host([row(100_006_000, ROOT, 100), row(100_009_100, ROOT, 3_600_500)]);
+		let rootAlive = true;
+		trackWindowsServer(ROOT, silent, { now: Date.now, isAlive: () => rootAlive });
+		rootAlive = false;
+		await vi.advanceTimersByTimeAsync(3_601_000);
+
+		await started.stop();
+
+		expect([...started.alive]).toEqual([100_009_100]);
+	});
+
+	it("uses the list from before the wait when a new one takes too long", async () => {
+		vi.useFakeTimers({ now: NOW });
+		const target = host([row(ROOT, 1, -1), row(100_006_000, ROOT, 100), row(100_004_000, ROOT, -90_000)]);
+		trackWindowsServer(ROOT, silent, { now: () => NOW, isAlive: () => true });
+		const lookup = beginWindowsLookup(ROOT, silent, target.deps);
+		target.deps.listWindowsProcesses = () => new Promise(() => {});
+
+		const stopped = target.stop(lookup);
+		await vi.advanceTimersByTimeAsync(3_000);
+		await stopped;
+
+		expect([...target.alive]).toEqual([100_004_000]);
+	});
+
+	it("ends a root that still runs with /T when there is no list in time", async () => {
+		vi.useFakeTimers({ now: NOW });
+		const target = host([row(ROOT, 1, -1)]);
+		const execs: (readonly string[])[] = [];
+		target.deps.execFile = async (_file, args) => {
+			execs.push(args);
+			target.alive.clear();
+			return { stdout: "" };
+		};
+		target.deps.listWindowsProcesses = () => new Promise(() => {});
+		trackWindowsServer(ROOT, silent, { now: () => NOW, isAlive: () => true });
+
+		const stopped = target.stop(beginWindowsLookup(ROOT, silent, target.deps));
+		await vi.advanceTimersByTimeAsync(3_000);
+		await stopped;
+
+		expect(execs).toEqual([["/F", "/T", "/PID", String(ROOT)]]);
+	});
+
 	it("says so when processes are left", async () => {
 		const target = host([row(ROOT, 1, -1), row(100_006_000, ROOT, 100)], "fails");
-		trackWindowsServer(ROOT, silent, undefined, NOW);
+		trackWindowsServer(ROOT, silent, { now: () => NOW });
 
 		await target.stop();
 
@@ -155,7 +210,7 @@ describe("an MCP server in a Windows job", () => {
 	it("takes in what the root started before it joined, at any depth, and nothing else", () => {
 		const { target, members } = jobHost(rows);
 
-		trackWindowsServer(ROOT, silent, target, NOW);
+		trackWindowsServer(ROOT, silent, { host: target, now: () => NOW });
 		takeWindowsServer(ROOT);
 
 		expect([...members]).toEqual([ROOT, 100_006_000, 100_007_000]);
@@ -164,7 +219,7 @@ describe("an MCP server in a Windows job", () => {
 	it("is ended and closed once when the server stops, also with the root gone", async () => {
 		const { target, calls } = jobHost(rows);
 		const other = host([]);
-		trackWindowsServer(ROOT, silent, target, NOW);
+		trackWindowsServer(ROOT, silent, { host: target, now: () => NOW });
 
 		await other.stop();
 		await other.stop();
@@ -176,7 +231,7 @@ describe("an MCP server in a Windows job", () => {
 	it("stays when a process the root had started cannot join", () => {
 		const { target, calls } = jobHost(rows, { refuses: 100_006_000 });
 
-		trackWindowsServer(ROOT, silent, target, NOW);
+		trackWindowsServer(ROOT, silent, { host: target, now: () => NOW });
 
 		expect(takeWindowsServer(ROOT)?.job).toBeDefined();
 		expect(calls).toEqual([]);
@@ -186,7 +241,7 @@ describe("an MCP server in a Windows job", () => {
 		const { target, calls } = jobHost(rows, { refuses: ROOT });
 		const errors: string[] = [];
 
-		trackWindowsServer(ROOT, { error: (message) => errors.push(message) }, target, NOW);
+		trackWindowsServer(ROOT, { error: (message) => errors.push(message) }, { host: target, now: () => NOW });
 
 		expect(takeWindowsServer(ROOT)?.job).toBeUndefined();
 		expect(calls).toEqual(["close"]);

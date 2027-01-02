@@ -1,3 +1,13 @@
+/** An ended process is not alive, also while somebody still holds a handle to it. */
+export function isProcessAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /** A quick look at the running processes through kernel32; the PowerShell listing takes half a second and more. */
 export interface WindowsProcessTable {
 	list(): { readonly pid: number; readonly parentPid: number }[];
