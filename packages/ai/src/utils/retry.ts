@@ -41,6 +41,9 @@ function escapeRegExp(text: string): string {
 	return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** OpenCode's refusal of a free model outside OpenCode: a verdict on the model, in the shape of a spent allowance (senpi#10275). */
+export const OPENCODE_FREE_MODEL_REFUSAL = /\bFree models work in OpenCode\b/i;
+
 /**
  * OpenAI hard account-quota exhaustion (senpi#1969). The wire evidence is a 429
  * whose body is `{"type":"usage_limit_reached","message":"The usage limit has

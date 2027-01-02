@@ -1,4 +1,5 @@
 import {
+	OPENCODE_FREE_MODEL_REFUSAL,
 	describeProviderStallForUser,
 	formatStallDuration,
 	isAnthropicThirdPartyBillingMessage,
@@ -160,6 +161,9 @@ export function describeProviderFailureForUser(
 	}
 	if (FIXED_OVERHEAD_OVERFLOW_PATTERN.test(message)) {
 		return message;
+	}
+	if (OPENCODE_FREE_MODEL_REFUSAL.test(message)) {
+		return `OpenCode refused ${options.model ?? "this model"}: its free models work only in OpenCode itself. Choose another model or another provider.`;
 	}
 	if (BARE_PROMPT_TOO_LONG_PATTERN.test(message)) {
 		return `The request exceeded the model's context window (${message}). Compact the conversation, disable unused tools or connectors, start a new session, or switch to a model with a larger context window.`;

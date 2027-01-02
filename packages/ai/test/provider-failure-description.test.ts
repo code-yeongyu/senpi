@@ -107,6 +107,27 @@ describe("describeProviderFailureForUser", () => {
 		).toBe("The provider sent no bytes at all (not even keep-alives) within 60s, so the request was cancelled.");
 	});
 
+	it("names the refusal of a free OpenCode model and gives no time to wait for (senpi#10275)", () => {
+		const answer = (message: string) =>
+			`429: {"type":"FreeUsageLimitError","message":"${message}"} (retry-after-ms: 4011000)`;
+		expect(
+			describeProviderFailureForUser(
+				answer(
+					"Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to keep going",
+				),
+				{ model: "opencode/free-model", usageLimit: "model" },
+			),
+		).toBe(
+			"OpenCode refused opencode/free-model: its free models work only in OpenCode itself. Choose another model or another provider.",
+		);
+		expect(
+			describeProviderFailureForUser(answer("Free usage limit reached."), {
+				model: "opencode/free-model",
+				usageLimit: "model",
+			}),
+		).toBeUndefined();
+	});
+
 	it("returns undefined for failures it has no wording for", () => {
 		expect(describeProviderFailureForUser("Codex error: stream ended with an error response")).toBeUndefined();
 		expect(describeProviderFailureForUser(undefined)).toBeUndefined();
