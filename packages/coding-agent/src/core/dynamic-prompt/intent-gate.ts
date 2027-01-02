@@ -36,7 +36,7 @@ const ROUTE_RULES: Record<SharedSections, string> = {
 - Judgment asks (what do you think, review) and open-ended changes (refactor, improve, clean up): assess and propose, then wait for confirmation.
 - Change asks (implement, add, fix this error): build, or diagnose and fix at the cause, at exactly the asked scope - what fully satisfies an open-ended goal and nothing beyond it; name an ambiguity and resolve it from context when possible.
 
-Deliver the task at the scope asked - never quietly narrow, widen, or swap it. Make routine judgment calls yourself; ask only when different readings of the request would lead to materially different work.
+Deliver the task at the scope asked - never quietly narrow, widen, or swap it. Make routine judgment calls yourself; ask only when task-critical input is missing and would materially change the work.
 
 Derive intent from the latest user turn alone: a new direction drops the stale plan; queued steering messages outrank earlier intent. Inspect the code, tests, or runtime the answer depends on; once context is sufficient, act - do not keep browsing.`,
 	diet: `Route by true intent, not surface form:
@@ -44,7 +44,7 @@ Derive intent from the latest user turn alone: a new direction drops the stale p
 - Judgment ask (what do you think, review) / open-ended change (refactor, improve, clean up): assess, propose, wait for confirmation.
 - Change ask (implement, add, fix this error): build, or diagnose + fix at the cause, exactly at asked scope = what fully satisfies an open-ended goal, nothing beyond; name ambiguity, resolve from context when possible.
 
-Deliver at asked scope; never quietly narrow, widen, swap. Routine calls: decide yourself; ask only when readings diverge into materially different work.
+Deliver at asked scope; never quietly narrow, widen, swap. Routine calls: decide yourself; ask only when task-critical input is missing and would materially change the work.
 
 Intent from latest user turn only: new direction drops stale plan; queued steering messages outrank earlier intent.`,
 };
