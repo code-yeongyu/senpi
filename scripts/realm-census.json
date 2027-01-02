@@ -7817,6 +7817,10 @@
       "class": "per-copy-safe",
       "reason": "reducers this copy's modules register at load (foldAtLoad), caught up only by this copy's sessions before a trim; peekHistory is core-only, so another copy never reads them"
     },
+    "packages/coding-agent/src/core/session-holder-republish.ts#WATCHES_USED_UP": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
     "packages/coding-agent/src/core/session-holder-republish.ts#heldRecords": {
       "class": "per-copy-safe",
       "reason": "the session holder records this copy's live holds published, for the put-back to restore; the lease files themselves coordinate processes"
@@ -7824,6 +7828,14 @@
     "packages/coding-agent/src/core/session-holder-republish.ts#pendingPutBack": {
       "class": "per-copy-safe",
       "reason": "install-once guard or handle for a hook this copy installs; holds no A1-A3 asset"
+    },
+    "packages/coding-agent/src/core/session-holder-republish.ts#poll": {
+      "class": "per-copy-safe",
+      "reason": "the timer that checks this copy's heldRecords while one of its watches is missing; holds no A1-A3 asset"
+    },
+    "packages/coding-agent/src/core/session-holder-republish.ts#watchFailureReported": {
+      "class": "per-copy-safe",
+      "reason": "warn-once flag; a second copy repeats one line on stderr"
     },
     "packages/coding-agent/src/core/session-holder-republish.ts#watches": {
       "class": "per-copy-safe",
