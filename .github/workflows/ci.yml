@@ -1081,7 +1081,7 @@ jobs:
         arch: [x64, arm64]
     runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-latest' }}
     # The suite step's cap plus 10 minutes of setup, as in windows-combined.
-    timeout-minutes: 15
+    timeout-minutes: 19
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
