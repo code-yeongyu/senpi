@@ -2,6 +2,17 @@
   "version": 1,
   "models": [
     {
+      "id": "fatal-trap-exit",
+      "spec": "specs/tla/fatal-trap-exit.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/file-lock.ts",
+        "packages/coding-agent/src/core/process-crash-record.ts",
+        "packages/coding-agent/src/core/exit-signals.cts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/env-grants-store.ts"
+      ],
+      "description": "No importer registers a JavaScript trap listener before a fatal fault (senpi#10266)"
+    },
+    {
       "id": "desktop-startup",
       "spec": "specs/tla/desktop-startup.tla.ts",
       "watch": [
