@@ -26,7 +26,7 @@ import type { AccountLimits } from "../subscription-limits/limit-store.ts";
 import { pinAfterSwitch } from "./pin.ts";
 import type { FallbackRevertPolicy } from "./settings.ts";
 import { permitsSessionFallback } from "./session-reasons.ts";
-import { isPureNetworkTransient } from "./transient-network.ts";
+import { isTransportOnlyFailure } from "./transient-network.ts";
 import { type UsageLimitScopeProbe, UnusableEntries } from "./unusable.ts";
 import { type UsageLimitScope, usageLimitScope } from "./usage-limit.ts";
 
@@ -38,12 +38,6 @@ export class RetryFallbackController {
 	private state: ActiveFallbackState | undefined;
 	private requested: Model<Api> | undefined;
 	private lastExhaustedChainKey: string | undefined;
-	// A fallback forced by a network blip serves out its turn; only the next turn boundary reverts it.
-	private heldForNetworkBlip = false;
-	// The model a network blip just failed on: none of its rungs is tried in that walk (senpi#3344).
-	private blipModel: string | undefined;
-	/** Bases that failed on a pure network blip this turn; the blip leaves no hold to clear, so none of them has "recovered". */
-	private readonly turnBlips = new Set<string>();
 	// The model a configuration error just failed on: none of its rungs is tried in that walk, rescans included
 	// (senpi#8557). Another thinking level of a model the route does not serve fails the same way.
 	private configFailedModel: string | undefined;
@@ -142,7 +136,6 @@ export class RetryFallbackController {
 
 	resetTurn(): void {
 		this.triedSelectors.clear();
-		this.turnBlips.clear();
 		this.refusedProviders.clear();
 		this.refusals.length = 0;
 		this.lastExhaustedChainKey = undefined;
@@ -150,7 +143,6 @@ export class RetryFallbackController {
 
 	clear(): void {
 		this.state = undefined;
-		this.heldForNetworkBlip = false;
 		this.canonicalCache = undefined;
 		this.resetTurn();
 	}
@@ -252,8 +244,6 @@ export class RetryFallbackController {
 	 */
 	async maybeRestorePrimary(boundary: "turn" | "continuation" = "turn"): Promise<boolean> {
 		const revertPolicy = this.deps.getSettings().revertPolicy;
-		const heldForNetworkBlip = this.heldForNetworkBlip && boundary === "continuation";
-		if (boundary === "turn") this.heldForNetworkBlip = false;
 		const state = this.state;
 		const current = this.deps.getCurrentSelector();
 		if (!state || !current) return false;
@@ -268,11 +258,7 @@ export class RetryFallbackController {
 		releaseOnLimitReset(state, model, this.deps, this.unusable);
 		if (state.pinned || !this.deps.isAuthAvailable(model.provider)) return false;
 		const stranded = this.unusable.isUnusable(current.model) && !this.unusable.isUnusable(model);
-		if (
-			!stranded &&
-			(heldForNetworkBlip || this.unusable.isUnusable(model) || !this.originalRecovered(state, revertPolicy))
-		)
-			return false;
+		if (!stranded && (this.unusable.isUnusable(model) || !this.originalRecovered(state, revertPolicy))) return false;
 		return await this.revertTo(model, state, current, stranded);
 	}
 
@@ -332,7 +318,6 @@ export class RetryFallbackController {
 			this.deps.logger.info("fallback_cleared_manual", { selector: formatSelector(model) });
 		}
 		this.state = undefined;
-		this.heldForNetworkBlip = false;
 		this.ownFailures.delete(formatSelector(model));
 		this.deps.cooldowns.clearModel(formatSelector(model));
 		this.unusable.clear(model);
@@ -377,10 +362,9 @@ export class RetryFallbackController {
 	 * half-open probe - independent of whether a fallback candidate remains.
 	 */
 	noteHealthFailure(model: Model<Api>, thinkingLevel: ThinkingLevel | undefined, failure: CircuitFailure): void {
+		if (isTransportOnlyFailure(failure)) return;
 		this.emitScopeProbe(this.unusable.note(model, failure));
 		if (!this.managedChainKey({ model, thinkingLevel })) return;
-		// A pure network fault is the transport's, not the model's: it never opens the shared circuit (senpi#3306).
-		if (isPureNetworkTransient(failure.errorMessage)) return;
 		this.ownFailures.add(formatSelector(model));
 		this.probes.noteFailure(formatSelector(model), failure);
 	}
@@ -431,6 +415,8 @@ export class RetryFallbackController {
 		failure: CircuitFailure & { refusedProvider?: string; modelConfig?: boolean },
 		failureObserved = true,
 	): Promise<boolean> {
+		if (reason !== "billing" && !failure.modelConfig && !failure.refusedProvider && isTransportOnlyFailure(failure))
+			return false;
 		const reasons = this.deps.getSettings().retryReasons;
 		if (
 			reasons &&
@@ -439,14 +425,10 @@ export class RetryFallbackController {
 			return false;
 		if (failure.refusedProvider !== undefined) this.refusedProviders.add(failure.refusedProvider);
 		const current = this.deps.getCurrentSelector();
-		const blip = reason === "transient" && isPureNetworkTransient(failure.errorMessage);
-		this.blipModel = blip && current ? formatSelector(current.model) : undefined;
-		if (this.blipModel) this.turnBlips.add(this.blipModel);
 		this.configFailedModel = failure.modelConfig && current ? formatSelector(current.model) : undefined;
 		try {
 			return await this.walkFallback(reason, failure, failureObserved);
 		} finally {
-			this.blipModel = undefined;
 			this.configFailedModel = undefined;
 		}
 	}
@@ -457,9 +439,6 @@ export class RetryFallbackController {
 		failureObserved: boolean,
 	): Promise<boolean> {
 		const current = this.deps.getCurrentSelector();
-		// A network blip that outlasted the same-model retries may fall back for this turn, but it
-		// leaves no cooldown or open circuit on the primary, so the next turn boundary reverts (senpi#3306).
-		const networkBlip = reason === "transient" && isPureNetworkTransient(failure.errorMessage);
 		// Only a transient failure that spent its budget opens the shared circuit
 		// here; billing/quota exhaustion is recorded at the failure itself (see
 		// noteHealthFailure) so the final chain entry opens too.
@@ -469,23 +448,18 @@ export class RetryFallbackController {
 		const limit = current ? this.unusable.scope(current.model, failure) : usageLimitScope(failure);
 		// A model-wide park (transient, billing) can rule out the current model's other rungs, so the
 		// walk re-scans after noting it; the first scan logs only when no re-scan follows.
-		const modelWidePark = !networkBlip && failureObserved && (reason === "transient" || reason === "billing");
+		const modelWidePark = failureObserved && (reason === "transient" || reason === "billing");
 		let candidate = this.nextCandidate(false, !modelWidePark);
 		if (!current || !candidate) {
 			if (modelWidePark) this.nextCandidate(false, true);
 			return false;
 		}
 		const currentBase = formatSelector(current.model);
-		if (
-			!networkBlip &&
-			failureObserved &&
-			(reason === "transient" || reason === "hard-error" || reason === "billing")
-		) {
+		if (failureObserved) {
 			// A hard error is charged to the rung that failed (a level the model rejects, or any
 			// non-retryable failure there), so it parks only that rung and a
 			// later rung of the same model stays reachable; a transient or billing failure parks the
-			// whole model, which is unhealthy at every level (senpi#3311). A network blip parks
-			// nothing (senpi#3306).
+			// whole model, which is unhealthy at every level (senpi#3311).
 			const parked =
 				reason === "hard-error"
 					? rungSelector({
@@ -502,7 +476,6 @@ export class RetryFallbackController {
 		while (candidate) {
 			try {
 				await this.applyCandidate(current, candidate, reason, limit);
-				this.heldForNetworkBlip ||= networkBlip;
 				return true;
 			} catch (error) {
 				if (!this.deps.isCandidateRefusal?.(error)) throw error;
@@ -667,8 +640,7 @@ export class RetryFallbackController {
 			isCircuitOpen: (base) => this.deps.circuits?.isOpen(base) ?? false,
 			isSpent: (selector) => this.unusable.skipCandidate(selector) || previewLimit?.(selector) === true,
 			isProviderRefused: (provider) => provider === refusedProvider || this.refusedProviders.has(provider),
-			skippedModel: (base) =>
-				base === this.configFailedModel ? "model-config" : base === this.blipModel ? "network-blip" : undefined,
+			skippedModel: (base) => (base === this.configFailedModel ? "model-config" : undefined),
 			skip: (raw, skipReason) => this.skip(raw, skipReason),
 		};
 		let candidate = firstUsableCandidate(entries, current, filters);
@@ -685,10 +657,7 @@ export class RetryFallbackController {
 					...filters,
 					// An open circuit suppresses instead of probing: the breaker's own
 					// probe schedule, not this wrap, re-opens the road to that head.
-					// A head that blipped earlier this turn shows no recovery; wrapping
-					// to it would skip the outage backoff (senpi#3709).
-					isSuppressed: (base) =>
-						filters.isSuppressed(base) || this.probes.isOpen(base) || this.turnBlips.has(base),
+					isSuppressed: (base) => filters.isSuppressed(base) || this.probes.isOpen(base),
 					isCircuitOpen: () => false,
 				});
 			}

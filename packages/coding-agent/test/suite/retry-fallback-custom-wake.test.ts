@@ -170,29 +170,18 @@ describe("fallback recovery on custom wakes", () => {
 		expect(calledModels(harness)).toEqual(["faux-1", "faux-2"]);
 	});
 
-	it("keeps a network-blip hold across an idle wake and reverts at the next prompt", async () => {
+	it("keeps the primary selected on an idle wake after an exhausted transport retry", async () => {
 		const harness = await chain();
 		harness.setResponses([
-			fauxAssistantMessage("", {
-				stopReason: "error",
-				errorMessage: "TypeError: fetch failed (ECONNRESET): connection reset by peer",
-			}),
-			fauxAssistantMessage("fallback answer"),
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "fetch failed: ECONNRESET" }),
 			fauxAssistantMessage("wake answer"),
-			fauxAssistantMessage("primary answer"),
 		]);
 		await harness.session.prompt("first");
-
-		// The idle wake is an automatic continuation, so the network-blip hold
-		// survives it (senpi#3306): the wake runs on the fallback, not the primary.
 		await harness.session.sendCustomMessage(wake, { triggerTurn: true });
-		expect(harness.session.model?.id).toBe("faux-2");
-		expect(harness.eventsOfType("retry_fallback_reverted")).toEqual([]);
-		expect(calledModels(harness)).toEqual(["faux-1", "faux-2", "faux-2"]);
 
-		// The next real prompt is a turn boundary: it clears the hold and restores the primary.
-		await harness.session.prompt("second");
-		expect(harness.eventsOfType("retry_fallback_reverted")).toMatchObject([{ from: fallback, to: primary }]);
 		expect(harness.session.model?.id).toBe("faux-1");
+		expect(harness.eventsOfType("retry_fallback_applied")).toEqual([]);
+		expect(harness.eventsOfType("retry_fallback_reverted")).toEqual([]);
+		expect(calledModels(harness)).toEqual(["faux-1", "faux-1"]);
 	});
 });
