@@ -7950,7 +7950,13 @@ export class InteractiveMode {
 	 */
 	private unhandledRejection(reason: unknown): void {
 		if (isDeadTerminalError(reason)) {
-			this.emergencyTerminalExit({ origin: "dead-terminal unhandledRejection", error: reason });
+			// A terminal write can reject just ahead of the hangup signal. Let that signal own
+			// shutdown rather than interrupting the extension writes with an emergency exit.
+			setImmediate(() => {
+				if (this.isShuttingDown) return;
+				this.emergencyTerminalExit({ origin: "dead-terminal unhandledRejection", error: reason });
+			});
+			return;
 		}
 		if (isRecoverableInspectorVmImportError(reason, "unhandledRejection")) {
 			this.showWarning(INSPECTOR_VM_IMPORT_WARNING);

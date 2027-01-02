@@ -5,6 +5,7 @@
  * wakes are paced by the notifier instead. Output stays in the runtime's bounded history; a record
  * holds at most one unfinished line.
  */
+import { watchesEndWithProcess } from "../../../../utils/fs-watch.ts";
 import { MonitorLineBuffer } from "./monitor-line-buffer.ts";
 import {
 	allocateMonitorId,
@@ -18,6 +19,10 @@ import { FIRE_BUDGET_WINDOW_MS, runawayPauseSummary } from "./shared.ts";
 import type { MonitorDurabilityClass } from "./terminal-manifest.ts";
 import { type StoppedSession, stopWarning, whenStopKnown } from "./stop-result.ts";
 import { describeExit, describeExitInFull } from "./tools/spawn.ts";
+
+// A unit stop can deliver the shell exit before the engine's signal. Allow one PTY drain window
+// for that signal, without delaying successful exits or stops requested through the manager.
+const INTERRUPTED_EXIT_GRACE_MS = 250;
 
 export interface RegisterMonitorOptions {
 	readonly id: string;
@@ -72,6 +77,7 @@ export interface MonitorRecord extends MonitorRecordBase {
 	readonly wakesPerHour: number | undefined;
 	unsubscribeOutput: (() => void) | undefined;
 	unsubscribeExit: (() => void) | undefined;
+	interruptedExitTimer?: ReturnType<typeof setTimeout>;
 	readonly humanInput: boolean;
 }
 
@@ -211,10 +217,20 @@ export class CommandMonitorSource {
 
 	/** The watch stays listed until its stop is known, so nothing takes it for finished before its summary arrives. */
 	#settle(record: MonitorRecord): void {
-		if (record.settled) return;
+		if (record.settled || record.interruptedExitTimer !== undefined) return;
 		record.unsubscribeOutput?.();
 		record.unsubscribeExit?.();
-		whenStopKnown(record.runtime, (outcome) => this.#finish(record, outcome));
+		const finish = () => whenStopKnown(record.runtime, (outcome) => this.#finish(record, outcome));
+		const exit = record.runtime.exitResult;
+		// The native PTY reports a signal as a non-zero exit code with no signal name.
+		if (record.persistent && exit && !exit.cancelled && !exit.error && (exit.signal || exit.exitCode)) {
+			// Keep the watch in the final snapshot: settling also deletes its restore directory.
+			record.interruptedExitTimer = setTimeout(() => {
+				if (!watchesEndWithProcess()) finish();
+			}, INTERRUPTED_EXIT_GRACE_MS);
+			return;
+		}
+		finish();
 	}
 
 	#finish(record: MonitorRecord, outcome: StoppedSession): void {
@@ -249,6 +265,7 @@ export class CommandMonitorSource {
 	#disposeRecord(record: MonitorRecord): void {
 		if (record.settled) return;
 		record.settled = true;
+		clearTimeout(record.interruptedExitTimer);
 		record.unsubscribeOutput?.();
 		record.unsubscribeExit?.();
 		this.#records.delete(record.id);
