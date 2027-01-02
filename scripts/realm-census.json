@@ -7685,6 +7685,14 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
+    "packages/coding-agent/src/core/retry-fallback/model-route.ts#modelRouteSchema": {
+      "class": "constant",
+      "reason": "schema or descriptor built once at load; never written after load"
+    },
+    "packages/coding-agent/src/core/retry-fallback/model-route.ts#modelRung": {
+      "class": "constant",
+      "reason": "schema or descriptor built once at load; never written after load"
+    },
     "packages/coding-agent/src/core/retry-fallback/billing.ts#BILLING_ERROR_PATTERN": {
       "class": "constant",
       "reason": "regex without g/y flags; carries no lastIndex state"

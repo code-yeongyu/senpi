@@ -12,7 +12,29 @@ export function limitResetAt(
 	message: Pick<AssistantMessage, "errorMessage" | "providerDiagnostic">,
 	wallNow: number,
 ): number | undefined {
-	const diagnostic = message.providerDiagnostic;
+	const text = fallbackClassificationText(message.errorMessage) ?? "";
+	const resetMs =
+		explicitLimitResetMs(message.providerDiagnostic, text, wallNow) ??
+		parseRetryAfterMsMarker(text) ??
+		extract429RetryAfterMs({ bodyText: text });
+	return resetMs !== undefined && Number.isFinite(resetMs) && resetMs > 0 ? wallNow + resetMs : undefined;
+}
+
+/** The provider's quota or rate-limit reset, excluding relative Retry-After backoff. */
+export function explicitLimitResetAt(
+	message: Pick<AssistantMessage, "errorMessage" | "providerDiagnostic">,
+	wallNow: number,
+): number | undefined {
+	const text = fallbackClassificationText(message.errorMessage) ?? "";
+	const resetMs = explicitLimitResetMs(message.providerDiagnostic, text, wallNow);
+	return resetMs !== undefined && Number.isFinite(resetMs) && resetMs > 0 ? wallNow + resetMs : undefined;
+}
+
+function explicitLimitResetMs(
+	diagnostic: AssistantMessage["providerDiagnostic"],
+	text: string,
+	wallNow: number,
+): number | undefined {
 	const resetsAt = diagnostic?.resetsAt;
 	if (
 		(diagnostic?.category === "quota" || diagnostic?.category === "rate_limit") &&
@@ -20,10 +42,7 @@ export function limitResetAt(
 		Number.isFinite(resetsAt) &&
 		resetsAt > wallNow
 	) {
-		return resetsAt;
+		return resetsAt - wallNow;
 	}
-	const text = fallbackClassificationText(message.errorMessage) ?? "";
-	const resetMs =
-		usageLimitResetMs(text, wallNow) ?? parseRetryAfterMsMarker(text) ?? extract429RetryAfterMs({ bodyText: text });
-	return resetMs !== undefined && Number.isFinite(resetMs) && resetMs > 0 ? wallNow + resetMs : undefined;
+	return usageLimitResetMs(text, wallNow);
 }

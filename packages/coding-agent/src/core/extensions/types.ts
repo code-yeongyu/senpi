@@ -545,6 +545,8 @@ export interface ExtensionSessionSettings {
 	setFallbackRevertPolicy(policy: "turn" | "cooldown-expiry" | "never"): Promise<void>;
 	reload(): Promise<void>;
 	getFallbackStatus(): RetryFallbackStatus | undefined;
+	/** Select an ordered route for this session, optionally starting on an eligible lower rung. */
+	applyModelRoute?(route: unknown, initial?: { provider: string; id: string }): Promise<boolean>;
 }
 
 export interface ContextUsage {

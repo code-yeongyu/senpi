@@ -2311,10 +2311,13 @@ export class SettingsManager {
 		return undefined;
 	}
 
-	getRetryFallbackSettings(): ResolvedRetryFallbackSettings {
+	getRetryFallbackSettings(
+		defaultRevertPolicy: ResolvedRetryFallbackSettings["revertPolicy"] = "turn",
+	): ResolvedRetryFallbackSettings {
 		// Chains in the session-only override layer (applyRetryFallbackProfile, or an SDK applyOverrides call) are the session's whole policy.
 		return resolveRetryFallbackSettings(this.settings.retry, {
 			sessionPolicy: this.runtimeOverrides.retry?.fallbackChains !== undefined,
+			defaultRevertPolicy,
 		});
 	}
 

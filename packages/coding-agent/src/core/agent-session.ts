@@ -446,7 +446,8 @@ import { RequiredCompactionError } from "./required-compaction-error.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
 import { isBillingErrorMessage } from "./retry-fallback/billing.ts";
 import { fallbackClassificationText } from "./retry-fallback/classification-text.ts";
-import { baseSelector, formatSelector } from "./retry-fallback/chains.ts";
+import { baseSelector, formatSelector, rungSelector } from "./retry-fallback/chains.ts";
+import { matchesFamily, parseBareSelector } from "./retry-fallback/expansion.ts";
 import {
 	acquireFallbackCircuits,
 	createFallbackCircuitAccess,
@@ -477,6 +478,7 @@ import {
 	type ModelConfigErrorEvent,
 	type ModelConfigErrorReporter,
 } from "./retry-fallback/model-config-error.ts";
+import { modelRouteSchema, type SessionModelRoute } from "./retry-fallback/model-route.ts";
 import { ProbeBackScheduler } from "./retry-fallback/probe-scheduler.ts";
 import { ForcedToolChoiceRecovery } from "./retry-fallback/forced-tool-choice.ts";
 import {
@@ -2274,6 +2276,7 @@ export class AgentSession {
 	private readonly _fallbackValidationWarnings: readonly string[];
 	private _providerRequiredNoticed = false;
 	private readonly _retryFallback: RetryFallbackController;
+	private _modelRoute: SessionModelRoute | null | undefined;
 	// Every rung that failed this turn, in order: the exhaustion event leads with the first (senpi#4084).
 	private _fallbackTurnFailures: FallbackRungFailure[] = [];
 	/** Models that already spent their one same-model retry on a proxy's empty credential pool this turn. */
@@ -2530,17 +2533,18 @@ export class AgentSession {
 		this._retryRandom = config.retryRandom ?? Math.random;
 		this._environmentContextEnabled = config.environmentContext ?? true;
 		this._retryFallback = new RetryFallbackController({
-			getSettings: () => this.settingsManager.getRetryFallbackSettings(),
+			getSettings: () => this._retrySettingsForModelRoute(),
 			registry: this._modelRegistry,
 			cooldowns: this._selectorCooldowns,
 			circuits: this._fallbackCircuits,
 			logger: fallbackLogger,
-			switchModel: async (model, thinking, reason) => {
+			switchModel: async (model, thinking, reason, resetAt) => {
 				const from = this.model ? `${this.model.provider}/${this.model.id}` : undefined;
 				await this._switchActiveModel(model, {
 					persistDefault: false,
 					appendSessionEntry: true,
 					entryReason: reason,
+					profileFallback: this._modelRoute?.profileId ? { thinking, resetAt } : undefined,
 					origin: { source: reason },
 					emitModelSelect: true,
 					modelSelectSource: reason,
@@ -2562,6 +2566,21 @@ export class AgentSession {
 			isAuthAvailable: (provider) => this._modelRuntime.hasConfiguredAuth(provider),
 			recoveryRevision: (provider) => credentialRecoveryRevision(this._modelRuntime.authStorage, provider),
 		});
+		const branch = this.sessionManager.getBranchStructure();
+		const selection = branch.findLast(
+			(entry) => entry.type === "model_change" && entry.reason === undefined && entry.source !== "restore",
+		);
+		if (selection?.type === "model_change") {
+			this._modelRoute = selection.modelRoute === null ? null : modelRouteSchema.safeParse(selection.modelRoute).data;
+			if (this._modelRoute?.profileId) {
+				const latest = branch.findLast((entry) => entry.type === "model_change" && entry.source !== "restore");
+				const resetAt = latest?.type === "model_change" && latest.reason === "fallback" ? latest.profileFallback?.resetAt : undefined;
+				this._retryFallback.startOnFallback(
+					this._modelRoute.models[0],
+					typeof resetAt === "number" && Number.isFinite(resetAt) ? resetAt : undefined,
+				);
+			}
+		}
 		this._unfollowProviderAccountChanges = followProviderAccountChanges(this._retryFallback);
 		this._probeBackScheduler = new ProbeBackScheduler({
 			now: this._fallbackNow,
@@ -5479,6 +5498,7 @@ export class AgentSession {
 					this._retryFallback.noteHealthFailure(failedModel, abandoned ? undefined : this.thinkingLevel, {
 						errorMessage: msg.errorMessage,
 						errorCause: msg.errorCause,
+						providerDiagnostic: msg.providerDiagnostic,
 						retryAfterMs: msg.errorMessage ? this._getProviderRetryDelayMs(msg.errorMessage) : undefined,
 					});
 				}
@@ -5609,6 +5629,7 @@ export class AgentSession {
 				this._retryFallback.noteHealthFailure(this.model, this.thinkingLevel, {
 					errorMessage: msg.errorMessage,
 					errorCause: msg.errorCause,
+					providerDiagnostic: msg.providerDiagnostic,
 				});
 			}
 			this._retryFallback.probes.release();
@@ -5960,6 +5981,14 @@ export class AgentSession {
 	 */
 	private _armProbeBackForDemotedSelector(selector: string, hintMs: number): void {
 		if (!selector) return;
+		const resetPending = () => {
+			const episode = this._retryFallback.activeState;
+			return (
+				episode?.originalSelector === selector &&
+				(episode.providerResetAt ?? 0) > this._selectorCooldowns.wallClock()
+			);
+		};
+		if (resetPending()) return;
 
 		// Guard: skip when the demoted selector is the ACTIVE model.
 		const currentModel = this.model;
@@ -5983,6 +6012,7 @@ export class AgentSession {
 			deadlineMs: schedule.deadlineMs,
 			authAvailable: () => this._modelRuntime.hasConfiguredAuth(provider),
 			runProbe: async (signal: AbortSignal): Promise<boolean> => {
+				if (resetPending()) return false;
 				// The shared circuit gates probe-back like any other request: no probe
 				// before the provider's Retry-After or the cooldown elapses, and none
 				// while another session holds the circuit's single probe.
@@ -6551,6 +6581,53 @@ export class AgentSession {
 
 	get serviceTier(): ServiceTier | undefined {
 		return this._currentServiceTier;
+	}
+
+	private _retrySettingsForModelRoute() {
+		const route = this._modelRoute;
+		const settings = this.settingsManager.getRetryFallbackSettings(route?.profileId ? "cooldown-expiry" : "turn");
+		if (!route?.profileId) return settings;
+
+		const chains: Record<string, readonly string[]> = {};
+		const overrides = this.settingsManager.getRawFallbackChains();
+		if (overrides && typeof overrides === "object") {
+			for (const key of Object.keys(overrides)) {
+				if (Object.hasOwn(settings.chains, key)) chains[key] = settings.chains[key];
+			}
+		}
+		if (!settings.sessionPolicy) {
+			const familyOverrides = Object.keys(chains).map(parseBareSelector).filter((key) => key !== undefined);
+			for (const [index, rung] of route.models.entries()) {
+				const key = baseSelector(rung);
+				if (Object.hasOwn(chains, key)) continue;
+				const model = familyOverrides.length > 0 && this._modelRegistry.find(rung.provider, rung.id);
+				if (model && familyOverrides.some(({ family, thinkingLevel }) =>
+					(!thinkingLevel || thinkingLevel === rung.thinkingLevel) && matchesFamily(model, family),
+				)) continue;
+				chains[key] = route.models.slice(index + 1).map((next) => rungSelector(next));
+			}
+		}
+		return { ...settings, chains, revertPolicy: route.revertPolicy ?? settings.revertPolicy };
+	}
+
+	/** The configured selection and current recovery episode are independent of the serving model. */
+	get modelRouting() {
+		const active = this._retryFallback.activeState;
+		const original = active?.originalSelector;
+		const separator = original?.indexOf("/") ?? -1;
+		const route = this._modelRoute;
+		const configured = route?.models[0] ??
+			(original && separator > 0
+				? { provider: original.slice(0, separator), id: original.slice(separator + 1), thinkingLevel: active?.originalThinkingLevel }
+				: this.model && { provider: this.model.provider, id: this.model.id, thinkingLevel: this.thinkingLevel });
+		return {
+			route,
+			configured,
+			activeFallback: active !== undefined,
+			reason: active?.reason,
+			nextResetAt: this._retryFallback.primaryResetAt,
+			revertPolicy: this._retrySettingsForModelRoute().revertPolicy,
+		};
 	}
 
 	/** The model an active fallback returns to, as `provider/id`. */
@@ -12459,6 +12536,8 @@ export class AgentSession {
 				origin: heldSwitchOrigin(pending.origin),
 				requestedThinkingLevel: pending.requestedThinkingLevel,
 			});
+			this._probeBackScheduler.cancel("manual-model-change");
+			this._retryFallback.clearForManualModelChange(pending.model);
 		} catch (error) {
 			this._emit({
 				type: "model_change_cancelled",
@@ -12576,6 +12655,52 @@ export class AgentSession {
 		stillAdmitted?: () => boolean,
 	): Promise<SystemPromptChangeEvent | undefined> {
 		return this._setModel(model, false, origin, requestedThinkingLevel, stillAdmitted);
+	}
+
+	async applyModelRoute(input: unknown, initial?: { provider: string; id: string }): Promise<boolean> {
+		const route = modelRouteSchema.parse(input);
+		if (route.inherited && (this._modelRoute === null || this._modelRoute?.explicit)) return false;
+		if (JSON.stringify(route) === JSON.stringify(this._modelRoute)) return true;
+		const previousRoute = this._modelRoute;
+		const apply = async (stillAdmitted: () => boolean) => {
+			let picked: (typeof route.models)[number] | undefined;
+			let model: Model<Api> | undefined;
+			for (const rung of route.models) {
+				if (initial && (initial.provider !== rung.provider || initial.id !== rung.id)) continue;
+				const candidate = this._modelRegistry.find(rung.provider, rung.id);
+				if (!candidate || !(await this._modelRuntime.checkAuth(candidate.provider))) continue;
+				picked = rung;
+				model = candidate;
+				break;
+			}
+			if (!model || !picked || this._modelRoute !== previousRoute || !stillAdmitted()) return undefined;
+			await this._switchActiveModel(model, {
+				persistDefault: false,
+				appendSessionEntry: true,
+				modelRoute: route,
+				origin: { source: "extension" },
+				emitModelSelect: true,
+				modelSelectSource: "set",
+				invalidateCompaction: true,
+				requestedThinkingLevel: picked.thinkingLevel,
+				allowDeferral: false,
+			});
+			this._probeBackScheduler.cancel("manual-model-change");
+			this._retryFallback.clear();
+			this._retryFallback.probes.release();
+			if (route.profileId) this._retryFallback.startOnFallback(route.models[0]);
+			return true;
+		};
+		// The binding barrier already owns this gap when a fresh session is choosing its initial route.
+		const binding = this._extensionBindingPromptReadiness;
+		if (binding && initial && !route.explicit && !route.inherited && !this.sessionManager.hasContextMessages()) {
+			return (await apply(() => this._extensionBindingPromptReadiness === binding && !this._disposed)) === true;
+		}
+		const result = await this.applyIdleSessionModel(() => true, async (stillAdmitted) => {
+			await apply(stillAdmitted);
+			return undefined;
+		});
+		return result === "selected";
 	}
 
 	/** Unlike an interactive pick, an external settings change must not take over a turn or release a hold. */
@@ -12790,6 +12915,8 @@ export class AgentSession {
 			persistDefault: boolean;
 			appendSessionEntry: boolean;
 			entryReason?: "fallback" | "fallback-revert";
+			modelRoute?: SessionModelRoute;
+			profileFallback?: { thinking: ThinkingLevel; resetAt?: number };
 			/** Recorded on the `model_change` entry, the event and the session log (senpi#2870). */
 			origin: ModelChangeOrigin;
 			emitModelSelect: boolean;
@@ -12893,6 +13020,9 @@ export class AgentSession {
 				opts.admittedFitCharge ??
 				(opts.repairWithSlice ? await this._reduceForSwitchTarget(model, charge) : charge);
 			this._assertModelUsableForSwitch(model, admittedFitCharge);
+			const modelRoute = opts.entryReason
+				? undefined
+				: opts.modelRoute ?? (opts.origin.source === "extension" || opts.origin.source === "provider-login" ? undefined : null);
 			if (opts.appendSessionEntry) {
 				this.sessionManager.appendModelChange(
 					model.provider,
@@ -12900,8 +13030,13 @@ export class AgentSession {
 					opts.entryReason,
 					previousModel?.provider,
 					previousModel?.id,
-					{ origin: opts.origin, duringTurn },
+					{ origin: opts.origin, duringTurn, modelRoute, profileFallback: opts.profileFallback },
 				);
+			}
+			if (!opts.entryReason) {
+				this._modelRoute = modelRoute;
+				this.agent.abortServerSideFallback =
+					this.settingsManager.getAbortServerSideFallback() && this._retryFallback.hasConfiguredChain();
 			}
 			if (opts.persistDefault) this.settingsManager.setDefaultModelAndProvider(model.provider, model.id);
 			this._sessionLogger.info(
@@ -13128,8 +13263,9 @@ export class AgentSession {
 				undefined,
 				currentModel?.provider,
 				currentModel?.id,
-				{ origin: cycle.origin, duringTurn },
+				{ origin: cycle.origin, duringTurn, modelRoute: null },
 			);
+			this._modelRoute = null;
 			if (cycle.persistDefault) this.settingsManager.setDefaultModelAndProvider(next.model.provider, next.model.id);
 			this._sessionLogger.info(
 				"model_change",
@@ -16013,7 +16149,8 @@ export class AgentSession {
 					maxHistoricalImages: this.settingsManager.getMaxHistoricalImages(),
 				}),
 				sessionSettings: {
-					getRetryFallbackSettings: () => this.settingsManager.getRetryFallbackSettings(),
+					getRetryFallbackSettings: () => this._retrySettingsForModelRoute(),
+					applyModelRoute: (route, initial) => this.applyModelRoute(route, initial),
 					setFallbackChain: async (key, entries) => {
 						this.settingsManager.setFallbackChain(key, [...entries]);
 						await this.settingsManager.flush();
@@ -17046,6 +17183,7 @@ export class AgentSession {
 				const switched = await this._retryFallback.tryFallback(reason, {
 					...failure,
 					errorCause: message.errorCause,
+					providerDiagnostic: message.providerDiagnostic,
 				});
 				if (switched) this._resetSameModelAttemptTime();
 				return switched;

@@ -169,6 +169,16 @@ export class UnusableEntries {
 		return this.cooldowns.statedResetAt(accountKey(provider));
 	}
 
+	/** The latest stated reset that applies to this model. */
+	statedResetAt(model: ModelRef): number | undefined {
+		const family = modelFamilyOf(model.id);
+		const upstream = modelUpstream(model.id);
+		const keys = [accountKey(model.provider), entryKey(model)];
+		if (family) keys.push(familyKey(model.provider, family));
+		if (upstream) keys.push(upstreamKey(model.provider, upstream));
+		return Math.max(...keys.map((key) => this.cooldowns.statedResetAt(key) ?? 0)) || undefined;
+	}
+
 	/**
 	 * Drops an account hold whose length was a guessed default, so the next request asks the provider again
 	 * (senpi#5568). A hold with a reset the provider stated is kept. Returns whether a hold was dropped.

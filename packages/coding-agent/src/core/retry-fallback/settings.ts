@@ -141,15 +141,17 @@ function resolveFallbackChains(value: unknown, sessionPolicy: boolean): Fallback
  */
 export function resolveRetryFallbackSettings(
 	settings: RetrySettings | undefined,
-	options: { readonly sessionPolicy?: boolean } = {},
+	options: { readonly sessionPolicy?: boolean; readonly defaultRevertPolicy?: FallbackRevertPolicy } = {},
 ): ResolvedRetryFallbackSettings {
 	return {
 		modelFallback: typeof settings?.modelFallback === "boolean" ? settings.modelFallback : true,
 		chains: resolveFallbackChains(settings?.fallbackChains, options.sessionPolicy === true),
 		revertPolicy:
-			settings?.fallbackRevertPolicy === "never" || settings?.fallbackRevertPolicy === "cooldown-expiry"
+			settings?.fallbackRevertPolicy === "turn" ||
+			settings?.fallbackRevertPolicy === "never" ||
+			settings?.fallbackRevertPolicy === "cooldown-expiry"
 				? settings.fallbackRevertPolicy
-				: "turn",
+				: (options.defaultRevertPolicy ?? "turn"),
 		modelConfigFallback: settings?.modelConfigFallback === true,
 		sessionPolicy: options.sessionPolicy === true,
 		...(options.sessionPolicy && settings?.retryReasons ? { retryReasons: settings.retryReasons } : {}),
