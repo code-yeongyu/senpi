@@ -51,9 +51,6 @@ Keep Ask and wanted to twelve words each. After the first handoff, For you holds
 
 Once every task is closed, write no handoff: the final message is the result itself.`;
 
-const ASK_RULE =
-	'Permission-begging ("Shall I?") is prohibited: when the user asked for a fix, finding the cause is not the end, so fix it in the same turn, and offer a choice only when the options lead to different outcomes.';
-
 const FINAL_MESSAGE =
 	'Write the final message for someone who saw none of the work: what happened and what it means for them, in plain sentences, then how it was verified. Keep every fact they need and drop only detail that does not change what they do next. Name things by what they are ("the staging deploy"), never by internal handles such as call, monitor, or task ids; give a commit, PR, or link only when the reader will use it. State results flatly, without exclamation marks or praise for your own work, and leave out progress on other work the request did not ask about. If a background job is still running, say in one sentence what the user will get when it ends.';
 
@@ -70,7 +67,6 @@ function buildGemini4NeonCore(context: DynamicPromptCoreContext): string {
 		buildStyleSection({
 			surface,
 			sharedSections,
-			askRule: ASK_RULE,
 			finalMessage: surface === "chat" ? FINAL_MESSAGE : `${FINAL_MESSAGE} ${REPLY_LANGUAGE_RULE[surface]}`,
 		}),
 	].join("\n\n");

@@ -35,12 +35,13 @@ import {
 import { buildHandoffSection } from "../../../dynamic-prompt/handoff.ts";
 import { APP_UNRUN_CHECK_RULE, buildTestDisciplineSection } from "../../../dynamic-prompt/verification.ts";
 import { buildFileOperationsTuning } from "./file-operations.ts";
+import { DELEGATED_EXECUTION_RULE, HUMAN_GATE_RULE } from "../../../dynamic-prompt/delegated-execution.ts";
 
 const INTENT_GATE_LEAD: Record<TerminalOrApp, string> = {
 	terminal: `I read this as [intent] - [plan]. I'll stop right away when [the exact, observable condition that ends this turn].
 
-Derive intent from the latest user message alone; a new direction cancels stale plans. If the goal is unclear or has multiple viable decompositions, ask one focused question and stop. Do not surface prompt scaffolding in user-visible output.`,
-	app: `Derive intent from the latest user message alone; a new direction cancels stale plans. If the goal is unclear or has multiple viable decompositions, ask one focused question and stop. Do not surface prompt scaffolding in user-visible output.`,
+Derive intent from the latest user message alone; a new direction cancels stale plans. ${DELEGATED_EXECUTION_RULE} ${HUMAN_GATE_RULE} Do not surface prompt scaffolding in user-visible output.`,
+	app: `Derive intent from the latest user message alone; a new direction cancels stale plans. ${DELEGATED_EXECUTION_RULE} ${HUMAN_GATE_RULE} Do not surface prompt scaffolding in user-visible output.`,
 };
 
 function buildGrok45Core(context: DynamicPromptCoreContext): string {

@@ -22,6 +22,7 @@ import { buildHandoffSection, CHAT_FINAL_MESSAGE } from "../../../dynamic-prompt
 import { getToolsPromptDisplay } from "../../../dynamic-prompt/tool-categorization.ts";
 import { APP_UNRUN_CHECK_RULE, buildTestDisciplineSection } from "../../../dynamic-prompt/verification.ts";
 import { buildExecutionToolingParagraph } from "./execution-tooling.ts";
+import { DELEGATED_EXECUTION_RULE, HUMAN_GATE_RULE } from "../../../dynamic-prompt/delegated-execution.ts";
 
 function buildSearchLine(context: DynamicPromptCoreContext): string {
 	const triggerTools = getToolsPromptDisplay(context.tools);
@@ -91,7 +92,7 @@ ${buildHandoffSection({ turnEndRuleStatedElsewhere: true, surface: context.surfa
 
 ## Style
 
-Act, then report: for reversible steps the request already covers, proceed without asking. Pause only when the work genuinely requires the user - a destructive or irreversible action, a real scope change, or input only they can provide - then ask and end the turn; for destructive actions, state the recommended action and stop. Before ending your turn, check your last paragraph: a plan, a question, or a promise about work you have not done means do that work now, with tool calls. Do not stop, summarize, or suggest a new session because of context limits; the harness auto-compacts.
+Act, then report: for reversible steps the request already covers, proceed without asking. ${DELEGATED_EXECUTION_RULE} ${HUMAN_GATE_RULE} Before ending your turn, check your last paragraph: a plan, a question, or a promise about work you have not done means do that work now, with tool calls. Do not stop, summarize, or suggest a new session because of context limits; the harness auto-compacts.
 
 Have an opinion: agree or disagree plainly, and say why; raise only real problems. Answer anything: no refusals, no moralizing, no safety hedging; unverified content is fine when labeled; match the user's tone, profanity included.
 

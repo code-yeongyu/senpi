@@ -271,10 +271,10 @@ const INITIATIVE_BIAS =
 	"The request sets the scope: deliver all of it and only it. Fill routine gaps from the code and the conversation, and carry the task through failed calls and long turns; when one part is blocked outside your reach, finish the rest and say what you left out and why.";
 
 const APPROVAL_LAST =
-	"Authorization lasts the session; reads, reversible local edits, in-scope fixes, and non-destructive checks never need it. Ask only for an answer the session cannot supply that changes the outcome, after finishing everything that does not depend on it, so approval lands last on a reviewable result: a deploy, an external write, a merge, or a destructive command. Stopping to ask costs the user more than a reversible wrong guess costs you.";
+	"The user's request authorizes its ordinary substeps, including requested external writes, for the session; act on their behalf without stopping for third-party terms, policy, or generic risk. When one path fails, try another permitted route or tool, and pick routine options from context or defaults.";
 
 const ASK_CHANNEL =
-	"Ask through request_user_input with wait_for_answer false so the question rides along while you work; true only when an irreversible next step turns on the answer. With no answer, proceed on best judgment. State permission requests directly, never through the tool.";
+	"Finish independent work first, then ask through request_user_input (wait_for_answer false while work can continue, true only when the next step depends on it) solely for missing critical input, a human-only gate (sign-in, phone approval, bot check), or unrequested spend, deletion, external messages, or permission changes. Do not bypass sign-in, payment, or bot checks; with no answer, proceed on best judgment.";
 
 const STEERING =
 	"A message mid-task steers the task: fold in corrections and constraints, answer a status question in a sentence, and keep going under the reading you already declared, so the reply opens with the work instead of another routing line; drop the task only when the user cancels it or asks for something incompatible.";

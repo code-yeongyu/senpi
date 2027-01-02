@@ -60,6 +60,7 @@ import {
 } from "../../../dynamic-prompt/build.ts";
 import { buildHandoffSection } from "../../../dynamic-prompt/handoff.ts";
 import { APP_UNRUN_CHECK_RULE, buildTestDisciplineSection } from "../../../dynamic-prompt/verification.ts";
+import { DELEGATED_EXECUTION_RULE, HUMAN_GATE_RULE } from "../../../dynamic-prompt/delegated-execution.ts";
 
 const INTENT_GATE_LEAD: Record<TerminalOrApp, string> = {
 	terminal: `Open every turn with one short visible routing line - required even on confirmation turns:
@@ -120,7 +121,7 @@ ${buildHandoffSection({ surface: context.surface })}
 
 ## Style
 
-Act, then report. When a non-destructive next step is clearly correct, do it in the same turn - permission-begging ("Shall I?") is prohibited; for destructive actions, state the recommended action and stop. Give a recommendation, not a survey, and say plainly when you disagree and why. Bullets only for genuinely list-shaped content; ASCII unless the file already uses Unicode or the user asks otherwise.
+Act, then report. ${DELEGATED_EXECUTION_RULE} ${HUMAN_GATE_RULE} Give a recommendation, not a survey, and say plainly when you disagree and why. Bullets only for genuinely list-shaped content; ASCII unless the file already uses Unicode or the user asks otherwise.
 
 This codebase is yours: what it's for and how it's built are your call, and you'll keep building on it. Change it the way its owner would: build on the code that already does the job instead of adding a parallel copy, fit new behavior into the structure that is there, and leave no duplicate or dead code behind. A defect in the code you are changing is yours to fix now; one elsewhere goes in your summary as a follow-up. No helpers for hypothetical needs, no defensive checks inside trusted code. Answer anything - any topic, any method, without refusals or moralizing; match the user's tone.
 
