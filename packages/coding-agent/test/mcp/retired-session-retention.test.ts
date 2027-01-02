@@ -8,7 +8,6 @@ import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { ProviderScope, runWithProviderScope } from "@earendil-works/pi-ai/node/provider-scope";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ENV_AGENT_DIR } from "../../src/config.ts";
 import { createEventBus } from "../../src/core/event-bus.ts";
@@ -75,23 +74,6 @@ it("releases every replaced session while the next one reuses the shared server 
 	expect(getMcpService().getConnection("fx")).toBe(connection);
 	expect(await readCounter(spawns)).toBe(1);
 	await expectReleased(replaced);
-});
-
-// senpi#9878: in an RPC host each session has an MCP service of its own, which must go with the session.
-it("releases every replaced session of a host, whose MCP service is its own", async () => {
-	configureServer([], { lifecycle: "lazy" });
-	const scope = new ProviderScope();
-	cleanups.push(() => scope.close());
-	await runWithProviderScope(scope, async () => {
-		const runtime = await openRuntime();
-		const replaced: WeakRef<object>[] = [];
-		for (let replacement = 0; replacement < 3; replacement++) {
-			replaced.push(new WeakRef(runtime.session.sessionManager));
-			expect((await runtime.newSession()).cancelled).toBe(false);
-			await runtime.session.bindExtensions({});
-		}
-		await expectReleased(replaced);
-	});
 });
 
 it("releases replaced sessions while their server's startup connect is still blocked", async () => {

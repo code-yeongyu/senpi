@@ -7,7 +7,7 @@ import type { McpOutputArtifacts } from "./guard/output-guard.ts";
 import type { HostMcpRegistry } from "./host-registry.ts";
 import type { McpLogger } from "./log.ts";
 
-export type McpDisposeReason = SessionShutdownEvent["reason"];
+export type McpDisposeReason = Extract<SessionShutdownEvent["reason"], "quit" | "reload">;
 
 export type McpWireJsonValue =
 	| null

@@ -257,9 +257,8 @@ describe("mcp builtin extension load", () => {
 		}
 	});
 
-	// A replaced session's successor loads a service of its own, so nothing else ever ends the old one (senpi#9878).
-	it("disposes provider-scoped services on every shutdown reason", async () => {
-		for (const reason of ["reload", "quit", "new", "resume", "fork"] as const) {
+	it("disposes provider-scoped services on reload and quit", async () => {
+		for (const reason of ["reload", "quit"] as const) {
 			const root = makeMcpRoot(`scoped-${reason}`);
 			const counterFile = `${root.agentDir}/scoped-${reason}-spawns.txt`;
 			setConfig(root, { fixture: stdioServer(["--tools", "1", "--spawn-counter-file", counterFile]) });
