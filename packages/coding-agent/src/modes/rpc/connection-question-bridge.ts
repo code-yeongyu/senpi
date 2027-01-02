@@ -1,3 +1,4 @@
+import { type InputSenderProof, inputSenderOfSurface, markInputSurface } from "../../core/client-message-identity.ts";
 import { QuestionAnsweredByMessage } from "../../core/extensions/builtin/ask-user/typed-message.ts";
 import type {
 	ExtensionUIContext,
@@ -74,6 +75,7 @@ export class ConnectionQuestionBridge {
 			let claimed = false;
 			const unanswered = () => unansweredQuestionIds(request.questions, answers);
 			const finish = (
+				sender: InputSenderProof,
 				status: QuestionResponse["status"],
 				resolvedBy?: QuestionResponse["resolvedBy"],
 				cancelOrigin?: QuestionCancelOrigin,
@@ -113,7 +115,7 @@ export class ConnectionQuestionBridge {
 					unanswered: result.unanswered,
 					deadlineAtMs: frame.deadlineAtMs,
 				});
-				resolve(result);
+				resolve(markInputSurface(result, sender));
 			};
 			// An aborted dialog is a cancellation unless the aborting side resolved a
 			// terminal status of its own: the ask-user extension's idle timer settles
@@ -125,15 +127,15 @@ export class ConnectionQuestionBridge {
 				if (reason instanceof QuestionAnsweredByMessage) {
 					answers = reason.response.answers;
 					comment = reason.response.comment;
-					finish(reason.response.status, reason.response.resolvedBy);
+					finish(undefined, reason.response.status, reason.response.resolvedBy);
 					return;
 				}
-				finish(reason === "timed_out" ? "timed_out" : "cancelled");
+				finish(undefined, reason === "timed_out" ? "timed_out" : "cancelled");
 			};
 			const arm = () => {
 				clearTimeout(timer);
 				frame.deadlineAtMs = Date.now() + timeout;
-				timer = setTimeout(() => finish("timed_out"), timeout);
+				timer = setTimeout(() => finish(undefined, "timed_out"), timeout);
 			};
 			this.pending.set(id, {
 				frame,
@@ -160,7 +162,7 @@ export class ConnectionQuestionBridge {
 					if (claimed) return "question_already_resolved";
 					// The client's cancel is the user's; a closed connection or an abort is a lifecycle cancel.
 					if ("cancelled" in response) {
-						finish("cancelled", undefined, "user");
+						finish(undefined, "cancelled", undefined, "user");
 						return true;
 					}
 					if (!("answers" in response)) return false;
@@ -180,7 +182,7 @@ export class ConnectionQuestionBridge {
 						// A cancel or abort that ran inside `beforeAnswer` settled the question first.
 						if (finished) return "question_already_resolved";
 					}
-					finish(status, "rpc_connection", undefined, answeredBy);
+					finish(inputSenderOfSurface(response), status, "rpc_connection", undefined, answeredBy);
 					return true;
 				},
 			});
@@ -214,6 +216,9 @@ export class ConnectionQuestionBridge {
 	}
 }
 
+/** A fallback question can span several dialogs answered by different connections. */
+export const DIALOG_SENDER = Symbol.for("senpi.dialogSender");
+
 export async function degradeQuestion(
 	ui: Pick<ExtensionUIContext, "select" | "input">,
 	request: QuestionRequest,
@@ -222,18 +227,20 @@ export async function degradeQuestion(
 	const askedAtMs = Date.now();
 	const answers: QuestionResponse["answers"] = {};
 	const other = "Other (type an answer)";
+	const senders: InputSenderProof[] = [];
+	const dialog = { ...opts, [DIALOG_SENDER]: (sender: InputSenderProof) => senders.push(sender) };
 	for (const question of request.questions) {
 		// An abort ends the fallback: no dialog opens after it.
 		if (opts?.signal?.aborted) break;
 		const selected = await ui.select(
 			question.question,
 			[...question.options.map((option) => option.label), other],
-			opts,
+			dialog,
 		);
 		// A pick that lands after the abort is not an answer, whether a label or "Other".
 		if (opts?.signal?.aborted) break;
 		if (selected === other) {
-			const text = await ui.input(question.question, undefined, opts);
+			const text = await ui.input(question.question, undefined, dialog);
 			if (text?.trim()) answers[question.id] = { selected: [], text };
 		} else if (selected !== undefined) answers[question.id] = { selected: [selected] };
 		// Report the answers so far as the structured bridge does: an abort or the idle timer settles the
@@ -257,10 +264,14 @@ export async function degradeQuestion(
 	// (sisyphuslabs/omo-desktop-app#4042). "Other" above still takes a typed answer per question.
 	// A partial answer settles like the structured path: answered, with the rest listed unanswered.
 	const status = settledQuestionStatus(answers, undefined);
-	return {
+	const response: QuestionResponse = {
 		status: status ?? "cancelled",
 		...(status !== undefined ? { resolvedBy: "rpc_connection" as const } : {}),
 		answers,
 		unanswered,
 	};
+	return markInputSurface(
+		response,
+		senders.length > 0 && senders.every((sender) => sender === "interactive_user") ? "interactive_user" : undefined,
+	);
 }

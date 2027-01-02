@@ -49,6 +49,18 @@ function openingOwner(sessionPath: string): SessionPathOwner {
 	};
 }
 
+/** The one refusal of an open that waited behind another open of its session: retry, the session is on its way. */
+export function openInProgress(sessionPath: string | undefined): RpcSessionRegistryError {
+	return new RpcSessionRegistryError("session_path_in_use", "the session is still opening", {
+		reason: "open_in_progress",
+		retry_after_ms: OPEN_IN_PROGRESS_WAIT_RETRY_MS,
+		// The rejection names the current host as an attached owner. A client that reclaims the
+		// path anyway cannot close the opening session: abort and close on an "opening" entry are
+		// refused with unknown_session (senpi#3282 review round 9).
+		...(sessionPath === undefined ? {} : { owner: openingOwner(sessionPath) }),
+	});
+}
+
 function waitWithDeadline(openCompletion: Promise<void>, waitMs: number): Promise<void> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	return Promise.race([
@@ -85,15 +97,7 @@ export async function attachToOpenSession(
 				// entry, its runtime and its reservation are left untouched (senpi#3282 review M1/M2).
 				await waitWithDeadline(inFlight[1].openCompletion, openInProgressWaitMs());
 			} catch (cause) {
-				if (cause instanceof OpenInProgressWaitError)
-					throw new RpcSessionRegistryError("session_path_in_use", "the session is still opening", {
-						reason: "open_in_progress",
-						retry_after_ms: OPEN_IN_PROGRESS_WAIT_RETRY_MS,
-						// The rejection names the current host as an attached owner. A client that reclaims the
-						// path anyway cannot close the opening session: abort and close on an "opening" entry are
-						// refused with unknown_session (senpi#3282 review round 9).
-						owner: openingOwner(sessionPath),
-					});
+				if (cause instanceof OpenInProgressWaitError) throw openInProgress(sessionPath);
 				// The in-flight open FAILED: its rollback released the reservation, so the path is now
 				// free and the caller's retry opens it fresh. This open reports session_path_in_use so
 				// the caller retries, not the failed opener's own error (senpi#3282 review M1).

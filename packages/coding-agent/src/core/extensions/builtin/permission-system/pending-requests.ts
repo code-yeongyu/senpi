@@ -89,6 +89,14 @@ export class PendingRequests {
 		this.resolveCoveredPendingInSession(existing.info.sessionID);
 	}
 
+	/** Ends one request whose call was stopped. Nobody answered, so the other requests of the session stay. */
+	withdraw(requestID: string): void {
+		const existing = this.pending.get(requestID);
+		if (!existing) return;
+		this.deps.emitter.emitReplied(existing.info.id, existing.info.sessionID, "reject");
+		existing.reject(new RejectedError());
+	}
+
 	/** List all pending permission requests */
 	list(): Request[] {
 		return Array.from(this.pending.values(), (entry) => ({

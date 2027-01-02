@@ -41,7 +41,7 @@ export async function reengageGoalAfterReload(options: {
 		return "skipped-inactive";
 	}
 	if (monitor.hasActiveWakeSources()) {
-		await monitor.rearmMonitorBackstop(goal);
+		monitor.rearmMonitorBackstop(goal);
 		return "backstop-rearmed";
 	}
 	const trailing = await options.readTrailingContinuations();

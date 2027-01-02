@@ -1,5 +1,115 @@
 # core/tools changes
 
+## 2027-01-01 - A command comes back while its background program keeps printing (senpi#10202)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/shell-operations.ts`: the output ends with a note when a program that the command left was still printing.
+- `packages/coding-agent/src/core/tools/bash.ts`: gives that note as a `Buffer`.
+
+### Why
+
+- What such a program prints later is not kept, and a cut that nobody mentions reads like the end of the output.
+
+### Why an extension could not handle it
+
+- Only the shell operations know that the wait for output was ended.
+
+### Expected merge conflict zones
+
+- LOW: the end of `exec` in `createShellOperations`.
+
+## 2026-12-31 - What a command leaves with & runs on in the bundled shell (senpi#10133)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/bash.ts`: passes on what a shell needs in its environment.
+
+### Why
+
+- omp's standalone shell ends everything it started when it exits, and loops and pipes run inside its own process.
+
+### Why an extension could not handle it
+
+- The shell and the code that starts it have to agree on how the shell answers before it exits.
+
+### Expected merge conflict zones
+
+- LOW: the object that `createLocalShellOperations` returns.
+
+## 2026-12-30 - A shell tool waits for its shell instead of holding the thread (senpi#10005)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/bash.ts`, `packages/coding-agent/src/core/tools/shell-operations.ts`: `resolveShell` may return a promise, and the exec awaits it. A command that was stopped meanwhile is not started.
+- `packages/coding-agent/src/core/tools/windows-nul-redirect.ts`: `commandForShell` is asynchronous, because it asks for the shell.
+
+### Why
+
+- Finding the bundled Windows shell reads and starts it at first use, and one host serves many sessions.
+
+### Why an extension could not handle it
+
+- The built-in tools choose their shell before an extension sees the command.
+
+### Expected merge conflict zones
+
+- LOW: `createLocalShellOperations` and the start of the exec in `createShellOperations`.
+
+## 2026-12-29 - The shell tools pass on how to end a job (senpi#9483)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/shell-operations.ts`: `onSpawn` hands the job's end function to the host.
+
+### Why
+
+- Same as in `packages/coding-agent/src/utils/changes.md`.
+
+### Why an extension could not handle it
+
+- Same as there.
+
+### Expected merge conflict zones
+
+- LOW: the `onSpawn` wrapper.
+
+## 2026-12-28 - A card's text names an image whose data it let go (senpi#9949)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/render-utils.ts`: `withoutImageDataKeepingSize` gives an image part without its data that still carries the pixel size the data had, under a symbol key that follows the part through a spread and is in no serialized form. `getTextOutput` reads that size for an image part without data.
+
+### Why
+
+- The interactive card keeps no image data. The line it shows where a terminal draws no images, `[Image: [image/png] 2000x1468]`, read the size from the data and would have lost it.
+
+### Why an extension could not handle it
+
+- `getTextOutput` is the built-in renderers' shared text path.
+
+### Expected merge conflict zones
+
+- LOW: one helper pair above `getTextOutput` and one expression inside it.
+
+## 2026-12-28 - The plain bash tool passes on how the command travels (senpi#9822)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/bash.ts`: hands `commandTransport` to the operation layer unchanged. `packages/machine-ops/src/process/exec.ts` sets the variable.
+
+### Why
+
+- Git Bash parses its command line again: it cut a command over about 8 KB, exited with 0, and turned `\\` into `\`.
+
+### Why an extension could not handle it
+
+- The engine starts the shell; an extension sees the command only before that.
+
+### Expected merge conflict zones
+
+- LOW: `resolveShell`.
+
 ## 2026-12-24 - A finished shell command carries its duration in the result details (senpi#9577)
 
 ### What changed

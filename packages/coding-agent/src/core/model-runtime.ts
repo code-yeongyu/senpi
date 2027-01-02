@@ -1,4 +1,7 @@
+import { mkdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { debuglog } from "node:util";
 import {
 	type AnyModel,
 	type Api,
@@ -84,6 +87,9 @@ import { apiKeyReferenceRefusal, type KeyReferenceProblem, type ReadStoredForSta
 import { AuthStorage as DefaultAuthStorage } from "./auth-storage.ts";
 import { envValue } from "./brand.ts";
 import { signOutClaudeCliSlotsForLogout } from "./credential-accounts-logout.lazy.ts";
+import { releaseLock, takeLock } from "./lock-owner.ts";
+import { FILE_STORAGE_LOCK_RETRY_MIN_DELAY_MS, isLockError } from "./lockfile-policy.ts";
+import { startupModelCatalogRefreshDisabled } from "./model-catalog-refresh-policy.ts";
 import { discoverEnvSlots } from "./credential-pool/env-slots.ts";
 import { emitProviderAccountsChanged } from "./extensions/builtin/anthropic-subscription/account-events.ts";
 import { retryOnceOnRejectedToken } from "./credential-pool/rejected-token-retry.ts";
@@ -107,6 +113,7 @@ import { createProviderSemaphores } from "./provider-concurrency.ts";
 import { configuredAuthIsHeaderOnly } from "./provider-request-auth.ts";
 import { type ProviderOrigin, providerOriginOf } from "./provider-origin.ts";
 import { remoteCatalogServesProvider, withRemoteCatalog } from "./remote-catalog-provider.ts";
+import { RouteInputLimits } from "./route-input-limits.ts";
 import { RuntimeCredentials } from "./runtime-credentials.ts";
 import { ServedCredentials } from "./served-credentials.ts";
 import type { SettingsManager } from "./settings-manager.ts";
@@ -168,6 +175,8 @@ interface ModelRuntimeSnapshot {
 	configuredProviders: ReadonlySet<string>;
 	storedProviders: ReadonlySet<string>;
 	auth: ReadonlyMap<string, AuthCheck | undefined>;
+	/** The credential store's revision before the last full pass read it. */
+	credentialsRevision: string | undefined;
 }
 
 export interface ProviderRegistrationOptions {
@@ -312,9 +321,15 @@ export class ModelRuntime implements Models {
 	/** Virtual models by provider id, then model id. */
 	private readonly virtualModels = new Map<string, Map<string, RegisteredVirtualModel>>();
 	private readonly compositionErrors = new Map<string, string>();
+	/** What routes stated they take when they refused a request. */
+	readonly routeInputLimits: RouteInputLimits;
 	private readonly modelsPath: string | undefined;
 	private readonly modelNetworkEnabled: boolean;
 	private readonly modelRefreshTimeoutMs: number;
+	private catalogRefresh: Promise<boolean> | undefined;
+	private readonly catalogStorePath: string | undefined;
+	private catalogStoreRevision: string | undefined;
+	private readonly catalogChangeListeners = new Set<() => void>();
 	private config: ModelConfig;
 	private snapshot: ModelRuntimeSnapshot = {
 		all: [],
@@ -322,9 +337,11 @@ export class ModelRuntime implements Models {
 		configuredProviders: new Set(),
 		storedProviders: new Set(),
 		auth: new Map(),
+		credentialsRevision: undefined,
 	};
 	private availabilityInitialized = false;
 	private availabilityRefreshSeq = 0;
+	private availabilityPublishedSeq = 0;
 	private availabilityErrorSeq = 0;
 	private readonly providerAvailabilitySeq = new Map<string, number>();
 	private busyAvailabilityRetries = 0;
@@ -365,13 +382,18 @@ export class ModelRuntime implements Models {
 		modelNetworkEnabled: boolean,
 		modelRefreshTimeoutMs: number,
 		poolStatePath?: string,
+		catalogStorePath?: string,
 	) {
 		this.credentials = credentials;
 		this.poolStatePath = poolStatePath;
 		this.config = config;
 		this.modelsPath = modelsPath;
+		this.routeInputLimits = new RouteInputLimits(
+			modelsPath === undefined ? undefined : join(dirname(modelsPath), "route-input-limits.json"),
+		);
 		this.modelNetworkEnabled = modelNetworkEnabled;
 		this.modelRefreshTimeoutMs = modelRefreshTimeoutMs;
+		this.catalogStorePath = catalogStorePath;
 		this.defaultBuiltins = new Map(providers.map((provider) => [provider.id, provider]));
 		for (const [providerId, provider] of this.defaultBuiltins) this.builtins.set(providerId, provider);
 		this.models = createModels({ credentials, modelsStore });
@@ -393,11 +415,11 @@ export class ModelRuntime implements Models {
 		const modelsPath =
 			options.modelsPath === null ? undefined : (options.modelsPath ?? join(getAgentDir(), "models.json"));
 		const config = await ModelConfig.load(modelsPath);
-		const modelsStore =
-			options.modelsStore ??
-			(modelsPath
-				? new FileModelsStore(options.modelsStorePath ?? join(dirname(modelsPath), "models-store.json"))
-				: new InMemoryCodingAgentModelsStore());
+		const catalogStorePath = !options.modelsStore && modelsPath
+			? options.modelsStorePath ?? join(dirname(modelsPath), "models-store.json")
+			: undefined;
+		const modelsStore = options.modelsStore ??
+			(catalogStorePath !== undefined ? new FileModelsStore(catalogStorePath) : new InMemoryCodingAgentModelsStore());
 		const builtinModelDataGeneratedAt = builtinProviderCatalog.getBuiltinModelDataGeneratedAt();
 		const providers = builtinProviderCatalog
 			.builtinProviders()
@@ -419,9 +441,11 @@ export class ModelRuntime implements Models {
 				: options.authPath
 					? join(dirname(options.authPath), "credential-pool-state.json")
 					: undefined,
+			catalogStorePath,
 		);
 		runtime.rebuildProviders();
 		if (options.settingsManager) runtime.setSettingsManager(options.settingsManager);
+		await runtime.routeInputLimits.load();
 		const refreshFromNetwork = runtime.modelNetworkEnabled && options.allowModelNetwork === true;
 		const controller =
 			refreshFromNetwork && options.modelRefreshTimeoutMs !== undefined ? new AbortController() : undefined;
@@ -447,11 +471,11 @@ export class ModelRuntime implements Models {
 		const modelsPath =
 			options.modelsPath === null ? undefined : (options.modelsPath ?? join(getAgentDir(), "models.json"));
 		const config = ModelConfig.loadSync(modelsPath);
-		const modelsStore =
-			options.modelsStore ??
-			(modelsPath
-				? new FileModelsStore(options.modelsStorePath ?? join(dirname(modelsPath), "models-store.json"))
-				: new InMemoryCodingAgentModelsStore());
+		const catalogStorePath = !options.modelsStore && modelsPath
+			? options.modelsStorePath ?? join(dirname(modelsPath), "models-store.json")
+			: undefined;
+		const modelsStore = options.modelsStore ??
+			(catalogStorePath !== undefined ? new FileModelsStore(catalogStorePath) : new InMemoryCodingAgentModelsStore());
 		const providers = builtinProviderCatalog
 			.builtinProviders()
 			.map((provider) =>
@@ -472,9 +496,11 @@ export class ModelRuntime implements Models {
 				: options.authPath
 					? join(dirname(options.authPath), "credential-pool-state.json")
 					: undefined,
+			catalogStorePath,
 		);
 		runtime.rebuildProviders();
 		if (options.settingsManager) runtime.setSettingsManager(options.settingsManager);
+		void runtime.routeInputLimits.load();
 		return runtime;
 	}
 
@@ -549,6 +575,7 @@ export class ModelRuntime implements Models {
 
 	private async runAvailabilityRefresh(seq: number, errorSeq: number, signal: AbortSignal): Promise<void> {
 		const busyReadsBefore = this.credentials.busyReadCount();
+		const credentialsRevision = await this.credentials.revision({ signal });
 		const providers = this.models.getProviders();
 		const [available, checks, credentials] = await Promise.all([
 			this.models.getAvailable(undefined, { signal }),
@@ -562,8 +589,10 @@ export class ModelRuntime implements Models {
 			),
 			this.credentials.list({ signal }),
 		]);
-		if (seq !== this.availabilityRefreshSeq) return;
+		// A newer pass that has only started has published nothing its caller could read instead (senpi#6511).
+		if (seq < this.availabilityPublishedSeq) return;
 		if (this.answeredFromBusyStore(busyReadsBefore, errorSeq)) return;
+		this.availabilityPublishedSeq = seq;
 		const auth = new Map(checks);
 		const configuredProviders = new Set(
 			checks
@@ -576,6 +605,7 @@ export class ModelRuntime implements Models {
 			configuredProviders,
 			storedProviders: new Set(credentials.map((entry) => entry.providerId)),
 			auth,
+			credentialsRevision,
 		};
 		this.availabilityInitialized = true;
 		this.busyAvailabilityRetries = 0;
@@ -598,8 +628,8 @@ export class ModelRuntime implements Models {
 	}
 
 	private async refreshProviderAvailability(providerId: string, signal: AbortSignal): Promise<void> {
-		// Invalidate any full availability pass that started before this credential change.
-		++this.availabilityRefreshSeq;
+		// Publishing at this sequence invalidates any full pass that started before this credential change.
+		const seq = ++this.availabilityRefreshSeq;
 		const providerSeq = (this.providerAvailabilitySeq.get(providerId) ?? 0) + 1;
 		this.providerAvailabilitySeq.set(providerId, providerSeq);
 		const errorSeq = ++this.availabilityErrorSeq;
@@ -613,6 +643,7 @@ export class ModelRuntime implements Models {
 			signal.throwIfAborted();
 			if (this.providerAvailabilitySeq.get(providerId) !== providerSeq) return;
 			if (this.answeredFromBusyStore(busyReadsBefore, errorSeq)) return;
+			this.availabilityPublishedSeq = Math.max(this.availabilityPublishedSeq, seq);
 			const configuredProviders = new Set(this.snapshot.configuredProviders);
 			const storedProviders = new Set(this.snapshot.storedProviders);
 			const authByProvider = new Map(this.snapshot.auth);
@@ -638,6 +669,7 @@ export class ModelRuntime implements Models {
 				configuredProviders,
 				storedProviders,
 				auth: authByProvider,
+				credentialsRevision: this.snapshot.credentialsRevision,
 			};
 			if (errorSeq === this.availabilityErrorSeq) this.availabilityError = undefined;
 		} catch (error) {
@@ -693,10 +725,11 @@ export class ModelRuntime implements Models {
 		return this.models.getProvider(providerId);
 	}
 	getModels(providerId?: string): readonly Model<Api>[] {
-		return this.models.getModels(providerId);
+		return this.routeInputLimits.sizedAll(this.models.getModels(providerId));
 	}
 	getModel(providerId: string, modelId: string): Model<Api> | undefined {
-		return this.models.getModel(providerId, modelId);
+		const model = this.models.getModel(providerId, modelId);
+		return model && this.routeInputLimits.sized(model);
 	}
 
 	getModelsOfType<TType extends ModelType>(type: TType, providerId?: string): readonly ModelTypeMap[TType][] {
@@ -737,7 +770,7 @@ export class ModelRuntime implements Models {
 			try {
 				const available = await this.models.getAvailable(providerId, options);
 				if (errorSeq === this.availabilityErrorSeq) this.availabilityError = undefined;
-				return available;
+				return this.routeInputLimits.sizedAll(available);
 			} catch (error) {
 				if (errorSeq === this.availabilityErrorSeq && !options?.signal?.aborted) {
 					this.availabilityError = error instanceof Error ? error.message : String(error);
@@ -746,11 +779,11 @@ export class ModelRuntime implements Models {
 			}
 		}
 		await this.queueAvailabilityRefresh(options?.signal);
-		return this.snapshot.available;
+		return this.getAvailableSnapshot();
 	}
 
 	getAvailableSnapshot(): readonly Model<Api>[] {
-		return this.snapshot.available;
+		return this.routeInputLimits.sizedAll(this.snapshot.available);
 	}
 
 	/** True only when the most recent availability refresh completed without error. */
@@ -1654,13 +1687,23 @@ export class ModelRuntime implements Models {
 	}
 
 	/**
+	 * Rebuilds providers and availability when the credential store changed since the last pass read it (senpi#6511).
+	 * Before a first pass, callers answer from the live store within its lock budget, so there is nothing to wait for.
+	 */
+	async refreshIfCredentialsChanged(): Promise<void> {
+		if (!this.availabilityInitialized) return;
+		if ((await this.credentials.revision()) === this.snapshot.credentialsRevision) return;
+		await this.refresh({ allowNetwork: false });
+	}
+
+	/**
 	 * Refresh model catalogs over the network without blocking the caller, so ids published after
 	 * this build reach sessions without /login or /model. OFFLINE (PI_OFFLINE, --offline) keeps it
 	 * off. Failures are reported to stderr and never reject; the promise settles once the
 	 * refreshed catalog is visible.
 	 */
 	startBackgroundCatalogRefresh(): Promise<void> {
-		if (envValue("OFFLINE") !== undefined) return Promise.resolve();
+		if (startupModelCatalogRefreshDisabled() || envValue("OFFLINE") !== undefined) return Promise.resolve();
 		return this.refresh({ allowNetwork: true, signal: AbortSignal.timeout(this.modelRefreshTimeoutMs) }).then(
 			() => {},
 			(error: unknown) => {
@@ -1670,6 +1713,104 @@ export class ModelRuntime implements Models {
 				);
 			},
 		);
+	}
+
+	/** Subscribe to an on-request catalog refresh that changed the visible model list; returns the unsubscribe. */
+	onModelCatalogChanged(listener: () => void): () => void {
+		this.catalogChangeListeners.add(listener);
+		return () => {
+			this.catalogChangeListeners.delete(listener);
+		};
+	}
+
+	private async catalogStoreRevisionOf(): Promise<string | undefined> {
+		if (this.catalogStorePath === undefined) return undefined;
+		try {
+			const stats = await stat(this.catalogStorePath, { bigint: true });
+			return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`;
+		} catch {
+			return undefined;
+		}
+	}
+
+	/**
+	 * Reload the saved catalog from disk when another process changed models-store.json, without
+	 * network access. Returns whether a reload ran.
+	 */
+	async refreshIfCatalogStoreChanged(): Promise<boolean> {
+		if (this.catalogStorePath === undefined) return false;
+		if (!startupModelCatalogRefreshDisabled() || this.catalogRefresh) return false;
+		const revision = await this.catalogStoreRevisionOf();
+		if (revision === this.catalogStoreRevision) return false;
+		await this.refreshCatalog({ allowNetwork: false }, revision);
+		return true;
+	}
+
+	/**
+	 * Start (or join) one background catalog refresh for an explicit client request. The caller does
+	 * not wait for the network. A lock beside models-store.json coordinates file-backed runtimes.
+	 */
+	requestModelCatalogRefresh(): Promise<boolean> {
+		if (envValue("OFFLINE") !== undefined) return Promise.resolve(false);
+		this.catalogRefresh ??= this.runModelCatalogRefresh().finally(() => {
+			this.catalogRefresh = undefined;
+		});
+		return this.catalogRefresh;
+	}
+
+	private async runModelCatalogRefresh(): Promise<boolean> {
+		const controller = new AbortController();
+		const timeout = setTimeout(() => controller.abort(), this.modelRefreshTimeoutMs);
+		timeout.unref?.();
+		try {
+			const before = JSON.stringify(this.getAvailableSnapshot());
+			const signal = controller.signal;
+			if (this.catalogStorePath === undefined) {
+				await this.refreshCatalog({ allowNetwork: true, signal });
+			} else {
+				await mkdir(dirname(this.catalogStorePath), { recursive: true, mode: 0o700 });
+				const lock = this.catalogStorePath + ".refresh.lock";
+				let record: string;
+				for (;;) {
+					signal.throwIfAborted();
+					try {
+						// An owner record lets the waiter reclaim a killed host's lock safely.
+						record = await takeLock(lock);
+						break;
+					} catch (error) {
+						if (!isLockError(error)) throw error;
+						await delay(FILE_STORAGE_LOCK_RETRY_MIN_DELAY_MS, undefined, { signal });
+					}
+				}
+				try {
+					// A dead owner may have saved only some providers. Each provider reads its own
+					// persisted cooldown under the lock before deciding whether to make a request.
+					await this.refreshCatalog({ allowNetwork: true, signal });
+				} finally {
+					await releaseLock(lock, record);
+				}
+			}
+			if (signal.aborted) return false;
+			if (JSON.stringify(this.getAvailableSnapshot()) !== before) {
+				for (const listener of [...this.catalogChangeListeners]) {
+					try {
+						listener();
+					} catch (error) {
+						debuglog("senpi")("Model catalog change listener failed: %s", error);
+					}
+				}
+			}
+			return true;
+		} catch (error) {
+			if (!controller.signal.aborted) {
+				process.stderr.write(
+					`Model catalog refresh failed: ${error instanceof Error ? error.message : String(error)}\n`,
+				);
+			}
+			return false;
+		} finally {
+			clearTimeout(timeout);
+		}
 	}
 
 	async refresh(options: ModelsRefreshOptions = {}): Promise<ModelsRefreshResult> {
@@ -1689,6 +1830,15 @@ export class ModelRuntime implements Models {
 		} else {
 			this.rebuildProviders();
 		}
+		return this.refreshCatalog(options);
+	}
+
+	// Picker requests use the configured providers. Only a full refresh may load and migrate models.json.
+	private async refreshCatalog(options: ModelsRefreshOptions, revision?: string): Promise<ModelsRefreshResult> {
+		// Sample before reading the store. A concurrent write must remain visible to the next lookup.
+		const catalogStoreRevision = startupModelCatalogRefreshDisabled()
+			? (revision ?? (await this.catalogStoreRevisionOf()))
+			: undefined;
 		const refreshOptions = {
 			...options,
 			allowNetwork: options.allowNetwork ?? this.modelNetworkEnabled,
@@ -1720,6 +1870,7 @@ export class ModelRuntime implements Models {
 				// Availability errors are recorded by the latest pass; refreshed models remain usable.
 			}
 		}
+		this.catalogStoreRevision = catalogStoreRevision;
 		return {
 			aborted: result.aborted || (options.signal?.aborted ?? false),
 			errors,
@@ -1918,7 +2069,7 @@ export class ModelRuntime implements Models {
 
 	/** A catalog chat model that is not virtual. */
 	getPhysicalModel(providerId: string, modelId: string): Model<Api> | undefined {
-		const model = this.models.getModel(providerId, modelId);
+		const model = this.getModel(providerId, modelId);
 		return model && !isVirtualModel(model) ? model : undefined;
 	}
 }

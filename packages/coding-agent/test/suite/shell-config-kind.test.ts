@@ -33,36 +33,39 @@ describe("shell config kind resolution", () => {
 		expect(resolveShellKind("/bin/sh")).toBe("sh");
 	});
 
-	it("resolves cmd.exe with /c transport", () => {
+	it("resolves cmd.exe with /c transport", async () => {
 		const cmd = join(dir, "cmd.exe");
 		writeFileSync(cmd, "");
-		const config = getShellConfig(cmd);
+		const config = await getShellConfig(cmd);
 		expect(config.kind).toBe("cmd");
 		expect(config.args).toEqual(["/c"]);
 		expect(config.commandTransport ?? "argv").toBe("argv");
 	});
 
-	it("resolves powershell with -NoProfile -Command", () => {
+	it("resolves powershell with -NoProfile -Command", async () => {
 		const pwsh = join(dir, "pwsh.exe");
 		writeFileSync(pwsh, "");
-		const config = getShellConfig(pwsh);
+		const config = await getShellConfig(pwsh);
 		expect(config.kind).toBe("powershell");
 		expect(config.args).toEqual(["-NoProfile", "-Command"]);
 	});
 
-	it("resolves an explicit bash path with -c", () => {
+	it("resolves an explicit bash path with -c, and names the variable that carries the command on Windows", async () => {
 		const bash = join(dir, "bash.exe");
 		writeFileSync(bash, "");
-		const config = getShellConfig(bash);
+		const config = await getShellConfig(bash);
 		expect(config.kind).toBe("bash");
-		expect(config.args).toEqual(["-c"]);
+		expect(config.args[0]).toBe("-c");
+		expect(config.commandTransport).toEqual(
+			process.platform === "win32" ? { env: "SENPI_SHELL_COMMAND" } : undefined,
+		);
 	});
 
-	it("honors SENPI_GIT_BASH_PATH ahead of other resolution", () => {
+	it("honors SENPI_GIT_BASH_PATH ahead of other resolution", async () => {
 		const bash = join(dir, "git-bash.exe");
 		writeFileSync(bash, "");
 		process.env.SENPI_GIT_BASH_PATH = bash;
-		const config = getShellConfig();
+		const config = await getShellConfig();
 		expect(config.shell).toBe(bash);
 		expect(config.kind).toBe("bash");
 	});

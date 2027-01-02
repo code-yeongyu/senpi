@@ -33,10 +33,12 @@ import type { ModelRegistry } from "../model-registry.ts";
 import type { ScopedModel } from "../model-resolver.ts";
 import { bindQuestionInput } from "../question-input.ts";
 import { grantHolds, SESSION_GRANT } from "../session-grants.ts";
+import { messageEdited } from "../message-facts.ts";
 import type { ReadonlySessionManager, SessionManager } from "../session-manager.ts";
 import {
 	DEFAULT_EXTENSION_EVENT_HANDLER_TIMEOUT_MS,
 	DEFAULT_EXTENSION_EVENT_HANDLER_WARN_MS,
+	DEFAULT_PROMPT_CACHE_KEEP_ALIVE_MAX_CONSECUTIVE,
 	DEFAULT_SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS,
 	DEFAULT_SESSION_SHUTDOWN_HANDLER_WARN_MS,
 	DEFAULT_SESSION_SHUTDOWN_QUIT_BUDGET_MS,
@@ -45,6 +47,7 @@ import {
 import type { BuildSystemPromptOptions } from "../system-prompt.ts";
 import type { VirtualModelDefinition } from "../virtual-models.ts";
 import { goalFilePath } from "./builtin/goal/persistence.ts";
+import { goalControl } from "./builtin/goal/goal-control.ts";
 import { goalStoreRef } from "./builtin/goal/store-ref.ts";
 import { disableServerSearch } from "./builtin/server-search-fallback.ts";
 import { dispatchContextMessages } from "./context-dispatch.ts";
@@ -62,6 +65,7 @@ import {
 import { recordExtensionFailure } from "./error-notice.ts";
 import { activeKernelToolInvoker, activeKernelTools, type ExtensionKernelTools } from "./kernel-tools-context.ts";
 import { drainPendingProviderRegistrations } from "./loader.ts";
+import { joinSessionLogins } from "./provider-login-start.ts";
 import { emitReportedToolResult, type ReportedToolResult } from "./reported-tool-result.ts";
 import { startShutdownHandlersOnRetirement } from "./retirement-shutdown.ts";
 import { runSessionMoveHandlers, type SessionMoveEmission, type SessionMoveFailure } from "./session-move-emit.ts";
@@ -190,7 +194,7 @@ const RUNTIME_CONTEXT_MEMBERS: ReadonlySet<string> = new Set<keyof ExtensionRunt
 ]);
 
 /** Session identity a context of a runner without a session does not have; dispatchers treat its absence as context-free. */
-const SESSION_IDENTITY_MEMBERS = new Set(["sessionManager", "goalStoreFile"]);
+const SESSION_IDENTITY_MEMBERS = new Set(["sessionManager", "goalStoreFile", "goal"]);
 
 /** What a runner without a session sees of the loop during one loop-hook call on a hand (S33); read-only. */
 export interface LoopHookCallFacts {
@@ -742,6 +746,7 @@ export class ExtensionRunner {
 	private noteHeldWakeFn: (source: string) => void = () => {};
 	private pauseActions: Pick<ExtensionContextActions, "getPauseState" | "fenceRun" | "releaseRunFence"> = {};
 	private registerRunBackgroundJobFn: ExtensionContextActions["registerRunBackgroundJob"];
+	private fullStopRequestedFn: ExtensionContextActions["fullStopRequested"];
 	private questionInput: ExtensionContextActions["questionInput"];
 	private personAnswerPending = false;
 	// No bound session means no trust decision, which is untrusted (senpi#8324).
@@ -750,6 +755,7 @@ export class ExtensionRunner {
 	private getSignalFn: () => AbortSignal | undefined = () => undefined;
 	private waitForIdleFn: () => Promise<void> = async () => {};
 	private abortFn: ExtensionContextActions["abort"] = () => {};
+	private endResponseFn: () => boolean = () => false;
 	private hasPendingMessagesFn: () => boolean = () => false;
 	private hasQueuedPersonInputFn: () => boolean = () => false;
 	private isCompactingFn: () => boolean = () => false;
@@ -762,9 +768,13 @@ export class ExtensionRunner {
 		keepRecentTokens: 20000,
 	});
 	private getPromptCacheSafeWaitSecondsFn: () => number | undefined = () => undefined;
-	private getPromptCacheGoalBackstopMaxSecondsFn: () => number = () => 270;
+	private getPromptCacheGoalBackstopMaxSecondsFn: () => number | undefined = () => undefined;
 	private getPromptCacheKeepAliveSettingsFn: NonNullable<ExtensionContextActions["getPromptCacheKeepAliveSettings"]> =
-		() => ({ enabled: false, maxRequestsPerSession: 3, maxCostUsdPerSession: 0.05, marginSeconds: 60 });
+		() => ({
+			enabled: false,
+			maxConsecutive: DEFAULT_PROMPT_CACHE_KEEP_ALIVE_MAX_CONSECUTIVE,
+			marginSeconds: 60,
+		});
 	private getLookAtSettingsFn: ExtensionContextActions["getLookAtSettings"] = () => ({
 		enabled: true,
 		models: undefined,
@@ -788,6 +798,7 @@ export class ExtensionRunner {
 	private beginCompactionFn: ExtensionContextActions["beginCompaction"] = undefined;
 	private updateCompactionFn: ExtensionContextActions["updateCompaction"] = undefined;
 	private endCompactionFn: ExtensionContextActions["endCompaction"] = undefined;
+	private getIdleWorkSignalFn?: () => AbortSignal;
 	private getMessageRevisionFn: () => number = () => 0;
 	private recordUsageFn: ExtensionContextActions["recordUsage"] = undefined;
 	private applyCompactionFn: ExtensionContextActions["applyCompaction"] = async () => ({
@@ -809,7 +820,9 @@ export class ExtensionRunner {
 	});
 	private getSystemPromptOptionsFn: () => BuildSystemPromptOptions = () => ({ cwd: this.cwd });
 	private readonly sessionlessBoundMembers = new Set<string>();
+	private takeIdlePromptCacheRequestFn: ExtensionContextActions["takeIdlePromptCacheRequest"] = undefined;
 	private getPromptCachePrefixRequestFn: ExtensionContextActions["getPromptCachePrefixRequest"] = undefined;
+	private streamConversationForkFn: ExtensionContextActions["streamConversationFork"] = undefined;
 	private onUserActivityFn: ExtensionContextActions["onUserActivity"];
 	private getAgentDirFn: () => string = () => getAgentDir();
 	private getInstructionScopeFn: (() => InstructionScope) | undefined;
@@ -841,6 +854,7 @@ export class ExtensionRunner {
 	private staleMessage: string | undefined;
 	/** Set once `session_shutdown` dispatch began for this generation, by the host or by `invalidate()`. */
 	private shutdownStarted = false;
+	private readonly leaveSessionLogins: () => void;
 	private retirementShutdown: Promise<void> = Promise.resolve();
 	private toolHookLifecycleObserver: ExtensionToolHookLifecycleObserver | undefined;
 	private nextToolHookRunIndex = 0;
@@ -862,6 +876,10 @@ export class ExtensionRunner {
 		runtime.mcpServers.bind(extensions);
 		runtime.evalBindings.bind(extensions);
 		runtime.emitProviderLoginStart = (event) => this.emitProviderLoginStart(event);
+		this.leaveSessionLogins = joinSessionLogins({
+			emitProviderLoginStart: (event) => this.emitProviderLoginStart(event),
+			isRunning: () => !this.shutdownStarted,
+		});
 		this.uiContext = noOpUIContext;
 		this.cwd = cwd;
 		this.sessionManager = sessionManager;
@@ -1049,11 +1067,13 @@ export class ExtensionRunner {
 			releaseRunFence: contextActions.releaseRunFence,
 		};
 		this.registerRunBackgroundJobFn = contextActions.registerRunBackgroundJob;
+		this.fullStopRequestedFn = contextActions.fullStopRequested;
 		this.questionInput = contextActions.questionInput;
 		this.isProjectTrustedFn = contextActions.isProjectTrusted;
 		this.refreshProjectTrustFn = contextActions.refreshProjectTrust;
 		this.getSignalFn = contextActions.getSignal;
 		this.abortFn = contextActions.abort;
+		this.endResponseFn = contextActions.endResponse ?? (() => false);
 		this.hasPendingMessagesFn = contextActions.hasPendingMessages;
 		this.hasQueuedPersonInputFn = contextActions.hasQueuedPersonInput ?? (() => false);
 		this.isCompactingFn = contextActions.isCompacting;
@@ -1082,6 +1102,7 @@ export class ExtensionRunner {
 		this.updateCompactionFn = contextActions.updateCompaction;
 		this.endCompactionFn = contextActions.endCompaction;
 		this.getMessageRevisionFn = contextActions.getMessageRevision;
+		this.getIdleWorkSignalFn = contextActions.getIdleWorkSignal;
 		this.applyCompactionFn = contextActions.applyCompaction;
 		this.recordUsageFn = contextActions.recordUsage;
 		this.getSystemPromptFn = contextActions.getSystemPrompt;
@@ -1090,7 +1111,9 @@ export class ExtensionRunner {
 		if (contextActions.getAgentDir) this.getAgentDirFn = contextActions.getAgentDir;
 		this.getInstructionScopeFn = contextActions.getInstructionScope;
 		this.getSystemPromptOptionsFn = contextActions.getSystemPromptOptions ?? (() => ({ cwd: this.cwd }));
+		this.takeIdlePromptCacheRequestFn = contextActions.takeIdlePromptCacheRequest;
 		this.getPromptCachePrefixRequestFn = contextActions.getPromptCachePrefixRequest;
+		this.streamConversationForkFn = contextActions.streamConversationFork;
 		this.onUserActivityFn = contextActions.onUserActivity;
 		this.executeToolFn = contextActions.executeTool;
 		this.sessionToolFor = contextActions.executeSessionTool;
@@ -1550,6 +1573,7 @@ export class ExtensionRunner {
 		// extension's teardown and left its timers armed against this generation's ctx.
 		if (!this.shutdownStarted) this.startShutdownOnRetirement(shutdown);
 		this.staleMessage = message;
+		this.leaveSessionLogins();
 		this.runtime.invalidate(message);
 	}
 
@@ -1663,10 +1687,24 @@ export class ExtensionRunner {
 		}
 	}
 
-	private walkHandlers<R>(sequence: BudgetedSequence<R>, waits = this.heldHandlerWaits): Promise<R> {
+	/** Ends the wait on the preflight handler that prepares `owner`'s start; its walk then stops at `owner`'s abort. */
+	releasePreflightOf(owner: AbortSignal): number {
+		return this.preflightHandlerWaits.releaseOwned(owner);
+	}
+
+	/** The extension whose preflight handler holds `owner`'s start. */
+	preflightHolderOf(owner: AbortSignal): ReturnType<HeldHandlerWaits["holderOf"]> {
+		return this.preflightHandlerWaits.holderOf(owner);
+	}
+
+	private walkHandlers<R>(
+		sequence: BudgetedSequence<R>,
+		waits = this.heldHandlerWaits,
+		owner?: AbortSignal,
+	): Promise<R> {
 		return runBudgetedSequence(sequence, {
 			budget: this.resolveEventHandlerBudget(),
-			held: { waits, scope: this.handlerTurnScope },
+			held: { waits, scope: this.handlerTurnScope, ...(owner === undefined ? {} : { owner }) },
 			onStall: (stall) => this.handlerStallListener?.(stall),
 		});
 	}
@@ -2041,6 +2079,10 @@ export class ExtensionRunner {
 				runner.assertActive();
 				return goalFilePath(goalStoreRef(runner.boundSessionManager(), runner.cwd));
 			},
+			get goal() {
+				runner.assertActive();
+				return goalControl(runner.boundSessionManager(), runner.cwd);
+			},
 			get browserEngine() {
 				runner.assertActive();
 				return runner.getBrowserEngineFn();
@@ -2159,6 +2201,10 @@ export class ExtensionRunner {
 				runner.assertActive();
 				runner.abortFn(source);
 			},
+			endResponse: () => {
+				runner.assertActive();
+				return runner.endResponseFn();
+			},
 			hasPendingMessages: () => {
 				runner.assertActive();
 				return runner.hasPendingMessagesFn();
@@ -2256,11 +2302,19 @@ export class ExtensionRunner {
 				runner.assertActive();
 				return runner.prepareProviderRequest(messages, excludeBeforeProviderRequestExtensionPath, options);
 			},
+			takeIdlePromptCacheRequest: () => {
+				runner.assertActive();
+				return runner.takeIdlePromptCacheRequestFn?.();
+			},
 			getPromptCachePrefixRequest: async (options) => {
 				runner.assertActive();
 				const build = runner.getPromptCachePrefixRequestFn;
 				if (build === undefined) return { status: "skipped", reason: "the host builds no prompt-cache prefix" };
 				return await build(options);
+			},
+			get streamConversationFork() {
+				runner.assertActive();
+				return runner.streamConversationForkFn;
 			},
 			beginCompaction: (options) => {
 				runner.assertActive();
@@ -2274,6 +2328,10 @@ export class ExtensionRunner {
 			endCompaction: (options) => {
 				runner.assertActive();
 				runner.endCompactionFn?.({ ...options, signal: options.signal ?? compactionSignal });
+			},
+			get getIdleWorkSignal() {
+				runner.assertActive();
+				return runner.getIdleWorkSignalFn;
 			},
 			getMessageRevision: () => {
 				runner.assertActive();
@@ -2664,6 +2722,8 @@ export class ExtensionRunner {
 	 * handler budget, and one that fails or runs past it is reported under `failed` instead of holding the stop.
 	 */
 	async emitSessionStop(requestedBy: SessionStopEvent["requestedBy"]): Promise<SessionStopReport> {
+		// The model's own stop ends inside a turn that it still answers. A person's has to hold for the next message.
+		if (requestedBy === "user") this.fullStopRequestedFn?.();
 		const calls = this.handlerEntries("session_stop").map(({ path, handler }) => ({
 			extensionPath: path,
 			call: (signal: AbortSignal) =>
@@ -2816,6 +2876,8 @@ export class ExtensionRunner {
 			},
 			settle: (index, outcome) => {
 				const { path } = entryAt(entries, index);
+				// The handler was handed the message itself, so it may have edited it in place.
+				messageEdited(currentMessage);
 				if (!outcome.ok) {
 					this.reportHandlerFailure(path, "message_end", outcome.error);
 					return;
@@ -3332,6 +3394,7 @@ export class ExtensionRunner {
 						: undefined,
 			},
 			this.preflightHandlerWaits,
+			options.signal,
 		);
 	}
 
@@ -3427,6 +3490,8 @@ export class ExtensionRunner {
 		only?: (extensionPath: string) => boolean,
 		/** The hop count of a thread call this input arrived as (K8); absent for any other input. */
 		chainCount?: number,
+		/** Ends the walk before its next handler: the input was ended by its sender, an interrupt or a peer (senpi#9479). */
+		signal?: AbortSignal,
 	): Promise<InputEventResult> {
 		let currentText = text;
 		let currentImages = images;
@@ -3466,7 +3531,7 @@ export class ExtensionRunner {
 				},
 				skip: (index, verdict, budget) =>
 					this.reportStoppedHandler(entryAt(entries, index).path, "input", verdict, budget),
-				halted: () => handled !== undefined,
+				halted: () => handled !== undefined || signal?.aborted === true,
 				finish: () =>
 					handled ??
 					(currentText !== text || currentImages !== images
@@ -3474,6 +3539,7 @@ export class ExtensionRunner {
 						: { action: "continue" }),
 			},
 			this.preflightHandlerWaits,
+			signal,
 		);
 	}
 }

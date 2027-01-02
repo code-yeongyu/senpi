@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { RUNTIME_CHILD_ENV, runtimeChildFolder } from "./runtime-child.ts";
 
 /** What a name lookup said; a host without an entry did not answer in time. */
 export type HostAnswer = { readonly addresses: readonly string[] } | { readonly code: string };
@@ -34,11 +35,11 @@ export function lookUpHosts(
 		const { SystemRoot } = process.env;
 		// The names come from paths; after `--` one that starts with `-` is a name too, never an option of the runtime.
 		const child = spawn(process.execPath, ["-e", options.program ?? HOST_PROGRAM, "--", ...hosts], {
+			cwd: runtimeChildFolder(),
 			stdio: ["ignore", "pipe", "ignore"],
 			// One thread per name, or the fifth would wait for the first.
 			env: {
-				BUN_BE_BUN: "1",
-				ELECTRON_RUN_AS_NODE: "1",
+				...RUNTIME_CHILD_ENV,
 				UV_THREADPOOL_SIZE: String(Math.min(Math.max(hosts.length, 4), 128)),
 				...(SystemRoot === undefined ? {} : { SystemRoot }),
 			},

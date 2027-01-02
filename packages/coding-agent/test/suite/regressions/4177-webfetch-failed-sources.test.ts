@@ -67,6 +67,31 @@ describe("webfetch reports sources it could not read (senpi#4177)", () => {
 		);
 	});
 
+	// senpi#10241: the model stopped at a refused fetch and never tried the browser it had.
+	it.each([
+		{ status: 401, body: "Sign in", contentType: "text/plain", sendsToBrowser: true },
+		{ status: 403, body: "Forbidden", contentType: "text/plain", sendsToBrowser: true },
+		{ status: 404, body: "Missing", contentType: "text/plain", sendsToBrowser: true },
+		{ status: 429, body: "Slow down", contentType: "text/plain", sendsToBrowser: false },
+		{ status: 503, body: CHALLENGE, contentType: "text/html", sendsToBrowser: true },
+		{ status: 200, body: CHALLENGE, contentType: "text/html", sendsToBrowser: true },
+		{ status: 500, body: "Broken", contentType: "text/plain", sendsToBrowser: false },
+		{ status: 200, body: "", contentType: "text/plain", sendsToBrowser: false },
+	])(
+		"HTTP $status ($contentType) names a browser read as the next step: $sendsToBrowser",
+		async ({ status, body, contentType, sendsToBrowser }) => {
+			const url = await serve(status, body, contentType);
+
+			const message = await fetchAs(url, "text").then(
+				() => "resolved",
+				(error: Error) => error.message,
+			);
+
+			expect(message).toContain("Failed source:");
+			expect(message.includes("Next step:")).toBe(sendsToBrowser);
+		},
+	);
+
 	it("fails an empty HTTP 200 response as unreadable", async () => {
 		const url = await serve(200, "", "text/plain");
 
@@ -143,9 +168,10 @@ describe("webfetch browser reads of failed sources (senpi#7359 review)", () => {
 		const url = await serve(200, APP_SHELL);
 		const { renderer, renders } = rendererReturning(CHALLENGE);
 
-		await expect(fetchWith(renderer, url)).rejects.toThrow(
-			`Failed source: ${url} was not retrieved: HTTP 200, bot challenge.`,
-		);
+		const failure = fetchWith(renderer, url);
+
+		await expect(failure).rejects.toThrow(`Failed source: ${url} was not retrieved: HTTP 200, bot challenge.`);
+		await expect(failure).rejects.not.toThrow("Next step:");
 		expect(renders).toEqual([url]);
 	});
 });

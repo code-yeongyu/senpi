@@ -1,5 +1,4 @@
 import { access } from "node:fs/promises";
-import { join } from "node:path";
 import {
 	activeKillGuardEnvironment,
 	agentChildEnvironmentOf,
@@ -12,7 +11,7 @@ import type { AgentExecuteTool } from "../bridges/agent-bridge.ts";
 import type { EvalSchemaToolInfo } from "../bridges/schema-bridge.ts";
 import type { CompletionRequest, CompletionResult } from "../completion/handler.ts";
 import { resolveJsIsolation } from "../config/feature-settings.ts";
-import { withoutUntrustedInterpreter } from "../config/project-trust.ts";
+import { projectCodemodeFile, withoutUntrustedInterpreter } from "../config/project-trust.ts";
 import {
 	type CodemodeSettings,
 	loadCodemodeSettings,
@@ -86,7 +85,7 @@ export async function createRuntime(
 	handles?: HandleRegistry,
 ): Promise<SessionRuntime> {
 	const projectTrusted = typeof ctx.isProjectTrusted === "function" ? ctx.isProjectTrusted() : false;
-	const loaded = await loadCodemodeSettings({ cwd: ctx.cwd, projectTrusted });
+	const loaded = await loadCodemodeSettings({ cwd: ctx.cwd, agentDir: ctx.agentDir, projectTrusted });
 	const trusted = withoutUntrustedInterpreter(
 		loaded.settings,
 		loaded.source,
@@ -108,7 +107,14 @@ export async function createRuntime(
 					py: { enabled: true, detected: await detector.detectExplicit(settings.languages.pyInterpreter) },
 				}
 			: peeked;
-	const pyReason = availability.py.detected.ok ? undefined : availability.py.detected.reason;
+	const pyReason = availability.py.detected.ok ? availability.py.detected.notice : availability.py.detected.reason;
+	// The Python 3.10 notice (senpi#9929) is shown once per session, whichever path resolves Python first.
+	let pyNoticeShown = availability.py.detected.ok && availability.py.detected.notice !== undefined;
+	const showPyNotice = (notice: string | undefined): void => {
+		if (notice === undefined || pyNoticeShown) return;
+		pyNoticeShown = true;
+		reportSettingsProblems(ctx, [notice]);
+	};
 	// An untrusted project's codemode file is never read; when one exists the user is told it was ignored.
 	const ignoredProjectFile = projectTrusted ? undefined : await untrustedProjectCodemodeFile(ctx.cwd);
 	reportSettingsProblems(ctx, [
@@ -146,7 +152,7 @@ export async function createRuntime(
 	const sessionId = sessionIdFrom(event);
 	const killGuard = readKillGuardSetting(ctx.cwd, ctx.agentDir) === "on";
 	// The bundled bun directory, and on win32 the bash tool's Git Bash ahead of System32's WSL launcher (omo#10894).
-	const shellEnv = kernelShellEnv({ readShellPath: () => sessionShellPath(ctx), agentDir: ctx.agentDir });
+	const shellEnv = await kernelShellEnv({ readShellPath: () => sessionShellPath(ctx), agentDir: ctx.agentDir });
 	// The kill guard's runtime layer (senpi#5349): kernels and their children get the shims first on PATH and
 	// bash's BASH_ENV wrapper, as the bash tool does.
 	const killGuardEnv = killGuard ? activeKillGuardEnvironment({ ...process.env, ...shellEnv }, ctx.agentDir) : {};
@@ -174,6 +180,7 @@ export async function createRuntime(
 										);
 									}
 									runtimes.py = runtimeInfoFromDetected("py", resolved);
+									showPyNotice(resolved.notice);
 									return resolved.path;
 								},
 					settings,
@@ -194,6 +201,7 @@ export async function createRuntime(
 		detector,
 		onInterpreterResolved: (language, detected) => {
 			runtimes[language] = runtimeInfoFromDetected(language, detected);
+			if (language === "py") showPyNotice(detected.notice);
 		},
 		artifactsDir: artifacts.dir,
 		executeTool,
@@ -232,7 +240,7 @@ export async function createRuntime(
 }
 
 async function untrustedProjectCodemodeFile(cwd: string): Promise<string | undefined> {
-	const projectFile = join(cwd, ".senpi", "codemode.json");
+	const projectFile = projectCodemodeFile(cwd);
 	return access(projectFile).then(
 		() => projectFile,
 		() => undefined,

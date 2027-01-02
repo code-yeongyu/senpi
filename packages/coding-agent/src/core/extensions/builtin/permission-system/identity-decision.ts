@@ -41,16 +41,21 @@ export function identityWanted(
 	resolver: PathIdentityResolver | undefined,
 	rules: readonly Rule[],
 	permission: string,
+	rulePermission?: string,
 ): boolean {
 	if (!resolver || !PATH_PERMISSIONS.has(permission)) return false;
-	return pathRulesOf(rules).length > 0;
+	if (pathRulesOf(rules).length > 0) return true;
+	return (
+		rulePermission !== undefined &&
+		rules.some((rule) => rule.pattern !== "*" && Wildcard.match(rulePermission, rule.permission))
+	);
 }
 
 export interface IdentityContext {
 	readonly resolver: PathIdentityResolver | undefined;
 	readonly cache: RuleIdentityCache;
 	readonly mountRewrite: (value: string) => string;
-	identityWanted(permission: string): boolean;
+	identityWanted(permission: string, rulePermission?: string): boolean;
 }
 
 /**
@@ -64,9 +69,10 @@ export function prepareIdentity(
 	executed: readonly string[],
 	cwd?: string,
 	kernel?: KernelCanonical,
+	rulePermission?: string,
 ): IdentityInput | Promise<IdentityInput> {
 	const none: IdentityInput = { canonical: [] };
-	if (!context.identityWanted(permission) || !context.resolver) return none;
+	if (!context.identityWanted(permission, rulePermission) || !context.resolver) return none;
 	if (kernel?.unresolvable !== undefined && !kernel.canonical)
 		return { canonical: [], unresolvable: kernel.unresolvable };
 	const current = kernel?.canonical?.v === PATH_IDENTITY_VERSION ? kernel.canonical : undefined;
@@ -78,8 +84,8 @@ export function prepareIdentity(
 	if (context.resolver.unavailable !== undefined) {
 		return unavailableIdentity(context.cache, permission, executed, cwd, context.mountRewrite, resolverDeadlineMs());
 	}
-	const settle = context.cache.settleRules(permission);
-	const timedOut = () => context.cache.timedOutDenies(permission);
+	const settle = context.cache.settleRules(permission, rulePermission);
+	const timedOut = () => context.cache.timedOutDenies(permission, rulePermission);
 	if (current && settle === undefined && timedOut().length === 0) {
 		return { canonical: [{ path: current.path, foldCase: current.foldCase }] };
 	}
@@ -98,7 +104,14 @@ export function prepareIdentity(
 				}
 			}
 		}
-		const failClosed = await failsClosed(context, permission, executed, canonical, current !== undefined);
+		const failClosed = await failsClosed(
+			context,
+			permission,
+			executed,
+			canonical,
+			current !== undefined,
+			rulePermission,
+		);
 		return {
 			canonical,
 			...(unresolvable === undefined ? {} : { unresolvable }),
@@ -114,8 +127,9 @@ async function failsClosed(
 	executed: readonly string[],
 	canonical: readonly CanonicalPath[],
 	kernelExact: boolean,
+	rulePermission?: string,
 ): Promise<boolean> {
-	const timedOut = context.cache.timedOutDenies(permission);
+	const timedOut = context.cache.timedOutDenies(permission, rulePermission);
 	if (timedOut.length === 0 || !context.resolver) return false;
 	const resolver = context.resolver;
 	const aliasInPlay = async (value: string, index: number): Promise<boolean> => {

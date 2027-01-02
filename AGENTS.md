@@ -167,6 +167,10 @@ Method source: openclaw test-audit skill.
 - Never rerun the release script after its tag is pushed; failed publishing is retried from the existing tag workflow. Publishing is fork-scoped: `scripts/publish.mjs` rewrites private `@earendil-works/pi-*` packages into public `@code-yeongyu/senpi-*` manifests; never publish a package under an upstream name.
 - For release preparation, local release smoke tests, publishing, recovery, and the emergency hotfix route, load and follow `.senpi/skills/release.md`; it points at `.github/agent/release-driver.md` and the two-phase `publish-npm.yml` flow.
 
+## RUNNER POLICY
+
+Use GitHub-hosted runners for ordinary CI, pull requests, forks and issues. Build every downloadable release file and its checksums on GitHub-hosted runners, including standalone programs, npm packages and shell packages. Build all live native addons from the tagged source without cache reuse. Stamp commits and tags, pack packages and perform final registry comparisons on hosted runners. Keep credentialed uploads and pushes on separate minimal hosted jobs. Only release preflight, forced tests, registry waits and the capacity probe may use InstaBox Linux through `.github/workflows/release-pool.yml`. See `.github/AGENTS.md` for the handoff and fallback rules.
+
 ## MERGE RULE
 
 PR CI green -> merge. A pull request runs the light CI set (`ci / Check and test`), which its diff can widen (`.github/AGENTS.md` lists when), plus the `Changelog gate`; once both are green it merges with a merge commit. Nothing else gates a merge: no review-claim label, no full-matrix label, no local test receipt, no merge train.

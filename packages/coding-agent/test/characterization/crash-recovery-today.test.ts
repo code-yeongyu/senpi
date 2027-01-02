@@ -13,7 +13,10 @@ import { fauxAssistantMessage, type Message, TOOL_RESULT_PLACEHOLDER } from "@ea
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createEventBus } from "../../src/core/event-bus.ts";
 import askUserExtension from "../../src/core/extensions/builtin/ask-user/index.ts";
-import { ASK_USER_SETTLEMENT_ENTRY } from "../../src/core/extensions/builtin/ask-user/notify.ts";
+import {
+	ASK_USER_QUESTION_ENTRY,
+	ASK_USER_SETTLEMENT_ENTRY,
+} from "../../src/core/extensions/builtin/ask-user/notify.ts";
 import type { QuestionResponse } from "../../src/core/extensions/builtin/ask-user/schema.ts";
 import compactionExtension from "../../src/core/extensions/builtin/compaction/index.ts";
 import type { ExtensionAPI, ExtensionContext, SessionStartEvent } from "../../src/core/extensions/types.ts";
@@ -204,6 +207,18 @@ describe("X13: fused crash recovery today", () => {
 		const { root, report } = await killAtBarrier("pending-question");
 		expect(report).toMatchObject({ toolCallId: "call-question", durable: true });
 		const sessionManager = SessionManager.open(report.sessionFile);
+		// The stand-in tool leaves no record of the question; the real one writes it when the question opens.
+		sessionManager.appendCustomEntry(ASK_USER_QUESTION_ENTRY, {
+			requestId: "call-question",
+			headers: ["Library"],
+			asked: {
+				askedAtMs: Date.now(),
+				timeoutMs: 1_800_000,
+				waitForAnswer: true,
+				required: false,
+				questions: [{ id: "q1", header: "Library", question: "Which library?", options: [], multiSelect: false }],
+			},
+		});
 		const question = vi.fn((_request: unknown) => new Promise<QuestionResponse>(() => {}));
 		const resumed = resumeQuestions(sessionManager, question);
 
@@ -227,7 +242,7 @@ describe("X13: fused crash recovery today", () => {
 
 		expect(question).not.toHaveBeenCalled();
 		expect(await settlements(sessionManager)).toEqual([
-			{ requestId: "call-question-bad", status: "orphaned-after-restart" },
+			{ requestId: "call-question-bad", status: "orphaned-after-restart", rejected: true },
 		]);
 		expect(resumed.userMessages).toHaveLength(1);
 		expect(resumed.userMessages[0]?.startsWith("[Answer to question call-question-bad]")).toBe(true);

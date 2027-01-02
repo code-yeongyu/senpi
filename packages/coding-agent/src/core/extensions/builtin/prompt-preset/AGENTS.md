@@ -22,7 +22,7 @@ Each preset's design notes and evidence are in its file header, and the history 
 ## PRESET KINDS
 
 - **Thin** presets pass a `tuningSection` to `buildDynamicSystemPrompt`. They carry only what differs for that model; the shared core already owns identity, intent gate, exploration, verification, policies and style. GPT-5 to 5.4, Opus 4.x, GLM 5.x, DeepSeek V4 and Kimi K2 are thin.
-- **Full-core** presets pass `corePrompt` and replace the shared core. GPT-5.5, GPT-5.6, GPT-6, Grok, Kimi K3 and K3.1, and the Claude 5 family use it. Argon rebuilds the default core with a few spots changed.
+- **Full-core** presets pass `corePrompt` and replace the shared core. GPT-5.5, GPT-5.6, GPT-6, Grok, Kimi K3 and K3.1, and the Claude 5 family use it. Argon and Neon rebuild the default core with a few spots changed.
 - **Rule-table** presets are full cores rendered from a `*-rules.ts` table, where every sentence is a rule with an id, a section, and optional `requiresTool` and `surfaces`. GPT-6.2, GPT-6.3 and DeepSeek V4.1 Flash use it. Each table is that preset's own copy, so an edit to one never reaches another.
 
 ## SURPRISING MAPPINGS

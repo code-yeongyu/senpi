@@ -12,7 +12,7 @@ import {
 
 export const renderGoalCacheWarmupEntry: EntryRenderer<GoalCacheWarmupEntryData> = noticeEntryRenderer((entry) => {
 	const data = entry.data;
-	if (data === undefined) return undefined;
+	if (data === undefined || data.quiet === true) return undefined;
 	const warm = warmLine(data);
 	return {
 		title: titleLine(data),

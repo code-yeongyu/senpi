@@ -6,6 +6,7 @@ import { errorCode } from "./extensions/builtin/terminal/lease-file.ts";
 import {
 	claimSessionStart,
 	liveSessionHolders,
+	provesSessionHolder,
 	type SessionHolder,
 	type SessionHolderProbes,
 } from "./session-holders.ts";
@@ -131,6 +132,35 @@ export async function admitSessionHolders(
 	};
 }
 
+/** Another live process runs the session, or is just starting it; the holders are empty when only that is known. */
+export class SessionHeldError extends Error {
+	readonly holders: readonly SessionHolder[];
+
+	constructor(holders: readonly SessionHolder[]) {
+		const by = holders.length === 0 ? "" : ` (${describeSessionHolders(holders)})`;
+		super(`The session is open in another process${by}. Quit it there, then try again.`);
+		this.name = "SessionHeldError";
+		this.holders = holders;
+	}
+}
+
+/**
+ * Switches onto `sessionFile` where nobody can be asked about a take-over: refused while another live process has the
+ * session, by the claim and check that every start makes (senpi#10053). A failed lookup stays advisory, as it does there.
+ */
+export async function switchToUnheldSession<T>(sessionFile: string, switchTo: () => Promise<T>): Promise<T> {
+	const admission = await admitSessionHolders(sessionFile);
+	try {
+		const holders = "holders" in admission.check ? admission.check.holders : [];
+		// Neither a holder nor the claim: the other start may have ended between the two reads.
+		if (holders.length > 0 || (!admission.claimed && admission.heldElsewhere && !(await admission.retake())))
+			throw new SessionHeldError(holders);
+		return await switchTo();
+	} finally {
+		await admission.release();
+	}
+}
+
 const HOLDER_EXIT_POLL_MS = 100;
 
 /**
@@ -173,11 +203,15 @@ export async function stopSessionHolders(
 	timeoutMs = 10_000,
 ): Promise<boolean> {
 	const confirmedPids = new Set(confirmed.map(({ pid }) => pid));
-	const current = (await foreignSessionHolders(sessionFile, undefined, { markUnproven: true })).filter(({ pid }) =>
+	const path = resolveMovedPath(sessionFile);
+	const id = await sessionIdFromFile(path);
+	const current = (await foreignSessionHolders(sessionFile, id, { markUnproven: true })).filter(({ pid }) =>
 		confirmedPids.has(pid),
 	);
 	if (takeOverRefusal(current) !== undefined) return false;
 	for (const { pid } of current) {
+		// Another process may wear the pid by now: nothing is sent without a proof taken right here (senpi#9857).
+		if (id === undefined || !(await provesSessionHolder(path, id, pid))) return false;
 		try {
 			process.kill(pid, "SIGTERM");
 		} catch (cause) {

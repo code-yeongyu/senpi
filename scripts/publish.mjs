@@ -34,7 +34,7 @@ const temporaryPublishDirectories = [];
 const dryRun = process.argv.includes("--dry-run");
 // senpi#7894: --pack-dir=<dir> validates exactly like a publish, then writes each package's tarball and a manifest
 // (publish order, sha256 of every tarball) into <dir> instead of publishing. The publish-npm.yml pack job builds and
-// packs on InstaBox; its release job publishes those verified tarballs with scripts/publish-tarballs.mjs and npm OIDC.
+// packs on GitHub-hosted Ubuntu; its release job publishes those verified tarballs with scripts/publish-tarballs.mjs and npm OIDC.
 const packDirFlag = "--pack-dir=";
 const packDirArg = process.argv.slice(2).find((arg) => arg.startsWith(packDirFlag));
 const packDir = packDirArg ? resolve(packDirArg.slice(packDirFlag.length)) : null;
@@ -193,9 +193,11 @@ const packageStates = packages.map((pkg) => ({
 
 for (const pkg of packageStates) {
 	assertBuildOutputExists(pkg.directory);
-	pkg.published = isPublished(pkg.name, pkg.version);
+	if (!packDir) pkg.published = isPublished(pkg.name, pkg.version);
 
-	if (pkg.published) {
+	if (packDir) {
+		console.log(`Validating ${pkg.name}@${pkg.version} before packing.`);
+	} else if (pkg.published) {
 		console.log(`${pkg.name}@${pkg.version} is already published; validating package contents only.`);
 	} else {
 		console.log(`${pkg.name}@${pkg.version} is not published; validating package contents before publish.`);
@@ -217,8 +219,8 @@ if (packDir) {
 			const result = run("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", packDir], { capture: true, cwd: pkg.publishDirectory });
 			const { filename } = parseNpmPackJson(result.stdout)[0];
 			const sha256 = createHash("sha256").update(readFileSync(join(packDir, filename))).digest("hex");
-			manifest.packages.push({ name: pkg.name, version: pkg.version, published: pkg.published, tarball: filename, sha256 });
-			console.log(`packed ${filename} sha256 ${sha256}${pkg.published ? " (already published)" : ""}`);
+			manifest.packages.push({ name: pkg.name, version: pkg.version, tarball: filename, sha256 });
+			console.log(`packed ${filename} sha256 ${sha256}`);
 		}
 		writeFileSync(join(packDir, "manifest.json"), `${JSON.stringify(manifest, null, "\t")}\n`);
 	} finally {

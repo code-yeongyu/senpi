@@ -9,7 +9,8 @@ import { SessionEventWriter } from "../../src/modes/rpc/session-event-writer.ts"
 // The exact capability list a multi-session host advertises: the wire contract clients negotiate against.
 
 function routerFor() {
-	const registry = { list: () => [] } as never;
+	// An in-process registry has its agent directory; without one the host moves no sessions (senpi#10114).
+	const registry = { list: () => [], agentDir: "/tmp" } as never;
 	return new SessionCommandRouter(registry, new SessionEventWriter(() => {}), { cwd: "/tmp" });
 }
 
@@ -45,6 +46,7 @@ describe("multi-session RPC protocol info", () => {
 					"find_session", // senpi#6429: which session file carries a durable id, read-only.
 					"remembered_permissions", // senpi#8870: list and remove a project's "Always allow" rules.
 					"steer_when_idle",
+					"steer_as_text", // senpi#9594: steer and follow_up can say that their message is only text.
 					"continue_from_leaf",
 					"abort_keep_queued",
 					"stop_keep_person_queued", // senpi#7983: a person's Stop with keepQueued runs the person's queued input next.
@@ -59,6 +61,7 @@ describe("multi-session RPC protocol info", () => {
 					"user_activity",
 					"session_model_scope", // senpi#5933: set_model honours scope "session".
 					"session_model_apply_v1",
+					"model_catalog_refresh_v1",
 					"session_held",
 					"session_row_hold", // senpi#7583: a listed session row carries its engine hold.
 					"external_admission_position", // senpi#7590: an admission receipt names its own pending position.
@@ -90,6 +93,7 @@ describe("multi-session RPC protocol info", () => {
 					"move_session",
 					"move_session_revoke",
 					"move_session_copy",
+					"move_session_export_fork", // senpi#7457: a fork for another device, the original only read.
 					"move_session_export_inline", // senpi#6267: a move's bundle travels inside the move answers.
 					"move_session_import_files",
 					"move_session_import_session_dir",

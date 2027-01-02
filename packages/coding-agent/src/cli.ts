@@ -14,6 +14,7 @@ import { existsSync, fstatSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { processBunRuntimeOptions, resolveBunReexec } from "./bun-runtime.ts";
+import { startInOwnFolder } from "./start-folder.ts";
 import { isFifoMode } from "./utils/inherited-duplex.ts";
 import { captureStdout, exitAfterOutput, printThenExit } from "./cli/print-then-exit.ts";
 import { dispatchAgentDirectoryCommand } from "./cli/agent-dir-command.ts";
@@ -111,13 +112,15 @@ function reexecUnderBunIfNeeded(): boolean {
 	if (decision.action === "stay") {
 		return false;
 	}
+	const start = startInOwnFolder(decision.bunPath, [scriptRealPath, ...process.argv.slice(2)], { env: process.env });
 	const transfer = preparePrivateFdSpawn({
+		...start.options,
 		stdio: reexecStdio(),
 		windowsHide: true,
 	});
 	const result = (() => {
 		try {
-			return spawnSync(decision.bunPath, [scriptRealPath, ...process.argv.slice(2)], transfer.options);
+			return spawnSync(decision.bunPath, start.args, transfer.options);
 		} finally {
 			transfer.close();
 		}
@@ -222,8 +225,11 @@ async function spawnFullCli(): Promise<number> {
 	// a re-entered cli.ts loads the agent in process instead of spawning again.
 	const childEnvironment = { ...process.env, [ISOLATED_CHILD_ENV]: "1" };
 	return await new Promise<number>((resolve, reject) => {
-		const child = spawnWithPrivateFds(spawn, process.execPath, [...runtimeExecArgv(), fullCliPath, ...args], {
+		const start = startInOwnFolder(process.execPath, [...runtimeExecArgv(), fullCliPath, ...args], {
 			env: childEnvironment,
+		});
+		const child = spawnWithPrivateFds(spawn, process.execPath, start.args, {
+			...start.options,
 			stdio: reexecStdio(),
 		});
 		child.on("error", (error) => {

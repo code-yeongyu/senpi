@@ -7,6 +7,7 @@ import type {
 	RpcAccountFailoverEvent,
 	RpcAccountSignInEndingEvent,
 	RpcAuthAccountsChangedEvent,
+	RpcAvailableModelsChangedEvent,
 	RpcExtensionEvent,
 	RpcExtensionUIRequest,
 	RpcOpenQueuedEvent,
@@ -32,6 +33,7 @@ export type RpcClientEvent =
 			ClientMessageIdentity & { readonly clientMessages?: readonly ClientMessageIdentity[] })
 	// The host stamps each lifecycle delivery with the wire-only `observedAt` (senpi#4286).
 	| RpcSessionLifecycleEvent
+	| RpcAvailableModelsChangedEvent
 	| RpcProviderAccountEvent
 	| RpcExtensionEvent
 	| RpcExtensionUIRequest

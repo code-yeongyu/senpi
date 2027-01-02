@@ -1,3 +1,168 @@
+## 2027-01-02 - A full stop ends the planned work too (senpi#10251)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/stop/index.ts`: the usage and tool texts name the open todos.
+
+### Why
+
+- The texts have to say all that a full stop ends.
+
+### Why an extension could not handle it
+
+- This is the builtin `stop` extension.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/extensions/builtin/stop/index.ts`, the two texts.
+
+## 2026-12-31 - Forward the answer surface's decision (senpi#7395)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/tool.ts` carries the host's decision when sending a framed answer as a user message.
+
+### Why
+
+An extension can supply a response that looks like a local answer. The frame and labels are generated even for genuine answers.
+
+### Why an extension could not handle it
+
+Only the built-in question tool has the submitted response when it constructs the answer frame.
+
+### Expected merge conflict zones
+
+The options passed to `sendUserMessage` in `deliverAnswer`.
+
+## 2026-12-31 - A `trim` remediation in rule-activation records (senpi#10148)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/rule-activation/types.ts`, `packages/coding-agent/src/core/extensions/builtin/rule-activation/renderer.ts`: `trim` means the reply was kept without its tail and nothing was sent to the model.
+
+### Why
+
+- The notice said a nudge was queued for every rule that is not a provider error.
+
+### Why an extension could not handle it
+
+- The entry type and its renderer live here.
+
+### Expected merge conflict zones
+
+- LOW: the remediation union.
+
+## 2026-12-31 - The echoed-tag rule of #10151 is taken back
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/rule-activation/renderer.ts`: as before #10151.
+- `packages/coding-agent/src/core/extensions/builtin/rule-activation/types.ts`: as before #10151.
+
+### Why
+
+- It counted equal blocks in a code block as a loop and cut text after engine tags (senpi#10148).
+
+### Why an extension could not handle it
+
+- The change it takes back was in the core.
+
+### Expected merge conflict zones
+
+- LOW.
+
+## 2026-12-31 - A `trim` remediation in rule-activation records (senpi#10148)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/rule-activation/types.ts`, `packages/coding-agent/src/core/extensions/builtin/rule-activation/renderer.ts`: `trim` means the reply was kept without its tail and nothing was sent to the model.
+
+### Why
+
+- The notice said a nudge was queued for every rule that is not a provider error.
+
+### Why an extension could not handle it
+
+- The entry type and its renderer live here.
+
+### Expected merge conflict zones
+
+- LOW: the remediation union.
+
+## 2026-12-29 - Explain dropped connections on auxiliary model requests (senpi#9991)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/job-widgets/model-author.ts` and `packages/coding-agent/src/core/extensions/builtin/look-at/runner.ts` format model failures before returning them.
+
+### Why
+
+These requests deliver their errors outside the assistant message renderer.
+
+### Why an extension could not handle it
+
+The built-in callers construct their own terminal exceptions.
+
+### Expected merge conflict zones
+
+The widget and vision error branches.
+
+## 2026-12-27 - Terminal leases and reclaim locks compare the kernel start stamp first (senpi#9680)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/process-identity.ts`: `ownProcessRecord`, `sameRecordedStart` and `sameStartSinceBoot`.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/lease-file.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/manifest-lease.ts`: records carry `exactStart`, and it decides alone where both sides have one. Records without it are also compared by their start since the boot.
+
+### Why
+
+- The same clock step made a live terminal's lease look abandoned.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the leases.
+
+### Expected merge conflict zones
+
+- LOW: `reclaimLockState` and `classifyLease`.
+
+## 2026-12-27 - Sessions on a shared MCP connection use its one refreshed list (oh-my-openagent#18050)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service-tools-changed.ts`: a lease registers the tools from the shared catalog it just read, instead of listing them once more itself.
+
+### Why
+
+- A host with many sessions sent one `tools/list` per session at each refresh, each over its own socket.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the connection.
+
+### Expected merge conflict zones
+
+- LOW: the `collectToolCatalog` call in `refreshMcpToolsOnListChanged`.
+
+## 2026-12-27 - The question tool has no parameter named `required` (senpi#9850)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/params.ts`: the parameter is `answerRequired` (Claude form) and `answer_required` (Codex form); `ANSWER_REQUIRED` holds both names.
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/schema.ts`: `withPresentNames` and `answerRequired` read a call under either name. `packages/coding-agent/src/core/extensions/builtin/ask-user/tool.ts` and `packages/coding-agent/src/core/extensions/builtin/ask-user/resume.ts` use them.
+
+### Why
+
+- Kimi K3 takes a property named `required` for the schema's own list and calls the tool with no arguments.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the tool.
+
+### Expected merge conflict zones
+
+- LOW: the last parameter of both forms, and `toCanonical`.
+
 ## 2026-12-14 - Multi-select answers report the user's note beside the picks (senpi#8211)
 
 ### What changed

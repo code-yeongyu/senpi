@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync
 import { dirname, join } from "node:path";
 import { resolveMovedPath } from "./extensions/builtin/moved-path-guard/resolve.ts";
 import { errorCode } from "./extensions/builtin/terminal/lease-file.ts";
-import { ownProcessStartedAtMs, processBootAtMs } from "./extensions/builtin/terminal/process-identity.ts";
+import { ownProcessRecord, type RecordedProcess } from "./extensions/builtin/terminal/process-identity.ts";
 import {
 	SessionHeldError,
 	type SessionHolder,
@@ -11,7 +11,14 @@ import {
 	SessionMovedError,
 	SessionMovingError,
 } from "./session-hold-errors.ts";
-import { type HolderGeneration, liveHolders, type SessionHolderProbes } from "./session-holder-records.ts";
+import {
+	askedRecord,
+	type HolderGeneration,
+	liveHolders,
+	provesByStamp,
+	provesHolder,
+	type SessionHolderProbes,
+} from "./session-holder-records.ts";
 import { keepHolderRecordPublished, stopKeepingHolderRecord } from "./session-holder-republish.ts";
 import { activeMover, underMoveLock } from "./session-move-lock.ts";
 import { encodedSessionId } from "./session-sidecar-store.ts";
@@ -19,6 +26,7 @@ import {
 	type CarriedClaim,
 	carryStartClaim,
 	dropStartClaim,
+	START_CLAIM,
 	startClaimant,
 	takeStartClaim,
 } from "./session-start-claim.ts";
@@ -57,29 +65,28 @@ function holdersDir(sessionFile: string, sessionId: string): { dir: string; reso
 }
 
 /** What a holder publishes for a session it has open: its identity and, for an RPC host, that host's endpoint. */
-export interface HolderRecord extends Partial<SessionHolderEndpoint> {
-	readonly pid: number;
+export interface HolderRecord extends RecordedProcess, Partial<SessionHolderEndpoint> {
 	readonly bootAtMs: number;
-	readonly processStartedAtMs: number;
 	readonly cwd?: string;
 }
 
 async function identityRecord(cwd?: string, endpoint?: SessionHolderEndpoint): Promise<string> {
 	const record: HolderRecord = {
-		pid: process.pid,
-		bootAtMs: await processBootAtMs(),
-		processStartedAtMs: ownProcessStartedAtMs(),
+		...(await ownProcessRecord()),
 		...(cwd === undefined ? {} : { cwd }),
 		...endpoint,
 	};
 	return JSON.stringify(record);
 }
 
-function unlinkIfPresentSync(path: string): void {
-	try {
-		unlinkSync(path);
-	} catch (error) {
-		if (errorCode(error) !== "ENOENT") throw error;
+/** Removes a holder's record, also from where an interrupted take-over left it. */
+function unlinkIfPresentSync(record: string): void {
+	for (const path of [record, askedRecord(record)]) {
+		try {
+			unlinkSync(path);
+		} catch (error) {
+			if (errorCode(error) !== "ENOENT") throw error;
+		}
 	}
 }
 
@@ -202,6 +209,12 @@ export async function liveSessionHolders(
 	// A start that claimed the session is a holder before its record exists (senpi#5988).
 	const claimant = await startClaimant(dir, probes);
 	return claimant === undefined || holders.some(({ pid }) => pid === claimant.pid) ? holders : [...holders, claimant];
+}
+
+/** Whether `pid` provably holds `sessionFile` right now, by its record or, while it is still starting, by its claim. */
+export async function provesSessionHolder(sessionFile: string, sessionId: string, pid: number): Promise<boolean> {
+	const { dir } = holdersDir(sessionFile, sessionId);
+	return (await provesHolder(dir, pid)) || (await provesByStamp(join(dir, START_CLAIM), pid)) === true;
 }
 
 /**

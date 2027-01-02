@@ -239,6 +239,24 @@ export function isRecoverableLength(message: AssistantMessage, desiredMaxOutput:
 	return message.stopReason === "length" && desiredMaxOutput > 0 && output < desiredMaxOutput;
 }
 
+/** The refusals of `OVERFLOW_PATTERNS` that name the largest input the route takes. */
+const STATED_INPUT_LIMIT_PATTERNS = [
+	/\bmax(?:imum)? input(?: tokens)?(?: is| of|:)? ([\d,]+)/i,
+	/maximum allowed input length of ([\d,]+) tokens?/i,
+	/maximum context length (?:is|of) ([\d,]+) tokens/i,
+	/maximum prompt length is ([\d,]+)/i,
+	/prompt is too long: [\d,]+ tokens > ([\d,]+) maximum/i,
+];
+
+/** The input limit an overflow error states, or undefined when it names none. */
+export function statedInputLimit(errorMessage: string): number | undefined {
+	for (const pattern of STATED_INPUT_LIMIT_PATTERNS) {
+		const limit = Number(pattern.exec(errorMessage)?.[1]?.replaceAll(",", ""));
+		if (Number.isSafeInteger(limit) && limit > 0) return limit;
+	}
+	return undefined;
+}
+
 /**
  * Get the overflow patterns for testing purposes.
  */

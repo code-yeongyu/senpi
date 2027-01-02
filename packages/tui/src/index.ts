@@ -65,7 +65,7 @@ export {
 	type EditorTheme,
 } from "./components/editor.ts";
 export { HStack } from "./components/h-stack.ts";
-export { Image, type ImageOptions, type ImageTheme } from "./components/image.ts";
+export { Image, type ImageOptions, type ImageTheme, imageRows } from "./components/image.ts";
 export { Input } from "./components/input.ts";
 export { Loader, type LoaderIndicatorOptions } from "./components/loader.ts";
 export {
@@ -209,10 +209,14 @@ export {
 	hyperlink,
 	type ImageDimensions,
 	type ImageProtocol,
+	IMAGE_LOADING_LABEL,
 	type ImageRenderOptions,
 	imageFallback,
+	imagesStayOff,
+	isImageLine,
 	KITTY_PLACEHOLDER_MAX,
 	outerKittyGraphicsMode,
+	payloadFingerprint,
 	renderImage,
 	resetCapabilitiesCache,
 	setCapabilities,

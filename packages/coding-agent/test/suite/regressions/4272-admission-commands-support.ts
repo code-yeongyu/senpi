@@ -123,6 +123,7 @@ export const admissionCommands = [
 	"release_attachment",
 	"reclaim_session",
 	"get_protocol_info",
+	"desktop_startup",
 	"open_session",
 	"park_session",
 	"claim_session",

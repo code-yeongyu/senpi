@@ -120,6 +120,7 @@ export const SETUP_FLAGS: readonly EngineCommandFlag[] = [
 	flag(["--approve", "-a"], false, input("setup.project_trust", true)),
 	flag(["--no-approve", "-na"], false, input("setup.project_trust", false)),
 	flag(["--offline"], false, input("setup.offline", true)),
+	flag(["--no-startup-model-catalog-refresh"], false, input("setup.no_startup_model_catalog_refresh", true)),
 	flag(["--session-runtime"], true, input("setup.session_runtime")),
 	flag(["--tool-runtime"], true, input("setup.tool_runtime")),
 	flag(["--auto-title-sessions"], false, input("setup.auto_title", true)),

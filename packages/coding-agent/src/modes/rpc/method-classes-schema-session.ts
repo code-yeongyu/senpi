@@ -42,6 +42,8 @@ const steerOrFollowUp = <const T extends "steer" | "follow_up">(type: T) =>
 		images: Opt(Images),
 		enqueueOrder: OptNum,
 		whenIdle: Opt(literals("queue", "start")),
+		expandPromptTemplates: OptBool,
+		unknownCommandAsText: OptBool,
 		clientMessageId: OptId,
 		clientTurnId: OptId,
 		expectedTurnId: OptId,
@@ -180,7 +182,7 @@ const STATE_AND_MODEL_SCHEMAS = {
 	set_favorite_models: session("set_favorite_models", { models: ModelEntries }),
 	set_scoped_models: session("set_scoped_models", { models: ModelEntries }),
 	cycle_model: session("cycle_model", { direction: Opt(literals("forward", "backward")) }),
-	get_available_models: session("get_available_models", {}),
+	get_available_models: session("get_available_models", { refresh: OptBool }),
 	set_thinking_level: session("set_thinking_level", {
 		level: ThinkingLevel,
 		scope: Opt(Type.Literal("turn")),

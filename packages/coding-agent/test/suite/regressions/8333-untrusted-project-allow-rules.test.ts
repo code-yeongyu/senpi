@@ -1,7 +1,7 @@
 /**
  * senpi#8333: an untrusted project's own `permission` rules may only narrow what runs without a prompt. Its `allow` rules
  * are ignored, with a notice naming them; its `ask` and `deny` rules still apply. A trusted project keeps every rule.
- * Unknown trust (no saved decision) is untrusted, and so is a saved "not trusted" decision. Covers the tool_call path,
+ * Unknown trust (no saved decision) is untrusted, and so is a saved "haven't trusted this project" decision. Covers the tool_call path,
  * the nested dispatch (eval) path, and a live session.
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -108,7 +108,7 @@ describe("an untrusted project's permission rules may only narrow (#8333)", () =
 		expect(await prompted(loaded, "bash")).toBe(true);
 		expect(nested(loaded, "bash")).toBe("ask");
 		expect(loaded.notice).toContain("bash");
-		expect(loaded.notice).toContain("not trusted");
+		expect(loaded.notice).toContain("haven't trusted this project");
 	});
 
 	it("an untrusted project's bash allow over the preset's ask still prompts", async () => {
@@ -202,7 +202,7 @@ describe("an untrusted project's permission rules may only narrow (#8333)", () =
 				expect(nested(loaded, permission)).not.toBe("allow");
 				expect(await prompted(loaded, permission)).toBe(true);
 			}
-			expect(loaded.notice).toContain("not trusted");
+			expect(loaded.notice).toContain("haven't trusted this project");
 		}
 	});
 

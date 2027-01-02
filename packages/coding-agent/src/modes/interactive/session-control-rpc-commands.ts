@@ -238,7 +238,7 @@ async function abort(context: RpcCommandContext, connection: ControlConnection, 
 		return failure(command.id, "abort", STOP_REQUIRES_INTERACTIVE_CLIENT);
 	const { session } = context;
 	return runAbort({ session, by: { connectionId: key }, sessionId: context.attachments.handle }, command, () =>
-		(command.intent === "stop" ? session.stop() : session.abort()).catch((cause: unknown) => {
+		(command.intent === "stop" ? session.stop() : session.abort({ goesOn: true })).catch((cause: unknown) => {
 			// Reported out of band, as on a host; the answer never waits on it.
 			connection.send({ type: "rpc_error", error: String(cause) });
 		}),

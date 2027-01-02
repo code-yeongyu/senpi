@@ -7,7 +7,7 @@ import { referenceRoot, resolveReference, SECRET } from "./3858-reference-suppor
 
 vi.mock("node:fs/promises", async (importOriginal) => {
 	const original = await importOriginal<typeof import("node:fs/promises")>();
-	return { ...original, open: vi.fn(original.open), lstat: vi.fn(original.lstat) };
+	return { ...original, open: vi.fn(original.open), lstat: vi.fn(original.lstat), readFile: vi.fn(original.readFile) };
 });
 
 // #3858: same-handle validation, bounded reads, and POSIX path authority.
@@ -18,6 +18,7 @@ describe("reference file contract", () => {
 		files = referenceRoot();
 	});
 	afterEach(() => {
+		vi.unstubAllEnvs();
 		vi.resetAllMocks();
 		vi.restoreAllMocks();
 		files.close();
@@ -124,5 +125,41 @@ describe("reference file contract", () => {
 		await expect(resolveReference({ $file: path }, { root: files.root })).rejects.toMatchObject({
 			reason: "unsafe-owner",
 		});
+	});
+
+	// #9823: a sandbox reports the same overflow uid for root and other unmapped users.
+	it.skipIf(process.platform !== "linux")("requires a host-attested ancestor in a mapped namespace", async () => {
+		const path = files.file("mapped");
+		const { lstat } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+		const dir = await lstat(files.root);
+		const inode = `${dir.dev}:${dir.ino}`;
+		const proof = JSON.stringify([[files.root, inode]]);
+		const mapped = "1000 1000 1\n";
+		let foreign = files.root;
+		vi.spyOn(fs, "lstat").mockImplementation(async (...args: Parameters<typeof fs.lstat>) => {
+			const result = await Reflect.apply(lstat, fs, args);
+			if (args[0] === foreign) Object.defineProperty(result, "uid", { value: 65534 });
+			return result;
+		});
+		const attempt = (roots: string, map = mapped, overflow = "65534\n") => {
+			vi.stubEnv("OMO_ENGINE_TRUST_USERNS_ROOTS", roots);
+			vi.mocked(fs.readFile).mockReset().mockResolvedValueOnce(map).mockResolvedValueOnce(overflow);
+			return resolveReference({ $file: path }, { root: files.root });
+		};
+		await expect(attempt(proof)).resolves.toBe(SECRET);
+		const refusal = { reason: "unsafe-owner" };
+		await expect(attempt("[]")).rejects.toMatchObject(refusal);
+		await expect(attempt(JSON.stringify([[files.root, "0:0"]]))).rejects.toMatchObject(refusal);
+		await expect(attempt(JSON.stringify([["/other", inode]]))).rejects.toMatchObject(refusal);
+		await expect(attempt(JSON.stringify([[files.root, inode], null]))).rejects.toMatchObject(refusal);
+		await expect(attempt(proof, "0 0 4294967295")).rejects.toMatchObject(refusal);
+		await expect(attempt(proof, "")).rejects.toMatchObject(refusal);
+		await expect(attempt(proof, mapped, "65533")).rejects.toMatchObject(refusal);
+		chmodSync(files.root, 0o777);
+		await expect(attempt(proof)).rejects.toMatchObject({ reason: "unsafe-permissions" });
+		chmodSync(files.root, 0o700);
+		foreign = path;
+		const file = await lstat(path);
+		await expect(attempt(JSON.stringify([[path, `${file.dev}:${file.ino}`]]))).rejects.toMatchObject(refusal);
 	});
 });

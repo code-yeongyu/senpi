@@ -73,7 +73,6 @@
 	},
 	"devDependencies": {
 		"@types/node": "26.6.12",
-		"@typescript/native": "npm:@typescript/native-preview@7.0.0-dev.20260707.2",
 		"@typescript/typescript6": "6.0.2",
 		"@vitest/coverage-v8": "5.1.2",
 		"esbuild": "0.28.2",
@@ -118,16 +117,16 @@
 		"vitest-evals": {
 			"vitest": "5.1.2"
 		},
-		"ws": "8.23.3",
+		"ws": "8.23.4",
 		"gaxios": {
 			"rimraf": "6.1.5"
 		},
 		"@earendil-works/gondolin": {
-			"node-forge": "1.4.5",
+			"node-forge": "1.5.0",
 			"undici": "6.29.2"
 		},
 		"@anthropic-ai/sandbox-runtime": {
-			"node-forge": "1.4.5",
+			"node-forge": "1.5.0",
 			"zod": "4.6.7"
 		},
 		"@anthropic-ai/sdk": "0.127.0"

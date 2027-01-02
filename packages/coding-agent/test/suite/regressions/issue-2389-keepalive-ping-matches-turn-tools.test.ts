@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
+import { resolvePromptCacheTtlSeconds } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { catalogModel } from "../../../../ai/test/catalog-model.ts";
 import { supportsAnthropicNativeToolSearch } from "../../../src/core/extensions/builtin/tool-search/native-support.ts";
@@ -9,6 +10,7 @@ import { emitSessionShutdownEvent } from "../../../src/core/extensions/runner.ts
 import { DefaultResourceLoader } from "../../../src/core/resource-loader.ts";
 import { createAgentSession } from "../../../src/core/sdk.ts";
 import { builtInExtensions } from "../../../src/extensions/index.ts";
+import { createTestUiContext } from "../harness.ts";
 
 type Body = Record<string, unknown>;
 
@@ -51,7 +53,8 @@ function sse(events: Body[]): Response {
 }
 
 function turnResponse(): Response {
-	const usage = { input_tokens: 10, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+	// Only a turn that reports a cache is kept warm.
+	const usage = { input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 10 };
 	return sse([
 		{
 			type: "message_start",
@@ -97,6 +100,7 @@ describe("cache keep-alive ping matches the turn's tools (#2389)", () => {
 	const roots: string[] = [];
 
 	afterEach(() => {
+		vi.restoreAllMocks();
 		vi.unstubAllGlobals();
 		for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 	});
@@ -117,7 +121,7 @@ describe("cache keep-alive ping matches the turn's tools (#2389)", () => {
 		);
 		writeFileSync(
 			join(agentDir, "settings.json"),
-			JSON.stringify({ promptCache: { keepAlive: { enabled: true, marginSeconds: 3600 } } }),
+			JSON.stringify({ promptCache: { keepAlive: { enabled: true, marginSeconds: 299.9 } } }),
 		);
 
 		const turns: Body[] = [];
@@ -150,7 +154,14 @@ describe("cache keep-alive ping matches the turn's tools (#2389)", () => {
 			thinkingLevel: "off",
 		});
 		try {
-			await session.bindExtensions({});
+			// The whole lifetime of the cache counts as safe, so that margin leaves a tenth of a second before the ping.
+			const runner = session.extensionRunner;
+			const createContext = runner.createContext.bind(runner);
+			vi.spyOn(runner, "createContext").mockImplementation((...args) => ({
+				...createContext(...args),
+				getPromptCacheSafeWaitSeconds: () => resolvePromptCacheTtlSeconds(model),
+			}));
+			await session.bindExtensions({ mode: "tui", uiContext: createTestUiContext() });
 			await within(session.prompt("Reply with exactly: A"), "the turn");
 			const ping = await within(pingSent.promise, "the keep-alive ping");
 

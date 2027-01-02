@@ -1,6 +1,6 @@
 {
 	"name": "@earendil-works/pi-ai",
-	"version": "2026.12.26-5",
+	"version": "2027.1.2-2",
 	"description": "Unified LLM API with automatic model discovery and provider configuration",
 	"type": "module",
 	"main": "./dist/index.js",
@@ -90,18 +90,18 @@
 		"hydrate-model-data": "tsx scripts/generate-models.ts --strict --data-only",
 		"generate-model-catalog": "tsx scripts/generate-models.ts --strict --json-only --json-output ../../.artifacts/model-catalog",
 		"check:model-data": "tsx scripts/check-model-data.ts",
-		"build": "tsgo -p tsconfig.build.json && shx chmod +x dist/cli.js && shx rm -rf dist/providers/data && shx cp -r src/providers/data dist/providers/data",
-		"build:offline": "npm run check:model-data && tsc -p tsconfig.build.json && shx chmod +x dist/cli.js && shx rm -rf dist/providers/data && shx cp -r src/providers/data dist/providers/data",
+		"build": "node ../../scripts/tsc.mjs -p tsconfig.build.json && shx chmod +x dist/cli.js && shx rm -rf dist/providers/data && shx cp -r src/providers/data dist/providers/data",
+		"build:offline": "npm run check:model-data && node ../../scripts/tsc.mjs -p tsconfig.build.json && shx chmod +x dist/cli.js && shx rm -rf dist/providers/data && shx cp -r src/providers/data dist/providers/data",
 		"test": "node ../../scripts/run-tests.mjs vitest --run",
-		"prepublishOnly": "shx rm -rf dist && tsx scripts/generate-models.ts && tsc -p tsconfig.build.json && shx chmod +x dist/cli.js",
-		"dev": "tsc -p tsconfig.build.json --watch --preserveWatchOutput",
-		"dev:tsc": "tsc -p tsconfig.build.json --watch --preserveWatchOutput"
+		"prepublishOnly": "shx rm -rf dist && tsx scripts/generate-models.ts && node ../../scripts/tsc.mjs -p tsconfig.build.json && shx chmod +x dist/cli.js",
+		"dev": "node ../../scripts/tsc.mjs -p tsconfig.build.json --watch --preserveWatchOutput",
+		"dev:tsc": "node ../../scripts/tsc.mjs -p tsconfig.build.json --watch --preserveWatchOutput"
 	},
 	"dependencies": {
 		"@anthropic-ai/sdk": "0.127.0",
 		"@aws-sdk/client-bedrock-runtime": "3.1195.0",
-		"@earendil-works/pi-realm-registry": "^2026.12.26-5",
-		"@earendil-works/pi-telemetry": "^2026.12.26-5",
+		"@earendil-works/pi-realm-registry": "^2027.1.2-2",
+		"@earendil-works/pi-telemetry": "^2027.1.2-2",
 		"@google/genai": "2.23.0",
 		"@smithy/node-http-handler": "4.14.2",
 		"google-auth-library": "10.9.1",

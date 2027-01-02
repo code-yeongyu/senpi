@@ -8,6 +8,7 @@ import {
 	frameMode,
 	frameScrollbackRows,
 	getCapabilities,
+	isImageLine,
 	joinLineArrays,
 	MAX_HISTORY_LINES,
 	mainScreenHistoryLines,
@@ -32,6 +33,8 @@ export type ProgressiveTranscriptOptions = {
 	readonly tailBudget: number;
 	readonly warmChunkSize: number;
 	readonly requestRender: () => void;
+	/** The last frames of a session that ends are painted whole. */
+	readonly exiting?: () => boolean;
 	/** Line shown above the kept history on the main screen; `hidden` counts the earlier messages left out. */
 	readonly historyMarker?: (hidden: number) => string;
 	/**
@@ -88,6 +91,8 @@ function keptHistoryLineTarget(rows: number): number {
 const RETENTION_SCREENS = 3;
 
 /** Trailing children painted on the first frame; roughly two tall viewports of messages. */
+/** Between two cards with new pictures in a DoriTerm pane. Half of it still lost none of 100 pictures. */
+const PICTURE_INTERVAL_MS = 1000 / 60;
 export const DEFAULT_TAIL_BUDGET = 60 as const;
 
 /** Earlier children warmed per macrotask during background hydration. */
@@ -117,8 +122,21 @@ type ChildRender = {
 	readonly reusedLines: boolean;
 };
 
-/** Display child index ranges `[first, last)` a fullscreen frame keeps real; every other revisioned child is reserved. */
-type RetainedRanges = readonly (readonly [first: number, last: number])[];
+type ChildRange = readonly [first: number, last: number];
+
+/**
+ * Display children a fullscreen frame keeps real; every other revisioned child is reserved. `history` is the main
+ * screen's window, kept so leaving fullscreen paints it from cached lines. A picture's lines hold its whole payload once
+ * more, so a child with pictures stays real in `close` only: the rows on screen and one screen around them, which is as
+ * far as the view can move before the frame that renders them again.
+ */
+type RetainedRanges = {
+	readonly close: readonly ChildRange[];
+	readonly near: readonly ChildRange[];
+	readonly history: ChildRange;
+};
+
+type RetentionZone = "close" | "near" | "history" | "far";
 
 /**
  * The leading run of revisioned children painted last frame. While every one of them is the same
@@ -150,10 +168,19 @@ function sameKey(left: RenderKey, right: RenderKey): boolean {
 	);
 }
 
-function isRetained(ranges: RetainedRanges | undefined, index: number): boolean {
-	if (ranges === undefined) return true;
-	for (const [first, last] of ranges) if (index >= first && index < last) return true;
-	return false;
+function inRange([first, last]: ChildRange, index: number): boolean {
+	return index >= first && index < last;
+}
+
+function retentionAt(retained: RetainedRanges | undefined, index: number): RetentionZone {
+	if (retained === undefined || retained.close.some((range) => inRange(range, index))) return "close";
+	if (retained.near.some((range) => inRange(range, index))) return "near";
+	return inRange(retained.history, index) ? "history" : "far";
+}
+
+/** Whether a child in `zone` is rendered, not reserved. */
+function keptReal(zone: RetentionZone, hasPictures: boolean): boolean {
+	return hasPictures ? zone === "close" : zone !== "far";
 }
 
 /** The first index in `[from, to)` that one of the two retained sets keeps real and the other does not; `to` when none. */
@@ -162,14 +189,30 @@ function firstRetentionChange(
 	right: RetainedRanges | undefined,
 	from: number,
 	to: number,
+	hasPictures: (index: number) => boolean,
 ): number {
 	if (left === right) return to;
-	// Retention only changes at a range boundary, so the boundaries inside `[from, to)` are the only indices to test.
-	const boundaries = [from];
-	for (const ranges of [left, right]) for (const [first, last] of ranges ?? []) boundaries.push(first, last);
+	// Retention only changes at a range boundary, so each stretch between two boundaries is retained as its first index is.
+	const boundaries = [from, to];
+	for (const retained of [left, right]) {
+		if (retained === undefined) continue;
+		for (const range of [...retained.close, ...retained.near, retained.history]) {
+			for (const index of range) if (index > from && index < to) boundaries.push(index);
+		}
+	}
 	boundaries.sort((a, b) => a - b);
-	for (const index of boundaries) {
-		if (index >= from && index < to && isRetained(left, index) !== isRetained(right, index)) return index;
+	for (const [position, start] of boundaries.entries()) {
+		if (start >= to) break;
+		const before = retentionAt(left, start);
+		const after = retentionAt(right, start);
+		if (before === after) continue;
+		const textChanges = keptReal(before, false) !== keptReal(after, false);
+		const pictureChanges = keptReal(before, true) !== keptReal(after, true);
+		if (textChanges && pictureChanges) return start;
+		if (!textChanges && !pictureChanges) continue;
+		for (let index = start; index < (boundaries[position + 1] ?? to); index++) {
+			if (hasPictures(index) === pictureChanges) return index;
+		}
 	}
 	return to;
 }
@@ -284,6 +327,8 @@ export class ProgressiveTranscriptContainer extends Container {
 		Component,
 		RenderKey & { readonly zones: readonly (readonly [number, string])[] }
 	>();
+	/** Children whose last render held a terminal picture (see `RetainedRanges`). */
+	private readonly pictureChildren = new WeakSet<Component>();
 	/** What the last frame released the far children under; undefined after a frame that released none. */
 	private farReleased: (RenderKey & { readonly retained: RetainedRanges }) | undefined;
 	/** Leading children the last paint found unchanged since the paint before it. */
@@ -291,8 +336,14 @@ export class ProgressiveTranscriptContainer extends Container {
 	/** What the last fullscreen frame kept real, for the warm chunks that measure the head after it. */
 	private lastRetained: RetainedRanges | undefined;
 
+	private readonly exiting: (() => boolean) | undefined;
+	private readonly paintedCards = new WeakSet<Component>();
+	private readonly paintedPictures = new Set<string>();
+	private pictureTimer: ReturnType<typeof setTimeout> | undefined;
+
 	constructor(options: ProgressiveTranscriptOptions) {
 		super();
+		this.exiting = options.exiting;
 		this.tailBudget = options.tailBudget;
 		this.warmChunkSize = options.warmChunkSize;
 		this.requestRender = options.requestRender;
@@ -330,7 +381,8 @@ export class ProgressiveTranscriptContainer extends Container {
 		this.hydrationFloor = floor;
 		// Fullscreen renders the transcript inside a scroll view that publishes its content rows (claimFrameRow).
 		const view = regular || frameRow === undefined ? undefined : this.viewport?.();
-		const lines = this.paintFrame(width, frameRow, total, floor, key, view);
+		const end = regular ? this.pacedEnd(floor, total) : total;
+		const lines = this.paintFrame(width, frameRow, end, floor, key, view);
 		if (regular) this.releaseAboveWindow(floor);
 		else if (view !== undefined) this.releaseFarOutput(key);
 		// Any other render builds the far children again.
@@ -571,27 +623,40 @@ export class ProgressiveTranscriptContainer extends Container {
 			sameKey(released, key) &&
 			unchanged?.paint === this.paintCount &&
 			unchanged.from === 0
-				? firstRetentionChange(released.retained, retained, 0, unchanged.kept)
+				? firstRetentionChange(released.retained, retained, 0, unchanged.kept, this.hasPictures)
 				: 0;
+		let picturesReleased = false;
 		for (let index = settled; index < this.children.length; index++) {
 			const child = this.children[index];
-			if (child !== undefined && !isRetained(retained, index)) this.releaseOutput(child, key);
+			if (child === undefined || this.isRetained(retained, index)) continue;
+			// The frame just painted still holds these lines; the next one paints reserved rows and lets them go.
+			if (this.releaseOutput(child, key) && this.pictureChildren.has(child)) picturesReleased = true;
 		}
 		this.farReleased = { ...key, retained };
+		if (picturesReleased) this.requestRender();
+	}
+
+	private readonly hasPictures = (index: number): boolean => {
+		const child = this.children[index];
+		return child !== undefined && this.pictureChildren.has(child);
+	};
+
+	private isRetained(retained: RetainedRanges | undefined, index: number): boolean {
+		return keptReal(retentionAt(retained, index), this.hasPictures(index));
 	}
 
 	/**
 	 * Drops a far child's rendered output, here and inside the component (built content, highlighted code), but keeps its
 	 * height (re-recorded under its new revision, since invalidating changes no state it renders from) and its rows'
 	 * OSC 133 zones. Its data stays, so the frame that keeps it real again renders the same lines synchronously.
-	 * Nothing happens when it already released under this key or renders every frame (a live child).
+	 * Nothing happens, and it returns false, when it already released under this key or renders every frame (a live child).
 	 */
-	private releaseOutput(child: Component, key: RenderKey): void {
+	private releaseOutput(child: Component, key: RenderKey): boolean {
 		const done = this.releasedOutput.get(child);
-		if (done !== undefined && sameKey(done, key)) return;
+		if (done !== undefined && sameKey(done, key)) return false;
 		const revision = child.getRenderRevision?.();
 		const height = this.childHeights.get(child);
-		if (revision === undefined || height === undefined || !sameKey(height, key)) return;
+		if (revision === undefined || height === undefined || !sameKey(height, key)) return false;
 		const zones = zonePrefixesOf(this.childRenders.get(child)?.lines ?? []);
 		this.childRenders.delete(child);
 		this.scrolledLiveRows.delete(child);
@@ -599,6 +664,7 @@ export class ProgressiveTranscriptContainer extends Container {
 		this.childHeights.set(child, { ...key, height: height.height, revision: child.getRenderRevision?.() });
 		this.releasedOutput.set(child, { ...key, zones });
 		this.stablePrefix = undefined;
+		return true;
 	}
 
 	/**
@@ -634,10 +700,8 @@ export class ProgressiveTranscriptContainer extends Container {
 		const maxTop = Math.max(0, frameRow + rows - view.height);
 		const top = view.followingEnd ? maxTop : Math.min(Math.max(0, view.scrollTop), maxTop);
 		const margin = RETENTION_SCREENS * view.height;
-		const rowRanges: [number, number][] = [
-			[top - margin - frameRow, top + view.height + margin - frameRow],
-			[rows - keptHistoryLineTarget(view.height), rows],
-		];
+		const rowRanges: [number, number][] = [[top - margin - frameRow, top + view.height + margin - frameRow]];
+		const closeRows: [number, number] = [top - view.height - frameRow, top + 2 * view.height - frameRow];
 		if (view.anchor) {
 			let index = this.children.indexOf(view.anchor.component, from);
 			for (let occurrence = 0; index >= 0 && occurrence < view.anchor.occurrence; occurrence++) {
@@ -659,9 +723,18 @@ export class ProgressiveTranscriptContainer extends Container {
 			}
 			return from + low;
 		};
-		return rowRanges
-			.filter(([first, last]) => last > first)
-			.map(([first, last]) => [childAt(Math.max(0, first)), childAt(Math.max(0, last - 1)) + 1] as const);
+		const childrenOf = ([first, last]: readonly [number, number]): ChildRange => [
+			childAt(Math.max(0, first)),
+			childAt(Math.max(0, last - 1)) + 1,
+		];
+		const real = (ranges: readonly [number, number][]): ChildRange[] =>
+			ranges.filter(([first, last]) => last > first).map(childrenOf);
+		return {
+			// The anchor's rows and the rows the screen reads beyond the viewport are shown or read in this frame.
+			close: real([closeRows, ...rowRanges.slice(1)]),
+			near: real(rowRanges.slice(0, 1)),
+			history: rows > 0 ? childrenOf([rows - keptHistoryLineTarget(view.height), rows]) : [0, 0],
+		};
 	}
 
 	private heightOf(child: Component, key: RenderKey): number {
@@ -700,7 +773,14 @@ export class ProgressiveTranscriptContainer extends Container {
 		this.releasedBelow = move(this.releasedBelow);
 		const hidden = this.hiddenMessages;
 		if (hidden !== undefined) this.hiddenMessages = { ...hidden, start: move(hidden.start) };
-		this.lastRetained = this.lastRetained?.map(([first, last]) => [move(first), move(last)] as const);
+		const retained = this.lastRetained;
+		if (retained === undefined) return;
+		const moveRange = ([first, last]: ChildRange): ChildRange => [move(first), move(last)];
+		this.lastRetained = {
+			close: retained.close.map(moveRange),
+			near: retained.near.map(moveRange),
+			history: moveRange(retained.history),
+		};
 	}
 
 	/** The host spliced a rebuilt run in: keep warming the head if that waited for it, and paint it. */
@@ -858,7 +938,7 @@ export class ProgressiveTranscriptContainer extends Container {
 		for (let index = from + prefixChildren.length; index < to; index++) {
 			const child = this.children[index];
 			if (child === undefined) continue;
-			const { lines, revision, reusedLines } = isRetained(retained, index)
+			const { lines, revision, reusedLines } = this.isRetained(retained, index)
 				? this.renderChild(child, key, trackScrollback ? row : undefined, scrollbackRows, row)
 				: this.reservedChild(child, key, row, scrollbackRows, trackScrollback);
 			this.childHeights.set(child, { ...key, height: lines.length, revision });
@@ -970,7 +1050,7 @@ export class ProgressiveTranscriptContainer extends Container {
 		const prefix = this.stablePrefix;
 		if (prefix === undefined) return undefined;
 		const unchanged = this.keptPrefixChildren(from, to, key);
-		const kept = firstRetentionChange(prefix.retained, retained, from, from + unchanged) - from;
+		const kept = firstRetentionChange(prefix.retained, retained, from, from + unchanged, this.hasPictures) - from;
 		if (kept === prefix.children.length) return prefix;
 		if (kept === 0) return undefined;
 		const keptLines = this.topsOf(prefix)[kept] ?? 0;
@@ -1030,6 +1110,8 @@ export class ProgressiveTranscriptContainer extends Container {
 			return { lines: [`[render error: ${componentName}]`], revision: undefined, reusedLines: false };
 		}
 		this.releasedOutput.delete(child);
+		if (lines.some(isImageLine)) this.pictureChildren.add(child);
+		else this.pictureChildren.delete(child);
 		// Read the revision again: a component may settle lazily inside render (ThemedText rebuilds there).
 		const settled = child.getRenderRevision?.();
 		if (settled === undefined) {
@@ -1113,11 +1195,43 @@ export class ProgressiveTranscriptContainer extends Container {
 		if (retained === undefined) return;
 		for (let index = from; index < to; index++) {
 			const child = this.children[index];
-			if (child !== undefined && !isRetained(retained, index)) this.releaseOutput(child, key);
+			if (child !== undefined && !this.isRetained(retained, index)) this.releaseOutput(child, key);
 		}
 	}
 
+	/**
+	 * Where this frame ends in a DoriTerm pane. The pane drops the pictures of cards that scroll away between two of its
+	 * paints, so cards with new pictures come one per interval. A card that was painted, or whose pictures were, is never
+	 * held back, nor is one above the rows on the screen (the head of a history that is still being filled in): those rows
+	 * stay there (senpi#10147).
+	 */
+	private pacedEnd(floor: number, total: number): number {
+		if (!process.env.HC_TERMINAL_ID || this.exiting?.()) return total;
+		const shownFrom = this.visibleFrom === PENDING_FIRST_PAINT ? floor : this.visibleFrom;
+		for (let index = floor; index < total; index++) {
+			const child = this.children[index] as Component & { pictureKey?(): string | undefined };
+			if (child.pictureKey === undefined || this.paintedCards.has(child)) continue;
+			if (index < shownFrom) {
+				this.paintedCards.add(child);
+				continue;
+			}
+			const key = child.pictureKey();
+			if (key !== undefined && !this.paintedPictures.has(key)) {
+				if (this.pictureTimer !== undefined) return index;
+				this.pictureTimer = setTimeout(() => {
+					this.pictureTimer = undefined;
+					this.requestRender();
+				}, PICTURE_INTERVAL_MS);
+				this.paintedPictures.add(key);
+			}
+			this.paintedCards.add(child);
+		}
+		return total;
+	}
+
 	private cancelHydration(): void {
+		clearTimeout(this.pictureTimer);
+		this.pictureTimer = undefined;
 		// Bumping the generation makes any already-queued macrotask a no-op, so a
 		// clear + rebuild cannot warm components that no longer belong to the tree.
 		this.hydrationGeneration += 1;

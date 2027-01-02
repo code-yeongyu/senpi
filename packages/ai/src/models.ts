@@ -1406,7 +1406,10 @@ const GPT_6_NO_NONE_EFFORT_MODEL_IDS = ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-a
 /** Infer documented OpenAI reasoning controls only when generated metadata is absent. */
 export function inferOpenAIThinkingLevelMap<TApi extends Api>(model: Model<TApi>): ThinkingLevelMap | undefined {
 	if (model.api === "openai-responses" && (model.id === "gpt-6.3-astra" || model.id === "gpt-6.3-astra-fast")) {
-		return { persistent: "disabled", ...(model.thinkingLevelMap ?? GPT_6_ASTRA_THINKING_LEVEL_MAP) };
+		// OpenAI's persistent mode is not an effort: it takes a deadline and the clock tool. Until that is built, the level
+		// runs as max (senpi#9837).
+		const map: ThinkingLevelMap = model.thinkingLevelMap ?? GPT_6_ASTRA_THINKING_LEVEL_MAP;
+		return { persistent: map.max === undefined ? "max" : map.max, ...map };
 	}
 	if (model.thinkingLevelMap !== undefined) return model.thinkingLevelMap;
 	if (
@@ -1429,7 +1432,7 @@ export function getSupportedThinkingLevels<TApi extends Api>(model: Model<TApi>)
 	const map = inferThinkingLevelMap(model);
 	return EXTENDED_THINKING_LEVELS.filter((level) => {
 		const mapped = map?.[level];
-		if (level === "persistent") return model.api === "openai-responses" && mapped === "disabled";
+		if (level === "persistent") return model.api === "openai-responses" && typeof mapped === "string";
 		if (mapped === null) return false;
 		if (level === "xhigh") return supportsXhigh(model);
 		if (level === "max") return supportsMax(model);

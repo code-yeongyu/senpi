@@ -60,6 +60,8 @@ export interface Args {
 	printPromptSizes?: boolean;
 	listTips?: boolean;
 	offline?: boolean;
+	/** Skip the automatic model catalog request at host or session start. */
+	noStartupModelCatalogRefresh?: boolean;
 	tuiMode?: TuiMode;
 	verbose?: boolean;
 	projectTrustOverride?: boolean;
@@ -128,10 +130,24 @@ export function normalizeSessionName(value: string): string | undefined {
 	return name.length > 0 ? name : undefined;
 }
 
-export function parseArgs(
-	args: string[],
-	options: { grokNeoEnabled?: boolean; booleanExtensionFlags?: ReadonlySet<string> } = {},
-): Args {
+interface ParseArgsOptions {
+	grokNeoEnabled?: boolean;
+	booleanExtensionFlags?: ReadonlySet<string>;
+}
+
+/** `--listen` names the RPC listener only in these modes; otherwise it is an extension's flag. */
+function selectsListener(args: Args): boolean {
+	return args.mode === "rpc" || args.hand === true || args.headless === true;
+}
+
+export function parseArgs(args: string[], options: ParseArgsOptions = {}): Args {
+	const result = readArgs(args, options, false);
+	// The mode may follow `--listen` (senpi#9697). The two meanings of the flag take the next argument
+	// differently, so the line is read again instead of moving the value out of `unknownFlags`.
+	return selectsListener(result) && result.unknownFlags.has("listen") ? readArgs(args, options, true) : result;
+}
+
+function readArgs(args: string[], options: ParseArgsOptions, listenerSelected: boolean): Args {
 	const grokNeoEnabled = options.grokNeoEnabled ?? isGrokNeoEnabled();
 	const result: Args = {
 		messages: [],
@@ -336,6 +352,8 @@ export function parseArgs(
 			result.projectTrustOverride = false;
 		} else if (arg === "--offline") {
 			result.offline = true;
+		} else if (arg === "--no-startup-model-catalog-refresh") {
+			result.noStartupModelCatalogRefresh = true;
 		} else if (grokNeoEnabled && arg === "--grok-neo") {
 			result.grokNeo = true;
 		} else if (arg === "--multi-session") {
@@ -361,7 +379,7 @@ export function parseArgs(
 			if (value !== undefined && !value.startsWith("--")) i++;
 			if (value !== undefined && isToolRuntimeKind(value)) result.toolRuntime = value;
 			else result.diagnostics.push({ type: "error", message: "--tool-runtime must be in-process or child" });
-		} else if (arg === "--listen" && (result.mode === "rpc" || result.hand || result.headless)) {
+		} else if (arg === "--listen" && (listenerSelected || selectsListener(result))) {
 			const value = args[i + 1];
 			if (value === undefined || value.startsWith("--")) {
 				result.diagnostics.push({ type: "error", message: "--listen requires a value" });
@@ -502,6 +520,9 @@ ${chalk.bold("Options:")}
   --approve, -a                  Trust project-local files for this run
   --no-approve, -na              Ignore project-local files for this run
   --offline                      Disable startup network operations (same as PI_OFFLINE=1)
+  --no-startup-model-catalog-refresh
+                                 Skip the automatic model catalog request at host or session start
+                                 (same as SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH=1); explicit refresh still runs
 ${grokNeoOptionsText}  --multi-session               Serve multiple routed RPC sessions
   --listen <address>            RPC listener: stdio://, unix://, unix:///path, or a socket path
   --session-runtime <kind>      Multi-session host runtime: in-process (socket default) or worker
@@ -628,6 +649,7 @@ ${chalk.bold("Environment Variables:")}
   ${ENV_SESSION_DIR.padEnd(32)} - Session storage directory (overridden by --session-dir)
   PI_PACKAGE_DIR                   - Override package directory (for Nix/Guix store paths)
   PI_OFFLINE                       - Disable startup network operations when set to 1/true/yes
+  PI_SKIP_STARTUP_MODEL_CATALOG_REFRESH - Skip the automatic model catalog request at host or session start when set to 1/true/yes
   PI_RULES_DISABLED                - Disable built-in rules when set to 1/true/yes/on
   PI_RULES_MAX_RULE_CHARS          - Per-rule formatted payload character cap (default: 12000)
   PI_RULES_MAX_RESULT_CHARS        - Complete static/dynamic block character cap (default: 40000)

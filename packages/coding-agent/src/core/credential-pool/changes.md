@@ -1,3 +1,40 @@
+## 2026-12-29 - Keep the replay barrier when rotating credentials (senpi#9991)
+
+### What changed
+
+- `packages/coding-agent/src/core/credential-pool/rotation-events.ts` preserves abort and tool-call evidence when projecting an error event onto an exception.
+- `packages/coding-agent/src/core/credential-pool/classify.ts` checks the marker before considering a network retry.
+
+### Why
+
+The terminal event can contain a tool call even if no earlier delta reached the pool. A cancelled stream can also report an early close, which must not restart the request.
+
+### Why an extension could not handle it
+
+The pool decides whether to start another request before forwarding the event.
+
+### Expected merge conflict zones
+
+Credential classification and the terminal event conversion.
+
+## 2026-11-18 - New Claude sessions can spend weekly capacity that resets soon (#6970)
+
+### What changed
+
+- `packages/coding-agent/src/core/credential-pool/selection-order.ts`: `preferHeadroom` accepts an opt-in weekly-reset tie-break. After the existing near-limit preference, it may swap only the first two accounts when every live usage window is within five whole percentage points, each retained window was reported at most 15 minutes ago, and the second account's weekly window resets within 24 hours. Multiple weekly windows use the highest usage, then the earliest reset; a window scoped to a model family counts only for a request on that family.
+
+### Why
+
+- Two equally usable accounts can have different weekly reset times. Spending the allowance that expires soon keeps longer-lived headroom without changing the ordinary affinity order or broadening failover.
+
+### Why an extension could not handle it
+
+- Subscription-limit snapshots and shared credential ordering meet inside the credential-pool selection helper, before the Claude extension receives its selected account.
+
+### Expected merge conflict zones
+
+- LOW: the optional `SlotHeadroom` field and final ordering step in `preferHeadroom`.
+
 ## 2026-12-20 - Prefer headroom for the requested model (senpi#9060)
 
 ### What changed

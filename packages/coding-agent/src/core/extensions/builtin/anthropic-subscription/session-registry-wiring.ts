@@ -39,6 +39,7 @@ import {
 	releaseSessionWhenIdle,
 	switchSessionModel,
 } from "./session-registry.ts";
+import { forgetClaudeCodeOwnership, sentOncePerRequest } from "./sent-once.ts";
 import { sentMessageHashes, sentMessages } from "./session-sync.ts";
 
 /** This extension's id in the builtin list, which keeps the old name (AGENTS.md, NAMES). */
@@ -103,7 +104,7 @@ export function registerSessionRegistry(
 		if (!sessionFile) return;
 		// A restart carries the ledger, not the process maps: the newest binding record
 		// says whether a cause is still pending (invalidation) or was retired (marker).
-		const branch = await ctx.sessionManager.getBranch();
+		const branch = await ctx.sessionManager.getBranch(undefined, { withoutImages: true });
 		rememberBindingInvalidation(sessionId, invalidationReasonFromBranch(branch));
 		restoreColdSeedCalibration(sessionId, branch);
 		const stored = await readStoredBinding(sessionFile);
@@ -122,6 +123,7 @@ export function registerSessionRegistry(
 	pi.on("session_compact", async (event, ctx) => {
 		if (!event.accepted) return;
 		recordPendingFork(ctx.sessionManager.getSessionId(), "compaction");
+		forgetClaudeCodeOwnership(ctx.sessionManager.getSessionId());
 		await invalidateBinding(pi, ctx, "compaction");
 	});
 	pi.on("session_tree", async (event, ctx) => {
@@ -184,7 +186,8 @@ export function registerSessionRegistry(
 		const sessionFile = ctx.sessionManager.getSessionFile?.();
 		if (!sessionFile || !pi.appendEntry) return;
 		const context = await ctx.sessionManager.buildSessionContext();
-		const hashes = sentMessageHashes(sentMessages({ ...context, messages: convertToLlm(context.messages) }));
+		const sent = sentOncePerRequest(convertToLlm(context.messages), sessionId, ctx.cwd);
+		const hashes = sentMessageHashes(sentMessages({ ...context, messages: sent }));
 		const committedAssistantHash = assistantContentHash(event.message);
 		const recordFor = (markerEntryId: string) => {
 			const anchor = {

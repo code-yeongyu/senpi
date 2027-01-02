@@ -22,6 +22,7 @@ import { buildDeepseekV4FlashPrompt } from "./deepseek-v4-flash.ts";
 import { buildDeepseekV4Flash0731Prompt } from "./deepseek-v4-flash-0731.ts";
 import { buildDeepseekV4ProPrompt } from "./deepseek-v4-pro.ts";
 import { buildGemini4ArgonPrompt } from "./gemini-4-argon.ts";
+import { buildGemini4NeonPrompt } from "./gemini-4-neon.ts";
 import { buildGlm52Prompt } from "./glm-5-2.ts";
 import { buildGlm53Prompt } from "./glm-5-3.ts";
 import { buildGpt52Prompt } from "./gpt-5.2.ts";
@@ -139,6 +140,8 @@ function renderPreset(
 			return { name, prompt: buildGrok45Prompt(options) };
 		case "gemini-4-argon":
 			return { name, prompt: buildGemini4ArgonPrompt(options) };
+		case "gemini-4-neon":
+			return { name, prompt: buildGemini4NeonPrompt(options) };
 		case "kimi-k3-1":
 			return { name, prompt: buildKimiK31Prompt(options) };
 		case "kimi-k3":

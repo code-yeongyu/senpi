@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { Marked } from "@earendil-works/pi-tui";
+import { describe, expect, it, vi } from "vitest";
 import type { MarkdownTransformContext } from "../src/core/extensions/types.ts";
 import type { MermaidRenderingMode } from "../src/core/settings-manager.ts";
 import { createMermaidMarkdownTransformer } from "../src/modes/interactive/components/mermaid.ts";
@@ -37,13 +38,30 @@ describe("Mermaid rendering", () => {
 		expect(rendered).toContain("After");
 	});
 
-	// The transformer skips lexing text without a fence marker; a tilde fence is still one.
+	// The transformer skips lexing text without a Mermaid fence; a tilde fence is still one.
 	it("replaces tilde-fenced Mermaid code blocks", () => {
 		const rendered = transformMermaid("Before\n\n~~~mermaid\nflowchart LR\n  A[Start] --> B[Done]\n~~~\nAfter");
 
 		expect(rendered).toContain("│ Start ├───▶│ Done │");
 		expect(rendered).not.toContain("~~~mermaid");
 		expect(rendered).toContain("After");
+	});
+
+	it("does not parse an answer whose code blocks are in another language", () => {
+		const lexer = vi.spyOn(Marked.prototype, "lexer");
+		const markdown = "Before\n\n```ts\nconst mermaid = 1;\n```\n\n~~~\nplain\n~~~\nAfter";
+
+		expect(transformMermaid(markdown, { isStreaming: true })).toBe(markdown);
+		expect(lexer).not.toHaveBeenCalled();
+		lexer.mockRestore();
+	});
+
+	it.each(["``` mermaid", "````Mermaid", "~~~~  MERMAID theme=dark"])("replaces a block opened with %j", (open) => {
+		const close = open.startsWith("~") ? "~~~~" : "````";
+		const fence = open.startsWith("``` ") ? "```" : close;
+		const rendered = transformMermaid(`${open}\nflowchart LR\n  A[Start] --> B[Done]\n${fence}`);
+
+		expect(rendered).toContain("│ Start ├───▶│ Done │");
 	});
 
 	// senpi#5695: a no-op builtin must retain authored bytes for source selection.

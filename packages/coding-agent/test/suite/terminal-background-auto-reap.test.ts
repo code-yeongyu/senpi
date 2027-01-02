@@ -11,6 +11,7 @@ import type { TerminalManager } from "../../src/core/extensions/builtin/terminal
 import type { TerminalRuntimeSession } from "../../src/core/extensions/builtin/terminal/runtime-session.ts";
 import { TerminalSessionBundle } from "../../src/core/extensions/builtin/terminal/session-bundle.ts";
 import { resolveTerminalSettings } from "../../src/core/extensions/builtin/terminal/settings.ts";
+import { stoppedSession, type TerminalStopResult } from "../../src/core/extensions/builtin/terminal/stop-result.ts";
 import { createPtyBashTool } from "../../src/core/extensions/builtin/terminal/tools/bash.ts";
 import type {
 	TerminalExitView,
@@ -31,6 +32,7 @@ class FakeRuntime {
 	readonly backend = "native";
 	readonly exitListeners = new Set<() => void>();
 	exited = false;
+	programsMayRemain: string | undefined;
 	exitResult: TerminalExitView["exitResult"] = null;
 	readonly session = {
 		kill: vi.fn(),
@@ -70,7 +72,7 @@ function setup(options: { backgroundAutoReapMinutes?: number } = {}) {
 		get: () => runtime as unknown as TerminalRuntimeSession,
 		stop: vi.fn(async () => {
 			runtime.exit({ exitCode: null, signal: "SIGTERM", cancelled: true });
-			return true;
+			return { kind: "ended" };
 		}),
 	};
 	const ctx = {
@@ -100,7 +102,7 @@ async function startBackground(bash: ReturnType<typeof setup>["bash"], extra: Re
  * age events the bundle emits (running, reaped, reap_failed) are what the TUI, the model and RPC drivers see.
  */
 let bundles: TerminalSessionBundle[] = [];
-function wiredToBundle(stop: (runtime: FakeRuntime) => Promise<boolean>) {
+function wiredToBundle(stop: (runtime: FakeRuntime) => Promise<TerminalStopResult>) {
 	const runtime = new FakeRuntime();
 	spawned.runtime = runtime;
 	const terminal = new TerminalSessionBundle({});
@@ -209,7 +211,7 @@ describe("a reap counts only once the stop really ended the session", () => {
 	it("when the stop ends the session: one reaped event and an exit reported as reaped", async () => {
 		const { bash, ages, exits } = wiredToBundle(async (runtime) => {
 			runtime.exit({ exitCode: null, signal: "SIGTERM", cancelled: true });
-			return true;
+			return { kind: "ended" };
 		});
 		await startBackground(bash);
 		await vi.advanceTimersByTimeAsync(60 * MINUTE);
@@ -221,7 +223,24 @@ describe("a reap counts only once the stop really ended the session", () => {
 		expect(exits[0]?.autoReapedAfterMinutes).toBe(60);
 	});
 
-	it.each([
+	it("when the stop ends the shell but maybe not its programs: a reap that carries the warning, no failure", async () => {
+		const { bash, warn, ages, exits } = wiredToBundle(async (runtime) => {
+			runtime.programsMayRemain = "the lookup failed";
+			runtime.exit({ exitCode: null, signal: "SIGTERM", cancelled: true });
+			return stoppedSession(runtime as unknown as TerminalRuntimeSession);
+		});
+		await startBackground(bash);
+		await vi.advanceTimersByTimeAsync(60 * MINUTE);
+
+		const programsWarning = expect.stringContaining("Programs it started may still be running");
+		expect(ages.filter((event) => event.kind !== "running")).toEqual([
+			expect.objectContaining({ kind: "reaped", id: "bash_1", programsWarning }),
+		]);
+		expect(exits).toEqual([expect.objectContaining({ autoReapedAfterMinutes: 60, programsWarning })]);
+		expect(warn).not.toHaveBeenCalled();
+	});
+
+	it.each<{ case: string; stop: () => Promise<TerminalStopResult>; reason: string }>([
 		{
 			case: "rejects",
 			stop: async () => {
@@ -229,8 +248,12 @@ describe("a reap counts only once the stop really ended the session", () => {
 			},
 			reason: "EPERM: operation not permitted",
 		},
-		{ case: "resolves while the session keeps running", stop: async () => true, reason: expect.any(String) },
-		{ case: "finds no session to stop", stop: async () => false, reason: expect.any(String) },
+		{
+			case: "resolves while the session keeps running",
+			stop: async () => ({ kind: "still_running", warning: "its shell did not report an exit" }),
+			reason: expect.any(String),
+		},
+		{ case: "finds no session to stop", stop: async () => ({ kind: "not_found" }), reason: expect.any(String) },
 	])(
 		"when the stop $case: no reaped event, one reap_failed notice, the session keeps running and reporting, no retry",
 		async ({ stop, reason }) => {

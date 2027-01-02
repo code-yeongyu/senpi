@@ -5,7 +5,6 @@ import { readFile } from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createHostDaemonPaths, generationPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
 import { ensureHost } from "../../../src/modes/rpc/host-ensure.ts";
-import { signalGeneration } from "../../../src/modes/rpc/host-stop.ts";
 import type { HeldAnthropicModel, JsonlPeer } from "../../helpers/rpc-generation-support.ts";
 import {
 	generationEnv,
@@ -35,9 +34,9 @@ async function killGeneration(host: HandoverRig, successor: Successor): Promise<
 	const child = JSON.parse(await readFile(generationPaths(paths, successor.instanceId).childPidFile, "utf8")) as {
 		pid: number;
 	};
-	expect(signalGeneration(successor.pid, "SIGKILL")).toBe(true);
+	expect(process.kill(successor.pid, "SIGKILL")).toBe(true);
 	// The child may already have followed its supervisor out; either way it must be gone before the next ensure.
-	signalGeneration(child.pid, "SIGKILL");
+	process.kill(child.pid, "SIGKILL");
 	for (const pid of [successor.pid, child.pid]) expect(await waitForPidGone(pid, 25_000)).toBe(true);
 }
 
