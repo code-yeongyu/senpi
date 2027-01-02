@@ -1,6 +1,7 @@
 import { type JsonObject, validateToolArguments } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vitest";
 import { createEvalTool } from "../src/tool/eval-tool.ts";
+import type { EvalLanguage } from "../src/tool/types.ts";
 import { FakeKernel, FakeManager, result } from "./eval/fakes.ts";
 
 type EvalTool = ReturnType<typeof createEvalTool>;
@@ -11,10 +12,12 @@ interface ValidationLine {
 	readonly keyword: string;
 }
 
-function buildTool(): EvalTool {
+function buildTool(started: readonly EvalLanguage[] = [], py = true): EvalTool {
 	return createEvalTool({
-		enabledLanguages: { js: true, py: true, rb: false, jl: false },
-		kernelManager: new FakeManager([["js", new FakeKernel([result("cell-1", "1", 1)])]]),
+		enabledLanguages: { js: true, py, rb: false, jl: false },
+		kernelManager: Object.assign(new FakeManager([["js", new FakeKernel([result("cell-1", "1", 1)])]]), {
+			startedLanguages: () => started,
+		}),
 		cellTimeoutSeconds: 30,
 		executeTool: vi.fn(),
 	});
@@ -105,6 +108,44 @@ describe("eval argument validator", () => {
 			action: "run",
 			timeout: 30,
 		});
+	});
+
+	// senpi#6618: a quoting slip such as `"js\""` must not surface the anyOf dump.
+	it("recovers an enabled language from quote and whitespace junk, and treats any other junk as omitted", () => {
+		for (const [language, recovered] of [
+			['js"', "js"],
+			["'py'", "py"],
+			[" `js` \n", "js"],
+		] as const) {
+			expect(validate(tool, { ...run, language })).toEqual({ ...run, language: recovered });
+		}
+		for (const language of ["javascript", 'rb"', '""']) {
+			const lines = validationLines(tool, { ...run, language });
+			expect(lines.map(({ field, keyword }) => ({ field, keyword }))).toEqual([
+				{ field: "language", keyword: "required" },
+			]);
+			// Execution infers an omitted language itself, so none is left in the validated arguments (senpi#9333).
+			const inferable = { code: "const total = 1 + 1;", summary: run.summary };
+			expect(validate(tool, { ...inferable, language })).toEqual(inferable);
+		}
+	});
+
+	// senpi#6618: a wrong name says which language was meant, so neither the session nor the enabled set may override it.
+	it("refuses a name that is no language instead of guessing it from the session or the enabled languages", () => {
+		const call = { code: "print(1 + 1)", summary: run.summary };
+		for (const guessing of [buildTool(["py"]), buildTool(["js"]), buildTool([], false)]) {
+			// The omitted language is filled here, so only the wrong name makes the difference.
+			expect(validate(guessing, call)).toEqual(call);
+			expect(validate(guessing, { ...call, language: "" })).toEqual(call);
+			for (const language of ["javascript", "python", "ruby", "bash", '"ruby"']) {
+				const lines = validationLines(guessing, { ...call, language });
+				expect(lines.map(({ field, keyword }) => ({ field, keyword }))).toEqual([
+					{ field: "language", keyword: "required" },
+				]);
+			}
+		}
+		const marked = { code: "const total = 1 + 1;", summary: run.summary };
+		expect(validate(buildTool(["py"]), { ...marked, language: "ruby" })).toEqual(marked);
 	});
 
 	// senpi#9330: cell_id addresses a cell for peek and stop; a run never reads it, so an empty one must not refuse the run.
