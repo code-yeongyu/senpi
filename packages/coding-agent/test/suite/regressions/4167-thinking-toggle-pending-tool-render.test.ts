@@ -53,6 +53,7 @@ type RenderSessionContextThis = {
 	};
 	sessionManager: { getCwd(): string; getEntries(): SessionEntry[] };
 	session: {
+		isStreaming: boolean;
 		retryAttempt: number;
 		modelRegistry: { find(provider: string, modelId: string): undefined };
 		resolveToolCallName(requested: string): string;
@@ -94,6 +95,7 @@ function createFakeInteractiveModeThis(): RenderSessionContextThis {
 		},
 		sessionManager: { getCwd: () => process.cwd(), getEntries: () => [] },
 		session: {
+			isStreaming: true,
 			retryAttempt: 0,
 			modelRegistry: { find: () => undefined },
 			resolveToolCallName: (requested: string) => requested,

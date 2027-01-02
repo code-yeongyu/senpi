@@ -9333,6 +9333,10 @@
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
     },
+    "packages/coding-agent/src/modes/interactive/components/held-rows.ts#heldBytes": {
+      "class": "per-copy-safe",
+      "reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
+    },
     "packages/coding-agent/src/modes/interactive/components/tool-execution-cache.ts#nextCardKey": {
       "class": "per-copy-safe",
       "reason": "counter or id sequence for this copy's own objects; a split cannot collide across them"

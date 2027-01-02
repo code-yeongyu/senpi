@@ -44,10 +44,12 @@ export class ExplorationGroup extends Container {
 
 	stopAnimation(): void {
 		this.animation.cancel();
+		this.holdRows(false);
 	}
 
 	override dispose(): void {
 		this.animation.dispose();
+		this.holdRows(false);
 		super.dispose();
 	}
 	calls: { readonly component: ToolExecutionComponent; readonly call: ExplorationCall }[] = [];
@@ -56,6 +58,14 @@ export class ExplorationGroup extends Container {
 	/** What the collapsed body shows; a change makes the group's previous output stale. */
 	private bodyKey = "";
 	private memberSnapshot: readonly Component[] = [];
+	private holding = false;
+
+	/** An open pending group is drawn for every spinner step, and only its header changes: its cards hold their rows. */
+	private holdRows(on: boolean): void {
+		if (!on && !this.holding) return;
+		this.holding = on;
+		for (const { component } of this.calls) component.holdRows(on);
+	}
 
 	private get expanded(): boolean {
 		return this.calls.some(({ component }) => component.presentationSnapshot.state.expanded);
@@ -80,7 +90,14 @@ export class ExplorationGroup extends Container {
 			`${marker} ${theme.bold(pending ? "Exploring" : "Explored")}` +
 			(failed ? theme.fg("error", ` · ${failed} failed`) : "");
 		const lines = ["", truncateToWidth(header, width)];
-		if (this.expanded) return [...lines, ...super.render(width)];
+		if (this.expanded) {
+			if (pending) this.holdRows(true);
+			const body = super.render(width);
+			// Released after the settled group is drawn once more: the transcript caches that output.
+			if (!pending) this.holdRows(false);
+			return [...lines, ...body];
+		}
+		this.holdRows(false);
 		const body = bodyLines(this.calls.map(({ call }) => call));
 		const ruleCount = new Set(this.rules).size;
 		if (ruleCount > 0)
@@ -136,6 +153,10 @@ export class ExplorationGroup extends Container {
 			);
 		const rulesChanged =
 			rules.length !== this.rules.length || rules.some((rule, index) => rule !== this.rules[index]);
+		if (this.holding && callsChanged) {
+			const kept = new Set(calls.map(({ component }) => component));
+			for (const { component } of this.calls) if (!kept.has(component)) component.holdRows(false);
+		}
 		this.children = members;
 		this.calls = calls;
 		if (!calls.some(({ call }) => call.pending)) this.animation.cancel();

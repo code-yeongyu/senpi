@@ -245,7 +245,12 @@ import { getPiUserAgent } from "../../utils/pi-user-agent.ts";
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
 import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
 import { checkForNewPiVersion, getReleaseChangelogUrl } from "../../utils/version-check.ts";
-import { abortedMessageForRendering, isCompactionPause, unrunToolCallText } from "./aborted-error-label.ts";
+import {
+	abortedMessageForRendering,
+	INTERRUPTED_WITHOUT_RESULT,
+	isCompactionPause,
+	unrunToolCallText,
+} from "./aborted-error-label.ts";
 import { createChatViewport } from "./chat-viewport.ts";
 import {
 	type CompactionQueuedMessage,
@@ -1277,6 +1282,8 @@ export class InteractiveMode {
 	private onInputCallback?: (input: InteractiveUserInput) => void;
 	private pendingUserInputs: InteractiveUserInput[] = [];
 	private agentIdle = false;
+	/** The run the screen shows has not reached `agent_idle`: queued events lag behind `session.isStreaming` (senpi#10277). */
+	private runOnScreen = false;
 	/** A deadline stopped the current run: its Working row stays down until the next run starts (senpi#8804). */
 	private deadlineStoppedRun = false;
 	// One unsaved-turn notice per run, however many of its messages the session file refused.
@@ -3730,9 +3737,11 @@ export class InteractiveMode {
 		}
 	}
 
-	private clearPendingTools(): void {
+	/** `interrupt` when the run is over: a card still waiting for its result would animate for good (senpi#10277). */
+	private clearPendingTools(end: "stop" | "interrupt" = "stop"): void {
 		this.toolArgsReveal.flushAll();
 		for (const component of this.pendingTools.values()) {
+			if (end === "interrupt") component.interrupt(INTERRUPTED_WITHOUT_RESULT);
 			component.stopAnimation();
 		}
 		this.pendingTools.clear();
@@ -5729,6 +5738,7 @@ export class InteractiveMode {
 		this.unsubscribe?.();
 		const session = this.session;
 		const generation = ++this.agentSubscriptionGeneration;
+		this.runOnScreen = session.isStreaming;
 		this.showLifecycleStatus(session);
 		this.unsubscribe = session.subscribe((event) => {
 			if (generation !== this.agentSubscriptionGeneration || session !== this.session) return;
@@ -5767,6 +5777,7 @@ export class InteractiveMode {
 		switch (event.type) {
 			case "agent_start":
 				this.agentIdle = false;
+				this.runOnScreen = true;
 				this.deadlineStoppedRun = false;
 				this.openLiveRun?.();
 				// Keep a scrolled-up reader in place for this turn: rows re-laid out above the viewport are not
@@ -5775,7 +5786,7 @@ export class InteractiveMode {
 				// started already caught up on their Enter key.
 				this.ui.setScrollbackReplayHold(true);
 				this.transcriptWriteNoticeShown = false;
-				this.clearPendingTools();
+				this.clearPendingTools("interrupt");
 				this.clearActiveToolExecutionStatus();
 				this.clearToolHookStatuses();
 				// Turn boundary: pick a fresh working tip next time the indicator shows.
@@ -6142,7 +6153,7 @@ export class InteractiveMode {
 					this.streamingMessage = undefined;
 				}
 				this.detachAssistantTextSegments();
-				this.clearPendingTools();
+				this.clearPendingTools("interrupt");
 				// A failure the quiet episode owns gets its one final notice when the episode finishes (senpi#6012).
 				if (
 					event.failure !== undefined &&
@@ -6158,6 +6169,9 @@ export class InteractiveMode {
 
 			case "agent_idle":
 				this.agentIdle = true;
+				this.runOnScreen = false;
+				// A transcript rebuilt between agent_end and here still took the run for active.
+				if (this.pendingTools?.size) this.clearPendingTools("interrupt");
 				this.providerErrors?.finish();
 				if (this.pendingUserInputs.length === 0) {
 					this.clearStatusIndicator("working");
@@ -7250,6 +7264,9 @@ export class InteractiveMode {
 			for (const [toolCallId, component] of renderedPendingTools) {
 				this.pendingTools.set(toolCallId, component);
 			}
+			// Only a run that is still going can bring these results.
+			if (renderedPendingTools.size > 0 && !this.runOnScreen && !this.session.isStreaming)
+				this.clearPendingTools("interrupt");
 		}
 		this.ui.requestRender();
 	}
