@@ -339,25 +339,35 @@ describe("TUI idle cache swap (#10263)", () => {
 	it("skips paying for an idle pre-compaction summary when even a 0-token summary would be ineffective on a 1M window", async () => {
 		vi.useFakeTimers();
 		const manager = SessionManager.inMemory();
-		const huge = "Huge unsplit conversation payload. ".repeat(6_000);
-		manager.appendMessage({ role: "user", content: huge, timestamp: Date.now() - 2_000 });
-		manager.appendMessage({
-			role: "assistant",
-			content: [{ type: "text", text: huge }],
-			api: "anthropic-messages",
-			provider: "idle-fixture",
-			model: "idle-fixture",
-			usage: {
-				input: 0,
-				output: 0,
-				cacheRead: 108_000,
-				cacheWrite: 0,
-				totalTokens: 108_000,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			},
-			stopReason: "stop",
-			timestamp: Date.now() - 1_000,
-		});
+		// The shape of a real conversation: a few words, two very long messages with short answers, a short question. Scaled
+		// to a 1M window, the kept tail reaches back to the first long message: a summary could only replace the few words.
+		const long = "Entry 2600: the falcon juniper was moved to shelf 740. ".repeat(2_000);
+		const turns: Array<[string, string, number]> = [
+			["Hello", "Hello", 8_000],
+			[long, "OK", 61_000],
+			[long, "OK", 107_000],
+			["Which shelf has entry 2600?", "740", 108_000],
+		];
+		for (const [question, answer, tokens] of turns) {
+			manager.appendMessage({ role: "user", content: question, timestamp: Date.now() - 2_000 });
+			manager.appendMessage({
+				role: "assistant",
+				content: [{ type: "text", text: answer }],
+				api: "anthropic-messages",
+				provider: "idle-fixture",
+				model: "idle-fixture",
+				usage: {
+					input: 0,
+					output: 0,
+					cacheRead: tokens,
+					cacheWrite: 0,
+					totalTokens: tokens,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+				stopReason: "stop",
+				timestamp: Date.now() - 1_000,
+			});
+		}
 
 		const notify = vi.fn();
 		const warm = vi.fn(async () => ({
@@ -375,9 +385,6 @@ describe("TUI idle cache swap (#10263)", () => {
 					cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
 				},
 			],
-			settings: {
-				compaction: { keepRecentTokens: 50_000 },
-			},
 			sessionManager: manager,
 			restoreSessionContext: true,
 			autoTitleSessions: false,
