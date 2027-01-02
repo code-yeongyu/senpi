@@ -2,7 +2,8 @@
  * The Windows containment handle for one tool child generation (senpi#3566, plan todo 4): a Job Object the server
  * creates and keeps, so the child's process tree can be terminated even after the child itself is gone.
  *
- * The job is created with `KILL_ON_JOB_CLOSE | BREAKAWAY_OK | SILENT_BREAKAWAY_OK`: closing the server's handle ends
+ * An MCP server's job (`keepsChildren`, senpi#10269) leaves out `SILENT_BREAKAWAY_OK`, so its members' children stay in.
+ * The tool child's is created with `KILL_ON_JOB_CLOSE | BREAKAWAY_OK | SILENT_BREAKAWAY_OK`: closing the server's handle ends
  * every member, a launch that explicitly asked to be detached leaves with `CREATE_BREAKAWAY_FROM_JOB`, and every other
  * process a member starts is outside the job from creation (senpi#4230), so a daemon a CLI starts itself outlives the
  * job. The members are exactly the processes assigned to it: the tool child and each command it records - by the

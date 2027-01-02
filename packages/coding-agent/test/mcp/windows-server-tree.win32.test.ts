@@ -96,12 +96,15 @@ process.stdin.once("data", () => {
 			const [output] = await once(root.stdout ?? root, "data");
 			const [plain = -1, away = -1] = String(output).trim().split(" ").map(Number);
 
-			await reapProcessTree(rootPid, { termWaitMs: 500, killWaitMs: 5_000, logger });
+			try {
+				await reapProcessTree(rootPid, { termWaitMs: 500, killWaitMs: 5_000, logger });
 
-			await assertProcessDead(plain);
-			expect(process.kill(away, 0)).toBe(true);
-			process.kill(away, "SIGKILL");
-			expect(errors).toEqual([]);
+				await assertProcessDead(plain);
+				expect(process.kill(away, 0)).toBe(true);
+				expect(errors).toEqual([]);
+			} finally {
+				process.kill(away, "SIGKILL");
+			}
 		});
 
 	it("ends the server behind a cmd that was ended first, and no other process", async () => {

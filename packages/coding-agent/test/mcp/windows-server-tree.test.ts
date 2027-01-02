@@ -204,6 +204,8 @@ describe("an MCP server in a Windows job", () => {
 		row(100_007_000, 100_006_000, 20),
 		row(100_006_000, ROOT, 10),
 		row(100_004_000, ROOT, -90_000),
+		// Started by the stranger before it, at a time that would fit.
+		row(100_004_100, 100_004_000, 15),
 		row(100_008_000, 1, 5),
 	];
 
@@ -228,13 +230,46 @@ describe("an MCP server in a Windows job", () => {
 		expect(other.errors).toEqual([]);
 	});
 
-	it("stays when a process the root had started cannot join", () => {
-		const { target, calls } = jobHost(rows, { refuses: 100_006_000 });
+	it("stays when a process the root had started cannot join, takes in the others and names that one", () => {
+		const { target, members, calls } = jobHost(rows, { refuses: 100_006_000 });
+		const errors: unknown[] = [];
 
-		trackWindowsServer(ROOT, silent, { host: target, now: () => NOW });
+		trackWindowsServer(ROOT, { error: (_message, data) => errors.push(data) }, { host: target, now: () => NOW });
 
 		expect(takeWindowsServer(ROOT)?.job).toBeDefined();
+		expect([...members]).toEqual([ROOT, 100_007_000]);
+		expect(errors).toEqual([expect.objectContaining({ pid: 100_006_000 })]);
 		expect(calls).toEqual([]);
+	});
+
+	it("stays and says so when the running processes cannot be listed", () => {
+		const { target } = jobHost(rows);
+		const errors: string[] = [];
+		const processes = {
+			...target.processes,
+			list: () => {
+				throw new Error("no list");
+			},
+		};
+
+		trackWindowsServer(
+			ROOT,
+			{ error: (message) => errors.push(message) },
+			{ host: { ...target, processes }, now: () => NOW },
+		);
+
+		expect(takeWindowsServer(ROOT)?.job).toBeDefined();
+		expect(errors).toEqual([expect.stringContaining("may outlive it")]);
+	});
+
+	it("takes in a chain of any length", () => {
+		const chain = Array.from({ length: 30 }, (_, depth) => row(ROOT + depth, ROOT + depth - 1, depth)).reverse();
+		const { target, members } = jobHost(chain);
+
+		trackWindowsServer(ROOT, silent, { host: target, now: () => NOW });
+		takeWindowsServer(ROOT);
+
+		expect(members.size).toBe(30);
 	});
 
 	it("is dropped and named in the log when the root cannot join", () => {

@@ -33,7 +33,6 @@ const FILETIME_UNIX_EPOCH = 116_444_736_000_000_000n;
 const START_REPORT_SLACK_MS = 5_000;
 /** `Date.now()` can be behind the start time Windows notes for a process that has only just started. */
 const CLOCK_LAG_MS = 1_000;
-const MAX_ADOPT_ROUNDS = 8;
 const ROOT_WATCH_MS = 250;
 
 let defaultHost: WindowsJobHost | null | undefined;
@@ -91,34 +90,59 @@ function containServer(rootPid: number, logger: McpErrorLogger, host: WindowsJob
 	try {
 		job = WindowsJob.create(host.kernel, undefined, { keepsChildren: true });
 		if (job.assign(rootPid) === "assigned") {
-			adoptDescendants(job, rootPid, host.processes);
+			adoptDescendants(job, rootPid, host.processes, logger);
 			return job;
 		}
 	} catch (error) {
 		// A closed job would end the server that is in it, so one that holds the root stays.
-		if (job?.memberPids().includes(rootPid)) return job;
+		if (job?.memberPids().includes(rootPid)) {
+			logger.error("what this MCP server had started before it joined its Windows job may outlive it", {
+				error: errorText(error),
+			});
+			return job;
+		}
 		logger.error("no Windows job for this MCP server; its processes are looked up when it stops", {
-			error: error instanceof Error ? error.message : String(error),
+			error: errorText(error),
 		});
 	}
 	job?.close();
 	return undefined;
 }
 
-function adoptDescendants(job: WindowsJob, rootPid: number, processes: WindowsProcessTable): void {
-	const known = new Set([rootPid]);
-	for (let round = 0; round < MAX_ADOPT_ROUNDS; round++) {
-		const found = processes.list().filter((row) => known.has(row.parentPid) && !known.has(row.pid));
-		let added = false;
-		for (const { pid, parentPid } of found) {
-			known.add(pid);
-			// A parent's pid can be one that was used before: its own children are never older than it.
-			if (!processes.startedAfter(pid, parentPid)) continue;
-			job.assign(pid);
-			added = true;
+function adoptDescendants(
+	job: WindowsJob,
+	rootPid: number,
+	processes: WindowsProcessTable,
+	logger: McpErrorLogger,
+): void {
+	const family = new Set([rootPid]);
+	const strangers = new Set<number>();
+	for (let grew = true; grew;) {
+		grew = false;
+		for (const { pid, parentPid } of processes.list()) {
+			if (!family.has(parentPid) || family.has(pid) || strangers.has(pid)) continue;
+			// A parent's pid can be one that was used before: its own children are never older than it. What a stranger
+			// started is a stranger as well, so the walk does not go on behind one.
+			if (!processes.startedAfter(pid, parentPid)) {
+				strangers.add(pid);
+				continue;
+			}
+			family.add(pid);
+			grew = true;
+			try {
+				job.assign(pid);
+			} catch (error) {
+				logger.error("a process of this MCP server could not join its Windows job and may outlive it", {
+					pid,
+					error: errorText(error),
+				});
+			}
 		}
-		if (!added) return;
 	}
+}
+
+function errorText(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
 }
 
 /** The record of a server that stops now. Its job must be ended by the caller. */

@@ -10,6 +10,7 @@ export function isProcessAlive(pid: number): boolean {
 
 /** A quick look at the running processes through kernel32; the PowerShell listing takes half a second and more. */
 export interface WindowsProcessTable {
+	/** Throws when there is no list. */
 	list(): { readonly pid: number; readonly parentPid: number }[];
 	/** False as well when either process cannot be read. */
 	startedAfter(pid: number, earlierPid: number): boolean;
@@ -69,7 +70,7 @@ export function windowsProcessTable(): WindowsProcessTable | undefined {
 	return {
 		list: () => {
 			const snapshot = BigInt(call("CreateToolhelp32Snapshot", TH32CS_SNAPPROCESS, 0) as bigint);
-			if (BigInt.asUintN(64, snapshot) === INVALID_HANDLE) return [];
+			if (BigInt.asUintN(64, snapshot) === INVALID_HANDLE) throw new Error("CreateToolhelp32Snapshot failed");
 			try {
 				const entry = new Uint8Array(ENTRY_BYTES);
 				const view = new DataView(entry.buffer);
@@ -79,6 +80,7 @@ export function windowsProcessTable(): WindowsProcessTable | undefined {
 					rows.push({ pid: view.getUint32(ENTRY_PID, true), parentPid: view.getUint32(ENTRY_PARENT_PID, true) });
 					more = call("Process32NextW", snapshot, entry);
 				}
+				if (rows.length === 0) throw new Error("Process32FirstW listed no process");
 				return rows;
 			} finally {
 				call("CloseHandle", snapshot);
