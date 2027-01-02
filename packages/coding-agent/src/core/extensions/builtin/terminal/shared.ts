@@ -22,6 +22,8 @@ export const DEFAULT_SCROLLBACK = 300;
 export const DEFAULT_MAX_SESSIONS = 32;
 /** Upper bound on decoded output retained per session for delta reads and `view:"log"`. */
 export const MAX_SESSION_OUTPUT_CHARS = 1_000_000;
+/** Upper bound on decoded output kept per exited session once its output was delivered. */
+export const MAX_DELIVERED_OUTPUT_CHARS = 200_000;
 /** Grace window used to capture a background command's early output before returning its id. */
 export const BACKGROUND_START_GRACE_MS = 250;
 

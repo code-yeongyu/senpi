@@ -459,29 +459,33 @@ async function runForeground(
 	}
 	const formatted = formatTerminalToolOutput(runtime.fullOutput());
 	const output = formatted.text;
+	const deliver = (result: TerminalToolResult): TerminalToolResult => {
+		runtime.markOutputDelivered();
+		return result;
+	};
 	// Aborted runs report "Command aborted" (core bash parity) whether the exit
 	// settled normally or the kill grace released the wait. `outcome` matters
 	// beyond that only for the timeout grace, where exitResult is still null.
 	if (signal?.aborted) {
 		const programs = await remainingPrograms(runtime, abortedAt + KILLED_SESSION_EXIT_GRACE_MS);
 		const aborted = `${output ? `${output}\n\n` : ""}Command aborted`;
-		if (programs === undefined) return errorResult(aborted);
+		if (programs === undefined) return deliver(errorResult(aborted));
 		// When the turn itself was aborted the agent has already answered this call, so the next turn is told as well.
 		ctx.onAbortedProgramsRemain?.(id, programs);
-		return errorResult(`${aborted}\n\n${programs}`);
+		return deliver(errorResult(`${aborted}\n\n${programs}`));
 	}
 	const exit = runtime.exitResult;
 	if (outcome === "timeout_grace" || exit?.timedOut) {
 		const programs = await remainingPrograms(runtime, startedAt + (timeoutMs ?? 0) + KILLED_SESSION_EXIT_GRACE_MS);
 		const timedOut = `${output ? `${output}\n\n` : ""}Command timed out after ${input.timeout} seconds`;
-		return errorResult(programs === undefined ? timedOut : `${timedOut}\n\n${programs}`);
+		return deliver(errorResult(programs === undefined ? timedOut : `${timedOut}\n\n${programs}`));
 	}
 	const status = describeExit(runtime);
 	// The shell card paints `Took` from this, so a card replayed from the session shows the row the live card showed.
 	const durationMs = Date.now() - startedAt;
 	if (exit?.error) {
 		const text = `${output ? `${output}\n\n` : ""}${exit.error.message}`;
-		return textResult(text, { details: { status, durationMs }, isError: true });
+		return deliver(textResult(text, { details: { status, durationMs }, isError: true }));
 	}
 	if (exit && exit.exitCode !== 0 && exit.exitCode !== null) {
 		const hint =
@@ -490,15 +494,17 @@ async function runForeground(
 				: "";
 		const text = `${output ? `${output}\n\n` : ""}Command exited with code ${exit.exitCode}${hint}`;
 		const annotation = annotateShellTrust({ exitCode: exit.exitCode, output: runtime.fullOutput() });
-		if (annotation === undefined) return textResult(text, { details: { durationMs }, isError: true });
-		return textResult(annotation.text === undefined ? text : `${text}\n\n${annotation.text}`, {
-			details: { durationMs, trust: annotation.trust },
-			isError: true,
-		});
+		if (annotation === undefined) return deliver(textResult(text, { details: { durationMs }, isError: true }));
+		return deliver(
+			textResult(annotation.text === undefined ? text : `${text}\n\n${annotation.text}`, {
+				details: { durationMs, trust: annotation.trust },
+				isError: true,
+			}),
+		);
 	}
 	const details = { status, durationMs, ...(formatted.truncated ? { truncation: formatted.truncation } : {}) };
-	if (!output) return { content: [emptyOutputPlaceholder()], details };
-	return noticedResult(output, [formatted.marker], { details });
+	if (!output) return deliver({ content: [emptyOutputPlaceholder()], details });
+	return deliver(noticedResult(output, [formatted.marker], { details }));
 }
 
 async function runBackground(

@@ -63,6 +63,7 @@ class FakeRuntime {
 	exitResult: Exit | null = null;
 	readDeltaCalls = 0;
 	nextDeltaDroppedChars = 0;
+	delivered = false;
 
 	constructor() {
 		this.exitPromise = new Promise<void>((resolve) => {
@@ -106,6 +107,10 @@ class FakeRuntime {
 
 	fullOutput(): string {
 		return this.output;
+	}
+
+	markOutputDelivered(): void {
+		this.delivered = true;
 	}
 }
 

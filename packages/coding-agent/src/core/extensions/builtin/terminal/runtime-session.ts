@@ -12,7 +12,7 @@ import { GoLineEchoFilter } from "./go-line-echo.ts";
 import type { ChildProcessIdentity } from "./process-identity.ts";
 import { loadPty } from "./pty.lazy.ts";
 import { SessionOutputBuffer } from "./session-output-buffer.ts";
-import { DEFAULT_SCROLLBACK, MAX_SESSION_OUTPUT_CHARS } from "./shared.ts";
+import { DEFAULT_SCROLLBACK, MAX_DELIVERED_OUTPUT_CHARS, MAX_SESSION_OUTPUT_CHARS } from "./shared.ts";
 
 const pty = await loadPty();
 
@@ -66,6 +66,8 @@ export class TerminalRuntimeSession {
 	private readonly goLineEcho: GoLineEchoFilter | undefined;
 	private redactionIdleTimer: ReturnType<typeof setTimeout> | undefined;
 	private readonly output = new SessionOutputBuffer(MAX_SESSION_OUTPUT_CHARS);
+	private exitSettled = false;
+	private outputDelivered = false;
 	private consumed = 0;
 	private readonly outputListeners = new Set<(chunk: string) => void>();
 	private readonly disposeListeners = new Set<() => void>();
@@ -116,6 +118,8 @@ export class TerminalRuntimeSession {
 				const tail = this.identityOutput.push(held + this.decoder.decode()) + this.identityOutput.finish();
 				this.ingest(this.redactor ? this.redactor.push(tail) + this.redactor.finish() : tail);
 				this.output.trim();
+				this.exitSettled = true;
+				this.trimDeliveredOutput();
 				// Best-effort like every screen write (#837): a failed release leaves an empty final screen, never an unhandled rejection.
 				void this.releaseScreen()
 					.catch(() => {})
@@ -220,7 +224,23 @@ export class TerminalRuntimeSession {
 		const dropped = Math.max(0, droppedSoFar - this.consumed);
 		const text = this.output.text.slice(start - droppedSoFar);
 		this.consumed = this.totalChars;
+		// A read after exit consumed everything there is, so the output is delivered and only its tail is kept.
+		if (this.exitSettled) this.markOutputDelivered();
 		return { text, droppedChars: dropped };
+	}
+
+	/**
+	 * The foreground bash result was built from this output: an exited session keeps only its tail from here on.
+	 * While the command still runs (abort or timeout grace), the cut waits for its exit.
+	 */
+	markOutputDelivered(): void {
+		this.outputDelivered = true;
+		this.trimDeliveredOutput();
+	}
+
+	private trimDeliveredOutput(): void {
+		if (!this.exitSettled || !this.outputDelivered) return;
+		this.output.retain(MAX_DELIVERED_OUTPUT_CHARS);
 	}
 
 	/** Full retained decoded output (`view:"log"`), without advancing the cursor. */
