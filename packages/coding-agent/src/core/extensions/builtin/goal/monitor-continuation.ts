@@ -129,6 +129,10 @@ function providerPauseNotice(retryAt: number): string {
 	return `Goal paused until ${local} (${new Date(retryAt).toISOString()}): the provider cannot serve before then. It resumes once at that time.`;
 }
 
+function isProviderAnswer(message: AgentMessage): boolean {
+	return message.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted";
+}
+
 export class MonitorAwareGoalContinuation {
 	readonly #pi: ExtensionAPI;
 	readonly #isContinuationPending: () => boolean;
@@ -273,10 +277,8 @@ export class MonitorAwareGoalContinuation {
 		if (this.#scheduledContinuationKind !== undefined && this.#scheduledContinuationKind !== "monitor") {
 			this.#cancelTimer();
 		}
-		this.#providerRetryAttempts = 0;
-		this.#limitWait = false;
-		this.#limitWakes = 0;
-		this.#limitParked = false;
+		// A failed run that the host retries inside the turn ends here too, and it is still the same outage.
+		if (options.messages.some(isProviderAnswer)) this.#restartProviderBackoff();
 		this.#ctx = options.ctx;
 		this.#goal = options.goal;
 		this.#lastAgentEndMessages = options.messages;
@@ -404,6 +406,9 @@ export class MonitorAwareGoalContinuation {
 	async afterProviderFailure(options: ProviderRecoveryOptions): Promise<Goal | null> {
 		this.noteContinuationStarted();
 		if (options.goal?.id !== this.#goal?.id) this.#resetContinuationState();
+		// The last answer is the failure, whatever its stop reason says; the run may have worked before it.
+		const failure = options.messages.findLastIndex((message) => message.role === "assistant");
+		if (options.messages.slice(0, failure).some(isProviderAnswer)) this.#restartProviderBackoff();
 		this.#pendingProviderRecovery = undefined;
 		this.#cancelSuppressedMonitorWait();
 		this.#ctx = options.ctx;
@@ -1445,13 +1450,18 @@ export class MonitorAwareGoalContinuation {
 		}
 	}
 
-	#resetContinuationState(): void {
-		this.#pendingSystemRecovery = undefined;
-		this.#pendingProviderRecovery = undefined;
+	/** Only an answer of the provider, or a new goal or person's input, ends an outage or a limit wait (senpi#3264). */
+	#restartProviderBackoff(): void {
 		this.#providerRetryAttempts = 0;
 		this.#limitWait = false;
 		this.#limitWakes = 0;
 		this.#limitParked = false;
+	}
+
+	#resetContinuationState(): void {
+		this.#pendingSystemRecovery = undefined;
+		this.#pendingProviderRecovery = undefined;
+		this.#restartProviderBackoff();
 		this.#consecutiveLengthRecoveries.clear();
 		this.#recentNormalizedOutputHashes = [];
 		this.#recentToolEffects = [];
