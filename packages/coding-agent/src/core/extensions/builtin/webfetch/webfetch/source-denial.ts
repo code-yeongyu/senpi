@@ -43,7 +43,7 @@ export function assertSourceRetrieved(source: FetchedSource): void {
 			...(denial.browserMayRead && source.browserRead !== "read"
 				? [
 						`${NOT_SOURCE_CONTENT}.`,
-						"Next step: read this URL in a real browser with the browser tool or skill you have. Use a browser that is signed in as the user only for a page the user asked for, or if the user agrees. Tell the user this source could not be read only if that fails too or you have no browser, and say what you tried.",
+						"Next step: load the `ultimate-browsing` skill right now and read this URL with it. For the real browser, use the `doriwright` or `omowright` skill; if you have neither, use `browser-skill` or `browser`. If you have none of these skills, use any other browser tool you have. Use a browser that is signed in as the user only for a page the user asked for, or if the user agrees. Tell the user this source could not be read only if that fails too or you have no browser, and say what you tried.",
 					]
 				: [`${NOT_SOURCE_CONTENT}, and tell the user this source could not be read.`]),
 			...(excerpt === ""
